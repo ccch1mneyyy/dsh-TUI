@@ -132,11 +132,12 @@ function stubLauncherPaths() {
   }
 }
 
-function runBin(args, extraEnv = {}, { delegating = false } = {}) {
+function runBin(args, extraEnv = {}, { delegating = false, ...spawnOptions } = {}) {
   return spawnSync(process.execPath, [bin, ...args], {
     env: {
       PATH: stubPath,
       HOME: tmp,
+      USERPROFILE: tmp,
       DSH_HOME: home,
       DSH_STUB_LOG: stubLog,
       // stub 安装创建的判定文件版本默认与启动器对齐——否则自举后的版本
@@ -154,6 +155,7 @@ function runBin(args, extraEnv = {}, { delegating = false } = {}) {
       ...extraEnv,
     },
     encoding: 'utf8',
+    ...spawnOptions,
   })
 }
 const runEntry = (args, extraEnv = {}) => runBin(args, { DSH_TUI_HOST_ENTRY: undefined, ...extraEnv })
@@ -456,6 +458,32 @@ check('host entry: DSH goes to the entry by default; an unusable dsh falls back 
 resetStubLog()
 r = runEntry([], { DSH_TUI_HOST_ENTRY: '0' })
 check('host entry: DSH_TUI_HOST_ENTRY=0 keeps DSH on dsh --profile too', launchCalls().length === 1 && !hostFallback(r))
+
+// An update may still have pending I/O when it returns its exit code (#1115).
+const updateLib = join(home, PKG_DIR, 'lib', 'types')
+const updateBin = join(home, PKG_DIR, 'bin')
+mkdirSync(updateLib, { recursive: true })
+mkdirSync(updateBin, { recursive: true })
+writeFileSync(join(updateBin, 'dsh-tui.js'), "console.error('unexpected update delegation'); process.exitCode = 86\n")
+writeFileSync(join(updateLib, 'update.js'), `
+exports.cliUpdate = async () => {
+  process.once('beforeExit', () => console.log('update drained'))
+  setImmediate(() => console.log('update callback ran'))
+  if (process.env.DSH_STUB_KEEP_OPEN) setInterval(() => {}, 60_000)
+  return Number(process.env.DSH_STUB_UPDATE_EXIT)
+}
+`)
+for (const [code, keepOpen] of [[0, false], [1, false], [42, true]]) {
+  resetStubLog()
+  const result = runBin(['update'], {
+    DSH_STUB_UPDATE_EXIT: String(code), DSH_STUB_KEEP_OPEN: keepOpen ? '1' : '',
+  }, { delegating: true, timeout: 12_000, killSignal: 'SIGKILL' })
+  const marker = keepOpen ? 'update callback ran' : 'update drained'
+  check(`update: preserves exit code ${code} after ${keepOpen ? 'a lingering handle' : 'draining'}`,
+    !result.error && result.status === code && result.stdout.includes(marker))
+  check(`update: exit code ${code} does not delegate or start a session`,
+    !result.stderr.includes('unexpected update delegation') && launchCalls().length === 0)
+}
 
 // --- 6. shellQuote 单元（win32 shell:true 路径的转义规则）---------------------
 check('shellQuote: plain tokens pass through', shellQuote(['plugin', '--profile', 'dsh-tui']).join(' ') === 'plugin --profile dsh-tui')
