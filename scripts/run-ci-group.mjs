@@ -1432,6 +1432,7 @@ const GROUPS = {
 // 分代（含上一 epoch 迟到 end 不得错杀）、resume 日志 bootstrap（历史行
 // 不进转录）、会话绑定延迟愈合与 peer 会话不污染。
     ["verify-subagent-panel-sync", ['node', '--import', 'tsx/esm', 'scripts/verify-subagent-panel-sync.tsx']],
+    ["verify-subagent-retention", ['node', '--expose-gc', 'scripts/verify-subagent-retention.mjs']],
 // 子代理卡片描述绑定回归：无身份的队列 term 不得覆盖 childId-keyed 的 label
 // （含 one-shot 的 catalog 先行形态与 resume 折叠行、continuable 二次 epoch），
 // keyed 事实（label/mode）必须落到自己的行、迟到也不丢；并发派发时首帧宁可

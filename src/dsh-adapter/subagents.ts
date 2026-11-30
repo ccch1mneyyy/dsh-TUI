@@ -1,7 +1,7 @@
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { addUsageToCostBuckets, cloneCostBuckets, emptyCostBuckets, isDeepSeekOfficialProvider, isPeakHour, priceForModel } from '../deepseekPricing.js'
 import { toolResultPayload } from './compat/messages.js'
-import { toolFailureText } from './channel/transcript.js'
+import { preview, toolFailureText } from './channel/transcript.js'
 import type { CostTokenBuckets, SubagentCostEntry, SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenUsage } from '../adapter/ports/channel-view.js'
 export type { SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenUsage, SubagentCostEntry } from '../adapter/ports/channel-view.js'
 
@@ -33,8 +33,13 @@ interface AssistantOutputStream {
   }
 }
 
+function isSessionHandle(session: unknown): session is object {
+  return (typeof session === 'object' && session !== null) || typeof session === 'function'
+}
+
 export class SubagentActivityStore {
   private states = new Map<string, SubagentState>()
+  private sessionHandles = new WeakMap<object, string>()
   private sessionToAgent = new Map<unknown, string>()
   private listeners = new Set<() => void>()
   private streams = new Map<string, AssistantOutputStream>()
@@ -235,12 +240,15 @@ export class SubagentActivityStore {
   }
 
   linkSession(agentId: string, session: unknown): void {
-    if (session !== undefined && session !== null) this.sessionToAgent.set(session, agentId)
+    if (isSessionHandle(session)) this.sessionHandles.set(session, agentId)
+    else if (session !== undefined && session !== null) this.sessionToAgent.set(session, agentId)
     const state = this.states.get(agentId)
     if (state && typeof session === 'string') state.sessionId = session
   }
 
-  getSubagentIdBySession(session: unknown): string | undefined { return this.sessionToAgent.get(session) }
+  getSubagentIdBySession(session: unknown): string | undefined {
+    return isSessionHandle(session) ? this.sessionHandles.get(session) : this.sessionToAgent.get(session)
+  }
 
   has(agentId: string): boolean { return this.states.has(agentId) }
 
@@ -433,8 +441,9 @@ export class SubagentActivityStore {
       : Array.isArray(content)
         ? content.map(item => (typeof item === 'object' && item !== null && 'text' in item ? String((item as { text?: unknown }).text ?? '') : '')).join(' ')
         : ''
-    const flat = text.replace(/\s+/g, ' ').trim()
-    return flat ? (flat.length > 80 ? `${flat.slice(0, 80)}…` : flat) : undefined
+    const short = preview(text, 80)
+    // Keep only the preview's UTF-16 code units, even when V8 slices a much larger string.
+    return short ? Buffer.from(short, 'utf16le').toString('utf16le') : undefined
   }
 
   recordTool(agentId: string, input: Partial<SubagentToolCall> & { name?: string }): void {
@@ -570,6 +579,7 @@ export class SubagentActivityStore {
    * session-scoped cost buckets reset with them. */
   reset(): void {
     this.states.clear()
+    this.sessionHandles = new WeakMap()
     this.sessionToAgent.clear()
     this.streams.clear()
     this.costByModel.clear()
