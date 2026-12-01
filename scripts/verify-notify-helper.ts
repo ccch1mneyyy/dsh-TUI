@@ -92,6 +92,15 @@ function skipped(reason: string): false {
  */
 const CLICK_MARKER = 'verify-click-path'
 
+/**
+ * The live pid the click cases may name without touching the desktop: the Windows
+ * System process is always alive, owns no window and has no parent, so the process
+ * walk stops there and the click falls back to the pane path instead of resolving a
+ * terminal window it would restore or foreground. A live pid is still required: the
+ * case below proves the liveness gate lets one through.
+ */
+const WINDOWS_SYSTEM_PID = 4
+
 /** Part of the record the TUI writes, but no click reads it; any value proves that. */
 const RECORD_STARTED_AT = '2026-01-01T12:00:00.000Z'
 
@@ -237,14 +246,17 @@ async function main(): Promise<boolean> {
   await check('one process with several sessions is one click target', () => {
     // The marker names the process, not the session: a process that started a second session
     // leaves one record per session, all with the same marker and pid. They are one target.
+    // The pid is deliberately window-less (see WINDOWS_SYSTEM_PID): a live pid is what this case
+    // proves, and the walk must stop before it can reach the terminal that runs the suite.
     const dataDir = clickDataDir()
-    const pid = process.pid
+    const pid = WINDOWS_SYSTEM_PID
     writeRecord(dataDir, 'first.json', { schemaVersion: 1, marker: CLICK_MARKER, pid, startedAt: RECORD_STARTED_AT })
     writeRecord(dataDir, 'second.json', { schemaVersion: 1, marker: CLICK_MARKER, pid, startedAt: RECORD_STARTED_AT })
     const run = runHelper(['--activate', CLICK_MARKER, '-DataDir', dataDir])
     assert.match(run.out, /route=record/u, 'the sessions of one process still name that process')
     assert.doesNotMatch(run.out, /route=ambiguous/u, 'and must not be refused as a tie')
     assert.match(run.out, /stage=liveness ok=true/u, 'the live pid passes the gate')
+    assert.doesNotMatch(run.out, /stage=restore|stage=foreground/u, 'and a window-less pid must not move any window')
   })
 
   await check('two different processes behind one marker are refused', () => {
@@ -292,8 +304,8 @@ async function main(): Promise<boolean> {
     assert.match(run.out, /stage=liveness ok=false/u, 'and the dead process behind it stops the click')
   })
 
-  await check('the -Host option is accepted only by the probe', () => {
-    // All three exits are 2, exactly like "unknown option": the text is the only
+  await check('the -Host option is accepted only by the probe, which then runs the host probe', () => {
+    // The three bad shapes exit 2, exactly like "unknown option": the text is the only
     // thing that says which rule fired, so it is what these cases assert.
     const onActivate = runHelper(['--activate', CLICK_MARKER, '-Host', 'vscode'])
     assert.equal(onActivate.status, 2, `the click resolves its host from the desktop: ${onActivate.out}`)
@@ -306,6 +318,14 @@ async function main(): Promise<boolean> {
     const missingValue = runHelper(['--probe', CLICK_MARKER, '-Host'])
     assert.equal(missingValue.status, 2, `a trailing option without its value is invalid: ${missingValue.out}`)
     assert.match(missingValue.out, /missing value after -Host/u, 'and it is refused rather than guessed at')
+
+    // The valid pair must reach the host probe: a desktop with one Chromium window
+    // answers 0 and a headless session answers 3, but both leave this stage line. Without
+    // it, a dispatch that silently fell back to the UIA probe would look like "no window"
+    // and the whole VS Code path could be dead with every other assertion still green.
+    const hostProbe = runHelper(['--probe', CLICK_MARKER, '-Host', 'vscode'])
+    assert.ok(hostProbe.status === 0 || hostProbe.status === 3, `a valid host probe answers 0 or 3: ${hostProbe.out}`)
+    assert.match(hostProbe.out, /stage=probe host=vscode/u, 'and it runs the host probe, not the UIA one')
   })
 
   const builtKey = readFileSync(HELPER_HASH, 'utf8')
