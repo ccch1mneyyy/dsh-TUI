@@ -1,6 +1,7 @@
 import type { ChannelUi } from '../../adapter/ports/channel-ui.js'
 import type { AttachedContext, RawTrajEvent, ChatRow, ToolRow, ToolCallView, ToolFileDiff, ToolPresentedFile, ToolResultView, SubagentRow, JobGroupRow, JobRow, TokenUsage, TokenBucket, CostTokenBuckets, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, LoadedContextEntry, LoadedContextFile, LoadedContextSkill, LoadedContextTool, PendingMessage, SubagentControl, SubagentTranscriptView, JobControl, StagedImageInput, StagedImageAdjustment, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PermissionPresetAvailability, PermissionPresetOption, PermissionPresetCurrent, PresetOption, SkillInfo, CredentialStatus, AgentViewRow, AgentViewStatus, AgentViewDispatchResult, BackgroundResult, BackendModeOption, BackendChannelOption, TrajectorySource } from '../../adapter/ports/channel-view.js'
 export type { AttachedContext, ChatRow, ToolRow, ToolCallView, ToolFileDiff, ToolPresentedFile, ToolResultView, SubagentRow, JobGroupRow, JobRow, TokenUsage, TokenBucket, CostTokenBuckets, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, LoadedContextEntry, LoadedContextFile, LoadedContextSkill, LoadedContextTool, PendingMessage, SubagentControl, SubagentTranscriptView, JobControl, StagedImageInput, StagedImageAdjustment, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PermissionPresetAvailability, PermissionPresetOption, PermissionPresetCurrent, PresetOption, SkillInfo, CredentialStatus, AgentViewRow, AgentViewStatus, AgentViewDispatchResult, BackgroundResult, BackendModeOption, BackendChannelOption, TrajectorySource } from '../../adapter/ports/channel-view.js'
+
 import { type AgentStatus } from '@deepseek-ai/dsh-agent'
 import type { LlmModelInfo, LlmProviderInfo } from '@deepseek-ai/dsh-llm'
 import {
@@ -32,6 +33,29 @@ import { type TuiSettingsSection } from '../settings-sections.js'
 import type { SettingsHost } from '../settingsEditor.js'
 import { type SubagentState } from '../subagents.js'
 import { type TuiWorkspaceCommand, type TuiWorkspaceCommandResult, type TuiWorkspaceTarget } from '../workspaces.js'
+
+/** Which historical token readings a view-triggered backfill may read. */
+export type SubagentTokenRequestScope = 'cumulative' | 'last' | 'all'
+
+/**
+ * The historical token backfill travels on the control the views already
+ * hold: only a view knows when a row is visible, and `SubagentControl` is the
+ * one channel seam every surface receives. The projection owns the
+ * implementation; the port owns the (optional) member, so a stub channel
+ * without it simply shows the missing reading as `—`.
+ */
+declare module '../../adapter/ports/channel-view.js' {
+  interface SubagentControl {
+    /**
+     * Read the missing historical token readings for one child on demand
+     * (DESIGN D5): a dashboard card asks for cumulative totals when it mounts,
+     * the detail asks for both. Per agent and scope the projection reads at
+     * most once, a miss is final (`—`, never a retry loop), and an answer that
+     * settles after a session swap is fenced out.
+     */
+    requestTokens?(agentId: string, scope?: SubagentTokenRequestScope): void
+  }
+}
 
 /** dsh-llm LlmRuntime as the side-question needs it: one streaming call. */
 export type SideQuestionLlm = {
