@@ -20,7 +20,7 @@ function duration(ms = 0): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`
 }
 function tokens(row: SubagentRow): string {
-  // 整段会话的累计（缺失才回退通用后端的 tokens.total）；无数据 → —。
+  // 整段会话的累计（宿主计量缺失不回退；通用后端才有 tokens.total）；无数据 → —。
   const reading = formatCumulativeTokens(row)
   return reading === undefined ? '— tok' : `${reading} tok`
 }

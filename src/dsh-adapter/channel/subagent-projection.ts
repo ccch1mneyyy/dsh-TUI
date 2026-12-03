@@ -452,6 +452,7 @@ function createSessionSubagentProjection(
         durationMs: sub.completedAt ? sub.completedAt - sub.startedAt : Date.now() - sub.startedAt,
         outputLines: sub.output.slice(-3), toolCalls: sub.toolCalls, tokens: sub.tokens,
         cumulativeTokens: sub.cumulativeTokens,
+        hostMetered: sub.hostMetered,
         summary: sub.summary, stopReason: sub.stopReason, error: sub.error,
       }
       row.subagent = view

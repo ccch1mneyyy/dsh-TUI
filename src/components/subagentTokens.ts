@@ -9,6 +9,11 @@
  *
  * Missing data resolves to undefined so callers render a dash and never a
  * fabricated 0: a real request always reports at least one token.
+ *
+ * The two readings are not interchangeable: a host-metered child (DSH) always
+ * mints its cumulative value itself, so a missing one means the projection is
+ * unreadable — showing the last request under "Cumulative" would be a lie.
+ * Only a backend without the cumulative concept may fall back.
  */
 
 import type { SubagentTokenTotals, SubagentTokenUsage } from '../adapter/ports/channel-view.js'
@@ -18,6 +23,9 @@ import { formatTokens } from '../terminal-utils/format.js'
 export interface SubagentTokenSource {
   readonly tokens?: SubagentTokenUsage
   readonly cumulativeTokens?: SubagentTokenTotals
+  /** True when the host projection meters this child (DSH): a missing
+   *  cumulative reading means "unavailable", never "use the last sample". */
+  readonly hostMetered?: boolean
 }
 
 /** 最近一次请求的合计：tokens.total，缺省按未缓存输入 + 输出；无数据 → undefined。 */
@@ -27,10 +35,12 @@ export function lastRequestTotal(tokens: SubagentTokenUsage | undefined): number
   return total !== undefined && total > 0 ? total : undefined
 }
 
-/** 累计合计：优先宿主累计，回退最近一次请求（通用后端只有后者）。 */
+/** 累计合计：宿主累计优先；宿主计量的缺失读数是不可用，不回退 last；
+ *  只有没有累计概念的通用后端才回退 tokens.total。 */
 export function cumulativeTokenTotal(source: SubagentTokenSource): number | undefined {
   const cumulative = source.cumulativeTokens?.total
   if (cumulative !== undefined && cumulative > 0) return cumulative
+  if (source.hostMetered === true) return undefined
   return lastRequestTotal(source.tokens)
 }
 

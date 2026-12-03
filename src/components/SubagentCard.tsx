@@ -50,7 +50,7 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   // Prefer backend-reported totals; fall back to the locally observed records.
   const toolsCount = subagent.reportedToolUses ?? subagent.toolCalls.length
   const shownDuration = subagent.reportedDurationMs ?? elapsed
-  // 累计来自宿主 tokenUsage 投影；缺失才回退通用后端的最近一次合计（D3）。
+  // 累计来自宿主 tokenUsage 投影；宿主计量缺失显示 —，只有通用后端回退 last（D3）。
   const tokenReading = formatCumulativeTokens(subagent)
   // A historical row (its run's process is gone) may carry totals the live
   // feed never replayed. Ask once per agent: the projection dedupes by

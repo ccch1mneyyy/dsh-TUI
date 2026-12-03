@@ -318,6 +318,9 @@ export interface SubagentRow {
   tokens?: SubagentState['tokens']
   /** 子会话跨全部运行的累计（宿主 tokenUsage 投影）；无数据时缺席。 */
   cumulativeTokens?: SubagentState['cumulativeTokens']
+  /** 该行由宿主 tokenUsage 投影计量（DSH 子会话）。通用后端没有累计概念，
+   *  留空：它们的 tokens.total 才是可显示口径。 */
+  hostMetered?: boolean
   summary?: string
   stopReason?: string
   error?: string
@@ -372,6 +375,9 @@ export interface SubagentState {
   /** 子会话跨全部运行的累计 token（宿主 tokenUsage 投影）：四个互斥桶 +
    *  合计。服务缺席、历史不可读或尚无已结算请求时缺席——显示 —，不伪造 0。 */
   cumulativeTokens?: SubagentTokenTotals
+  /** 该子会话由宿主 tokenUsage 投影计量（DSH）；通用后端（Claude/Codex）
+   *  没有累计概念，留空。区分“累计缺席”与“本来就只有 last”。 */
+  hostMetered?: boolean
   /** The backend's own tool-count report (`usage.tool_uses`). Preferred
    *  over the locally kept records, which miss lane frames. */
   reportedToolUses?: number

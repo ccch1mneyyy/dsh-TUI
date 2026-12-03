@@ -71,8 +71,8 @@ function StatGrid({ subagent, elapsed, statusLabel, statusColor }: {
   statusLabel: string
   statusColor: keyof Theme | undefined
 }): React.ReactNode {
-  // 累计是整段子会话（跨 run）的宿主 tokenUsage 投影；缺失才回退通用后端的
-  // tokens.total。最近一次请求是独立样本，两者互不反推（DESIGN D3/D7）。
+  // 累计是整段子会话（跨 run）的宿主 tokenUsage 投影；宿主计量缺失显示 —，
+  // 只有没有累计概念的通用后端回退 tokens.total。最近一次请求是独立样本，两者互不反推（DESIGN D3/D7）。
   const cumulativeTotal = cumulativeTokenTotal(subagent)
   const cumulative = subagent.cumulativeTokens
   const lastRequest = lastRequestTokens(subagent.tokens)

@@ -480,6 +480,69 @@ check('AC-11 missing detail rows are —, not 0',
   JSON.stringify([dashRow('Cumulative'), dashRow('Last request')]))
 setLang('zh')
 
+// ── a host-metered cache miss must not relabel the last request ──────────
+// The cumulative read misses (no cache row), while the bounded tail holds a
+// 240-token last request. That 240 may fill the last-request row and never
+// the cumulative-labelled one.
+const NO_CACHE = 'no-cache-child'
+catalogIds.push(NO_CACHE)
+parentEvent(catalog(NO_CACHE))
+await settled(() => channel.subagents.length === catalogIds.length)
+logs.set(NO_CACHE, {
+  header: { version: (await import('@deepseek-ai/dsh-session')).SESSION_FORMAT_VERSION, id: NO_CACHE, parentSession: 'parent-session' },
+  // No cacheRows entry: the projection cache views an empty tokenUsage row.
+  events: [{ type: 'assistant/message', seq: 1, data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 40 } } }],
+})
+requestTokens(NO_CACHE, 'all')
+await settled(() => panel(NO_CACHE)?.tokens?.total === 240)
+await sleep(40) // 固定窗:探针 累计 miss 是终态，等观察窗后断言不变量
+const noCache = panel(NO_CACHE)!
+check('the host-metered cache miss keeps cumulative at — and last from the tail',
+  noCache.hostMetered === true && noCache.cumulativeTokens === undefined
+  && noCache.tokens?.input === 200 && noCache.tokens?.output === 40,
+  JSON.stringify({ hostMetered: noCache.hostMetered, cumulative: noCache.cumulativeTokens, last: noCache.tokens }))
+check('the compact cumulative reading is —, never the last 240',
+  formatCumulativeTokens(noCache) === undefined, `reading=${String(formatCumulativeTokens(noCache))}`)
+let noCacheCard = ''
+await withTerminal(
+  () => React.createElement(SubagentCard, { subagent: noCache }),
+  async frame => { await settled(() => frame.screen().includes('tok')); await sleep(20); noCacheCard = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
+  100, 10,
+)
+check('the card shows — tok, not 240 tok', noCacheCard.includes('— tok') && !noCacheCard.includes('240 tok'),
+  noCacheCard.split('\n').filter(Boolean).join(' | '))
+setLang('en')
+let noCacheDetail = ''
+await withTerminal(
+  () => React.createElement(SubagentDetailScene, { subagent: noCache, onBack: () => {} }),
+  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); noCacheDetail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
+  240, 50,
+)
+const noCacheRow = (label: string): string => noCacheDetail.split('\n').find(line => line.trim().startsWith(label))?.trim() ?? ''
+check('the detail cumulative row is — while the last-request row keeps 240',
+  noCacheRow('Cumulative').endsWith('—') && noCacheDetail.includes('240 (uncached input 200 · output 40)'),
+  JSON.stringify([noCacheRow('Cumulative'), noCacheRow('Last request')]))
+setLang('zh')
+
+// The other direction: a generic backend (Claude/Codex) has no cumulative
+// concept, so its last sample stays the compact reading.
+check('a generic backend keeps the tokens.total cumulative fallback',
+  formatCumulativeTokens({ tokens: { input: 200, output: 40, total: 240 } }) === '240',
+  String(formatCumulativeTokens({ tokens: { input: 200, output: 40, total: 240 } })))
+const genericRow = {
+  agentId: 'generic-child', description: 'generic task', status: 'completed' as const,
+  startedAt: Date.now() - 1_000, durationMs: 1_000, outputLines: [], toolCalls: [],
+  tokens: { input: 200, output: 40, total: 240 },
+}
+let genericCard = ''
+await withTerminal(
+  () => React.createElement(SubagentMessage, { subagent: genericRow, marginTopOnTurn: false, isExpanded: false }),
+  async frame => { await settled(() => frame.screen().includes('240 tok')); await sleep(20); genericCard = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
+  120, 10,
+)
+check('a generic backend card still shows its 240 tok reading', genericCard.includes('240 tok'),
+  genericCard.split('\n').filter(Boolean).join(' | '))
+
 // ── AC-4: a second runId keeps the cumulative and resets only last ───────
 const runSession = { id: 'run-child', seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
 liveSessions.set('run-child', { status: 'running', session: runSession, options: { provider: 'fake-provider', model: 'model-00' } } as never)
