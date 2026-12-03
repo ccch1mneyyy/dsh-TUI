@@ -314,7 +314,10 @@ export interface SubagentRow {
   durationMs?: number
   outputLines: string[]
   toolCalls: SubagentState['toolCalls']
+  /** 最近一次已结算请求的样本（tokens），不是整段会话的累计。 */
   tokens?: SubagentState['tokens']
+  /** 子会话跨全部运行的累计（宿主 tokenUsage 投影）；无数据时缺席。 */
+  cumulativeTokens?: SubagentState['cumulativeTokens']
   summary?: string
   stopReason?: string
   error?: string
@@ -364,7 +367,11 @@ export interface SubagentState {
   output: string[]
   outputEvents: SubagentOutputLine[]
   toolCalls: SubagentToolCall[]
+  /** 最近一次已结算请求的样本；累计见 cumulativeTokens。 */
   tokens?: SubagentTokenUsage
+  /** 子会话跨全部运行的累计 token（宿主 tokenUsage 投影）：四个互斥桶 +
+   *  合计。服务缺席、历史不可读或尚无已结算请求时缺席——显示 —，不伪造 0。 */
+  cumulativeTokens?: SubagentTokenTotals
   /** The backend's own tool-count report (`usage.tool_uses`). Preferred
    *  over the locally kept records, which miss lane frames. */
   reportedToolUses?: number
@@ -416,6 +423,17 @@ export interface SubagentTokenUsage {
   output?: number
   total?: number
   context?: number
+}
+
+/** Cumulative tokens of one child session across all its runs — the host's
+ *  tokenUsage projection. The four buckets are disjoint; total is their sum.
+ *  The TUI only displays it; it never folds totals itself. */
+export interface SubagentTokenTotals {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
 }
 
 /** Output-stream label of one mirrored job line; absent = plain stdout. */
