@@ -458,6 +458,15 @@ await withTerminal(
 )
 check('AC-11 missing reads render — tok, never 0 tok', missingScreen.includes('— tok') && !missingScreen.includes('0 tok'),
   missingScreen.split('\n').filter(Boolean).join(' | '))
+let missingRail = ''
+await withTerminal(
+  () => React.createElement(AgentTranscriptScene, { subagent: panel(MISSING)!, source: { kind: 'chat' }, onExit: () => {}, roster: [panel(MISSING)!] }),
+  async frame => { await settled(() => frame.screen().includes('— tok')); await sleep(20); missingRail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
+  120, 40,
+)
+check('Agent View 缺读数显示 — tok，不隐藏也不伪造 0',
+  missingRail.includes('— tok') && !missingRail.includes('0 tok'),
+  missingRail.split('\n').filter(line => line.includes('tok')).join(' | '))
 let missingDetail = ''
 setLang('en')
 await withTerminal(

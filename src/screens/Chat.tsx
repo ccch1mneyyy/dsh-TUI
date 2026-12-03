@@ -1938,6 +1938,8 @@ export function Chat({
   /** Esc 的返回路由：面板来源回面板（路由经模块记忆保真），整屏来源回整屏。 */
   const exitAgentView = React.useCallback((source: AgentViewSource): void => {
     setAgentView(null)
+    // 场景帧高与聊天不同时，增量重绘会在退出的那一帧留下旧字符：整屏重绘。
+    repaintTranscript()
     const sidePanel = sidePanelRef.current
     const panelReturn = (sidePanel !== null && sidePanel.split && sidePanel.enabledPanelIds.includes('agents'))
     if (source.kind === 'agents-dashboard') {
@@ -1949,7 +1951,7 @@ export function Chat({
       if (source.panel === true && panelReturn) sidePanel.openPanel('agents', { focus: true })
       else setSubagentDetailId(source.agentId)
     }
-  }, [])
+  }, [repaintTranscript])
   /**
    * Hidden `/deepseek` easter egg: each invocation bumps this key so the
    * logo header remounts and replays the whale spout + text shimmer.

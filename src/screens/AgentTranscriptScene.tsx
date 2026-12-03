@@ -488,8 +488,8 @@ function WorkbenchPanel({ subagent, parent, parentRow, rosterIds, siblings, swit
       <PanelMetaRow label={t('agent-view-field-status')} value={subagent.status} />
       <PanelMetaRow label={t('agent-view-field-mode')} value={subagent.mode} />
       <PanelMetaRow label={t('agent-view-field-model')} value={subagent.model ?? subagent.provider} />
-      {/* 缺读数时整行隐藏（沿用现状：窄栏里不占一行）；卡片/详情显示 —。 */}
-      <PanelMetaRow label={t('agent-view-field-tokens')} value={tokenReading === undefined ? undefined : `${tokenReading} tok`} />
+      {/* 与卡片/详情同口径：缺读数显示 — tok，不隐藏也不伪造 0。 */}
+      <PanelMetaRow label={t('agent-view-field-tokens')} value={tokenReading === undefined ? '— tok' : `${tokenReading} tok`} />
       <PanelMetaRow label={t('agent-view-field-duration')} value={shownDuration === undefined ? undefined : panelFormatDuration(shownDuration)} />
       <PanelMetaRow label={t('agent-view-field-run')} value={subagent.runId === undefined ? undefined : subagent.runId.slice(0, 8)} />
       <PanelMetaRow label={t('agent-view-field-session')} value={subagent.sessionId === undefined ? undefined : subagent.sessionId.slice(0, 8)} />
