@@ -343,7 +343,7 @@ const zhDetail = await (async () => {
   let screen = ''
   await withTerminal(
     () => React.createElement(SubagentDetailScene, { subagent: live, onBack: () => {} }),
-    async frame => { await settled(() => frame.screen().includes(t('subagent-token-cumulative'))); await sleep(20); screen = frame.screen() },
+    async frame => { await settled(() => frame.screen().includes(t('subagent-token-cumulative'))); await sleep(20); screen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
     240, 50,
   )
   return screen
@@ -363,7 +363,7 @@ const enDetail = await (async () => {
   let screen = ''
   await withTerminal(
     () => React.createElement(SubagentDetailScene, { subagent: live, onBack: () => {} }),
-    async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); screen = frame.screen() },
+    async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); screen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
     240, 50,
   )
   return screen
@@ -382,7 +382,7 @@ const cardAt = async (cols: number): Promise<string> => {
   let screen = ''
   await withTerminal(
     () => React.createElement(SubagentCard, { subagent: live }),
-    async frame => { await settled(() => frame.screen().includes('task')); await sleep(20); screen = frame.screen() },
+    async frame => { await settled(() => frame.screen().includes('task')); await sleep(20); screen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
     cols, 10,
   )
   return screen
@@ -426,7 +426,7 @@ check('AC-10 the tail read is bounded (<= 128 events + one freshness probe) and 
   histReads.range === 2 && histReads.rangeEvents <= 128 + 1 && histReads.open === 1,
   JSON.stringify(histReads))
 requestTokens(HIST, 'all')
-await sleep(20)
+await sleep(20) // 固定窗:探针 重复 ensure 不得新增读取，轮询会立即返回等于没测
 check('AC-10 a repeated ensure does not re-read (per-agent+scope dedupe)',
   counterOf(HIST).stat === 2 && counterOf(HIST).cache === 1 && counterOf(HIST).open === 1,
   JSON.stringify(counterOf(HIST)))
@@ -435,7 +435,7 @@ setLang('en')
 let histDetail = ''
 await withTerminal(
   () => React.createElement(SubagentDetailScene, { subagent: panel(HIST)!, onBack: () => {} }),
-  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); histDetail = frame.screen() },
+  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); histDetail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
   240, 50,
 )
 check('AC-3 historical detail shows cache cumulative + tail last',
@@ -446,14 +446,14 @@ setLang('zh')
 
 // Missing stats + unreadable log: both stay —, no crash.
 requestTokens(MISSING, 'all')
-await sleep(80)
+await sleep(80) // 固定窗:探针 缺 stats/日志时必须保持 undefined，不得被回填
 check('AC-11 missing stats/log keep cumulative and last at —',
   panel(MISSING)?.cumulativeTokens === undefined && panel(MISSING)?.tokens === undefined,
   JSON.stringify({ cumulative: panel(MISSING)?.cumulativeTokens, last: panel(MISSING)?.tokens }))
 let missingScreen = ''
 await withTerminal(
   () => React.createElement(SubagentCard, { subagent: panel(MISSING)! }),
-  async frame => { await settled(() => frame.screen().includes('— tok')); await sleep(20); missingScreen = frame.screen() },
+  async frame => { await settled(() => frame.screen().includes('— tok')); await sleep(20); missingScreen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
   100, 10,
 )
 check('AC-11 missing reads render — tok, never 0 tok', missingScreen.includes('— tok') && !missingScreen.includes('0 tok'),
@@ -462,7 +462,7 @@ let missingDetail = ''
 setLang('en')
 await withTerminal(
   () => React.createElement(SubagentDetailScene, { subagent: panel(MISSING)!, onBack: () => {} }),
-  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); missingDetail = frame.screen() },
+  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); missingDetail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
   240, 50,
 )
 const dashRow = (label: string): string => missingDetail.split('\n').find(line => line.trim().startsWith(label))?.trim() ?? ''
@@ -515,7 +515,7 @@ check('AC-5 last is the retried request, not the abandoned attempt',
 // Same durable event (same seq) re-delivered with a different sample: the
 // seq guard must keep the settled reading.
 childEvent(retrySession, { type: 'assistant/message', seq: 12, data: { turn: 1, step: 1, usage: { inputTokens: 9_999, outputTokens: 1 } } })
-await sleep(30)
+await sleep(30) // 固定窗:探针 同 seq 重投不得改写 last，等观察窗后断言不变量
 check('AC-6 same-seq replay does not rewrite the last sample',
   panel('retry-child')?.tokens?.total === 88, JSON.stringify(panel('retry-child')?.tokens))
 check('AC-5 the host cumulative counts each billed request once (wire is authoritative)',
@@ -571,7 +571,7 @@ await withTerminal(
       forwarded[0]?.[0] === 'agent-hist-1' && forwarded[0]?.[1] === 'cumulative', JSON.stringify(forwarded))
     check('T-FIX-01 dashboard never asks for the detail-only last scope',
       forwarded.every(([, scope]) => scope === 'cumulative'), JSON.stringify(forwarded))
-    await sleep(80)
+    await sleep(80) // 固定窗:pacing 按键前等面板稳定，首帧无单一可轮询锚点
     frame.stdin.write('\r')
     const opened = await settled(() => forwarded.some(([, scope]) => scope === 'all'), { timeoutMs: 3000 })
     check('T-FIX-01 detail open forwards all',
