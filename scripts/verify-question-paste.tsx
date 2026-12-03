@@ -28,7 +28,7 @@
 process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_LANG = 'zh' // 中文文案断言必须在 i18n import 前固定语言。
 
-const [{ PassThrough, Writable }, React, { Terminal: XTerm }, { AskUserQuestionPanel }, { render }, { settle, settled, sleep, viewportLines }] = await Promise.all([
+const [{ PassThrough, Writable }, React, { Terminal: XTerm }, { AskUserQuestionPanel }, { Box, render }, { settle, settled, sleep, viewportLines }] = await Promise.all([
   import('node:stream'),
   import('react'),
   import('@xterm/headless'),
@@ -40,6 +40,13 @@ const [{ PassThrough, Writable }, React, { Terminal: XTerm }, { AskUserQuestionP
 const COLS = 100
 const ROWS = 30
 const term = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
+let caretVisible = true
+for (const [final, visible] of [['h', true], ['l', false]] as const) {
+  term.parser.registerCsiHandler({ prefix: '?', final }, params => {
+    if (params.includes(25)) caretVisible = visible
+    return false
+  })
+}
 class FakeStdout extends Writable {
   columns = COLS
   rows = ROWS
@@ -75,7 +82,7 @@ let mountSeq = 0
 type AppLike = { rerender(el: unknown): unknown; unmount(): void }
 let app: AppLike | null = null
 /** (Re)mount a fresh panel (new key → fresh instance + fresh editing state). */
-async function mount(question: unknown, reader?: () => Promise<unknown>): Promise<void> {
+async function mount(question: unknown, reader?: () => Promise<unknown>, width?: number): Promise<void> {
   mountSeq++
   const element = React.createElement(AskUserQuestionPanel, {
     key: `paste-q${mountSeq}`,
@@ -87,10 +94,11 @@ async function mount(question: unknown, reader?: () => Promise<unknown>): Promis
     onCancel: () => { cancelCount++ },
     ...(reader === undefined ? {} : { readClipboardOverride: reader }),
   })
+  const tree = width === undefined ? element : <Box width={width}>{element}</Box>
   if (app === null) {
-    app = await render(element, { stdout, stdin, stderr: new FakeStdout(), debug: true, exitOnCtrlC: false }) as unknown as AppLike
+    app = await render(tree, { stdout, stdin, stderr: new FakeStdout(), debug: true, exitOnCtrlC: false }) as unknown as AppLike
   } else {
-    await app.rerender(element)
+    await app.rerender(tree)
   }
 }
 /** A fake clipboard reader resolving after a short delay (real async gap). */
@@ -316,6 +324,86 @@ stdin.write('\r')
 check('8d: Ctrl+V feedback then Enter = keep-planning, never approve',
   await settled(() => answerSelected().join() === '继续计划' && answerCustom() === '改成这样行吗'),
   JSON.stringify(lastAnswer))
+
+// Moving within wrapped feedback must preserve the text grid and park the
+// terminal cursor on the character being edited (#2102).
+lastAnswer = undefined
+await mount(planReviewQuestion, undefined, 64)
+const feedbackLines = ['请调整计划中的第二个步骤，保留现有的测试并说明验收条件。A',
+  'BC确认后继续。请列出输入、输出和预期结果，最后检查回滚步', '骤。XYZ']
+const wrappedFeedback = feedbackLines.join('')
+stdin.write(CHUNK(wrappedFeedback))
+const buffer = term.buffer.active
+const caretCell = () => buffer.getLine(buffer.baseY + buffer.cursorY)?.getCell(buffer.cursorX)?.getChars()
+const feedbackGrid = () => {
+  const rows = viewportLines(term, ROWS)
+  const start = rows.findIndex(line => line.includes('✎'))
+  return start < 0 ? [] : rows.slice(start, start + feedbackLines.length).map(line => line.trimEnd())
+}
+const gridMatches = (expected: string[]) => {
+  const actual = feedbackGrid()
+  return expected.every((line, i) => actual[i] === (i === 0 ? '  ❯✎ ' : '     ') + line)
+}
+check('8e: the whole feedback is visible at the panel width', await settled(() => gridMatches(feedbackLines)), JSON.stringify(feedbackGrid()))
+for (const [direction, glyph] of [['D', 'Z'], ['D', 'Y'], ['C', 'Z']]) {
+  stdin.write(`\x1b[${direction}`)
+  check(`8f: ${direction === 'D' ? 'Left' : 'Right'} parks on ${glyph} without shifting the grid`,
+    await settled(() => caretVisible && caretCell() === glyph && gridMatches(feedbackLines)), screen())
+}
+stdin.write('K')
+check('8g: insertion paints K at the declared caret', await settled(() =>
+  gridMatches([...feedbackLines.slice(0, -1), '骤。XYKZ']) && caretCell() === 'Z'), screen())
+stdin.write('\r')
+check('8h: editing the wrapped suffix submits the displayed text',
+  await settled(() => answerSelected().join() === '继续计划' && answerCustom() === wrappedFeedback.slice(0, -1) + 'KZ'),
+  JSON.stringify(lastAnswer))
+
+// An editable space at a wrap boundary has its own cell. Even when many
+// earlier rows have scrolled away, the current line and controls stay visible.
+await mount(planReviewQuestion, undefined, 24)
+const longFeedback = 'a'.repeat(17 * 40) + ' BC'
+stdin.write(CHUNK(longFeedback))
+check('8i: the end of a long draft is visible', await settled(() =>
+  buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true).trimEnd() === '      BC'
+  && buffer.cursorX === 8 && caretVisible))
+stdin.write('\x1b[D')
+await settle(() => caretCell() === 'C')
+stdin.write('\x1b[D')
+check('8j: Left reaches B on the continuation row', await settled(() => caretCell() === 'B'),
+  JSON.stringify({ x: buffer.cursorX, y: buffer.cursorY, glyph: caretCell(), tail: viewportLines(term).slice(-7) }))
+const bColumn = buffer.cursorX
+stdin.write('\x1b[D')
+check('8k: the space before B has a distinct caret cell', await settled(() =>
+  buffer.cursorX === bColumn - 1 && caretCell()?.trim() === '' && screen().includes(' BC')))
+
+// wrap-ansi and the renderer measure this conjunct differently.
+await mount(planReviewQuestion, undefined, 60)
+stdin.write(CHUNK('x'.repeat(40) + 'क्ष'.repeat(7) + 'Z'))
+check('8l: the suffix survives a wide conjunct at the wrap boundary',
+  await settled(() => screen().includes('Z') && !feedbackRow().includes('Z')))
+stdin.write('\x1b[D')
+check('8m: the caret reaches that suffix', await settled(() => caretCell() === 'Z' && caretVisible))
+
+for (const [input, steps, column, expected] of [
+  ['12\nBCZ', 2, 6, 'Q12\nBKCZ'],
+  ['12क्ष⚠BCZ', 1, 13, 'Q12क्ष⚠BCKZ'],
+] as const) {
+  await mount(planReviewQuestion, undefined, 64)
+  stdin.write('Q')
+  await settle(() => feedbackRow().trimEnd().endsWith('Q'))
+  stdin.write(input)
+  await settle(() => screen().includes('BCZ'))
+  stdin.write('\x1b[D'.repeat(steps))
+  const glyph = steps === 1 ? 'Z' : 'C'
+  check(`8n: the caret lands on ${glyph} for ${JSON.stringify(input)}`,
+    await settled(() => caretVisible && buffer.cursorX === column && caretCell() === glyph),
+    JSON.stringify({ row: feedbackRow(), x: buffer.cursorX, cell: caretCell() }))
+  stdin.write('K')
+  await settle(() => screen().includes(steps === 1 ? 'BCKZ' : 'BKCZ'))
+  stdin.write('\r')
+  check('8o: the submitted insertion agrees with the screen', await settled(() => answerCustom() === expected),
+    JSON.stringify(lastAnswer))
+}
 
 // ── 9. Pure-option questions (hideCustomInput): paste is inert. ────────
 lastAnswer = undefined
