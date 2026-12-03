@@ -18,6 +18,7 @@ import { jobsFocusStore } from './jobsFocusStore.js'
 import { agentViewStore } from './agentViewStore.js'
 import { subagentFailureRead, subagentFailureScope, useUnreadSubagentFailures } from './subagentFailureRead.js'
 import { agentComposeTargetOf, type AgentComposeTarget } from '../messages/agentTeam.js'
+import type { SubagentTokenRequestScope } from '../../adapter/ports/channel-view.js'
 import type { PanelProps } from './types.js'
 
 /** todo：GoalTodoPanel 的 panel variant（同一份 store，不重写业务）。 */
@@ -168,6 +169,13 @@ function AgentsPanelAdapter({ focused, visible }: PanelProps): React.ReactNode {
   // subagentControl.message 缺失 = 没有 composer 和消息流。可选链是给没有
   // subagentControl 的桩 channel（回归夹具）用的。
   const messageControl = channel.subagentControl?.message
+  // 历史行（本进程没跑过的子代理）的 token 读数只在视图打开时按需回填：
+  // 卡片挂载请求累计，详情打开请求累计 + 最近一次（DESIGN D4/D5）。卡片的
+  // 回调不带 scope，这里缺省按累计处理——否则会落到 projection 的 'all'，
+  // 侧栏每张可见历史卡都多读一次日志尾部，违背「last 只在详情读」。
+  const requestTokens = (id: string, scope?: SubagentTokenRequestScope): void => {
+    channel.subagentControl?.requestTokens?.(id, scope ?? 'cumulative')
+  }
   const detailAgentId = typeof route === 'object' ? route.detail : null
   const detailMessages = detailAgentId !== null && messageControl !== undefined
     ? messageControl.messages().filter(m => m.from === detailAgentId || m.to === detailAgentId)
@@ -218,6 +226,7 @@ function AgentsPanelAdapter({ focused, visible }: PanelProps): React.ReactNode {
         visible={visible}
         onBack={() => setRoute('dashboard')}
         onInterrupt={(id: string) => channel.subagentControl?.interrupt(id)}
+        onRequestTokens={requestTokens}
         {...(channel.subagentControl?.history === undefined ? {} : { loadTranscript: channel.subagentControl.history })}
         onOpenView={() => agentViewStore.request(detail.agentId, 'agent-detail', true)}
         messages={detailMessages}
@@ -235,6 +244,7 @@ function AgentsPanelAdapter({ focused, visible }: PanelProps): React.ReactNode {
       visible={visible}
       onSelect={(id: string) => setRoute({ detail: id })}
       onOpenView={(id: string) => agentViewStore.request(id, 'agents-dashboard', true)}
+      onRequestTokens={requestTokens}
       messages={messageControl?.messages()}
     />
   )
