@@ -26,6 +26,8 @@ import { usePanelInput } from './sidePanel/usePanelInput.js'
 import type { SidePanelKeyFlags } from './sidePanel/types.js'
 import type { Theme } from '../theme.js'
 import { THINKING_SETTLED_MARKER } from '../terminal-utils/figures.js'
+import { cumulativeTokenTotal, formatCumulativeTokens, lastRequestTokens } from './subagentTokens.js'
+import type { SubagentTokenRequestScope } from '../adapter/ports/channel-view.js'
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`
@@ -63,13 +65,17 @@ function StatRow({ label, children }: { label: string; children: React.ReactNode
 }
 
 /** Two-column key/value stats grid (Kimi Code settled summary style). */
-function StatGrid({ subagent, totalTokens, elapsed, statusLabel, statusColor }: {
+function StatGrid({ subagent, elapsed, statusLabel, statusColor }: {
   subagent: SubagentState
-  totalTokens: number
   elapsed: number | undefined
   statusLabel: string
   statusColor: keyof Theme | undefined
 }): React.ReactNode {
+  // 累计是整段子会话（跨 run）的宿主 tokenUsage 投影；缺失才回退通用后端的
+  // tokens.total。最近一次请求是独立样本，两者互不反推（DESIGN D3/D7）。
+  const cumulativeTotal = cumulativeTokenTotal(subagent)
+  const cumulative = subagent.cumulativeTokens
+  const lastRequest = lastRequestTokens(subagent.tokens)
   return (
     <Box flexDirection="column">
       <StatRow label={t('subagent-status-label')}>
@@ -81,8 +87,33 @@ function StatGrid({ subagent, totalTokens, elapsed, statusLabel, statusColor }: 
       <StatRow label={t('subagent-duration')}>
         <Text>{elapsed !== undefined ? formatDuration(elapsed) : '—'}</Text>
       </StatRow>
-      <StatRow label="tokens">
-        <Text>{totalTokens || '—'}{subagent.tokens?.input !== undefined ? ` (in ${subagent.tokens.input} · out ${subagent.tokens.output ?? 0})` : ''}</Text>
+      <StatRow label={t('subagent-token-cumulative')}>
+        <Text wrap="wrap">
+          {cumulativeTotal === undefined
+            ? '—'
+            : cumulative === undefined
+              ? String(cumulativeTotal)
+              : t('subagent-token-cumulative-breakdown', {
+                total: String(cumulative.total),
+                input: String(cumulative.input),
+                output: String(cumulative.output),
+                cacheRead: String(cumulative.cacheRead),
+                cacheWrite: String(cumulative.cacheWrite),
+              })}
+        </Text>
+      </StatRow>
+      <StatRow label={t('subagent-token-last-request')}>
+        <Text wrap="wrap">
+          {lastRequest === undefined || lastRequest.total === undefined
+            ? '—'
+            : lastRequest.input === undefined || lastRequest.output === undefined
+              ? String(lastRequest.total)
+              : t('subagent-token-last-breakdown', {
+                total: String(lastRequest.total),
+                input: String(lastRequest.input),
+                output: String(lastRequest.output),
+              })}
+        </Text>
       </StatRow>
       <StatRow label={t('subagent-tools')}>
         <Text>{subagent.reportedToolUses ?? subagent.toolCalls.length}</Text>
@@ -193,6 +224,9 @@ export interface SubagentDetailSceneProps {
   /** panel 形态：宿主报告焦点/可见性；非 active 时保留状态但收不到键。 */
   focused?: boolean
   visible?: boolean
+  /** Historical token backfill (`subagentControl.requestTokens`): absent =
+   *  the binding serves no persistence, so the readings stay `—`. */
+  onRequestTokens?: (agentId: string, scope?: SubagentTokenRequestScope) => void
 }
 
 /**
@@ -214,6 +248,7 @@ export function SubagentDetailScene({
   variant = 'default',
   focused = true,
   visible = true,
+  onRequestTokens,
 }: SubagentDetailSceneProps): React.ReactNode {
   React.useEffect(() => {
     if (visible && subagent.status === 'failed') onFailureRead?.(subagent)
@@ -263,7 +298,17 @@ export function SubagentDetailScene({
     ? Date.now() - subagent.startedAt
     : subagent.completedAt !== undefined ? subagent.completedAt - subagent.startedAt : undefined
   const info = statusGlyph(subagent.status)
-  const totalTokens = subagent.tokens?.total ?? ((subagent.tokens?.input ?? 0) + (subagent.tokens?.output ?? 0) || 0)
+  // 历史行（进程已不在）的累计与最近一次请求只能按需回填：详情打开时请求
+  // 一次，projection 内部按 agent+scope 去重，miss 是终态（D4/D5）。
+  const requestedTokens = React.useRef<string | undefined>(undefined)
+  React.useEffect(() => {
+    if (subagent.status !== 'unknown') return
+    if (subagent.cumulativeTokens !== undefined && subagent.tokens !== undefined) return
+    if (requestedTokens.current === subagent.agentId) return
+    requestedTokens.current = subagent.agentId
+    onRequestTokens?.(subagent.agentId, 'all')
+  }, [subagent.agentId, subagent.status, subagent.cumulativeTokens, subagent.tokens, onRequestTokens])
+  const cumulativeReading = formatCumulativeTokens(subagent)
   // The backend's own counts win over the locally kept records (a missed
   // lane frame must not undercount); no report → the local records.
   const toolsCount = subagent.reportedToolUses ?? subagent.toolCalls.length
@@ -531,7 +576,7 @@ export function SubagentDetailScene({
       </Box>
       <Text>
         <Text>{subagent.model ?? subagent.provider ?? 'default'}</Text>
-        <Text dimColor>{shownDuration !== undefined ? ` · ${formatDuration(shownDuration)} · ` : ' · '}{totalTokens || '—'} tok · {toolsCount} tools</Text>
+        <Text dimColor>{shownDuration !== undefined ? ` · ${formatDuration(shownDuration)} · ` : ' · '}{cumulativeReading ?? '—'} tok · {toolsCount} tools</Text>
       </Text>
       <Text dimColor>
         {`${t('subagent-started')} ${formatTimestamp(subagent.startedAt)}`
@@ -571,7 +616,7 @@ export function SubagentDetailScene({
             <Box flexDirection="column">
               {/* Stats card: two-column key/value grid (Kimi Code settled
                * summary style) above the final answer. */}
-              <StatGrid subagent={subagent} totalTokens={totalTokens} elapsed={elapsed} statusLabel={info.label} statusColor={info.color} />
+              <StatGrid subagent={subagent} elapsed={elapsed} statusLabel={info.label} statusColor={info.color} />
               {subagent.summary && (
                 <Box flexDirection="column" marginTop={1}>
                   <Text dimColor bold>{'─ summary '}</Text>

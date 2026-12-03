@@ -25,7 +25,7 @@ import { homeDir } from '../utils/paths.js'
 import { displayWorkingDirectory } from '../sessions/format.js'
 import { sessionWorkingDirectory } from '../channel/working-directory.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
-import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-view.js'
+import type { LlmModelInfo, LlmProviderInfo, SubagentTokenRequestScope } from '../adapter/ports/channel-view.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
@@ -6911,6 +6911,7 @@ export function Chat({
         onFailureRead={agent => subagentFailureRead.acknowledge(failureScope, agent)}
         onInterrupt={(id) => channel.subagentControl?.interrupt(id)}
         {...(channel.subagentControl?.history === undefined ? {} : { loadTranscript: channel.subagentControl.history })}
+        onRequestTokens={(id: string, scope?: SubagentTokenRequestScope) => channel.subagentControl?.requestTokens?.(id, scope)}
         onOpenView={() => openAgentView(subagent.agentId, { kind: 'agent-detail', agentId: subagent.agentId })}
         messages={detailMessages}
         {...(detailControl === undefined ? {} : { compose: { control: detailControl, target: detailTarget } })}
@@ -6975,6 +6976,7 @@ export function Chat({
           setSubagentDetailId(id)
         }}
         onOpenView={(id) => openAgentView(id, { kind: 'agents-dashboard' })}
+        onRequestTokens={(id) => channel.subagentControl?.requestTokens?.(id, 'cumulative')}
         messages={channel.subagentControl?.message?.messages()}
         onClose={() => setSubagentDashboardOpen(false)}
       />

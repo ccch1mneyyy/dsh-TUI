@@ -767,6 +767,10 @@ export interface PendingMessage {
  * aliased here so the UI port stays free of module imports).
  */
 export type SubagentTranscriptView = import('../../agent/capabilities.js').SubagentTranscriptPage
+
+/** Which historical token readings a view-triggered backfill may read. */
+export type SubagentTokenRequestScope = 'cumulative' | 'last' | 'all'
+
 export interface SubagentControl {
   interrupt(agentId: string): boolean
   /** The child's full transcript source (Claude's on-disk child lane, or
@@ -780,6 +784,14 @@ export interface SubagentControl {
    *  composer does not render. Backed by real transports only: Claude's
    *  parent-mediated relay, DSH's direct continuable prompt control plane. */
   message?: AgentMessageControl
+  /**
+   * Read the missing historical token readings for one child on demand
+   * (DESIGN D5): a dashboard card asks for cumulative totals when it mounts,
+   * the detail asks for both. Per agent and scope the projection reads at
+   * most once, a miss is final (`—`, never a retry loop), and an answer that
+   * settles after a session swap is fenced out.
+   */
+  requestTokens?(agentId: string, scope?: SubagentTokenRequestScope): void
 }
 
 // ── agent-team message domain ───────────────────────────────────────────
