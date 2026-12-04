@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { basename, delimiter, dirname, isAbsolute, join, posix, relative, win32 } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, posix, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
@@ -20,6 +20,7 @@ import type * as HttpProxy from '@deepseek-ai/dsh-http-proxy'
 import type * as LaunchEnvironment from '@deepseek-ai/dsh-launch-environment'
 import { compareVersions, parseUpstreamVersion } from './contract.js'
 import { HOST_MODULES, HOST_PACKAGE } from './host-contract.js'
+import { activeVitePlusPackage } from './vite-plus-install.js'
 import { LITE_PROFILE_EXCLUDED_BUNDLES, liteProfilePlan } from './lite-profile.js'
 import { PROCESS_SHUTDOWN_TIMEOUT_MS, type ProcessExitSeam } from './process-exit.js'
 
@@ -131,7 +132,7 @@ function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv,
     }
     return { reason: `${candidate} is a volta shim and volta's image has no @deepseek-ai/dsh under ${image}` }
   }
-  const vitePlus = followVitePlus(candidate, real)
+  const vitePlus = followVitePlus(candidate, real, env, platform)
   if (vitePlus !== undefined) return { packageDir: vitePlus, via: 'vite-plus' }
   let text: string | undefined
   try {
@@ -183,11 +184,14 @@ function readLauncherText(path: string): string | undefined {
 /** Vite+ dispatches the same binary by name; follow its two active registries,
  * not a directory scan that could choose an obsolete copy of the same version.
  */
-function followVitePlus(candidate: string, real: string): string | undefined {
+function followVitePlus(candidate: string, real: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
   const trampolineRoot = vitePlusTrampolineRoot(candidate)
-  if (trampolineRoot === undefined && basename(dirname(candidate)) !== 'bin') return undefined
-  const root = trampolineRoot ?? dirname(dirname(candidate))
   try {
+    const bin = dirname(candidate)
+    const root = trampolineRoot ?? (platform === 'win32'
+      ? (basename(bin) === 'bin' ? dirname(bin) : undefined)
+      : vitePlusUnixRoot(candidate, env))
+    if (root === undefined) return undefined
     if (trampolineRoot === undefined) {
       const own = statSync(real, { bigint: true })
       // POSIX symlinks and older hardlinks must identify this root's vp.
@@ -203,41 +207,29 @@ function followVitePlus(candidate: string, real: string): string | undefined {
       })
       if (!dispatcher) return undefined
     }
-    const bin = readVitePlusJson(join(root, 'bins', 'dsh.json'))
-    if (bin?.name !== 'dsh' || bin.package !== HOST_PACKAGE || (bin.source !== undefined && bin.source !== 'vp')
-      || typeof bin.version !== 'string' || bin.version === '') return undefined
-    const metadata = readVitePlusJson(join(root, 'packages', '@deepseek-ai', 'dsh.json'))
-    if (metadata?.name !== HOST_PACKAGE || metadata.version !== bin.version
-      || !Array.isArray(metadata.bins) || !metadata.bins.includes('dsh')) return undefined
-    // Official metadata defaults to an empty legacy installId; newer records
-    // use a v4 UUID (nested), with #UUID retained for older flat installations.
-    const id = metadata.installId === undefined ? '' : metadata.installId
-    if (typeof id !== 'string' || (id !== '' && !/^#?[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu.test(id))) return undefined
-    const prefix = id.startsWith('#')
-      ? join(root, 'packages', '@deepseek-ai', 'dsh' + id)
-      : join(root, 'packages', '@deepseek-ai', 'dsh', id)
-    const unix = join(prefix, 'lib', 'node_modules', '@deepseek-ai', 'dsh')
-    // Match Vite+'s order: an existing Unix layout wins over Windows layout.
-    const dir = realpathSync(existsSync(unix) ? unix : join(prefix, 'node_modules', '@deepseek-ai', 'dsh'))
-    if (!insideVitePlus(realpathSync(root), dir)) return undefined
-    const manifest = readVitePlusJson(join(dir, 'package.json'))
-    if (manifest?.name !== HOST_PACKAGE || manifest.version !== bin.version) return undefined
-    const bins = manifest.bin
-    const script = typeof bins === 'string' ? bins
-      : bins !== null && typeof bins === 'object' ? (bins as Record<string, unknown>).dsh : undefined
-    if (typeof script !== 'string' || isAbsolute(script)) return undefined
-    const executable = realpathSync(join(dir, script))
-    if (!insideVitePlus(dir, executable) || !statSync(executable).isFile()) return undefined
-    return dir
+    return activeVitePlusPackage(root)
   } catch {
-    // An incomplete install remains on the existing dsh --profile fallback.
     return undefined
   }
 }
 
-function insideVitePlus(root: string, path: string): boolean {
-  const rel = relative(root, path)
-  return rel !== '..' && !rel.startsWith('..' + (process.platform === 'win32' ? '\\' : '/')) && !isAbsolute(rel)
+/** Vite+ gives a pinned home and a previous single-root install precedence
+ * over the explicit split layout. Split overrides are valid only as a trio.
+ */
+function vitePlusUnixRoot(candidate: string, env: NodeJS.ProcessEnv): string | undefined {
+  const bin = dirname(candidate)
+  const legacy = env.HOME && join(env.HOME, '.vite-plus')
+  const pinned = env.VP_HOME || (legacy && existsSync(join(legacy, 'current')) ? legacy : undefined)
+  if (pinned !== undefined) {
+    return isAbsolute(pinned) && realpathSync(join(pinned, 'bin')) === realpathSync(bin) ? pinned : undefined
+  }
+  const { VP_BIN_DIR, VP_DATA_DIR, VP_CACHE_DIR } = env
+  if (VP_BIN_DIR || VP_DATA_DIR || VP_CACHE_DIR) {
+    if (!VP_BIN_DIR || !VP_DATA_DIR || !VP_CACHE_DIR
+      || !isAbsolute(VP_BIN_DIR) || !isAbsolute(VP_DATA_DIR) || !isAbsolute(VP_CACHE_DIR)) return undefined
+    return realpathSync(VP_BIN_DIR) === realpathSync(bin) ? VP_DATA_DIR : undefined
+  }
+  return basename(bin) === 'bin' ? dirname(bin) : undefined
 }
 
 /** Windows installs a COPY of vp-shim.exe, with a versioned sidecar naming
@@ -277,17 +269,6 @@ function vitePlusTrampolineRoot(candidate: string): string | undefined {
       || copyInfo.size > LAUNCHER_SCRIPT_MAX || !statSync(join(data, 'current', 'bin', 'vp.exe')).isFile()) return undefined
     if (!readFileSync(candidate).equals(readFileSync(original))) return undefined
     return realpathSync(data)
-  } catch {
-    return undefined
-  }
-}
-
-function readVitePlusJson(path: string): Record<string, unknown> | undefined {
-  try {
-    const stat = statSync(path)
-    if (!stat.isFile() || stat.size > LAUNCHER_SCRIPT_MAX) return undefined
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
   } catch {
     return undefined
   }
