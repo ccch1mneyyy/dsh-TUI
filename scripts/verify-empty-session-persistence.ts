@@ -1078,19 +1078,23 @@ async function verifyCutPolicyReplay(): Promise<void> {
       await assert.rejects(failedFlush, /injected first append failure/)
       checkOwnership(treeChild, false)
       pausedId = treeChild.id
-      const retried = Promise.all([ctx.sessions.flush(treeChild), ctx.sessions.flush(treeChild)])
-        .then(() => { completionOrder.push('flushed') })
+      const observeFlush = (name: string): Promise<void> =>
+        ctx.sessions.flush(treeChild).then(() => { completionOrder.push(name) })
+      const flushes = [observeFlush('first retry'), observeFlush('second retry')]
       await registrationEntered.promise
-      let flushAfterTitle: Promise<boolean>
       try {
         assert.equal(onDisk(treeChild), false, 'the real registry has not been allowed to write yet')
         title(treeChild, 'written while registration waits')
-        flushAfterTitle = ctx.sessions.flush(treeChild)
+        flushes.push(observeFlush('after title'))
         await ctx.sessions.flush(seededChild.agent.session)
         await setImmediate()
-      } finally { permitRegistration.resolve() }
-      await Promise.all([retried, flushAfterTitle])
-      assert.deepEqual(completionOrder, ['registered', 'flushed'])
+        assert.deepEqual(completionOrder, [], 'every flush waits while workspace registration is blocked')
+      } finally {
+        permitRegistration.resolve()
+        await Promise.all(flushes)
+      }
+      assert.equal(completionOrder[0], 'registered')
+      assert.deepEqual(completionOrder.slice(1).sort(), ['after title', 'first retry', 'second retry'])
 
       checkOwnership(treeChild, true)
       const durable = await stored(treeChild)
