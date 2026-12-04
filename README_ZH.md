@@ -55,7 +55,6 @@
 - **会话工作流** — `/new` `/compact` `/export` `/btw`、模型热切换、fork、回溯、vim、全屏草稿编辑器。
   `/btw` 在侧栏无法显示时回退到浮层；主任务问卷与全屏草稿编辑器优先接管，侧问与草稿保持原样。
 - **IDE 选区通道** — VS Code 里选中的代码进 prompt。
-  多个窗口同样匹配当前目录时，自动发现会停止并提示恢复方法；从目标窗口的扩展启动会话可明确指定连接来源。
 - **DSH 集成** — presets、技能、MCP、目标、待办、子代理、问卷。
 - **账号登录** — 标准 profile 提供 pi-ai 的 ChatGPT/Codex、Claude、Grok OAuth（可用时还有 OpenAI 直连与 Meta Muse）；DSH 0.2.0-rc.1+ 还通过宿主服务提供 DeepSeek 浏览器登录，路由为 `deepseek-account`。通过 `/provider` 或 `/auth` 使用，无需另装插件。
   仅更新 profile 而留下已挂载 `dsh-tui-auth` 的旧全局 TUI 补丁时，本地登录也会按需启动官方 loopback 回调监听器；SSH 固定端口转发仍需对齐全局安装包。
@@ -212,6 +211,7 @@ CLI 形态：任意终端运行 `dsh-tui migrate ...`，与 TUI 内执行同一�
 **VS Code**：用集成终端，或用 `dsh-tui-vscode` 扩展。见 [VS Code 使用指南](docs/vscode.md)。**Herdr**：在 [Herdr](https://herdr.dev) 窗格运行 `dsh-tui`，经其本地集成 API 报告 `idle` / `working` / `blocked`。**任意终端**：dsh-tui 经 pty 用 [OSC 7501（Program Status Protocol）](https://www.superlogical.com/rex/docs/build/program-status) 报告 `idle` / `working` / `blocked` / `done` / `error`，实现了该协议的终端与 agent 收件箱可据此显示会话在做什么；未实现的终端会忽略该序列。设 `DSH_TUI_PROGRAM_STATUS=0` 可关闭。
 
 IDE 选区通道首次发现最多尝试 5 次，重试在后台进行；连上后再掉线不会自动重连，切换会话或工作目录时才重新发现。
+  多个窗口同样匹配当前目录时，自动发现会停止并提示恢复方法；从目标窗口的扩展启动会话可明确指定连接来源。
 
 裸 `--resume`（`-c`、`--continue`）恢复本次启动所选后端自己的上次会话。
 启动恢复只针对所选后端：该后端没有上次会话，或派生出来的目标不属于最终启动的后端
