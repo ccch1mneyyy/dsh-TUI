@@ -250,7 +250,13 @@ export function createCoreChannel(
   // direct-connect does not). start() never throws and degrades on its
   // own, so a missing IDE costs nothing and startup never waits on the
   // loopback dial.
-  const ideChannel = new IdeChannel()
+  const ideChannel = new IdeChannel(() => {
+    if (!owner.current()) return
+    channelCommands(state).pushLocal(t('ide-discovery-ambiguous'), [
+      t('ide-discovery-ambiguous-reason'), t('ide-discovery-ambiguous-recovery'),
+    ])
+    notify(t('ide-discovery-ambiguous'), { color: 'warning', timeoutMs: 8000 })
+  })
   // The loopback link lives outside every other owner: own its stop at once
   // so a construction failure past this line releases it (`stop` is
   // idempotent; `releaseContributions` stops it again in its finally).

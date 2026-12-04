@@ -82,6 +82,8 @@ loopback WebSocket 服务，并写入 lock 文件（目录 0700、文件 0600）
 
 ![IDE 选区通道：footer 实时徽标与 transcript 指示行](../screenshots/ide-selection-badge.png)
 
+多个窗口同等匹配当前目录时，TUI 停止自动发现并提示从目标窗口的扩展启动新会话。明确指定的连接和更具体的唯一工作区优先。
+
 **协议与版本**：
 
 - 连接后 TUI 先发 `ide/hello`（token + protocolVersion）；

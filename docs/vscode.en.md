@@ -97,6 +97,8 @@ Afterwards:
 
 ![IDE selection channel: live footer badge and transcript indicator](../screenshots/ide-selection-badge.png)
 
+When several windows cover the same directory equally, discovery stops and the TUI shows how to select the intended window. Start a new session from that window’s extension. An explicit connection and a unique, more-specific workspace take priority.
+
 **Protocol & versions**:
 
 - After connecting, the TUI sends `ide/hello` (token + protocolVersion);
