@@ -62,7 +62,7 @@ process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_THEME = 'dark'
 process.env.DSH_TUI_LANG = 'en'
 
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -70,6 +70,11 @@ import React from 'react'
 import xterm from '@xterm/headless'
 import fakeHome from './lib/fake-home.mjs'
 import { findText, settled, sleep, viewportLines, writeParsed } from './lib/term-test.mjs'
+
+const sandbox = mkdtempSync(join(tmpdir(), 'dsh-sup-'))
+process.once('exit', () => {
+  for (const dir of [sandbox, fakeHome]) rmSync(dir, { recursive: true, force: true })
+})
 
 const { Terminal: XTerm } = xterm
 const [
@@ -137,8 +142,6 @@ const COLS = 120
 const ROWS = 28
 /** Workspaces in the long-rail case: comfortably more than the rail can show. */
 const RAIL_ENTRIES = 24
-/** The directory an unregistered-only listing falls back to; never created. */
-const GHOST_DIR = join(tmpdir(), 'dsh-tui-supervisor-ghost')
 
 class FakeStdout extends Writable {
   isTTY = true
@@ -169,7 +172,8 @@ class FakeStdin extends PassThrough {
   override unref(): this { return this }
 }
 
-const sandbox = mkdtempSync(join(tmpdir(), 'dsh-tui-supervisor-'))
+/** The directory an unregistered-only listing falls back to; never created. */
+const GHOST_DIR = join(sandbox, 'dsh-tui-supervisor-ghost')
 const alphaDir = join(sandbox, 'alpha')
 mkdirSync(alphaDir)
 // A SECOND workspace that sorts BEFORE the terminal's own directory. It exists
