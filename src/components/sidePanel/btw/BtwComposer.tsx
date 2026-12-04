@@ -87,7 +87,7 @@ export function btwComposerKey(state: BtwComposerState, input: string, key: BtwK
   if (primaryOnly && input === 'k') {
     return { state: { text: state.text.slice(0, caret), caret } }
   }
-  if ((primaryOnly && input === 'w') || (key.meta === true && key.backspace === true)) {
+  if ((primaryOnly && input === 'w') || (altOnly && key.backspace === true)) {
     const start = wordBoundaryLeft(state.text, caret)
     return { state: { text: state.text.slice(0, start) + state.text.slice(caret), caret: start } }
   }

@@ -1446,6 +1446,7 @@ for (const phase of ['running', 'failed', 'cancelled'] as const) {
     ['Alt+F (CSI-u)', '\x1b[102;3u', 0, 'one two', 4],
     ['Alt+Left', '\x1b[1;3D', 7, 'one two', 4],
     ['Alt+Right', '\x1b[1;3C', 0, 'one two', 4],
+    ['Alt+Backspace', '\x1b[127;3u', 7, 'one ', 4],
     ['Cmd+Backspace', '\x1b[127;9u', 4, 'two', 0],
     ['Ctrl+Home', '\x1b[1;5H', 4, 'one two', 0],
     ['Ctrl+End', '\x1b[1;5F', 4, 'one two', 7],
@@ -1584,6 +1585,12 @@ for (const phase of ['running', 'failed', 'cancelled'] as const) {
     chat.stdin.write('?')
     check('P23 remapped Ctrl+Up keeps editing focus in the side draft',
       await settled(() => btwThreads.get('probe-session')?.draft === 'one two!?'))
+    setKeymapOverrides({ redraw: 'alt+shift+backspace' })
+    chat.stdin.write('\x1b[127;4u')
+    check('P23 saved redraw=Alt+Shift+Backspace reaches Chat while the side draft is active',
+      await settled(() => redraws === 3), `redraws=${redraws}`)
+    check('P23 remapped Alt+Shift+Backspace preserves the whole side draft and the main draft',
+      btwThreads.get('probe-session')?.draft === 'one two!?' && chat.viewport().includes('KEEP MAIN'))
     setKeymapOverrides({})
     chat.stdin.write(CTRL_SHIFT_E)
     const editorOpen = await settled(() => chat.viewport().includes(`✎ ${t('input-expand-editor-title')}`))
