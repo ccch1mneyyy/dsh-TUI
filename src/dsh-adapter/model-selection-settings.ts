@@ -1,5 +1,10 @@
-import type { Context, Fiber } from '@deepseek-ai/cordis'
-import type { Entry, EntryGroup, EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
+import type { Context } from '@deepseek-ai/cordis'
+
+// The configured host owns these types, including when it has its own installation of Loader.
+type Entry = NonNullable<Context['fiber']['entry']>
+type Fiber = Pick<Context['fiber'], 'uid' | 'inertia'>
+type EntryGroup = Entry['parent']
+type Rows = EntryGroup['data']
 
 const specifier = '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
 const isOfficial = (entry: Entry) => entry.options.id === 'subagent-model-selection-settings' && entry.options.name === specifier
@@ -18,13 +23,13 @@ async function* modelSelectionDefaults(ctx: Context) {
   }
 
   // Use the native EntryGroup constructor of this Loader, including in strict package layouts.
-  const NativeGroup = ctx.loader.root.constructor as typeof EntryGroup
+  const NativeGroup = ctx.loader.root.constructor as new (ctx: Context, tree: EntryGroup['tree']) => EntryGroup
   const group = new NativeGroup(ctx, self.parent.tree)
   let closed = false
   let official: Fiber | undefined
   let pending = Promise.resolve()
 
-  function setRows(rows: EntryOptions[]) {
+  function setRows(rows: Rows) {
     const apply = async () => {
       const next = closed ? [] : rows
       const remaining = new Set(next.map(row => row.id))
@@ -40,7 +45,7 @@ async function* modelSelectionDefaults(ctx: Context) {
     return pending = pending.then(apply, apply)
   }
 
-  async function update(rows: EntryOptions[]) {
+  async function update(rows: Rows) {
     const entry = [...ctx.loader.entries()].find(isOfficial)
     if (entry?._initTask) await entry._initTask
     if (official?.uid === null) await finishDisposal(official)
