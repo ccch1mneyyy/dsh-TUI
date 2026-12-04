@@ -255,7 +255,8 @@
     # The package subpath does not exist on rc.2, so resolve that capability
     # directly before Loader attempts the import. An enabled official row still
     # owns the seat in mixed profiles. The active group already holds later
-    # profile inserts before Loader has created their Entry objects.
+    # profile inserts before Loader has created their Entry objects. On reload,
+    # a sibling Entry may still hold its previous options until its own update.
     - id: dsh-tui-subagent-model-selection-settings
       name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
       disabled: !!js >-
@@ -266,10 +267,12 @@
           } catch {
             return true
           }
-          const enabled = [...ctx.loader.entries()].some(entry => entry.options.id === 'subagent-model-selection-settings' && entry.options.name === '@deepseek-ai/dsh-tool-subagent/model-selection-settings' && !entry.disabled)
-          if (enabled) return true
-          const siblings = ctx[Symbol.for('cordis.entry')]?.parent.data
-          return siblings?.some(row => row.id === 'subagent-model-selection-settings' && row.name === '@deepseek-ai/dsh-tool-subagent/model-selection-settings' && !row.disabled) ?? false
+          const group = ctx[Symbol.for('cordis.entry')]?.parent
+          const official = row => row.id === 'subagent-model-selection-settings' && row.name === '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
+          const sibling = group?.data.find(official)
+          if (sibling && !sibling.disabled) return true
+          return [...ctx.loader.entries()].some(entry => official(entry.options) &&
+            (!group || entry.parent !== group || entry.options === sibling) && !entry.disabled)
         })()
 
     # Generic terminal workspace registry. Optional plugins add providers;

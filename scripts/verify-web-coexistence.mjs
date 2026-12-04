@@ -192,10 +192,6 @@ for (const baseline of baselines) {
     const tuiRow = composed.find(row => row?.id === scopedId && row?.name === name)
     assert.ok(tuiRow, `${baseline.label}: dsh-tui patch must mount ${scopedId}`)
     assert.equal(typeof tuiRow.disabled, 'string', `${baseline.label}: ${scopedId} needs a !!js disabled expression`)
-    assert.ok(
-      tuiRow.disabled.includes(`entry.options.id === '${id}'`) && tuiRow.disabled.includes(`'${name}'`),
-      `${baseline.label}: ${scopedId} must yield to ${id}/${name}`,
-    )
     const unavailable = id === 'agent-preset-registry' ? !hasRegistry
       : (id === 'agent-presets' || id === 'code-runtime') ? hasRegistry
         : id === 'subagent-model-selection-settings' ? !hasSubagentModelSelectionSettings
@@ -207,6 +203,10 @@ for (const baseline of baselines) {
       `${baseline.label}: ${scopedId} must yield to an enabled official row`)
     assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: true }])), unavailable,
       `${baseline.label}: a disabled official row does not own ${scopedId}`)
+    for (const other of [{ id: `other-${id}`, name }, { id, name: `other-${name}` }]) {
+      assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: other, disabled: false }])), unavailable,
+        `${baseline.label}: ${scopedId} must match both the official id and plugin name`)
+    }
     if (id === 'webserver') {
       assert.ok(tuiRow.disabled.includes("require.resolve('@deepseek-ai/dsh-host-webserver/package.json')"),
         `${baseline.label}: ${scopedId} must probe its own Host package`)
@@ -321,15 +321,24 @@ if (hasSettings) {
       ctx.provide('sessions', {})
       await ctx.plugin(Loader)
       await ctx.plugin(SessionProjectionRegistry)
-      await ctx.loader.root.update(applyEntryPatches([], patches, message => { throw new Error(message) }))
-      await ctx.loader.await()
-      assert.deepEqual(ctx.subagentModelSelection.current(), {
-        enabled: expected !== undefined, allowedModels: expected ?? [],
-      }, label)
-      const session = Session.create(SessionId('profile-settings-fixture'))
-      await ctx.parallel('agent/created', { agent: { session } })
-      const policies = session.snapshotEvents().filter(event => event.type === 'subagent/model-selection-policy')
-      assert.deepEqual(policies.map(event => event.data.allowedModels), expected ? [expected] : [], label)
+      const checkProfile = async (profile, models, step) => {
+        await ctx.loader.root.update(applyEntryPatches([], profile, message => { throw new Error(message) }))
+        await ctx.loader.await()
+        assert.deepEqual(ctx.get('subagentModelSelection')?.current(), {
+          enabled: models !== undefined, allowedModels: models ?? [],
+        }, step)
+        const session = Session.create(SessionId(`profile-settings-${step.replaceAll(' ', '-')}`))
+        await ctx.parallel('agent/created', { agent: { session } })
+        const policies = session.snapshotEvents().filter(event => event.type === 'subagent/model-selection-policy')
+        assert.deepEqual(policies.map(event => event.data.allowedModels), models ? [models] : [], step)
+      }
+      await checkProfile(patches, expected, label)
+      if (label === 'later profile insert') {
+        await checkProfile([{ insert: [scoped, { ...official, disabled: true }] }], undefined, 'disable later row')
+        await checkProfile(patches, expected, 'enable later row again')
+        await checkProfile([{ insert: [scoped] }], undefined, 'remove later row')
+        await checkProfile(patches, expected, 'insert later row again')
+      }
     } finally {
       await ctx.fiber.dispose()
     }
