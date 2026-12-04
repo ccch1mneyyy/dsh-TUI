@@ -21,6 +21,9 @@
  * carry the handshake token. The client is Node's native WebSocket global
  * (engines ^22.19 || >=24, D5) — zero dependencies.
  *
+ * Equally specific distinct windows stop automatic discovery and report
+ * how to launch from the intended window.
+ *
  * Protocol constants here are a cross-repo contract (the extension's server
  * side implements the mirror); changing them requires updating both ends
  * plus ADR-001 (DESIGN §9.5). Protocol version 2:
@@ -260,6 +263,10 @@ function isProcessAlive(pid: number): boolean {
  */
 export function pickLockCandidates(lockDir: string, cwd: string, pid?: number): LockEntry[] {
   void pid
+  return rankLockCandidates(lockDir, cwd).map(({ entry }) => entry)
+}
+
+function rankLockCandidates(lockDir: string, cwd: string): Array<{ entry: LockEntry; matchLength: number }> {
   let names: string[]
   try {
     names = readdirSync(lockDir)
@@ -300,9 +307,26 @@ export function pickLockCandidates(lockDir: string, cwd: string, pid?: number): 
   }
   // Most-specific-first: a `/repo` workspace lock must precede the root `/`
   // fallback when both match the same cwd (coderabbit review).
-  return entries
-    .sort((left, right) => right.matchLength - left.matchLength)
-    .map(item => item.entry)
+  return entries.sort((left, right) => right.matchLength - left.matchLength)
+}
+
+/** Explicit env first, then unique workspace tiers up to the first tie. */
+function discoverTargets(env: NodeJS.ProcessEnv, lockDir: string, cwd: string): {
+  targets: IdeChannelConfig[]
+  ambiguous: boolean
+} {
+  const direct = envDirect(env)
+  const targets: IdeChannelConfig[] = direct === undefined ? [] : [direct]
+  const ranked = rankLockCandidates(lockDir, cwd)
+  for (let i = 0; i < ranked.length;) {
+    const { entry, matchLength } = ranked[i++]!
+    while (i < ranked.length && ranked[i]!.matchLength === matchLength) {
+      const other = ranked[i++]!.entry
+      if (other.port !== entry.port || other.token !== entry.token) return { targets, ambiguous: true }
+    }
+    targets.push({ port: entry.port, token: entry.token })
+  }
+  return { targets, ambiguous: false }
 }
 
 /**
@@ -424,6 +448,19 @@ export class IdeChannel {
   private ackedWorkspaceFolders: string[] | undefined = undefined
   private readonly listeners = new Set<SelectionListener>()
 
+  constructor(private readonly onAmbiguous?: (current: () => boolean) => void) {}
+
+  /** Deliver terminal discovery results after Channel construction finishes. */
+  private finishDiscovery(operation: number, ambiguous: boolean): void {
+    if (operation !== this.generation) return
+    this.state = 'disconnected'
+    const report = this.onAmbiguous
+    if (!ambiguous || !report) return
+    void Promise.resolve().then(() => {
+      if (operation === this.generation) return report(() => operation === this.generation)
+    }).catch(() => {})
+  }
+
   /** True only while the loopback link is up. */
   get connected(): boolean {
     return this.state === 'connected'
@@ -537,12 +574,7 @@ export class IdeChannel {
     // Discovery is re-run on EVERY attempt: the extension may write its lock
     // file only after this process started (env-direct is the other path),
     // and a candidate that went stale must not be dialed forever.
-    const targets: IdeChannelConfig[] = []
-    const direct = envDirect(this.startEnv)
-    if (direct !== undefined) targets.push(direct)
-    for (const lock of pickLockCandidates(this.startLockDir, this.startCwd)) {
-      targets.push({ port: lock.port, token: lock.token })
-    }
+    const { targets, ambiguous } = discoverTargets(this.startEnv, this.startLockDir, this.startCwd)
     const deadline = Date.now() + this.attemptTimeoutMs
     let failure: AttemptFailure = targets.length === 0 ? 'no-candidates' : 'budget-exhausted'
     for (const target of targets) {
@@ -561,6 +593,12 @@ export class IdeChannel {
       if (outcome !== 'cancelled') failure = outcome
     }
     if (operation !== this.generation || this.state !== 'connecting') return
+    // A tie is a terminal refusal, including when a background retry first
+    // observes it after the initial start() promise has already resolved.
+    if (ambiguous) {
+      this.finishDiscovery(operation, true)
+      return
+    }
     logForDebugging(`ide-channel: attempt ${this.attemptNumber} failed (${failure})`)
     this.scheduleRetry(operation)
   }
