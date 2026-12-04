@@ -52,7 +52,7 @@ import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels
 import { TerminalWriteProvider } from './useTerminalNotification.js';
 import { TerminalImagesContext } from './hooks/use-terminal-images.js';
 import { DEFAULT_TERMINAL_CELL_SIZE, resolveTerminalCellSize, type TerminalImagePlacement } from './terminal-image.js';
-import { detachHandoffStdin } from './stdin-handoff.js';
+import { detachHandoffStdin, suspendEditorRead } from './stdin-handoff.js';
 import { claimShutdownInput, type ShutdownInput } from './shutdown-input.js'
 
 // Alt-screen: renderer.ts sets cursor.visible = !isTTY || screen.height===0,
@@ -626,6 +626,7 @@ export default class Ink {
    * returns, fullscreen scroll is dead.
    */
   exitAlternateScreen(): void {
+    if (this.isUnmounted) return
     // The child owned the tty and may have driven DECSCUSR itself, so the
     // style we handed it is no longer guaranteed: re-assert the terminal's
     // default before the repaint where this safely restores its configuration.
@@ -1656,6 +1657,7 @@ export default class Ink {
    */
   detachForShutdown(): void | Promise<void> {
     if (this.isUnmounted) return this.shutdownCleanup;
+    this.releaseEditorReadHold()
     this.sixelCursorHeal.dispose()
     this.isDetachedForShutdown = true;
     this.isUnmounted = true;
@@ -2742,6 +2744,12 @@ export default class Ink {
     listener: (...args: unknown[]) => void;
   }> = [];
   private wasRawMode = false;
+  private releaseEditorRead: (() => void) | undefined
+  private releaseEditorReadHold(): void {
+    this.releaseEditorRead?.()
+    this.releaseEditorRead = undefined
+  }
+
   suspendStdin(): void {
     const stdin = this.options.stdin;
     if (!stdin.isTTY) {
@@ -2761,6 +2769,10 @@ export default class Ink {
       });
       stdin.removeListener('readable', listener as (...args: unknown[]) => void);
     });
+
+    // On Windows changing console mode restarts any outstanding libuv read.
+    // Stop it first, while it is still raw, so the editor owns the next byte.
+    this.releaseEditorRead ??= suspendEditorRead(stdin)
 
     // If raw mode is enabled, disable it temporarily
     const stdinWithRaw = stdin as NodeJS.ReadStream & {
@@ -2797,6 +2809,8 @@ export default class Ink {
       }
       this.wasRawMode = false;
     }
+
+    this.releaseEditorReadHold()
 
     // Drain every already-buffered byte BEFORE the listeners come back:
     // line-buffer leftovers, editor exit-sequence replies (CPR/DECRPM),
@@ -2878,6 +2892,7 @@ export default class Ink {
     if (this.isUnmounted) {
       return;
     }
+    this.releaseEditorReadHold()
     if (!this.shutdownInput.ownsInput()) {
       // Release this tree without resetting terminal modes now owned elsewhere.
       const cleanup = this.detachForShutdown()
