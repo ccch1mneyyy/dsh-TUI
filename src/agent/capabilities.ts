@@ -170,9 +170,10 @@ export interface SessionAuthView {
 export interface SessionCapabilities {
   readonly pendingRetraction?: {
     remove(clientMessageId: string): boolean
-    /** Interrupt the turn while preserving all other inbox copies. The live
-     *  backend returns only the requested ids it synchronously withdrew. */
-    interrupt?(clientMessageIds: readonly string[]): ReadonlySet<string>
+    /** Withdraw the selected ids and optionally abort the turn. A previous
+     *  abort may still be converging while new inputs enter the queue.
+     *  Return only synchronous withdrawals; preserve all other inbox copies. */
+    interrupt?(clientMessageIds: readonly string[], options: { abortTurn: boolean }): ReadonlySet<string>
   }
   readonly permissions?: {
     respond(requestId: string, decision: PermissionDecision): void

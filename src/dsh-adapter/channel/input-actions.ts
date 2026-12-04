@@ -161,6 +161,9 @@ export function createInputActions(
       owner.assertActive()
       const state = getState()
       const session = getSession()
+      const abortTurn = !input.cancelInFlight
+      const retraction = session.capabilities.pendingRetraction
+      const targeted = retraction?.interrupt !== undefined
       const shouldDock = (item: PendingMessage): boolean => item.docked !== true && (only === undefined || only.has(item.id))
       const dockable = state.pending.filter(shouldDock)
       const dockedNow = dockable.map(item => item.id)
@@ -169,10 +172,9 @@ export function createInputActions(
         // queue drop produces must not delete the previews (binding-feed
         // keeps `docked` rows alive on discard; the dock owns them now).
         state.pending = state.pending.map(item => shouldDock(item) ? { ...item, docked: true } : item)
-        state.emit()
       }
       state.cancelPending = true
-      if (input.cancelInFlight && input.cancelCause === 'interrupt' && input.interruptReceiptPending === true) {
+      if (!targeted && input.cancelInFlight && input.cancelCause === 'interrupt' && input.interruptReceiptPending === true) {
         // The in-flight receipt's queue snapshot predates these rows: it
         // cannot vouch for their backend copies. They join its uncovered
         // set and are un-docked when it settles rather than riding a
@@ -183,6 +185,7 @@ export function createInputActions(
         // Mutate, never replace: settle() clears this exact array.
         if (input.provisionalDockIds === undefined) input.provisionalDockIds = [...dockedNow]
         else input.provisionalDockIds.push(...dockedNow)
+        if (dockedNow.length > 0) state.emit()
         return dockable.length
       }
       // A 'user' cancel already converging kept the backend queue
@@ -201,8 +204,12 @@ export function createInputActions(
       // Rows an earlier request still holds stay held: that receipt can be
       // outlived by this request (the aborted turn ended before it came
       // back), and this one's later queue snapshot vouches for them too.
-      const provisional: string[] = [...input.provisionalDockIds ?? [], ...dockedNow]
+      const enclosing = input.provisionalDockIds
+      const provisional: string[] = [...enclosing ?? [], ...dockedNow]
       input.provisionalDockIds = provisional
+      // Emitting can itself start another interrupt. Publish the receipt and
+      // fence edits before any observer can act on the newly parked rows.
+      if (dockedNow.length > 0) state.emit()
       let settled = false
       const settle = (outcome: CancelOutcome, stillQueued: readonly string[]): void => {
         if (settled) return
@@ -212,7 +219,10 @@ export function createInputActions(
           input.uncoveredDockIds = undefined
           input.interruptReceiptPending = false
         }
-        if (input.provisionalDockIds === provisional) input.provisionalDockIds = undefined
+        // Synchronous targeted withdrawals can nest inside an inbox discard.
+        // Each invocation confirms only its own ids; the enclosing receipt
+        // still fences its rows until the earlier call returns.
+        if (input.provisionalDockIds === provisional) input.provisionalDockIds = targeted ? enclosing : undefined
         // The channel moved to another session: its dock and its queue are
         // not the ones this receipt speaks about.
         if (getSession() !== session) return
@@ -236,7 +246,7 @@ export function createInputActions(
         // A newer request that carried our rows over holds them no longer
         // than this answer needs.
         const held = input.provisionalDockIds
-        if (outcome === 'confirmed' && held !== undefined && held !== provisional) {
+        if (!targeted && outcome === 'confirmed' && held !== undefined && held !== provisional) {
           for (const id of provisional) {
             const index = held.indexOf(id)
             if (index !== -1 && !revoke.has(id)) held.splice(index, 1)
@@ -258,9 +268,8 @@ export function createInputActions(
           : t('interrupt-unconfirmed')
         if (notice !== undefined) state.notify(notice, { color: 'warning', timeoutMs: 6000 })
       }
-      const retraction = session.capabilities.pendingRetraction
       if (retraction?.interrupt !== undefined) {
-        const withdrawn = retraction.interrupt(dockedNow)
+        const withdrawn = retraction.interrupt(dockedNow, { abortTurn })
         const unconfirmed = new Set(dockedNow.filter(id => !withdrawn.has(id)))
         // Claims retire their previews synchronously; they need no notice.
         settle('confirmed', state.pending.filter(item => unconfirmed.has(item.id)).map(item => item.id))
@@ -401,9 +410,12 @@ export function createInputActions(
       // interrupt delivery; fake/embedded agents may not emit turn/end.
       // (Exception: an in-flight 'user' cancel kept the backend queue, so
       // drop it now or the re-queue below would double with its own run.)
+      // The cancellation observer captures this sequence. Publish the new
+      // owner before docking, observation, or any synchronous inbox callback.
+      const token = ++input.interruptSeq
       const scoped = session.capabilities.pendingRetraction?.interrupt !== undefined
       const needsCancel = !input.cancelInFlight || input.cancelCause === 'user'
-      if (scoped && needsCancel) {
+      if (scoped) {
         // Use the same confirmed dock as Esc. It holds the withdrawn rows
         // even if another Ctrl+Enter supersedes this draft before deliver().
         const selected = new Set(queued.flatMap(entry => entry.pendingId === undefined ? [] : [entry.pendingId]))
@@ -417,7 +429,6 @@ export function createInputActions(
         state.cancelPending = true
         onCancelPending?.(session)
       }
-      const token = ++input.interruptSeq
       const deliver = (): void => {
         // A second interrupt while the abort is still settling must not
         // double-deliver: only the latest request's re-queue runs.

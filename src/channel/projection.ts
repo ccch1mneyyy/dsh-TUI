@@ -1348,7 +1348,7 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
         state.cancelPending = false
         state.working = true
         state.turnOutcome = undefined
-        state.turnStart = replaying ? event.time : Date.now()
+        state.turnStart = Date.now()
         state.responseChars = 0
         state.spinnerMode = 'requesting'
         // Fresh turn ledger: the previous turn's summary stays on

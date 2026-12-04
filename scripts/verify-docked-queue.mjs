@@ -156,12 +156,14 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
 {
   const inbox = new Map()
   const submitted = []
+  let cancels = 0
   const agent = {
     id: 'borrowed', status: 'running', ctx: stubAgentCtx,
     session: { id: 'borrowed', seq: 0, events: [] },
     followup(message) { inbox.set(message.id, message); submitted.push(message) },
     steer(message) { inbox.set(message.id, message); submitted.push(message) },
     cancel(_cause, options) {
+      cancels++
       if (!options?.keepInbox) {
         for (const message of [...inbox.values()]) agent.inbox.remove(message.id)
       }
@@ -182,12 +184,18 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
           inbox.delete(dropped)
           handlers.get('agent/inbox/discarded')?.({ agent, message: { id: dropped } })
         }
+        if (duringRemoval) {
+          const callback = duringRemoval
+          duringRemoval = undefined
+          callback()
+        }
         return true
       },
     },
   }
   let claimDuringRemoval
   let discardDuringRemoval
+  let duringRemoval
   const first = createChannel(ctx, agent, launchOptions)
   first.submit('same text')
   await settle(() => first.pending.length === 1)
@@ -250,6 +258,53 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
     concurrent.pending.length === 2 && concurrent.pending.every(item => item.docked)
     && externalDrop?.orphaned === true && !inbox.has(externalDrop.id))
   concurrent.releaseContributions()
+
+  const converging = createChannel(ctx, agent, launchOptions)
+  converging.submit('parked before Esc')
+  await settle(() => converging.pending.length === 1)
+  const cancelsBefore = cancels
+  converging.interruptAndDock()
+  converging.submit('selected after Esc')
+  converging.steer('not selected after Esc')
+  await settle(() => converging.pending.length === 3)
+  const lateId = converging.pending.find(item => item.text === 'selected after Esc').id
+  const keptId = converging.pending.find(item => item.text === 'not selected after Esc').id
+  const deliveredAt = submitted.length
+  converging.interruptAndDeliver([{ pendingId: lateId, text: 'selected after Esc' }, 'fresh urgency'])
+  await settle(() => submitted.some(message => message.content[0].text === 'fresh urgency'))
+  const batch = submitted.slice(deliveredAt)
+  check('A14 a selected late followup rejoins the dock FIFO during the same abort',
+    JSON.stringify(batch.map(message => message.content[0].text)) ===
+      JSON.stringify(['parked before Esc', 'selected after Esc', 'fresh urgency'])
+    && !inbox.has(lateId) && inbox.has(keptId) && cancels === cancelsBefore + 1,
+    JSON.stringify({ texts: batch.map(message => message.content[0].text), oldStillQueued: inbox.has(lateId), cancels: cancels - cancelsBefore }))
+  converging.releaseContributions()
+
+  const nested = createChannel(ctx, agent, launchOptions)
+  nested.submit('parked first')
+  await settle(() => nested.pending.length === 1)
+  const nestedCancels = cancels
+  nested.interruptAndDock()
+  nested.submit('outer selection')
+  nested.submit('outer sibling')
+  nested.submit('nested selection')
+  nested.steer('unselected')
+  await settle(() => nested.pending.length === 5)
+  const nestedInputs = nested.pending.map(item => ({ text: item.text, pendingId: item.id }))
+  const nestedAt = submitted.length
+  let outerHeld = false
+  duringRemoval = () => {
+    nested.interruptAndDeliver([nestedInputs[3], 'latest draft'])
+    outerHeld = nested.removePending(nestedInputs[2].pendingId) === false
+  }
+  nested.interruptAndDeliver([nestedInputs[1], nestedInputs[2], 'superseded draft'])
+  await settle(() => submitted.some(message => message.content[0].text === 'latest draft'))
+  const nestedTexts = submitted.slice(nestedAt).map(message => message.content[0].text)
+  check('A15 a synchronous nested interrupt withdraws its selection and keeps the enclosing receipt held',
+    JSON.stringify(nestedTexts) === JSON.stringify(['parked first', 'outer selection', 'outer sibling', 'nested selection', 'latest draft'])
+    && nestedInputs.slice(1, 4).every(item => !inbox.has(item.pendingId)) && inbox.has(nestedInputs[4].pendingId)
+    && outerHeld && cancels === nestedCancels + 1, JSON.stringify({ nestedTexts, outerHeld, cancels: cancels - nestedCancels }))
+  nested.releaseContributions()
 }
 
 // ─────────────────────── Section B: Claude fixture ────────────────────────

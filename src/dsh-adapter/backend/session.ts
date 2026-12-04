@@ -205,7 +205,7 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
     capabilities: {
       pendingRetraction: {
         remove: removePending,
-        interrupt(ids) {
+        interrupt(ids, { abortTurn }) {
           // A borrowed agent can still hold another screen's or producer's
           // input. Only success from the live inbox transfers a copy to us.
           const withdrawn = new Set<string>()
@@ -215,7 +215,7 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
               if (removePending(id)) withdrawn.add(id)
             } catch { /* No withdrawal receipt: the backend keeps ownership. */ }
           }
-          agent.cancel({ kind: 'user' }, { keepInbox: true })
+          if (abortTurn) agent.cancel({ kind: 'user' }, { keepInbox: true })
           return withdrawn
         },
       },
