@@ -404,7 +404,7 @@ class Output extends Writable {
   columns = 50
   rows = 18
   data = ''
-  constructor(readonly input: Input, readonly capabilities: string) { super() }
+  constructor(readonly input: Input, readonly capabilities?: string) { super() }
   _write(chunk: unknown, _encoding: BufferEncoding, done: () => void): void {
     const text = String(chunk)
     this.data += text
@@ -412,7 +412,7 @@ class Output extends Writable {
       : text === '\x1b[?80$p' ? '\x1b[?80;1$y'
       : text === '\x1b[16t' ? '\x1b[6;20;10t'
         : text === '\x1b[14t' ? '\x1b[4;360;500t' : ''
-    if (reply) queueMicrotask(() => this.input.write(reply))
+    if (this.capabilities !== undefined && reply) queueMicrotask(() => this.input.write(reply))
     done()
   }
 }
@@ -695,11 +695,37 @@ assert.ok(squareDecode.width > 1024 && squareDecode.height > 1024, 'larger squar
 assert.ok(squareDecode.data.byteLength <= 8 * 1024 * 1024, 'decode uses actual metadata to cap total pixels')
 clearTranscriptImageCacheForTests()
 
+// tmux can render Sixel even when it does not answer device attributes.
+process.env.TMUX = 'test'
+process.env.DSH_TUI_IMAGE_PROTOCOL = 'sixel'
+const tmuxInput = new Input()
+const tmuxOutput = new Output(tmuxInput)
+const tmuxApp = await render(imageTree(true), { stdin: tmuxInput, stdout: tmuxOutput, stderr, exitOnCtrlC: false, patchConsole: false })
+try {
+  await until(() => tmuxOutput.data.includes('\x1bP0;1;q'), 'explicit tmux Sixel must paint without a DA1 reply')
+  assert.ok(!tmuxOutput.data.includes('\x1b_G'), 'tmux Sixel does not probe Kitty graphics')
+  const beforeResize = tmuxOutput.data.length
+  for (const columns of [48, 46]) {
+    tmuxOutput.columns = columns
+    tmuxOutput.emit('resize')
+  }
+  await until(() => (tmuxOutput.data.slice(beforeResize).match(/\x1b\[16t/gu) ?? []).length >= 2,
+    'an unanswered geometry query must release the next tmux resize')
+} finally {
+  tmuxOutput.isTTY = false
+  tmuxApp.unmount()
+  delete process.env.DSH_TUI_IMAGE_PROTOCOL
+  delete process.env.TMUX
+}
+
 for (const [name, env, caps] of [
   ['unsupported', {}, '\x1b[?61c'],
   ['disabled', { DSH_TUI_DISABLE_TERMINAL_IMAGES: '1' }, '\x1b[?61;4c'],
   ['accessibility', { DSH_TUI_ACCESSIBILITY: '1' }, '\x1b[?61;4c'],
   ['multiplexer', { TMUX: 'test' }, '\x1b[?61;4c'],
+  ['accessible tmux', { TMUX: 'test', DSH_TUI_IMAGE_PROTOCOL: 'sixel', DSH_TUI_ACCESSIBILITY: '1' }, '\x1b[?61;4c'],
+  ['disabled tmux Sixel', { TMUX: 'test', DSH_TUI_IMAGE_PROTOCOL: 'sixel', DSH_TUI_DISABLE_TERMINAL_IMAGES: '1' }, '\x1b[?61;4c'],
+  ['screen inside tmux', { TMUX: 'test', STY: 'test', DSH_TUI_IMAGE_PROTOCOL: 'sixel' }, '\x1b[?61;4c'],
 ] as const) {
   Object.assign(process.env, env)
   const input = new Input()
@@ -708,6 +734,7 @@ for (const [name, env, caps] of [
   await delay(100)
   assert.ok(output.data.includes('FALLBACK'), name)
   assert.ok(!output.data.includes('\x1bP0;1;q'), name)
+  if ('TMUX' in env) assert.ok(!output.data.includes('\x1b[16t'), name)
   output.isTTY = false
   instance.unmount()
   for (const key of Object.keys(env)) delete process.env[key]
