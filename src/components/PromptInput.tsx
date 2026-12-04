@@ -4055,14 +4055,12 @@ export function PromptInput({
     prevContentRowsRef.current = contentRows
   }, [contentRows])
 
-  const lastNotification =
-    channel.notifications[channel.notifications.length - 1]
-  // The pet panel can "say" a notice with its speech bubble instead: while
-  // that panel is the ACTIVE one the host suppresses the duplicate toast
-  // here (errors always toast — they may need action). Same render, same
-  // commit, so the swap cannot flash one frame of toast first.
-  const toastVisible =
-    lastNotification !== undefined && (toastSuppressed?.(lastNotification) ?? false) !== true
+  const newestNotification = channel.notifications.at(-1)
+  // When the pet speaks the newest notice, keep showing an older parked
+  // status until its owner removes it. Errors still take the newest slot.
+  const toast = newestNotification && toastSuppressed?.(newestNotification)
+    ? channel.notifications.findLast(item => item.timeoutMs === 0 && !toastSuppressed(item))
+    : newestNotification
 
   // Park the native terminal cursor at the input caret (via the renderer's
   // cursor-declaration mechanism). Terminal emulators render IME preedit
@@ -4683,7 +4681,7 @@ export function PromptInput({
           ))}
         </Box>
       )}
-      {lastNotification && toastVisible && (
+      {toast && (
         // position=absolute takes zero layout height so the transcript never
         // shifts when a notification appears/disappears; the layer floats one
         // row above the prompt border, right-aligned.
@@ -4700,11 +4698,11 @@ export function PromptInput({
         >
           <Box justifyContent="flex-end">
             <Text
-              color={lastNotification.color}
-              dimColor={!lastNotification.color}
+              color={toast.color}
+              dimColor={!toast.color}
               wrap="truncate"
             >
-              {lastNotification.text}
+              {toast.text}
             </Text>
           </Box>
         </Box>

@@ -19,7 +19,8 @@ import { QuestionStore } from '../src/dsh-adapter/questions.js'
 import { prepareQuestionAnswerer } from '../src/dsh-adapter/questions-answerer.js'
 import { setLang, t } from '../src/i18n.js'
 import { Chat } from '../src/screens/Chat.js'
-import { render } from '../src/ui.js'
+import { applySidePanelOpen, applySidePanelPanels, applySidePanelRatio } from '../src/tuiDisplayPrefs.js'
+import { AlternateScreen, render } from '../src/ui.js'
 import { settled, sleep, viewportLines } from './lib/term-test.mjs'
 
 // Follow the locked web-app dependencies and public package exports, regardless
@@ -78,14 +79,17 @@ const mount = () => root.plugin(ctx => {
   observeQuestionWaits(ctx, {channel: noticeChannel, own: ui.own}, questions, approvals)
 })
 let row = await mount()
-const panel = new xterm.Terminal({ cols: 110, rows: 32, allowProposedApi: true })
+const panel = new xterm.Terminal({ cols: 160, rows: 48, allowProposedApi: true })
 const output = Object.assign(new Writable({
   write(bytes, _, done) { panel.write(bytes, done) },
-}), { isTTY: true, columns: 110, rows: 32 })
+}), { isTTY: true, columns: 160, rows: 48 })
 const input = Object.assign(new PassThrough(), {
   isTTY: true, setRawMode() { return this }, ref() { return this }, unref() { return this },
 })
-const app = await render(<Chat fullscreen channel={channel} questionStore={questions} approvalStore={approvals} trajectorySeen />, {
+applySidePanelRatio(0.6)
+applySidePanelPanels('todo,companion')
+applySidePanelOpen(true)
+const app = await render(<AlternateScreen><Chat fullscreen channel={channel} questionStore={questions} approvalStore={approvals} trajectorySeen /></AlternateScreen>, {
   stdout: output as never, stdin: input as never, stderr: output as never,
   patchConsole: false, exitOnCtrlC: false, terminalImages: false,
 })
@@ -130,6 +134,30 @@ try {
   await b.finished
   await verify(false)
   console.log('PASS two offline asks share one visible notice; local forms and permissions suppress it')
+
+  input.write('\x02')
+  assert.ok(await settled(() => viewportLines(panel).some(line => line.includes('Esc chat'))))
+  input.write('2')
+  assert.ok(await settled(() => viewportLines(panel).some(line => line.includes('Companion'))), viewportLines(panel).join('\n'))
+  const parked = ask('one')
+  assert.ok(await settled(() => notices() === 1))
+  const marker = 'TRANSIENT-PET'
+  const clearMarker = channel.notify(marker, { timeoutMs: 60_000 })
+  assert.ok(await settled(() => viewportLines(panel).some(line => line.includes(marker))), viewportLines(panel).join('\n'))
+  // Wait for the ordinary pet bubble to expire while the real gateway ask is still parked.
+  assert.ok(await settled(() => !viewportLines(panel).some(line => line.includes(marker)), { timeoutMs: 9000 }))
+  assert.equal(gateway.getPendingRemoteEvents().length, 1)
+  assert.ok(await settled(() => viewportLines(panel).some(line => line.includes(label) && line.indexOf(label) < panel.cols / 2)),
+    'the active companion leaves the outstanding question visible in the chat column\n' + JSON.stringify(channel.notifications) + '\n' + viewportLines(panel).join('\n'))
+  assert.ok(channel.notifications.some(item => item.text === marker))
+  parked.abort()
+  await parked.finished
+  await verify(false)
+  clearMarker()
+  input.write('[')
+  assert.ok(await settled(() => viewportLines(panel).some(line => line.includes('Todo'))), viewportLines(panel).join('\n'))
+  input.write('\x1b')
+  console.log('PASS the pending question outlives an ordinary pet bubble and clears on settlement')
 
   earlier = 'return'
   assert.equal(await ask('one').result, answer)
