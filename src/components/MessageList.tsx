@@ -176,7 +176,7 @@ export function displaySelectionPath(
 
 /**
  * Per-kind layout signature PARTS: the O(1) identity of every input that
- * decides a row's rendered HEIGHT (see sigRef in MessageList). Fields are
+ * decides a row's rendered HEIGHT (see the height cache in MessageList). Fields are
  * scoped to the row's own renderer — a global flat signature
  * over-invalidates (a diffLayout switch must not drop user-message
  * heights). Text uses length as the proxy: full-text hashing per row per
@@ -796,7 +796,11 @@ export function MessageList({
   // Eviction is FIFO (oldest row first); a forgotten height falls back to
   // DEFAULT_ROW_HEIGHT, which only perturbs deep scrollback estimates.
   const HEIGHTS_CACHE_MAX = 5000
-  const heightsRef = React.useRef(new Map<number, number>())
+  const heightsRef = React.useRef(new Map<number, {
+    /** Zero marks an existing measurement invalidated by a layout change. */
+    height: number
+    signature: Array<string | number | boolean>
+  }>())
   /** Geometry version: bumped at EVERY heightsRef mutation so downstream
    *  memos (timeline tops) can key on it instead of re-deriving offsets. */
   const heightsVersionRef = React.useRef(0)
@@ -859,7 +863,7 @@ export function MessageList({
   const lastColumns = React.useRef(columns)
   if (lastColumns.current !== columns) {
     lastColumns.current = columns
-    heightsRef.current.clear()
+    for (const entry of heightsRef.current.values()) entry.height = 0
     heightsVersionRef.current++
     baseRef.current = null
   }
@@ -882,69 +886,56 @@ export function MessageList({
   // same-length miss only degrades to the previous behavior.
   //
   // VECTORS, not strings: the cache stores the parts VECTOR and the
-  // comparison is slot-by-slot — the unchanged case (every settled row on
+  // comparison is slot-by-slot — the unchanged case (every measured row on
   // every scroll tick) allocates nothing. A joined string per row per
   // render was O(rows) garbage per tick (3200-row session ⇒ several MB/s
   // into minor GC; the GC share of the scroll profile).
-  const sigRef = React.useRef(new Map<number, Array<string | number | boolean>>())
+  const rowSignature = (row: ChatRow) => signatureParts(
+    row,
+    columns,
+    expanded,
+    expandedRows,
+    streamViewToggledRows,
+    thinkingVisible,
+    thinkingFold,
+    diffLayout,
+    foldTerminalCommand,
+    model,
+    failureHintRowId,
+    failureHint,
+    revealDisplayLen(row, smoothStreaming, revealScope),
+    sessionCwd,
+    fullscreen,
+  )
   let growingStreamNeedsMeasure = false
-  {
-    const sigs = sigRef.current
-    for (let i = 0; i < visibleRows.length; i++) {
-      const row = visibleRows[i]!
-      // Per-kind signature: only the inputs that row's OWN renderer consumes.
-      // A global flat array (every field × every row) over-invalidates — a
-      // /settings diffLayout switch used to drop every user/assistant/
-      // reasoning height at once, remounting the widened window over rows
-      // whose rendering never changed (Yoga spike + measure churn for
-      // nothing). Base parts cover the universal height inputs.
-      const parts = signatureParts(
-        row,
-        columns,
-        expanded,
-        expandedRows,
-        streamViewToggledRows,
-        thinkingVisible,
-        thinkingFold,
-        diffLayout,
-        foldTerminalCommand,
-        model,
-        failureHintRowId,
-        failureHint,
-        revealDisplayLen(row, smoothStreaming, revealScope),
-        sessionCwd,
-        fullscreen,
-      )
-      const cachedParts = sigs.get(row.id)
-      let same = false
-      if (cachedParts !== undefined && cachedParts.length === parts.length) {
-        same = true
-        for (let s = 0; s < parts.length; s++) {
-          if (parts[s] !== cachedParts[s]) { same = false; break }
-        }
+  for (const row of visibleRows) {
+    const parts = rowSignature(row)
+    const cached = heightsRef.current.get(row.id)
+    if (cached === undefined) continue
+    const cachedParts = cached.signature
+    let same = false
+    if (cachedParts.length === parts.length) {
+      same = true
+      for (let s = 0; s < parts.length; s++) {
+        if (parts[s] !== cachedParts[s]) { same = false; break }
       }
-      if (same) continue
-      if (sigs.size >= HEIGHTS_CACHE_MAX) {
-        const oldest = sigs.keys().next().value
-        if (oldest !== undefined) sigs.delete(oldest)
-      }
-      // Copy out of the module-level scratch buffer — the next row reuses it.
-      sigs.set(row.id, parts.slice())
-      // Keep a streaming row's last measured extent when only its text grows.
-      // If it leaves the mount window before the next measurement, falling
-      // back to DEFAULT_ROW_HEIGHT would manufacture a content collapse.
-      const growingStream = row.streaming === true && cachedParts !== undefined &&
-        parts.length === cachedParts.length &&
-        typeof parts[2] === 'number' && typeof cachedParts[2] === 'number' && parts[2] >= cachedParts[2] &&
-        parts.every((part, index) => index === 2 || part === cachedParts[index])
-      // Keep a mounted row's estimate until the fresh Yoga read: falling back
-      // here could eject still-visible rows from this render's mount window.
-      // An unmounted row really paints the fallback spacer until it remounts.
-      // Retaining an estimate must never skip the next fresh measurement.
-      if (localRefs.current.has(row.id)) growingStreamNeedsMeasure = true
-      else if (!growingStream) heightsRef.current.delete(row.id)
-      heightsVersionRef.current++
     }
+    if (same) continue
+    cached.signature = parts.slice()
+    // Keep a streaming row's last measured extent when only its text grows.
+    // If it leaves the mount window before the next measurement, falling
+    // back to DEFAULT_ROW_HEIGHT would manufacture a content collapse.
+    const growingStream = row.streaming === true &&
+      parts.length === cachedParts.length &&
+      typeof parts[2] === 'number' && typeof cachedParts[2] === 'number' && parts[2] >= cachedParts[2] &&
+      parts.every((part, index) => index === 2 || part === cachedParts[index])
+    // Keep a mounted row's estimate until the fresh Yoga read: falling back
+    // here could eject still-visible rows from this render's mount window.
+    // An unmounted row really paints the fallback spacer until it remounts.
+    // Retaining an estimate must never skip the next fresh measurement.
+    if (localRefs.current.has(row.id)) growingStreamNeedsMeasure = true
+    else if (!growingStream) cached.height = 0
+    heightsVersionRef.current++
   }
 
   // Scrolling bypasses React (imperative DOM scrollTop): subscribe so the
@@ -960,7 +951,7 @@ export function MessageList({
   const previewCacheRef = React.useRef(new Map<number, { len: number; imageCount: number; lang: Lang; preview: string }>())
 
   const heightOf = (row: ChatRow): number =>
-    heightsRef.current.get(row.id) ?? DEFAULT_ROW_HEIGHT
+    heightsRef.current.get(row.id)?.height || DEFAULT_ROW_HEIGHT
   // Reused offsets buffer: the prefix-scan itself must run every render
   // (heightsRef mutates in the measure effect), but the ARRAY need not be
   // fresh — offsets never escapes this render scope. A new 3200-slot array
@@ -1111,31 +1102,14 @@ export function MessageList({
       paintEdgeRef.current = -1
     }
     paintPendingRef.current = paintPending
-    // Unknown-height extension (layout signature, see sigRef): a row whose
-    // cached height was just INVALIDATED must remount to re-measure even
-    // when it sits outside the window — its spacer otherwise falls back to
-    // DEFAULT_ROW_HEIGHT until the row scrolls back into view, leaving the
-    // content geometry wrong for exactly that long (blank band after
-    // Ctrl+O, unreachable scroll bottom after a tool result lands). One
-    // remount per change; the measure tick + hold then tighten again.
-    // Guard 1: only rows that have actually MOUNTED here once qualify
-    // (paintedOnce fills from localRefs post-commit) — a brand-new
-    // streaming row has never been measured, and extending over it would
-    // mount everything below the window every frame while the user reads
-    // scrolled-up (virtualization defeated, per-frame full mount = the
-    // long-session stall). New rows keep the original path: their height
-    // lands once the window reaches them.
-    // Guard 2: rows actively STREAMING are skipped too. A streaming row's
-    // signature invalidates EVERY chunk (text length grows), so a painted
-    // streaming row below/above the window remounted per chunk — full
-    // markdown re-lex + wrap of the whole growing text, invisible to the
-    // user reading history (measured: 3s of streaming while scrolled up
-    // burned 2.5s of yoga and +84MB heap). Its height is in flux anyway;
-    // the final settle invalidates once more and remounts exactly once.
+    // A known stale height must be measured again so its spacer follows the
+    // new layout. A missing entry was never measured or aged out of the cache;
+    // pulling it back into the window would evict another row in its place.
+    // Streaming rows settle to a fresh measurement when their stream ends.
     for (let i = 0; i < start; i++) {
       if (visibleRows[i]!.streaming === true) continue
       const rowId = visibleRows[i]!.id
-      if (!heightsRef.current.has(rowId) && paintedOnceRef.current.has(rowId)) {
+      if (heightsRef.current.get(rowId)?.height === 0) {
         start = i
         break
       }
@@ -1169,7 +1143,7 @@ export function MessageList({
   for (let i = end; i < visibleRows.length; i++) {
     if (visibleRows[i]!.streaming === true) continue
     const rowId = visibleRows[i]!.id
-    if (!heightsRef.current.has(rowId) && paintedOnceRef.current.has(rowId)) end = i + 1
+    if (heightsRef.current.get(rowId)?.height === 0) end = i + 1
   }
   if (forceMountRowId !== undefined && forceMountRowId !== null) {
     const idx = visibleRows.findIndex(row => row.id === forceMountRowId)
@@ -1379,22 +1353,26 @@ export function MessageList({
   // mounted coverage so burst scrolls never show blank spacer.
   React.useLayoutEffect(() => {
     let changed = false
-    // Mounted ⇒ painted: record rows eligible for window skipping.
-    const paintedOnce = paintedOnceRef.current
-    for (const id of localRefs.current.keys()) {
-      if (!paintedOnce.has(id)) paintedOnce.add(id)
-    }
-    for (const [id, el] of localRefs.current) {
-      const h = el.yogaNode?.getComputedHeight()
-      if (h !== undefined && h > 0 && heightsRef.current.get(id) !== h) {
+    for (let i = start; i < end; i++) {
+      const row = visibleRows[i]!
+      const element = localRefs.current.get(row.id)
+      if (element === undefined) continue
+      paintedOnceRef.current.add(row.id)
+      const height = element.yogaNode?.getComputedHeight()
+      if (height === undefined || height <= 0) continue
+      const cached = heightsRef.current.get(row.id)
+      if (cached?.height === height) continue
+      if (cached === undefined) {
         if (heightsRef.current.size >= HEIGHTS_CACHE_MAX) {
           const oldest = heightsRef.current.keys().next().value
           if (oldest !== undefined) heightsRef.current.delete(oldest)
         }
-        heightsRef.current.set(id, h)
-        heightsVersionRef.current++
-        changed = true
+        heightsRef.current.set(row.id, { height, signature: rowSignature(row).slice() })
+      } else {
+        cached.height = height
       }
+      heightsVersionRef.current++
+      changed = true
     }
     const firstMounted = visibleRows[start]
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- runtime guard: empty list window
