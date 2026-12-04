@@ -1628,6 +1628,7 @@ const GROUPS = {
 // 白名单名（name/hostId/id 字段可被任意插件拷贝伪造）走 alert-unverified
 // 诚实告知；第三方在位或无身份信息走保守告警。判定为纯函数 + 真实
 // UserQuestionService 端到端。
+    ['verify-question-wait-notice', ['node', '--import', 'tsx/esm', 'scripts/verify-question-wait-notice.tsx']],
     ["verify-question-provider-guard", ['node', '--import', 'tsx/esm', 'scripts/verify-question-provider-guard.tsx']],
 // secret.ref 保留名单守卫回归：第三方设置区块的 DEEPSEEK_API_KEY /
 // DEEPSEEK_、DSH_ 前缀 ref 在注册层被摘除（其余字段照常）、宿主身份

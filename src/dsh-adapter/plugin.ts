@@ -46,6 +46,7 @@ import { isEnvTruthy } from '../utils/envUtils.js'
 import { QuestionStore, bindQuestionStore } from './questions.js'
 import type { QuestionItem, QuestionRequest } from '../channel/questions.js'
 import { prepareQuestionAnswerer } from './questions-answerer.js'
+import { observeQuestionWaits } from './question-wait-notice.js'
 import { adapterRuntimeFor } from '../adapter/kernel/runtime-context.js'
 import { ApprovalStore, bindApprovalStore, reasonOf } from './approvals.js'
 import { PermissionStore } from '../channel/permissions.js'
@@ -2952,7 +2953,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       dshCtx.effect(() => () => approvalStore.settleAll('cancelled'))
     }
   }
-  if (!dshInEntry) mountDshApprovals(ctx)
+  if (!dshInEntry) {
+    mountDshApprovals(ctx)
+    if (!shadow && backendStart === undefined && questionSeams?.registration.kind === 'waterfall') {
+      observeQuestionWaits(ctx, uiMount, questionStore, approvalStore)
+    }
+  }
   // The agent view reads parked ask ids for its "needs input" state.
   rawChannel.bindApprovalStore(approvalStore)
   // A child waiting on a questionnaire is unsettled too, so its parent row
@@ -3773,7 +3779,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         await installPresets(dshCtx)
         const seams = mountDshQuestionSeams(dshCtx)
         if (seams.notice !== undefined) notifyChannel(seams.notice, { color: 'error' })
-        if (seams.registration.kind === 'waterfall') seams.registration.register(channel)
+        if (seams.registration.kind === 'waterfall') {
+          seams.registration.register(channel)
+          if (!shadow && backendStart === undefined) observeQuestionWaits(dshCtx, uiMount, questionStore, approvalStore)
+        }
         mountDshApprovals(dshCtx)
         refreshHostServices()
       },

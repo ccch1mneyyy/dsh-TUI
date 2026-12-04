@@ -4803,12 +4803,12 @@ export function Chat({
   sidePanelRef.current = sidePanel
   /**
    * 宠物「代言」判定：分屏开着且 companion 是活动面板时，新通知由宠物头顶
-   * 气泡说出，输入框上方的 toast 不再重复同一条。error 色恒不压制（可能
+   * 气泡说出，输入框上方的 toast 不再重复同一条。常驻状态由输入区保留；error 色恒不压制（可能
    * 要行动）。渲染期读控制器状态——与气泡同一提交，无先闪后消的竞态。
    */
   const petSaysNotices = React.useCallback(
     (item: Channel['notifications'][number]): boolean =>
-      item.color !== 'error' && sidePanel.split && sidePanel.activePanelId === 'companion',
+      item.timeoutMs !== 0 && item.color !== 'error' && sidePanel.split && sidePanel.activePanelId === 'companion',
     [sidePanel.split, sidePanel.activePanelId],
   )
   // 聊天列宽：收起时 = 内容区全宽（与现状逐字节一致），分栏时 = 左栏宽。
