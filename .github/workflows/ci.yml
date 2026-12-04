@@ -64,12 +64,21 @@ jobs:
               /^\.github\/PULL_REQUEST_TEMPLATE(\.md)?$/,
               /^LICENSE$/,
             ]
-            const paths = files.map(f => f.filename)
+            const paths = files.flatMap(file => file.previous_filename
+              ? [file.previous_filename, file.filename]
+              : [file.filename])
             // 空改动集按代码处理：宁可多跑一轮，不要漏跑。
             const code = paths.length === 0
               || paths.some(p => !DOCS_ONLY.some(re => re.test(p)))
             core.setOutput('code', String(code))
-            core.notice(`${paths.length} 个文件改动，code=${code}`)
+            core.notice(`${files.length} 个文件改动，code=${code}`)
+      # A docs-only change can leave a bundled guide copy stale. This check
+      # reads only repository files and uses Node built-ins.
+      - uses: actions/checkout@v7
+        if: steps.filter.outputs.code == 'false'
+      - name: Verify bundled guide copies
+        if: steps.filter.outputs.code == 'false'
+        run: node scripts/verify-guide.mjs
 
   # 代码 PR 必须关联 issue——docs/contributing.md「如何贡献」的 CI 落地：
   # bug 走 bug 表单开 issue，功能建议经 Discussions 认可后由维护者开跟踪
