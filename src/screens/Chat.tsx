@@ -7088,6 +7088,7 @@ export function Chat({
         cursorOffset={launchpadCaret}
         focusIndex={launchpadFocus}
         isTerminalFocused={terminalFocused}
+        selection={channel.selection}
         whale={channel.whale}
         whaleIdle={channel.whaleIdle}
         whaleGirl={channel.whaleGirl}
