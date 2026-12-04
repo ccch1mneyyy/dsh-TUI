@@ -725,6 +725,9 @@ jobs:
       - name: Independent CLI contract (cross-platform)
         run: pnpm verify:cli
 
+      - name: Offline no-op launcher repair (cross-platform)
+        run: node scripts/verify-cli-launcher-repair.mjs
+
       - name: Safe-mode launcher gate (cross-platform)
         run: node scripts/verify-safe-mode.mjs
 
