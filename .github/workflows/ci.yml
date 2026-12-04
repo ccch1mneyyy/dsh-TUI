@@ -718,6 +718,13 @@ jobs:
           TMPDIR="$LONG_TMPDIR" \
             node --import tsx/esm scripts/verify-inject-channel.mjs
 
+      # #1757 was reported on macOS; Linux already runs this in input-terminal.
+      # Exercise real process-group/pipe cleanup on Darwin too, including the
+      # forced timeout AFTER fake dsh readiness and the throwing callback.
+      - name: Entry delegate process cleanup (macOS)
+        if: runner.os == 'macOS'
+        run: node --import tsx/esm scripts/verify-entry-process-exit.ts
+
       # 安全模式的启动器门禁在观察档里也跑一遍：脚本自带 POSIX/Windows 两套
       # dsh 替身，本就不依赖 lib/ 产物。放进这里的理由是 required 的
       # input-terminal 组只在 ubuntu 跑，而 bin/dsh-tui.js 有 Windows 专属
