@@ -27,14 +27,15 @@ import xterm from '@xterm/headless'
 import fs from 'node:fs'
 import { mock } from 'node:test'
 import { syncBuiltinESMExports } from 'node:module'
-import { loadSharp } from '../src/dsh-adapter/sharp.js'
-import { stringWidth } from '../src/ink/stringWidth.js'
 import type { ChatRow } from '../src/dsh-adapter/channel.js'
 import type { PromptController } from '../src/components/PromptInput.js'
 import type { InjectController } from '../src/dsh-adapter/inject-channel.js'
 import type { TuiStatusViewProps } from '../src/dsh-adapter/status.js'
 import type { TranscriptImage } from '../src/dsh-adapter/transcript-images.js'
-import { settled, sleep, viewportLines } from './lib/term-test.mjs'
+
+const { loadSharp } = await import('../src/dsh-adapter/sharp.js')
+const { stringWidth } = await import('../src/ink/stringWidth.js')
+const { settled, sleep, viewportLines } = await import('./lib/term-test.mjs')
 
 const { Terminal: XTerm } = xterm
 const [

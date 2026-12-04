@@ -19,11 +19,12 @@ import { Context } from '@deepseek-ai/cordis'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage, createAssistantMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { CreateAgentOptions } from '@deepseek-ai/dsh-agent'
-import { settled, sleep, viewportLines } from './lib/term-test.mjs'
 
 const home = mkdtempSync(join(tmpdir(), 'dsh-tui-rewind-edit-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
+
+const { settled, sleep, viewportLines } = await import('./lib/term-test.mjs')
 process.env.DSH_TUI_LANG = 'en'
 process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES = '1'
 

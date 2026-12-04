@@ -44,7 +44,8 @@ import type { ChatRow, ComposerImageRef } from '../src/dsh-adapter/channel.js'
 import type { TranscriptImage } from '../src/dsh-adapter/transcript-images.js'
 import type { PromptController } from '../src/components/PromptInput.js'
 import type { PromptDraftCache } from '../src/components/promptDraftCache.js'
-import { settled, sleep } from './lib/term-test.mjs'
+
+const { settled, sleep } = await import('./lib/term-test.mjs')
 
 mkdirSync(home, { recursive: true })
 

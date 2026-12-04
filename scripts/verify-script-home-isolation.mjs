@@ -17,16 +17,14 @@
  * `HISTORY_FILE` from `DATA_DIR` at import time too, so a fake home that only
  * outranks the composer still leaves an earlier import writing to the real one.
  *
- * Scope: scripts that import PromptInput itself, in the source tree and in the
+ * Scope: scripts that import PromptInput or Chat, in the source tree and in the
  * compiled `lib/types/` mirror. Scripts that mount `src/screens/Chat.tsx` reach
  * the same file-system side effect one level down, through two separate writes:
  * the chat prompt (Chat.tsx:81 imports PromptInput → PromptInput.tsx:1644 passes
  * `channel.cwd`, so those entries are project-scoped) and the launchpad submit
  * (Chat.tsx:2923 `appendHistory(text)` with no cwd, so those entries are
- * unscoped and visible in every project exactly like this issue's). Those
- * scripts are out of scope here only because each one needs its own check for
- * assertions that read the real HOME — see #1790. Widen this gate together with
- * those imports.
+ * unscoped and visible in every project exactly like this issue's). Both entry
+ * points must own HOME before importing any repository runtime module (#1790).
  *
  * Run: node scripts/verify-script-home-isolation.mjs
  */
@@ -40,8 +38,9 @@ const SUFFIXES = ['.mjs', '.ts', '.tsx']
 // Coverage floor: the scan is textual, so a pattern that stops matching still
 // reports success. Anything below this means the scan broke (or the composer
 // moved out of src/components/), not that the scripts got cleaner.
-const MIN_MOUNTED = 20
-const COMPONENT = String.raw`(?:lib\/types|src)\/components\/PromptInput\.js`
+const MIN_PROMPT = 20
+const MIN_CHAT = 100
+const COMPONENT = String.raw`(?:lib\/types|src)\/(?:components\/PromptInput|screens\/Chat)\.js`
 const COMPONENT_RE = new RegExp(String.raw`['"][^'"]*${COMPONENT}['"]`)
 const FAKE_HOME_RE = /['"][^'"]*fake-home\.mjs['"]/
 // Body owners: assignments in the module body, which ESM runs after the whole
@@ -102,45 +101,29 @@ const lineOf = (source, pattern) => {
   return at < 0 ? -1 : source.slice(0, at).split('\n').length - 1
 }
 
-function walk(dir) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory()) return walk(path)
-    return SUFFIXES.some(suffix => entry.name.endsWith(suffix)) ? [path] : []
-  })
-}
-
-const mounted = []
-const failures = []
-for (const path of walk(SCRIPTS)) {
-  const source = readFileSync(path, 'utf8')
+function composerImports(source) {
   const statements = importStatements(source)
   const staticAt = statements.findIndex(importsComposer)
   const dynamicAt = lineOf(source, new RegExp(String.raw`import\s*\(\s*['"][^'"]*${COMPONENT}['"]`))
-  if (staticAt < 0 && dynamicAt < 0) continue
-  const name = relative(ROOT, path)
-  mounted.push(name)
+  return { statements, staticAt, dynamicAt }
+}
 
+function ownershipProblem(source, statements, staticAt, dynamicAt) {
   // Static imports evaluate in source order, so a fake-home import wins only if
   // no earlier repository module already pinned a `DATA_DIR`-derived path.
   const ownerAt = statements.findIndex(ownsHomeByImport)
-  const earlyLocal = statements.slice(0, Math.max(ownerAt, 0)).find(importsLocalModule)
+  // Without a static owner, every static import runs before ownership in the body.
+  const earlyLocal = (ownerAt < 0 ? statements : statements.slice(0, ownerAt)).find(importsLocalModule)
   if (staticAt >= 0) {
     if (ownerAt >= 0 && ownerAt < staticAt) {
-      if (earlyLocal === undefined) continue
-      failures.push([name, landsAfter(earlyLocal)])
-      continue
+      return earlyLocal === undefined ? undefined : landsAfter(earlyLocal)
     }
     const lateBody = HOME_ASSIGNMENTS.some(pattern => lineOf(source, pattern) >= 0)
-    failures.push([
-      name,
-      ownerAt >= 0
-        ? 'takes over HOME only after the composer import'
-        : lateBody
-          ? 'sets HOME in the module body, which runs after the static composer import'
-          : "relies on the machine's real HOME",
-    ])
-    continue
+    return ownerAt >= 0
+      ? 'takes over HOME only after the composer import'
+      : lateBody
+        ? 'sets HOME in the module body, which runs after the static composer import'
+        : "relies on the machine's real HOME"
   }
 
   // Composer reached only through `import(...)` in the body: a body owner counts
@@ -150,20 +133,51 @@ for (const path of walk(SCRIPTS)) {
   const importCallAt = lineOf(source, FAKE_HOME_IMPORT_CALL)
   const bodyAt = [...assignments, importCallAt].filter(at => at >= 0)
   const ownsBothNames = assignments.every(at => at >= 0)
-  if (ownerAt >= 0 && earlyLocal !== undefined) {
-    failures.push([name, landsAfter(earlyLocal)])
-    continue
-  }
+  if (earlyLocal !== undefined) return landsAfter(earlyLocal)
   if (ownerAt >= 0 || ((ownsBothNames || importCallAt >= 0) && Math.max(...bodyAt) < dynamicAt))
-    continue
-  failures.push([
-    name,
-    bodyAt.length === 0
-      ? "relies on the machine's real HOME"
-      : ownsBothNames
-        ? 'takes over HOME only after the composer import'
-        : 'owns only one of HOME / USERPROFILE before the composer import',
-  ])
+    return undefined
+  return bodyAt.length === 0
+    ? "relies on the machine's real HOME"
+    : ownsBothNames
+      ? 'takes over HOME only after the composer import'
+      : 'owns only one of HOME / USERPROFILE before the composer import'
+}
+
+function walk(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) return walk(path)
+    return SUFFIXES.some(suffix => entry.name.endsWith(suffix)) ? [path] : []
+  })
+}
+
+// Regression for body-owned dynamic imports. The fixture is scanned as source and never executed.
+const orderFixture = readFileSync(join(SCRIPTS, 'fixtures/home-before-dynamic-chat.txt'), 'utf8')
+const { statements, staticAt, dynamicAt } = composerImports(orderFixture)
+if (staticAt !== -1 || dynamicAt < 0 ||
+    ownershipProblem(orderFixture, statements, staticAt, dynamicAt) !== landsAfter(statements[0])) {
+  throw new Error('expected a static history import to invalidate later HOME assignments')
+}
+
+const mounted = []
+const failures = []
+let promptMounted = 0
+let chatMounted = 0
+for (const path of walk(SCRIPTS)) {
+  const source = readFileSync(path, 'utf8')
+  const { statements, staticAt, dynamicAt } = composerImports(source)
+  if (staticAt < 0 && dynamicAt < 0) continue
+  const name = relative(ROOT, path)
+  mounted.push(name)
+  // Separate floors catch losing either entry pattern: Chat alone is large
+  // enough to hide a broken PromptInput matcher behind a combined count.
+  const reaches = part => statements.some(statement => importsComposer(statement) && statement.text.includes(part))
+    || new RegExp(String.raw`import\s*\(\s*['"][^'"]*${part.replaceAll('.', '\\.')}['"]`).test(source)
+  if (reaches('components/PromptInput.js')) promptMounted += 1
+  if (reaches('screens/Chat.js')) chatMounted += 1
+
+  const issue = ownershipProblem(source, statements, staticAt, dynamicAt)
+  if (issue !== undefined) failures.push([name, issue])
 }
 
 // A green run over an empty set is the failure mode this gate exists to catch:
@@ -172,9 +186,9 @@ if (mounted.length === 0) {
   console.error('FAIL: scanned 0 composer-mounting scripts — the scan is broken')
   process.exit(1)
 }
-if (mounted.length < MIN_MOUNTED) {
+if (promptMounted < MIN_PROMPT || chatMounted < MIN_CHAT) {
   console.error(
-    `FAIL: only ${mounted.length} composer-mounting scripts found, expected at least ${MIN_MOUNTED} — the scan is broken`,
+    `FAIL: found ${promptMounted} PromptInput / ${chatMounted} Chat scripts, expected at least ${MIN_PROMPT} / ${MIN_CHAT} — the scan is broken`,
   )
   process.exit(1)
 }
@@ -187,7 +201,7 @@ for (const [name, reason] of failures) {
 
 console.log(
   failures.length === 0
-    ? `verify-script-home-isolation OK (${mounted.length} scripts mount the composer, all isolated)`
+    ? `verify-script-home-isolation OK (${mounted.length} scripts mount the composer: ${promptMounted} PromptInput / ${chatMounted} Chat, all isolated)`
     : `verify-script-home-isolation: ${failures.length}/${mounted.length} script(s) not isolated`,
 )
 process.exit(failures.length === 0 ? 0 : 1)
