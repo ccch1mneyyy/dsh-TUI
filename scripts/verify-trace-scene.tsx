@@ -748,6 +748,10 @@ function makeChannel(overrides: Record<string, unknown> = {}): Record<string, un
     const instance = await renderWithTip(
       React.createElement(Chat, {
         channel: makeChannel({
+          // Keep the whale beside the title at 100 columns even when a
+          // holiday replaces the bottom word. Its text column clips /tips.
+          brand: 'codex',
+          splashFont: 'classic',
           traceEvents: () => EVENTS,
           statusBar: {
             ...makeChannel().statusBar as Record<string, unknown>,
