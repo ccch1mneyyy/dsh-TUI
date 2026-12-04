@@ -142,7 +142,7 @@ const PARENT_HEADER = { id: 'parent', cwd: '/work/repo', createdAt: 1000 }
 const childHeader = (parent, id) => ({ id, cwd: '/work/repo', createdAt: 2000, origin: 'subagent', parentSession: parent })
 
 let roster = []
-const projection = createAgentViewProjection({
+const makeProjection = listPersisted => createAgentViewProjection({
   get: name => name === 'agents' ? { list: () => roster } : undefined,
   on: () => () => undefined,
 }, {
@@ -152,12 +152,40 @@ const projection = createAgentViewProjection({
   provider: 'deepseek',
   model: 'deepseek-v4-flash',
   notify: () => undefined,
-  listPersisted: () => Promise.resolve([]),
+  listPersisted,
   createDetached: () => Promise.reject(new Error('unused')),
   sessionSwitchVetoed: () => Promise.resolve(false),
   adoptLive: () => Promise.reject(new Error('unused')),
   resumeInto: () => Promise.reject(new Error('unused')),
 })
+const projection = makeProjection(async () => [])
+{
+  const { touchAgentViewSession, forgetAgentViewSession } = await import('../src/sessionHistory.js')
+  const saved = {
+    id: 'background-saved', kind: { kind: 'root' }, title: { text: 'Saved work', source: 'renamed' },
+    cwd: '/work/repo', createdAt: 1, updatedAt: 2, hasPrompt: true, childCount: 0,
+    bytes: undefined, agentPreset: undefined, model: undefined, label: undefined, branch: undefined,
+  }
+  let reads = 0
+  const list = async () => {
+    reads += 1
+    return [saved]
+  }
+  const empty = makeProjection(list)
+  empty.start()
+  check('starting with an empty agent-view ledger skips the persistence listing', reads === 0)
+  touchAgentViewSession(saved.id)
+  try {
+    const previousReads = reads
+    const restored = makeProjection(list)
+    restored.start()
+    await Promise.resolve()
+    check('starting with a recorded session loads its stopped row once',
+      reads === previousReads + 1 && restored.rows().some(item => item.id === saved.id && item.status === 'stopped'))
+  } finally {
+    forgetAgentViewSession(saved.id)
+  }
+}
 const rowStatus = id => projection.rows().find(row => row.id === id)?.status
 const parentOnly = () => [fakeAgent('parent', 'idle', PARENT_HEADER, finishedTurn(1000))]
 

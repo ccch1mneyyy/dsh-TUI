@@ -152,7 +152,9 @@ export function createAgentViewProjection(
       backgroundHandles.delete(String(agent.id ?? ''))
       notify()
     })
-    refreshPersisted()
+    // Stopped rows are limited to sessions recorded in the agent-view ledger.
+    // The session browser already preloads its own full listing.
+    if (Object.keys(readAgentViewSessions()).length > 0) refreshPersisted()
   }
 
   const rows = (): readonly AgentViewRow[] => {
