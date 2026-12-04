@@ -11,6 +11,8 @@ import { join, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { ENTRY_ROW_DEFAULTS, LITE_PROFILE_ROW_DISABLES, liteProfilePlan } from '../src/dsh-adapter/lite-profile.ts'
 
+import { profileEntryRows } from './profile-entry-rows.mjs'
+
 const root = resolve(import.meta.dirname, '..')
 const patchPath = join(root, 'cordis.patch.yml')
 
@@ -26,7 +28,7 @@ function parseInsertRows(text) {
   for (const item of doc) {
     if (item === null || typeof item !== 'object') continue
     if (!Array.isArray(item.insert)) continue
-    for (const row of item.insert) {
+    for (const row of profileEntryRows(item.insert)) {
       if (row !== null && typeof row === 'object' && typeof row.id === 'string') rows.push(row)
     }
   }

@@ -573,6 +573,19 @@ other pi-ai OAuth routes.
 
 ## Composition constraints
 
+For a TUI-only profile, configure the existing settings row in its `cordis.patch.yml` to allow selected models for subagents. Use the provider and model IDs from your own configuration:
+
+```yaml
+- id: dsh-tui-subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: deepseek-official
+        model: deepseek-flash
+```
+
+In the same Host service scope, a profile can also insert the official `subagent-model-selection-settings` row. While that row is enabled, it supplies the settings. Removing it, or setting its `disabled` condition to true, restores the current configuration of the scoped row. The host records the policy when an agent is created and preserves a policy already recorded in a session.
+
 - `user-interaction` normally comes from `dsh-base`. The plugin creates a
   fallback in a bare composition, but the profile patch must not insert a
   duplicate.

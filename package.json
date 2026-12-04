@@ -70,6 +70,10 @@
       "types": "./lib/types/preset-patch.d.ts",
       "import": "./lib/types/preset-patch.js"
     },
+    "./model-selection-settings": {
+      "types": "./lib/types/dsh-adapter/model-selection-settings.d.ts",
+      "import": "./lib/types/dsh-adapter/model-selection-settings.js"
+    },
     "./settings-sections": {
       "types": "./lib/types/settings-sections.d.ts",
       "import": "./lib/types/settings-sections.js"

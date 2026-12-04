@@ -252,21 +252,24 @@
 
     # 0.1.2 presets opt their delegation tool into Host-owned model-selection
     # settings. Without this service standard/ptc/cordis preset mounting fails.
-    # The package subpath does not exist on rc.2, so resolve that capability
-    # directly before Loader attempts the import. An enabled official row still
-    # owns the seat in mixed profiles.
-    - id: dsh-tui-subagent-model-selection-settings
-      name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
-      disabled: !!js >-
-        (() => {
-          const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
-          try {
-            require.resolve('@deepseek-ai/dsh-tool-subagent/model-selection-settings')
-          } catch {
-            return true
-          }
-          return [...ctx.loader.entries()].some(entry => entry.options.id === 'subagent-model-selection-settings' && entry.options.name === '@deepseek-ai/dsh-tool-subagent/model-selection-settings' && !entry.disabled)
-        })()
+    # Keep the scoped id and package name addressable by ordinary profile patches.
+    # The group releases its child before the native official plugin takes over.
+    - id: dsh-tui-model-selection-defaults
+      name: '@deepseek-harness-tui/dsh-tui/model-selection-settings'
+      group: true
+      config:
+        - id: dsh-tui-subagent-model-selection-settings
+          name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
+          disabled: !!js >-
+            (() => {
+              const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+              try {
+                require.resolve('@deepseek-ai/dsh-tool-subagent/model-selection-settings')
+                return false
+              } catch {
+                return true
+              }
+            })()
 
     # Generic terminal workspace registry. Optional plugins add providers;
     # the TUI itself always supplies LOCAL and has no provider-specific code.
