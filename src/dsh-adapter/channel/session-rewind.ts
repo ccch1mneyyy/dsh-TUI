@@ -11,7 +11,7 @@ import { dispatchTuiDecision } from '../extension-events.js'
 import { normalizeRewindDoneSummary } from './decisions.js'
 import { composePreset, runningPresetOf } from '../presets.js'
 import { holdsNoConversation, latestPolicyFacts, replayPolicyFacts } from '../session-seed.js'
-import { attachSessionToWorkspace } from '../workspace.js'
+import { attachForkToWorkspace } from '../workspace.js'
 import { reserveNewSession } from '../../sessionMounts.js'
 import { modelSeamOf } from './model-selection.js'
 import type { DshChannelBinding } from './binding.js'
@@ -133,7 +133,7 @@ export function createRewindToAction(
     }
     if (!deps.binding.isCurrent(adoption)) { await deps.binding.abandon(candidate); reservation.abandon(); return null }
     try {
-      await attachSessionToWorkspace(ctx, state.cwd, childId)
+      await attachForkToWorkspace(ctx, state.cwd, dshHandleOf(candidate).agent.session)
     } catch (error) {
       deps.notify(t('rewind-attach-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'warning', timeoutMs: 8000 })
     }

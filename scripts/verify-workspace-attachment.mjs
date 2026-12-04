@@ -172,8 +172,13 @@ assert.match(
 )
 assert.equal(
   [...channel.matchAll(/await attachSessionToWorkspace\(ctx, (?:state\.cwd|targetCwd|deps\.cwd\(\)|handle\.agent\.session\.header\.cwd \?\? state\.cwd|sourceCwd), (?:SessionId\(sessionId\)|childId|sessionId)\)/g)].length,
-  7,
-  'rewind, /resume, /new, tree rewindToNode, /fork, and agent-view background paths all attach ownership across extracted actions',
+  4,
+  '/resume, /new and agent-view background paths attach ownership across extracted actions',
+)
+assert.equal(
+  [...channel.matchAll(/await attachForkToWorkspace\(ctx, (?:state\.cwd|sourceCwd), /g)].length,
+  3,
+  'rewind, tree rewindToNode and /fork account their children through the persistence-aware path',
 )
 for (const id of ['storage', 'storage-json', 'storage-domain', 'workspace']) {
   assert.match(patch, new RegExp(`- id: dsh-tui-${id}\\n`), `profile patch mounts scoped dsh-tui-${id}`)

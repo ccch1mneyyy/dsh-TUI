@@ -11,6 +11,10 @@ import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
+import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import AgentRegistry, { type Agent, type AgentHandle } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -793,6 +797,36 @@ async function verifyCutPolicyReplay(): Promise<void> {
       await ctx.plugin(plugin)
     }
     await ctx.plugin(JsonlSessionPersistence, { root: policyRoot, compression: 'none' })
+    const storageRoot = join(policyRoot, 'registry')
+    await ctx.plugin(Storage)
+    await ctx.plugin(StorageJson, { root: storageRoot })
+    await ctx.plugin(StorageDomain, { backend: 'json' })
+    await ctx.plugin(WorkspaceRegistry)
+    const workspace = await ctx.workspaceRegistry.create(policyRoot)
+    const attachmentCalls = new Map<SessionId, number>()
+    const realAttach = workspace.attachSession.bind(workspace)
+    const registrationEntered = Promise.withResolvers<void>()
+    const permitRegistration = Promise.withResolvers<void>()
+    const completionOrder: string[] = []
+    let pausedId: SessionId | undefined
+    workspace.attachSession = async id => {
+      attachmentCalls.set(id, (attachmentCalls.get(id) ?? 0) + 1)
+      if (id === pausedId) {
+        registrationEntered.resolve()
+        await permitRegistration.promise
+      }
+      await realAttach(id)
+      if (id === pausedId) completionOrder.push('registered')
+    }
+    const onDisk = (session: Session): boolean => {
+      const document = JSON.parse(readFileSync(join(storageRoot, 'workspace.json'), 'utf8'))
+      return document.tables.workspaces[workspace.id].sessionIds.includes(session.id)
+    }
+    const checkOwnership = (session: Session, expected: boolean): void => {
+      assert.equal(workspace.sessionIds.includes(session.id), expected, 'workspace registry membership')
+      assert.equal(onDisk(session), expected, 'durable workspace membership')
+      assert.equal(attachmentCalls.get(session.id) ?? 0, expected ? 1 : 0, 'attach invocation count')
+    }
     await ctx.plugin(AgentLoop, { agents: [] })
     await ctx.plugin(SandboxPolicy, { mode: 'workspace-write' })
     await ctx.plugin(Approval)
@@ -898,7 +932,9 @@ async function verifyCutPolicyReplay(): Promise<void> {
     assert.equal(existsSync(artifact(shellChild.agent.session)), false, '(B) and it leaves no log on disk')
     console.log('PASS CR-1 /fork: an unseeded child keeps the shell policy and stays unpublished')
 
+    checkOwnership(shellChild.agent.session, false)
     const seededChild = await driveFork(talker.agent.session)
+    checkOwnership(seededChild.agent.session, true)
     assert.deepEqual(policyOf(ctx, seededChild.agent), RESTRICTED_POLICY, '(C) a source with real content keeps its policy on the seeded branch')
     assert.equal(isUnstoredFreshSession(seededChild.agent.session), false, '(C) and still takes the seeded branch — the widening did not swallow it')
     assert.ok(await settled(() => existsSync(artifact(seededChild.agent.session))), '(C) which publishes the copied prefix')
@@ -937,6 +973,57 @@ async function verifyCutPolicyReplay(): Promise<void> {
       assert.equal(isUnstoredFreshSession(child.session), true, '(D) and it is still unpublished')
       await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
       assert.equal(existsSync(artifact(child.session)), false, '(D) and it leaves no log on disk')
+      checkOwnership(child.session, false)
+      const entered = Promise.withResolvers<void>()
+      const permit = Promise.withResolvers<void>()
+      const createWriter = persistence.create
+      persistence.create = async function (header, config) {
+        const writer = await createWriter.call(this, header, config)
+        const append = writer.append.bind(writer)
+        writer.append = async events => {
+          writer.append = append
+          entered.resolve()
+          await permit.promise
+          throw new Error('injected first append failure')
+        }
+        return writer
+      }
+      try {
+        assert.equal(await rewindChannel.rewindToNode(String(rewound.agent.session.id), rows[0]!.seq!, 'rewind'), 'first prompt')
+      } finally { persistence.create = createWriter }
+      const treeChild = ctx.agents.get(SessionId(rewindChannel.agentId))!.session
+      checkOwnership(child.session, false) // Abandoning the previous rewind did not publish it.
+      checkOwnership(treeChild, false)
+      assert.equal(existsSync(artifact(treeChild)), false)
+      treeChild.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'kept prompt' }] }), { surfaceOp: 'append' })
+      await entered.promise
+      const failedFlush = ctx.sessions.flush(treeChild)
+      try { checkOwnership(treeChild, false) } finally { permit.resolve() }
+      await assert.rejects(failedFlush, /injected first append failure/)
+      checkOwnership(treeChild, false)
+      pausedId = treeChild.id
+      const retried = Promise.all([ctx.sessions.flush(treeChild), ctx.sessions.flush(treeChild)])
+        .then(() => { completionOrder.push('flushed') })
+      await registrationEntered.promise
+      let flushAfterTitle: Promise<boolean>
+      try {
+        assert.equal(onDisk(treeChild), false, 'the real registry has not been allowed to write yet')
+        title(treeChild, 'written while registration waits')
+        flushAfterTitle = ctx.sessions.flush(treeChild)
+        await ctx.sessions.flush(seededChild.agent.session)
+        await setImmediate()
+      } finally { permitRegistration.resolve() }
+      await Promise.all([retried, flushAfterTitle])
+      assert.deepEqual(completionOrder, ['registered', 'flushed'])
+
+      checkOwnership(treeChild, true)
+      const durable = await stored(treeChild)
+      assert.deepEqual(durable.map(event => event.seq), treeChild.snapshotEvents().map(event => event.seq))
+      assert.ok(durable.some(event => event.type === 'user/message'))
+      assert.ok(durable.some(event => event.type === 'session/title'))
+      await ctx.sessions.flush(treeChild)
+      checkOwnership(treeChild, true)
+      console.log('PASS fresh child ownership follows the first successful append once, including a flush retry')
       console.log('PASS CR-1 /rewind: an unseeded child keeps the cut policy and stays unpublished')
     } finally { rewindChannel.releaseContributions() }
 

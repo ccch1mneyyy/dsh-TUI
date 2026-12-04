@@ -130,6 +130,19 @@ export function isPolicyPlaneActivity(event: SessionEvent): boolean {
 
 const unstoredSessions = new WeakSet<Session>()
 
+// A fork's workspace ownership follows its first successful JSONL append.
+// A discarded, never-written session must also stay unregistered if a late
+// factory continuation tries to attach it after the writer closed.
+interface WorkspacePublication { attach?: () => Promise<unknown>; closed?: boolean }
+const pendingWorkspace = new WeakMap<Session, WorkspacePublication>()
+
+export function deferFreshWorkspace(session: Session, attach: () => Promise<unknown>): boolean {
+  const pending = pendingWorkspace.get(session)
+  if (pending === undefined) return false
+  if (!pending.closed) pending.attach ??= attach
+  return true
+}
+
 /** Initialization-only fresh session with no persistence requested yet. */
 export function isUnstoredFreshSession(session: Session | undefined): boolean {
   return session !== undefined && unstoredSessions.has(session)
@@ -162,7 +175,11 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
     (!deferred || concreteService(listener.fiber) !== routingFiber)
   let stopEvents: (() => void) | undefined
   let stopFlush: (() => void) | undefined
+  let workspaceWrite: Promise<unknown> | undefined
+  const workspace: WorkspacePublication = {}
   const release = (): void => {
+    workspace.closed = true
+    workspace.attach = undefined
     deferred = false
     stopEvents?.()
     stopFlush?.()
@@ -180,9 +197,22 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
     while (deferred) {
       const events = snapshotLiveSessionEvents(session)
       const suffix = events.slice(storedCount)
-      if (suffix.length === 0) { release(); break }
+      if (suffix.length === 0) {
+        // Let the provider route later events while flush/close still join the
+        // first workspace write. Neither can finish ahead of that registration.
+        deferred = false
+        try { if (workspaceWrite !== undefined) await workspaceWrite } finally { release() }
+        break
+      }
       await writer.append(suffix)
       storedCount = events.length
+      if (pendingWorkspace.delete(session)) {
+        const attach = workspace.attach
+        workspace.attach = undefined
+        workspaceWrite = attach?.().catch((error: unknown) => {
+          ctx.logger.warn(`dsh-tui: fresh session "${session.id}" workspace registration failed: ${String(error)}`)
+        })
+      }
     }
   })().finally(() => { draining = undefined })
 
@@ -205,6 +235,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
 
   ctx.effect(() => {
     unstoredSessions.add(session)
+    pendingWorkspace.set(session, workspace)
     session[Context.filter] = filter
     writer.flush = guardedFlush
     writer.close = guardedClose

@@ -11,7 +11,7 @@ import { closeLiveForkTurn } from '../compat/liveSession.js'
 import { createFreshAgent, isUnstoredFreshSession } from '../fresh-agent.js'
 import { composePreset, resolvePersistedPreset, runningPresetOf } from '../presets.js'
 import { holdsNoConversation, latestPolicyFacts, replayPolicyFacts } from '../session-seed.js'
-import { attachSessionToWorkspace } from '../workspace.js'
+import { attachForkToWorkspace } from '../workspace.js'
 import { reserveNewSession } from '../../sessionMounts.js'
 import { modelSeamOf } from './model-selection.js'
 import { forkTarget, rewindTarget, turnUserText } from '../sessionTree.js'
@@ -159,7 +159,7 @@ export function createTreeRewindAction(
     }
     if (!deps.binding.isCurrent(adoption)) { await deps.binding.abandon(candidate); reservation.abandon(); return null }
     try {
-      await attachSessionToWorkspace(ctx, sourceCwd, childId)
+      await attachForkToWorkspace(ctx, sourceCwd, dshHandleOf(candidate).agent.session)
     } catch (error) {
       deps.notify(t('rewind-attach-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'warning', timeoutMs: 8000 })
     }

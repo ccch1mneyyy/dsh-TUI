@@ -9,8 +9,9 @@
  * @module @deepseek-harness-tui/dsh-tui/workspace
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
+import { deferFreshWorkspace } from './fresh-agent.js'
 
 /**
  * Find or create the Workspace for `cwd`, then durably account `sessionId`.
@@ -31,4 +32,11 @@ export async function attachSessionToWorkspace(
   const workspace = await registry.resolveByPath(cwd) ?? await registry.create(cwd)
   await workspace.attachSession(sessionId)
   return true
+}
+
+/** Seeded forks own their workspace immediately. A fresh cut first earns
+ * ownership when its JSONL writer successfully hands off the first suffix. */
+export async function attachForkToWorkspace(ctx: Context, cwd: string, session: Session): Promise<void> {
+  const attach = () => attachSessionToWorkspace(ctx, cwd, session.id)
+  if (!deferFreshWorkspace(session, attach)) await attach()
 }
