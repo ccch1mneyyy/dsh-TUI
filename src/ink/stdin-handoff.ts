@@ -22,3 +22,26 @@ export function detachHandoffStdin(
   input._handle?.readStop?.()
   stdin.unref?.()
 }
+
+/** Park the native read before switching the shared TTY to cooked mode. */
+export function suspendEditorRead(stdin: NodeJS.ReadStream): (() => void) | undefined {
+  const input = stdin as NodeJS.ReadStream & {
+    _handle?: { reading: boolean; readStop(): number }
+    _readableState?: { reading: boolean }
+  }
+  const handle = input._handle
+  const state = input._readableState
+  if (!state || typeof handle?.readStop !== 'function' || handle.readStop() !== 0) return
+
+  // A queued read(0) can rearm the device after readStop(). Hold its refill
+  // method until raw mode is restored, including across stdin.pause() ticks.
+  const originalRead = input._read
+  input._read = () => {}
+  handle.reading = false
+  return () => {
+    // Match Node's own stdin pause bookkeeping. The next ordinary read()
+    // starts in the restored mode and uses the stream's usual error path.
+    input._read = originalRead
+    state.reading = false
+  }
+}
