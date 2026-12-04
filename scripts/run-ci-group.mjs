@@ -920,6 +920,8 @@ const GROUPS = {
 // 字段行因此标 7 行、画 1 行，白留 6 行——60..130 列逐宽度断言页脚恒 3 行且提示
 // 行紧贴字段行。
     ["verify-status-footer-narrow", ['node', '--import', 'tsx/esm', 'scripts/verify-status-footer-narrow.tsx']],
+// 缓存本次/累计口径、设置归一化、可用宽度降级、缺失与真实零值。
+    ["verify-cache-scope", ['node', '--import', 'tsx/esm', 'scripts/verify-cache-scope.tsx']],
 // 底栏字段名单（statusBar.pluginFieldsOrder）：`*`/空串/三组的语法、canonical
 // 归一化、组即槽的渲染覆写，以及 key 语法/槽名与 status.ts 不漂移。
     ["verify-plugin-field-order", ['node', '--import', 'tsx/esm', 'scripts/verify-plugin-field-order.ts']],
