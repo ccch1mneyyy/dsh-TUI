@@ -80,50 +80,36 @@ type TextCursor = { text: string; revealed: number }
 /** Numeric cursor (tool-card body line counts). */
 type CountCursor = { total: number; revealed: number }
 
-const textCursors = new Map<string, TextCursor>()
-const countCursors = new Map<string, CountCursor>()
-/**
- * Keys whose reveal has COMPLETED (caught up, snapped, or replaced). A
- * completed key must not re-create a cursor on a later active read — the
- * content is already fully on screen, and re-revealing would blank it and
- * typewrite again.
- *
- * Deliberately UNBOUNDED. The 2048-entry FIFO this replaced dropped the
- * oldest half, which turns "already painted once" back into "never painted".
- * Its premise — that a forgotten row re-paints full through the
- * `active: false` path — does not hold: `fresh` is set when a live turn
- * settles and is never cleared, so a remounted row keeps claiming
- * liveliness and gets typewritten again from its first character (#1787).
- * Long sessions were exactly the case that overflowed.
- *
- * Growth follows the session, not time: at most a few short keys per row
- * (`a{id}`, `r{id}`, `tool:{callId}`, `tool:{callId}:split`), on rows that
- * stay resident — `foldRows` never drops a row, and the projection's
- * merge/replace paths are the only removers (their ids are never reused, so
- * the leftover keys cost memory but cannot collide). It is every RENDERED
- * row, not only the ones that revealed: a history read registers a caught-up
- * text cursor, and the next tick retires it into `completedReveals`.
- * Measured on V8: 50k `a{id}` keys ≈ 2.4 MB, 50k `tool:{callId}:split`
- * keys ≈ 12.3 MB — second-order next to the ChatRow objects the same
- * session already holds. The contributor guide's long-session memory rule
- * asks for a measured alternative before removing a cache bound; the
- * measurement is above, and the alternative does not exist while `fresh`
- * is never cleared: any count-based bound re-opens #1787 (an evicted
- * off-screen row re-reads as active and typewrites once it scrolls back).
- *
- * It also grows on the render path, which the same guide warns about under
- * its unbounded render-phase collection rule. The distinction from the
- * neighbouring `HEIGHTS_CACHE_MAX` FIFO in MessageList is what an eviction
- * costs there: a forgotten height only mis-estimates geometry and falls
- * back to `DEFAULT_ROW_HEIGHT`, while a forgotten key re-typewrites the
- * row — the exact report this comment exists for. Making `fresh`
- * transactional would lift the constraint; that is a projection change,
- * tracked in #1795.
- */
-const completedReveals = new Set<string>()
+/** A row can paint its main text/body and a separate split-diff body. */
+export type RevealKey = { readonly scope: string | undefined }
+type RevealPart = 'body' | 'split'
 
-function markRevealCompleted(key: string): void {
-  completedReveals.add(key)
+type RevealMemory = {
+  readonly rows: WeakMap<object, Partial<Record<RevealPart, RevealKey>>>
+  readonly completed: WeakSet<RevealKey>
+}
+
+const scopes = new Map<string | undefined, RevealMemory>()
+const textCursors = new Map<RevealKey, TextCursor>()
+const countCursors = new Map<RevealKey, CountCursor>()
+// History needs the painted prefix only until the next real reveal tick.
+// Replacing this map releases folded text even when its row stays hidden.
+// The outer weak key also lets an unmounted root discard its current batch.
+let history: WeakMap<RevealMemory, WeakMap<RevealKey, TextCursor>> | undefined
+
+function memory(scope: string | undefined): RevealMemory {
+  let state = scopes.get(scope)
+  if (state === undefined) {
+    state = { rows: new WeakMap(), completed: new WeakSet() }
+    scopes.set(scope, state)
+  }
+  return state
+}
+
+function markRevealCompleted(key: RevealKey): void {
+  const state = memory(key.scope)
+  history?.get(state)?.delete(key)
+  state.completed.add(key)
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +152,7 @@ registerOverflowQuench('reveal.tick', ms => {
 })
 
 function revealTick(): void {
+  history = undefined
   let advanced = false
   for (const [key, cursor] of textCursors) {
     const total = cursor.text.length
@@ -216,51 +203,32 @@ export function getRevealVersion(): number {
 }
 
 /** Force-complete (and forget) a cursor: expanded card, replaced view, … */
-export function snapReveal(key: string): void {
-  if (textCursors.delete(key) || countCursors.delete(key)) markRevealCompleted(key)
+export function snapReveal(key: RevealKey): void {
+  if (textCursors.delete(key) || countCursors.delete(key) || history?.get(memory(key.scope))?.has(key)) markRevealCompleted(key)
 }
 
-/** Scope separator: NUL never appears in a row id or a call id, so a scoped
- *  key stays unambiguous and one root clears its own entries by prefix. */
-const REVEAL_SCOPE_SEPARATOR = '\u0000'
-
-/**
- * Key for `key` inside `scope`. Every Chat root owns its reveal memory: ids
- * restart at 0 inside a root, so a sibling root's rebind must not clear (or
- * inherit) another root's completed keys. `undefined` keeps the bare key —
- * single-root scripts, tests, and any caller outside a Chat provider.
+/** Completion follows one row across immutable snapshots and remounts.
+ * Each scope only weakly references rows. Sibling roots and different tool
+ * surfaces have independent keys when they render the same row.
  */
-export function scopeRevealKey(scope: string | undefined, key: string): string {
-  return scope === undefined ? key : `${scope}${REVEAL_SCOPE_SEPARATOR}${key}`
+export function scopeRevealKey(scope: string | undefined, row: object, part: RevealPart = 'body'): RevealKey {
+  const rows = memory(scope).rows
+  let keys = rows.get(row)
+  if (keys === undefined) {
+    keys = {}
+    rows.set(row, keys)
+  }
+  return keys[part] ??= { scope }
 }
 
-/**
- * Session boundary (agent switch, `/resume`, rewind adopt): row ids restart
- * at 0, so a key from the previous session (`a12`) names a different row in
- * the new one. Drop both the completed memory and any in-flight cursors —
- * replayed rows read with `active: false` and paint complete anyway, while
- * the new session's live rows must be free to animate from scratch. The
- * scheduler, listeners and version store stay intact: the mounted tree keeps
- * subscribing, and clearing both cursor tables stops the timer synchronously.
- *
- * Known residue: a backend `conversation_reset` also restarts row ids, but it
- * is a channel-layer event that never crosses into the UI — that path keeps
- * its stale keys, so the first rows after such a reset paint without a
- * reveal. The old 2048 FIFO used to heal this by accident once a session had
- * revealed past the cap; with no eviction it is permanent until the agent
- * changes. Covering it needs a row-id-regression signal from the channel;
- * tracked in #1795.
- */
+/** Release a retired root/binding and stop any of its active work. */
 export function resetRevealSession(scope: string): void {
-  const prefix = `${scope}${REVEAL_SCOPE_SEPARATOR}`
-  for (const key of [...textCursors.keys()]) {
-    if (key.startsWith(prefix)) textCursors.delete(key)
+  scopes.delete(scope)
+  for (const key of textCursors.keys()) {
+    if (key.scope === scope) textCursors.delete(key)
   }
-  for (const key of [...countCursors.keys()]) {
-    if (key.startsWith(prefix)) countCursors.delete(key)
-  }
-  for (const key of [...completedReveals]) {
-    if (key.startsWith(prefix)) completedReveals.delete(key)
+  for (const key of countCursors.keys()) {
+    if (key.scope === scope) countCursors.delete(key)
   }
   stopRevealTimerIfIdle()
 }
@@ -295,28 +263,44 @@ export type RevealReadOptions = {
  * {@link revealTextOf} without the slice allocation (layout signatures read
  * this every render for every visible row).
  */
-export function revealLengthOf(key: string, text: string, options: RevealReadOptions): number {
+export function revealLengthOf(key: RevealKey, text: string, options: RevealReadOptions): number {
   if (!options.enabled) {
     // Mid-stream settings toggle off: retire any cursor, show everything.
-    if (textCursors.delete(key)) {
+    if (textCursors.delete(key) || history?.get(memory(key.scope))?.has(key)) {
       markRevealCompleted(key)
       stopRevealTimerIfIdle()
     }
     return text.length
   }
-  const existing = textCursors.get(key)
+  const state = memory(key.scope)
+  let existing = textCursors.get(key)
+  let pending = history?.get(state)
+  const parked = pending?.get(key)
+  if (parked !== undefined) {
+    if (parked.text === text) return text.length
+    existing = parked
+    pending?.delete(key)
+    state.completed.delete(key)
+    textCursors.set(key, existing)
+  }
   if (existing === undefined) {
     // Completed earlier (caught up / snapped / replaced): paint full — a
     // re-reveal would blank the already-complete content and typewrite it
     // again.
-    if (completedReveals.has(key)) return text.length
+    if (state.completed.has(key)) return text.length
     if (!options.active) {
       // Painted as history (a settled live row, a replayed row). Remember
       // that the whole text is already on screen: a live continuation reuses
       // this key, and without the caught-up cursor it would fall into the
       // active branch below, create `revealed: 0` and typewrite the row
       // again from its first character. Already complete, so no timer.
-      textCursors.set(key, { text, revealed: text.length })
+      state.completed.add(key)
+      if (pending === undefined) {
+        pending = new WeakMap()
+        history ??= new WeakMap()
+        history.set(state, pending)
+      }
+      pending.set(key, { text, revealed: text.length })
       return text.length
     }
     textCursors.set(key, { text, revealed: 0 })
@@ -346,7 +330,7 @@ export function revealLengthOf(key: string, text: string, options: RevealReadOpt
  * streaming renderer (StreamingMarkdown); the monotonic prefix it receives
  * keeps its stable-prefix memoization fully effective.
  */
-export function revealTextOf(key: string, text: string, options: RevealReadOptions): string {
+export function revealTextOf(key: RevealKey, text: string, options: RevealReadOptions): string {
   const len = revealLengthOf(key, text, options)
   if (len >= text.length) return text
   return text.slice(0, safeSliceEnd(text, len))
@@ -359,7 +343,7 @@ export function revealTextOf(key: string, text: string, options: RevealReadOptio
  * append-vs-replace decision for growing totals (pass a fresh key or call
  * {@link snapReveal} when the content behind the same key is replaced).
  */
-export function revealLinesOf(key: string, total: number, options: RevealReadOptions): number {
+export function revealLinesOf(key: RevealKey, total: number, options: RevealReadOptions): number {
   if (total <= REVEAL_MIN_STEP) {
     // Nothing worth animating (a one-line "Running…" card): retire and
     // return full — also covers total === 0.
@@ -378,7 +362,7 @@ export function revealLinesOf(key: string, total: number, options: RevealReadOpt
   }
   const existing = countCursors.get(key)
   if (existing === undefined) {
-    if (completedReveals.has(key)) return total
+    if (memory(key.scope).completed.has(key)) return total
     if (!options.active) return total
     countCursors.set(key, { total, revealed: 0 })
     ensureRevealTimer()
@@ -406,10 +390,17 @@ export function revealLinesOf(key: string, total: number, options: RevealReadOpt
 export function resetRevealForTest(): void {
   textCursors.clear()
   countCursors.clear()
-  completedReveals.clear()
+  scopes.clear()
+  history = undefined
   stopRevealTimerIfIdle()
   revealListeners.clear()
   revealVersionValue = 0
+}
+
+/** Whether the full painted prefix is still available for a same-tick append. */
+export function hasRevealHistoryForTest(key: RevealKey): boolean {
+  const state = scopes.get(key.scope)
+  return state !== undefined && history?.get(state)?.has(key) === true
 }
 
 /** Whether the shared scheduler currently runs (refcount assertions). */

@@ -3490,10 +3490,8 @@ export function Chat({
       case 'clear':
         channel.clear()
         // channel.clear() resets row ids to 0; stale expanded/selection
-        // state would mis-highlight fresh rows (known-limitation fix). The
-        // reveal memory is keyed by the same ids: left alone, the new
-        // session's first rows would hit the old `a0…aN` entries and paint
-        // without their reveal.
+        // state would mis-highlight fresh rows. Also retire any moving
+        // reveal cursors for the discarded transcript immediately.
         resetRevealSession(revealScope)
         setExpandedRows(new Set())
         setStreamViewToggledRows(new Set())
