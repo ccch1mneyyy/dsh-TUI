@@ -33,6 +33,10 @@ if (process.env.DSH_TUI_CLAUDE_LIVE !== '1') {
   process.exit(0)
 }
 
+// Pin the composer's DATA_DIR under a throwaway home while loading the TUI.
+const cliHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+await import('./lib/fake-home.mjs')
+
 const { pinHaikuOrExit } = await import('./lib/claude-haiku-only.mjs')
 pinHaikuOrExit('verify-claude-headless', (await import('../src/utils/paths.js')).DATA_DIR)
 
@@ -59,6 +63,13 @@ const [{ Writable, PassThrough }, { mkdtempSync, readFileSync, rmSync, writeFile
   ])
 
 type AgentSession = import('../src/agent/session.js').AgentSession
+
+// The opted-in CLI needs its native executable and its own config/session
+// paths. Preserve unset variables and explicit CLAUDE_CONFIG_DIR exactly.
+for (const [key, value] of Object.entries(cliHome)) {
+  if (value === undefined) delete process.env[key]
+  else process.env[key] = value
+}
 
 setLang('en')
 let passed = 0
