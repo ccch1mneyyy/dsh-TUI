@@ -73,6 +73,14 @@ file 0600).
   whose workspace covers the session directory are ever dialed. With no
   match the integration stays silently disabled and a foreign project is
   never connected.
+- **Connect-phase retry**: before the first connection is established, the
+  TUI makes up to five attempts, with chained delays of 0.5s / 1.5s / 3s / 6s
+  after failed attempts. Each attempt shares a 300 ms handshake budget across
+  its candidates. Exhaustion normally takes about 11–12.5 seconds; event-loop
+  delays can extend it. Retries continue in the background without blocking
+  the TUI. Once connected, a later drop still degrades
+  silently by design and is **not** reconnected automatically — rediscovery
+  happens when you switch sessions or change the working directory.
 
 Afterwards:
 
@@ -177,8 +185,9 @@ appears; clicking it starts a new session (`dsh-tui-vscode.open`).
 - The connection speaks protocol v2: the TUI sends `ide/hello`, the
   extension answers `ide/hello_ack`, then `selection_changed` pushes
   selections.
-- Without an IDE or on disconnect, everything degrades silently with zero
-  impact on the rest of the TUI.
+- Until the first connection is established, the client makes at most five
+  attempts with backoff; without an IDE, or after a drop once connected,
+  everything degrades silently with zero impact on the rest of the TUI.
 
 ### Configuration
 
