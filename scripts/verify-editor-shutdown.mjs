@@ -25,11 +25,12 @@ if (process.argv[2] === 'child') {
 } else {
   const { default: React } = await import('react')
   const { default: xterm } = await import('@xterm/headless')
-  const { render, Text, AlternateScreen, useInput } = await import('../lib/types/ui.js')
+  const { render, renderSync, Text, AlternateScreen, useInput } = await import('../lib/types/ui.js')
   const { editInExternalEditor } = await import('../lib/types/utils/externalEditor.js')
   const { finishExit } = await import('../lib/types/dsh-adapter/plugin.js')
 
   const cases = [
+    'unmount-on-frame', 'replace-on-frame',
     'unmount', 'finishExit', 'replace-inline', 'replace-alt', 'replace-new-input',
     'close-while-preparing', 'replace-while-preparing', 'return-before-unmount',
   ]
@@ -77,6 +78,47 @@ if (process.argv[2] === 'child') {
       process.env.EDITOR_READY = join(dir, 'ready')
       process.env.EDITOR_FINISH = join(dir, 'finish')
       process.env.VISUAL = '"' + process.execPath + '" "' + self + '" child'
+      if (mode.endsWith('-on-frame')) {
+        let armed = false
+        let triggered = false
+        const listener = () => {}
+        const read = stdin._read
+        stdin._handle = { reading: true, readStop() { return 0 } }
+        handle = await render(React.createElement(Text, null, 'inline'), {
+          ...options,
+          onFrame() {
+            if (!armed) return
+            armed = false
+            triggered = true
+            if (mode === 'unmount-on-frame') handle.unmount()
+            else {
+              handle.cleanup()
+              replacement = renderSync(React.createElement(Reader), options)
+            }
+            stdin.on('readable', listener)
+          },
+        })
+        await flush()
+        armed = true
+        writeFileSync(process.env.EDITOR_FINISH, '')
+        editing = editInExternalEditor('draft')
+        assert.equal((await editing).kind, 'unchanged')
+        assert.ok(triggered, 'handoff must flush a frame')
+        const outcome = {
+          startedChild: existsSync(process.env.EDITOR_READY),
+          keptRead: stdin._read === read,
+          keptListener: stdin.listeners('readable').includes(listener),
+        }
+        assert.deepEqual(outcome, { startedChild: false, keptRead: true, keptListener: true })
+        await flush()
+        assert.equal(term.buffer.active.type, 'normal')
+        if (replacement) {
+          stdin.write('k')
+          await waitFor(() => input === 'k')
+        }
+        console.log('PASS', mode)
+        continue
+      }
       handle = await render(React.createElement(Text, null, 'inline'), options)
       await flush()
       assert.equal(term.buffer.active.type, 'normal')

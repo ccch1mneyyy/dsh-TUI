@@ -579,6 +579,9 @@ export default class Ink {
     if (this.isUnmounted || instances.get(this.options.stdout) !== this) return false
     editorOwners.set(this.options.stdout, this)
     this.pause();
+    // pause() flushes React and calls the public onFrame callback. It may
+    // synchronously unmount this root or give its terminal to another one.
+    if (this.isUnmounted || instances.get(this.options.stdout) !== this) return false
     this.sixelCursorHeal.reset()
     this.app?.querier.suspend();
     if (this.terminalQueryResumeTimer !== null) {
