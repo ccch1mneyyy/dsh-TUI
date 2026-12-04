@@ -19,9 +19,14 @@ function check(label: string, ok: boolean): void {
   checks++; if (!ok) failed++
   console.log(`${ok ? 'PASS' : 'FAIL'} ${label}`)
 }
-async function mount(cols: number, rows: number, tall = false) {
+async function mount(cols: number, rows: number, tall = false, atBottom = false) {
   const term = new Terminal({ cols, rows, scrollback: 500, allowProposedApi: true })
-  await writeParsed(term, 'SHELL-HISTORY-ANCHOR\r\nprompt$ dsh\r\n')
+  await writeParsed(term, atBottom
+    ? '\r\n'.repeat(rows - 2) + 'PREVIOUS-SHELL-LINE\r\n'
+    : 'SHELL-HISTORY-ANCHOR\r\nprompt$ dsh\r\n')
+  if (atBottom && (term.buffer.active.cursorY !== rows - 1 || viewportLines(term)[rows - 2] !== 'PREVIOUS-SHELL-LINE')) {
+    throw new Error('Expected the shell line directly above a bottom-row launch')
+  }
   class Input extends PassThrough {
     isTTY = true
     isRaw = false
@@ -82,6 +87,18 @@ async function mount(cols: number, rows: number, tall = false) {
   }
   return { term, stdin, stdout, chunks, inputs, expectedInputs, allLines, viewport, has, ink, key, parsed, afterFrame, close, frames: () => frames }
 }
+if (!ordinary) {
+  const h = await mount(80, 24, false, true)
+  try {
+    check('bottom-row launch paints the first frame', await settled(() => h.has('ANCHOR_A')))
+    await h.parsed()
+    check('first frame preserves the preceding shell line', h.has('PREVIOUS-SHELL-LINE'))
+    const depth = h.term.buffer.active.baseY
+    h.key('n')
+    check('next frame retains shell history without scrolling again', await settled(() => h.has('ANCHOR_B')) &&
+      h.has('PREVIOUS-SHELL-LINE') && h.term.buffer.active.baseY === depth)
+  } finally { await h.close() }
+}
 const cases = ordinary ? [[80, 24, false]] as const : [[80, 24, false], [36, 12, false], [80, 24, true], [36, 12, true]] as const
 for (const [cols, rows, tall] of cases) {
   const name = `${ordinary ? 'WezTerm' : 'JediTerm'}/${cols}x${rows}/${tall ? 'tall' : 'short'}`
@@ -111,10 +128,16 @@ for (const [cols, rows, tall] of cases) {
       let phase = 3
       for (const action of ['Ctrl+L', 'clearScrollbackAndRedraw', 'editor return'] as const) {
         const frame = h.frames()
+        if (action === 'clearScrollbackAndRedraw') {
+          await writeParsed(h.term, `\x1b[HSCROLLBACK-PRECONDITION\x1b[${rows};1H\r\n`)
+          const mark = h.allLines().findIndex(line => line.includes('SCROLLBACK-PRECONDITION'))
+          check(`${name}: unique marker in native scrollback before clear`, mark >= 0 && mark < h.term.buffer.active.baseY)
+        }
         if (action === 'Ctrl+L') h.key('\x0c')
         else if (action === 'clearScrollbackAndRedraw') h.ink.clearScrollbackAndRedraw()
         else { h.ink.enterAlternateScreen(); h.ink.exitAlternateScreen() }
         await h.afterFrame(frame)
+        if (action === 'clearScrollbackAndRedraw') check(`${name}: native mark removed by immediate clear`, !h.has('SCROLLBACK-PRECONDITION'))
         const row = ordinary ? 0 : rows - 2
         check(`${name}: ${action} restores expected row ${row}`, h.viewport()[row]?.includes(`ANCHOR_${String.fromCharCode(65 + phase)}`) === true)
         if (!await settled(() => !isInputSuppressed())) throw new Error('Editor input quarantine did not finish')

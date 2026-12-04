@@ -632,9 +632,14 @@ export class LogUpdate {
     // ~73 LF/s measured) for a screen that changed nothing visible, refilling
     // a 1000-row phone scrollback window with duplicate viewports in seconds.
     // Same destination, no scroll: fall through to moveCursorTo.
+    // The first inline frame can start on the terminal's physical bottom row.
+    // Materialize its park row before the JediTerm rewrite rewinds from it.
+    // A relative cursor-down would clamp there and erase the preceding shell row.
+    const jediTermInline = !altScreen && prev.viewport.height > 1 && isJetBrainsIdeTerminal()
+    const firstFramePark = jediTermInline && prev.screen.height === 0 && next.cursor.y === next.screen.height
     if (altScreen) {
       // no-op; next frame's CSI H anchors cursor
-    } else if (next.cursor.y >= next.viewport.height) {
+    } else if (next.cursor.y >= next.viewport.height || firstFramePark) {
       // Target row is below the visible viewport: only LF can create it.
       // Move to column 0 of current line, then emit newlines to reach target row
       screen.txn(prev => {
@@ -713,9 +718,7 @@ export class LogUpdate {
     // unaffected: its per-frame CSI H anchor + BSU/ESU atomic frames already
     // keep the block renderer consistent.
     if (
-      !altScreen &&
-      isJetBrainsIdeTerminal() &&
-      prev.viewport.height > 1 &&
+      jediTermInline &&
       !result.some(patch => patch.type === 'clearTerminal')
     ) {
       logForDebugging(
