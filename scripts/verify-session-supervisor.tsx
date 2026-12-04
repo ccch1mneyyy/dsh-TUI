@@ -615,6 +615,47 @@ async function openSupervisor(config: StubChannelConfig): Promise<SupervisorScre
   return mountSupervisor(makeChannel(config))
 }
 
+// A real SGR first-click can arrive after the rail is painted and before
+// React flushes its passive effects. Exercise that ordering on every run.
+{
+  const { useSessionSupervisor } = await import('../src/screens/sessionSupervisor/useSessionSupervisor.js')
+  const groupA = session({ id: 'early-a', cwd: alphaDir })
+  const groupB = session({ id: 'early-b', cwd: betaDir })
+  const target = makeChannel({ registry: [], cwd: betaDir, backendId: 'claude', sessions: [groupA, groupB] })
+  let latest: ReturnType<typeof useSessionSupervisor> | undefined
+  let picked = false
+  function FirstPick(): null {
+    const model = useSessionSupervisor({ channel: target.channel, home: sandbox, columns: COLS, rows: ROWS,
+      onOpenSession: async () => ({ ok: true }), onNewSession: async () => true,
+      onStopSession: async () => true, liveStateOf: () => undefined })
+    React.useLayoutEffect(() => {
+      const index = model.railEntries.findIndex(entry => entry.path === alphaDir)
+      if (picked || index < 0) return
+      picked = true
+      model.railRef.current = index
+      model.setRailFocus(index)
+      model.selectEntry(model.railEntries[index]!)
+    })
+    React.useEffect(() => { latest = model })
+    return null
+  }
+  const screen = new XTerm({ cols: COLS, rows: ROWS })
+  const app = await render(<React.StrictMode><FirstPick /></React.StrictMode>, {
+    stdin: new FakeStdin() as never, stdout: new FakeStdout(screen) as never,
+    stderr: new FakeStderr() as never, exitOnCtrlC: false, patchConsole: false,
+  })
+  try {
+    check('a first-commit pick keeps its group, focused rail row and session', await settled(() => picked
+      && latest?.selected?.path === alphaDir && latest.railEntries[latest.railFocus]?.path === alphaDir
+      && latest.visibleSessions.some(row => row.id === 'early-a')))
+    target.plan = { sessions: [groupB] }
+    await latest?.reload()
+    check('removing the picked group restores the remaining workspace and its cursor', await settled(() =>
+      latest?.railEntries.length === 1 && latest.selected?.path === betaDir
+      && latest.railEntries[latest.railFocus]?.path === betaDir && latest.visibleSessions.some(row => row.id === 'early-b')))
+  } finally { app.unmount() }
+}
+
 console.log('native caret follows workspace, session and live filter focus')
 for (const inline of [false, true]) {
   for (const cols of [120, 36]) {
