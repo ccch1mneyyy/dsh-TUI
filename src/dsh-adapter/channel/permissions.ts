@@ -1,6 +1,6 @@
 import { t } from '../../i18n.js'
 import { PERMISSION_PRESET_AUTO } from '../../permissionPresetLabels.js'
-import { type SessionModeSpec } from '../../sessionModes.js'
+import { CANONICAL_PERMISSION_BUNDLES, type SessionModeSpec } from '../../sessionModes.js'
 import { cleanRenderText } from '../sanitize.js'
 import type { PermissionPresetOption, PermissionPresetService, PermissionPresetSnapshot } from './types.js'
 
@@ -131,6 +131,18 @@ export function permissionBundlesFromService(service: unknown): readonly Permiss
   return bundles
 }
 
+/** The deployment owns stock-looking ids too. Only use translated stock
+ *  claims when the registry confirms both knobs on this selectable preset. */
+function permissionOptionText(runtime: PermissionPresetRuntime, option: PermissionPresetOption): PermissionPresetOption {
+  const stock = CANONICAL_PERMISSION_BUNDLES.find(bundle => bundle.value === option.value)
+  if (stock === undefined) return option
+  try {
+    const bundle = runtime.resolve?.(option.value)
+    if (isRecord(bundle) && bundle.sandbox === stock.sandbox && bundle.approval === stock.approval) return option
+  } catch { /* The option itself remains available with its registry wording. */ }
+  return { ...option, useRegistryText: true }
+}
+
 /** The registry's current readback for one subject. Real harness registries
  *  resolve `current(session)` through their session-projections seam; earlier
  *  contract versions folded a raw event log. Try the subject as given, then
@@ -165,7 +177,7 @@ export function permissionPresetSnapshotFromService(
     for (const name of names) {
       const option = normalizePermissionPresetOption(optionOf(name))
       if (option === undefined || option.value !== name) return unavailablePermissionPresetSnapshot()
-      options.push({ ...option })
+      options.push(permissionOptionText(runtime, option))
     }
 
     let currentValue: unknown
@@ -187,7 +199,7 @@ export function permissionPresetSnapshotFromService(
     if (typeof currentValue !== 'string' || (currentValue !== PERMISSION_PRESET_CUSTOM && !seen.has(currentValue))) {
       return unavailablePermissionPresetSnapshot()
     }
-    const currentOption = normalizePermissionPresetOption(optionOf(currentValue))
+    let currentOption = normalizePermissionPresetOption(optionOf(currentValue))
     if (currentOption === undefined || currentOption.value !== currentValue) return unavailablePermissionPresetSnapshot()
     if (currentValue !== PERMISSION_PRESET_CUSTOM) {
       const rosterOption = options.find(option => option.value === currentValue)
@@ -198,6 +210,7 @@ export function permissionPresetSnapshotFromService(
       ) {
         return unavailablePermissionPresetSnapshot()
       }
+      currentOption = rosterOption
     }
 
     return freezePermissionPresetSnapshot({
