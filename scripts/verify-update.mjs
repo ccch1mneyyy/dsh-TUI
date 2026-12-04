@@ -160,6 +160,7 @@ function copyUpdateModule(dstDir) {
   // #1844: update.js now imports the neutral engine planner and the host
   // contract constants (package name + peer key, never host modules).
   cpSync(new URL('../lib/types/updateHost.js', import.meta.url), join(dstDir, 'updateHost.js'))
+  cpSync(new URL('../lib/types/dsh-adapter/vite-plus-install.js', import.meta.url), join(dstDir, 'dsh-adapter', 'vite-plus-install.js'))
   cpSync(new URL('../lib/types/dsh-adapter/contract.js', import.meta.url), join(dstDir, 'dsh-adapter', 'contract.js'))
   cpSync(new URL('../lib/types/dsh-adapter/host-contract.js', import.meta.url), join(dstDir, 'dsh-adapter', 'host-contract.js'))
   const packageRoot = dstDir.endsWith(join('lib', 'types')) ? join(dstDir, '..', '..') : join(dstDir, '..')
