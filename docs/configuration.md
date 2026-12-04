@@ -489,6 +489,19 @@ DeepSeek 流程必须经回调完成，**没有**手动粘贴授权码的回退�
 
 ## 组合约束
 
+在仅使用 TUI 的 profile 中，可在其 `cordis.patch.yml` 配置已有设置行来指定子代理可选模型。provider 和 model 填自己配置中的 ID。
+
+```yaml
+- id: dsh-tui-subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: deepseek-official
+        model: deepseek-flash
+```
+
+若在同一组中直接插入未设 `disabled` 条件的官方 `subagent-model-selection-settings` 行，则由官方行提供设置。若自定义行带条件或位于嵌套组，可按上例覆盖已有设置行，或先禁用该行再插入自己的设置行。宿主在创建 Agent 时记录策略，保留会话中已有的策略事件。
+
 - `user-interaction` 服务通常由 `dsh-base` 提供。本插件会在裸装时兜底创建，
   但 profile patch 不应重复插入。
 - 自定义插入 subagent provider 时，核心 `subagent` 服务必须先挂载。

@@ -16,7 +16,10 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
 import { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
-import { evaluate } from '@deepseek-ai/cordis-plugin-loader'
+import { Context } from '@deepseek-ai/cordis'
+import { evaluate, Loader } from '@deepseek-ai/cordis-plugin-loader'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { expectedUpstreamSourceVersion, prepareUpstreamSourceResolver } from './upstream-source-baseline.mjs'
 
 const yamlOptions = { logLevel: 'silent' }
@@ -293,6 +296,46 @@ for (const baseline of baselines) {
     assert.equal(presetConfig.roots.length, 1, `${baseline.label}: legacy packages need exactly one system preset root`)
     assert.equal(presetConfig.roots[0]?.trust, 'system', `${baseline.label}: legacy preset root must keep system trust`)
   }
+}
+
+// Exercise actual entry creation order and the policy recorded on an agent's session.
+const fallback = insertedRows(tuiPatches).find(row => row.id === 'dsh-tui-subagent-model-selection-settings')
+const allowedModels = [{ provider: 'fixture-provider', model: 'fixture-model' }]
+const official = { id: 'subagent-model-selection-settings', name: fallback.name, config: { enabled: true, allowedModels } }
+const scoped = { ...fallback, disabled: { __jsExpr: fallback.disabled } }
+const optional = createRequire(import.meta.url)
+let hasSettings = true
+try { optional.resolve(official.name) } catch { hasSettings = false }
+if (hasSettings) {
+  for (const [label, patches, expected] of [
+    ['default', [{ insert: [scoped] }], undefined],
+    ['later profile insert', [{ insert: [scoped] }, { insert: [official] }], allowedModels],
+    ['already active official row', [{ insert: [official] }, { insert: [scoped] }], allowedModels],
+    ['disabled profile insert', [{ insert: [scoped] }, { insert: [{ ...official, disabled: true }] }], undefined],
+    ['disabled by an expression', [{ insert: [scoped] }, { insert: [{ ...official, disabled: { __jsExpr: 'true' } }] }], undefined],
+    ['override the scoped owner', [{ insert: [scoped] }, { id: scoped.id, config: official.config }], allowedModels],
+  ]) {
+    const ctx = new Context()
+    ctx.baseUrl = new URL('../cordis.patch.yml', import.meta.url).href
+    try {
+      ctx.provide('sessions', {})
+      await ctx.plugin(Loader)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.loader.root.update(applyEntryPatches([], patches, message => { throw new Error(message) }))
+      await ctx.loader.await()
+      assert.deepEqual(ctx.subagentModelSelection.current(), {
+        enabled: expected !== undefined, allowedModels: expected ?? [],
+      }, label)
+      const session = Session.create(SessionId('profile-settings-fixture'))
+      await ctx.parallel('agent/created', { agent: { session } })
+      const policies = session.snapshotEvents().filter(event => event.type === 'subagent/model-selection-policy')
+      assert.deepEqual(policies.map(event => event.data.allowedModels), expected ? [expected] : [], label)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }
+} else {
+  console.log('SKIP model-selection policy lifecycle: installed host has no settings subpath')
 }
 
 console.log(`web coexistence OK (${baselines.map(({ label }) => label).join(' + ')})`)
