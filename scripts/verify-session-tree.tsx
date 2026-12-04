@@ -373,18 +373,22 @@ function family() {
       inbox: { remove: () => true },
     })
     const makeTreeChannel = (persistence: Record<string, unknown>) => {
-      const services: Record<string, unknown> = { sessionPersistence: persistence }
+      // Startup projections see an empty store. The /tree request below sees
+      // the cold family, so its locate/inspect calls can be checked in isolation.
+      const services: Record<string, unknown> = { sessionPersistence: { list: async () => [] } }
       const ctx = {
         on: () => () => {},
         get: (name: string) => services[name],
         logger: { warn: () => undefined },
       }
-      return createChannel(ctx as never, makeLiveAgent() as never, {
+      const channel = createChannel(ctx as never, makeLiveAgent() as never, {
         model: 'model',
         cwd: coldCwd,
         provider: 'provider',
         activity: false,
       })
+      services.sessionPersistence = persistence
+      return channel
     }
     const assertColdTree = (name: string, data: Awaited<ReturnType<ReturnType<typeof makeTreeChannel>['buildSessionTree']>>) => {
       const flat = data === null ? [] : tree.flattenTree(data.roots, data.activeLeafId)
@@ -405,19 +409,8 @@ function family() {
     }
 
     const located: string[] = []
-    // Channel construction fires the agent-view background refresh, which
-    // legitimately locates EVERY stored session — including U — to build its
-    // own rows, and it settles inside the same await window as the tree
-    // build. Hold exactly that first listing back (it is fire-and-forget, so
-    // a pending promise is harmless) so the recording below reflects only
-    // the tree's own reads; the tree's later enumerations answer normally.
-    let listCalls = 0
-    const gatedListing = () => {
-      listCalls += 1
-      return listCalls === 1 ? new Promise<readonly unknown[]>(() => {}) : Promise.resolve(logicalHeaders)
-    }
     const fileChannel = makeTreeChannel({
-      list: gatedListing,
+      list: async () => logicalHeaders,
       locate(raw: unknown) {
         const id = String((raw as { id?: unknown }).id ?? '')
         located.push(id)
@@ -436,12 +429,8 @@ function family() {
 
     const inspected: string[] = []
     const logs = new Map<string, readonly Ev[]>([['R', rootEvents], ['F1', f1Events]])
-    let memoryListCalls = 0
     const memoryChannel = makeTreeChannel({
-      list: () => {
-        memoryListCalls += 1
-        return memoryListCalls === 1 ? new Promise<readonly unknown[]>(() => {}) : Promise.resolve(logicalHeaders)
-      },
+      list: async () => logicalHeaders,
       locate: () => ({ kind: 'memory' }),
       inspect(id: unknown) {
         const key = String(id)
