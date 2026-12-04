@@ -36,7 +36,7 @@ try { createRequire(import.meta.url).resolve(settings) } catch (reason) {
 }
 const plugin = hasSettings ? (await import(settings)).default : undefined
 
-async function scenario(label, stages, legacy = false) {
+async function scenario(label, stages, legacy = false, watchConfig) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-model-settings-'))
   const file = join(directory, 'cordis.yml')
   const modules = join(directory, 'node_modules')
@@ -65,6 +65,32 @@ async function scenario(label, stages, legacy = false) {
     ctx.provide('settingsCalls', calls)
     await ctx.plugin(Loader)
     await ctx.plugin(SessionProjectionRegistry)
+    let applyFromFile
+    if (watchConfig) {
+      const watched = join(directory, 'cordis.patch.json')
+      let nextWrite
+      await watchConfig(ctx, watched, { awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 20 } }, async () => {
+        const request = nextWrite
+        if (!request) return
+        try {
+          const bytes = await readFile(watched, 'utf8')
+          if (bytes !== request.bytes) return
+          request.resolve(await recomposeProfile(ctx, JSON.parse(bytes), 'settings-test'))
+        } catch (error) { request.reject(error) }
+      })
+      applyFromFile = async patches => {
+        const done = Promise.withResolvers()
+        nextWrite = { ...done, bytes: JSON.stringify(patches) }
+        const timeout = setTimeout(() => done.reject(new Error('timed out watching ' + watched)), 15_000)
+        try {
+          const [, outcome] = await Promise.all([writeFile(watched, nextWrite.bytes), done.promise])
+          return outcome
+        } finally {
+          clearTimeout(timeout)
+          nextWrite = undefined
+        }
+      }
+    }
     const counts = []
     let releaseGate
     for (const [i, [entries, overrides, expected, expectedStates]] of stages.entries()) {
@@ -81,7 +107,8 @@ async function scenario(label, stages, legacy = false) {
         if (entries === 'remove') row.parent.tree.remove(officialId)
         else await row.parent.tree.update(officialId, { disabled: true })
       } else {
-        assert.deepEqual((await recomposeProfile(ctx, patches, 'settings-test')).warnings, [], step)
+        const update = applyFromFile ? await applyFromFile(patches) : await recomposeProfile(ctx, patches, 'settings-test')
+        assert.deepEqual(update.warnings, [], step)
       }
       await ctx.loader.await()
       const owners = plugin ? [...(ctx.registry.get(plugin)?.fibers ?? [])] : []
@@ -119,6 +146,18 @@ if (plugin) {
   ])
   for (const edit of ['remove', 'disable']) {
     await scenario('live-' + edit, [[[official, defaults], [configure('latest')], 'official'], [edit, [], 'latest']])
+  }
+  if (process.env.DSH_REQUIRE_ALPHA_BASELINE === '1') {
+    assert.ok(process.env.DSH_HARNESS_SOURCE_ROOT, 'the required host-source checkout must exist')
+    const watcher = resolve(process.env.DSH_HARNESS_SOURCE_ROOT, 'packages/boot/hmr/src/watch-config.ts')
+    const { watchConfig } = await import(pathToFileURL(watcher).href)
+    await scenario('watched-profile', [
+      [[defaults], [configure('local')], 'local'],
+      [[defaults, active], [configure('local')], 'official'],
+      [[defaults, disabled], [configure('updated')], 'updated'],
+      [[defaults], [configure('restored')], 'restored'],
+    ], false, watchConfig)
+    console.log('watched-profile OK (3 filesystem changes, new session policy after each)')
   }
   await scenario('same-id-different-name', [
     [[defaults, { id: officialId, name: 'cordis:group', group: true, config: [] }], [configure('custom')], 'custom'],
