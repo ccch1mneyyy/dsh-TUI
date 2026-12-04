@@ -167,6 +167,8 @@ for (const [name, text] of [
   checkEq(`overlong span stays intact: ${name}`, linkifyFilePaths(text, wrap), text)
 }
 const budgetPath = './' + 'a'.repeat(195) + '.ts'
+checkEq('assignment preserves anchored directory brackets',
+  linkifyFilePaths('DIR=./app/(admin)', wrap), 'DIR=' + wrap('./app/(admin)', './app/(admin)'))
 checkEq('opening punctuation stays outside a short relative link',
   linkifyFilePaths('(src/foo.ts', wrap), '(' + wrap('src/foo.ts', 'src/foo.ts'))
 for (const path of [budgetPath, 'src/' + 'a'.repeat(193) + '.ts', 'src/' + '文'.repeat(193) + '.ts', 'src/' + '😀'.repeat(96) + '.tsx']) {

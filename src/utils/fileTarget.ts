@@ -198,7 +198,9 @@ export function linkifyFilePaths(
       }
     }
     let end = word.length
-    const anchored = PATH_ANCHOR_RE.test(word.slice(start))
+    // An assignment prefix is outside the anchor (DIR=./app/(admin)).
+    const anchorStart = Math.max(start, word.lastIndexOf('=', firstSeparator - 1) + 1)
+    const anchored = PATH_ANCHOR_RE.test(word.slice(anchorStart))
     // The relative-span regex ends at the extension, so a closing prose
     // bracket is outside its budget. Anchored paths may contain that bracket.
     while (end > start && (

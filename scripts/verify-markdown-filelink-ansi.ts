@@ -61,6 +61,7 @@ try {
   for (const [label, path, source] of [
     ['方括号目录', '[slug]/page.tsx', 'Edit [slug]/page.tsx now.'],
     ['圆括号目录', '(app)/page.tsx', 'Edit (app)/page.tsx now.'],
+    ['赋值中的圆括号目录', './app/(admin)', 'DIR=./app/(admin)'],
     ['满长度路径和闭括号', boundedPath, `See ${boundedPath})`],
   ] as const) {
     for (const [name, Component] of [['Markdown', Markdown], ['StreamingMarkdown', StreamingMarkdown]] as const) {
