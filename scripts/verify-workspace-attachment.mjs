@@ -119,7 +119,7 @@ try {
 }
 
 const plugin = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
-const channel = [
+const channelFiles = Object.fromEntries([
   'channel.ts',
   'channel/session-resume.ts',
   'channel/session-rewind.ts',
@@ -128,7 +128,7 @@ const channel = [
   'channel/session-live-adoption.ts',
   'channel/background-action.ts',
   'channel/agent-view-projection.ts',
-].map(path => readFileSync(new URL(`../src/dsh-adapter/${path}`, import.meta.url), 'utf8')).join('\n')
+].map(path => [path, readFileSync(new URL(`../src/dsh-adapter/${path}`, import.meta.url), 'utf8')]))
 const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
 // Ownership resolves through the session's OWN header cwd, exactly like the
 // `cwd:` handed to `createChannel`. Attaching a resumed session to the LAUNCH
@@ -171,15 +171,18 @@ assert.match(
   'a launch-time resume that succeeds hands the session to the agent registry',
 )
 assert.equal(
-  [...channel.matchAll(/await attachSessionToWorkspace\(ctx, (?:state\.cwd|targetCwd|deps\.cwd\(\)|handle\.agent\.session\.header\.cwd \?\? state\.cwd|sourceCwd), (?:SessionId\(sessionId\)|childId|sessionId)\)/g)].length,
+  [...Object.values(channelFiles).join('\n').matchAll(/await attachSessionToWorkspace\(ctx, (?:state\.cwd|targetCwd|deps\.cwd\(\)|handle\.agent\.session\.header\.cwd \?\? state\.cwd|sourceCwd), (?:SessionId\(sessionId\)|childId|sessionId)\)/g)].length,
   4,
   '/resume, /new and agent-view background paths attach ownership across extracted actions',
 )
-assert.equal(
-  [...channel.matchAll(/await attachForkToWorkspace\(ctx, (?:state\.cwd|sourceCwd), /g)].length,
-  3,
-  'rewind, tree rewindToNode and /fork account their children through the persistence-aware path',
-)
+for (const [path, args] of [
+  ['channel/session-fork.ts', 'state.cwd, detached.handle.agent.session'],
+  ['channel/session-rewind.ts', 'state.cwd, dshHandleOf(candidate).agent.session'],
+  ['channel/session-tree-actions.ts', 'sourceCwd, dshHandleOf(candidate).agent.session'],
+]) {
+  const calls = channelFiles[path].match(/await attachForkToWorkspace\([^\n]+/g)
+  assert.deepEqual(calls, [`await attachForkToWorkspace(ctx, ${args})`], `${path} attaches its child session once`)
+}
 for (const id of ['storage', 'storage-json', 'storage-domain', 'workspace']) {
   assert.match(patch, new RegExp(`- id: dsh-tui-${id}\\n`), `profile patch mounts scoped dsh-tui-${id}`)
   assert.match(

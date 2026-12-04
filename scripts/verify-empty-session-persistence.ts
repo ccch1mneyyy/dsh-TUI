@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -801,23 +801,26 @@ async function verifyCutPolicyReplay(): Promise<void> {
     await ctx.plugin(Storage)
     await ctx.plugin(StorageJson, { root: storageRoot })
     await ctx.plugin(StorageDomain, { backend: 'json' })
-    await ctx.plugin(WorkspaceRegistry)
-    const workspace = await ctx.workspaceRegistry.create(policyRoot)
+    const initialRegistry = await ctx.plugin(WorkspaceRegistry)
+    let workspace = await ctx.workspaceRegistry.create(policyRoot)
     const attachmentCalls = new Map<SessionId, number>()
-    const realAttach = workspace.attachSession.bind(workspace)
     const registrationEntered = Promise.withResolvers<void>()
     const permitRegistration = Promise.withResolvers<void>()
     const completionOrder: string[] = []
     let pausedId: SessionId | undefined
-    workspace.attachSession = async id => {
-      attachmentCalls.set(id, (attachmentCalls.get(id) ?? 0) + 1)
-      if (id === pausedId) {
-        registrationEntered.resolve()
-        await permitRegistration.promise
+    const observeAttachments = (): void => {
+      const realAttach = workspace.attachSession.bind(workspace)
+      workspace.attachSession = async id => {
+        attachmentCalls.set(id, (attachmentCalls.get(id) ?? 0) + 1)
+        if (id === pausedId) {
+          registrationEntered.resolve()
+          await permitRegistration.promise
+        }
+        await realAttach(id)
+        if (id === pausedId) completionOrder.push('registered')
       }
-      await realAttach(id)
-      if (id === pausedId) completionOrder.push('registered')
     }
+    observeAttachments()
     const onDisk = (session: Session): boolean => {
       const document = JSON.parse(readFileSync(join(storageRoot, 'workspace.json'), 'utf8'))
       return document.tables.workspaces[workspace.id].sessionIds.includes(session.id)
@@ -943,6 +946,27 @@ async function verifyCutPolicyReplay(): Promise<void> {
       return forks[0]!
     }
 
+    const waiting = (await driveFork(shell.agent.session)).agent.session
+    const idle = (await driveFork(shell.agent.session)).agent.session
+    await initialRegistry.dispose()
+    const bare = (await driveFork(shell.agent.session)).agent.session
+    for (const child of [waiting, bare]) {
+      title(child, 'first suffix during provider replacement')
+      await ctx.sessions.flush(child)
+      assert.deepEqual(await stored(child), child.snapshotEvents())
+      assert.equal(onDisk(child), false)
+    }
+    await ctx.plugin(WorkspaceRegistry)
+    workspace = await ctx.workspaceRegistry.create(policyRoot)
+    observeAttachments()
+    await Promise.all([waiting, idle, bare].map(child => ctx.sessions.flush(child)))
+    checkOwnership(waiting, true)
+    checkOwnership(idle, false)
+    checkOwnership(bare, false)
+    assert.equal(existsSync(artifact(idle)), false)
+    assert.deepEqual(await stored(waiting), waiting.snapshotEvents())
+    console.log('PASS a fork whose first suffix lands between registries retries without publishing bare or idle forks')
+
     const shellChild = await driveFork(shell.agent.session)
     assert.deepEqual(policyOf(ctx, shellChild.agent), RESTRICTED_POLICY, '(B) the unseeded /fork child keeps the shell policy')
     assert.equal(isUnstoredFreshSession(shellChild.agent.session), true, '(B) and it is still unpublished')
@@ -962,6 +986,37 @@ async function verifyCutPolicyReplay(): Promise<void> {
       '(C) the copied prefix is byte for byte the source log',
     )
     console.log('PASS CR-1 /fork reverse: a source with real content is unchanged, policy included')
+
+    const storedUnregisteredFork = async (): Promise<Session> => {
+      const child = (await driveFork(shell.agent.session)).agent.session
+      const ledger = join(storageRoot, 'workspace.json')
+      // JSONL stays writable while the real registry's atomic replace fails.
+      renameSync(ledger, ledger + '.saved')
+      mkdirSync(ledger)
+      try {
+        child.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'keep once' }] }), { surfaceOp: 'append' })
+        await ctx.sessions.flush(child)
+        assert.ok((attachmentCalls.get(child.id) ?? 0) > 0)
+        assert.equal(workspace.sessionIds.includes(child.id), false)
+        assert.ok((await stored(child)).some(event => event.type === 'user/message'))
+      } finally {
+        rmSync(ledger, { recursive: true })
+        renameSync(ledger + '.saved', ledger)
+      }
+      assert.equal(onDisk(child), false)
+      return child
+    }
+    for (const retry of ['event', 'flush'] as const) {
+      const child = await storedUnregisteredFork()
+      const attempts = attachmentCalls.get(child.id)!
+      if (retry === 'event') title(child, 'registry recovered')
+      else await Promise.all([ctx.sessions.flush(child), ctx.sessions.flush(child)])
+      assert.ok(await settled(() => onDisk(child)), `the next ${retry} registers the stored fork`)
+      await ctx.sessions.flush(child)
+      assert.equal(attachmentCalls.get(child.id), attempts + 1)
+      assert.deepEqual(await stored(child), child.snapshotEvents())
+      console.log(`PASS a persisted fork retries a failed workspace write on the next ${retry} without replaying JSONL`)
+    }
 
     if (negativeControls) {
       const preFix = await fresh('cut-pre-fix')
@@ -1066,6 +1121,8 @@ async function verifyCutPolicyReplay(): Promise<void> {
       assert.equal((await stored(late.session)).filter(event => event.type === 'session/title').length, 1)
       console.log('PASS /tree adopts a first append started during agent creation exactly once')
 
+      const shutdownRetry = await storedUnregisteredFork()
+      const retryLog = artifact(shutdownRetry)
       const { gate: exitGate, session: lastChild } = await cutDuringAppend()
       const lastLog = artifact(lastChild)
       try { checkOwnership(lastChild, false) } catch (error) { exitGate.resume(); throw error }
@@ -1076,6 +1133,8 @@ async function verifyCutPolicyReplay(): Promise<void> {
         assert.equal(onDisk(lastChild), false)
       } finally { exitGate.resume() }
       await disposed
+      assert.ok(readFileSync(retryLog, 'utf8').includes('keep once'))
+      assert.ok(onDisk(shutdownRetry), 'provider disposal retries a failed registration before the registry closes')
       assert.ok(readFileSync(lastLog, 'utf8').includes('title during creation'))
       assert.equal(onDisk(lastChild), true, 'a first append completed during root disposal is accounted on disk')
       assert.equal(attachmentCalls.get(lastChild.id), 1)

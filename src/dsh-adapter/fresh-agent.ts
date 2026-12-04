@@ -133,13 +133,14 @@ const unstoredSessions = new WeakSet<Session>()
 // A fork's workspace ownership follows its first successful JSONL append.
 // A discarded, never-written session must also stay unregistered if a late
 // factory continuation tries to attach it after the writer closed.
-interface WorkspaceLease {
+export interface WorkspaceLease {
   ready: Promise<void>
-  attach(): Promise<void>
+  attach(): Promise<boolean>
   release(): void
 }
 type PrepareWorkspace = () => WorkspaceLease | undefined
 interface WorkspacePublication {
+  expectRegistry?: boolean
   prepare?: PrepareWorkspace
   lease?: WorkspaceLease
   writing?: boolean
@@ -147,11 +148,12 @@ interface WorkspacePublication {
 }
 const pendingWorkspace = new WeakMap<Session, WorkspacePublication>()
 
-export function deferFreshWorkspace(session: Session, prepare: PrepareWorkspace): boolean {
+export function deferFreshWorkspace(session: Session, prepare: PrepareWorkspace, expectRegistry = false): boolean {
   const pending = pendingWorkspace.get(session)
   if (pending === undefined) return false
   if (!pending.closed && pending.prepare === undefined) {
     pending.prepare = prepare
+    pending.expectRegistry = expectRegistry
     // An agent/created listener can start the first append before the fork
     // factory returns. Claim its live provider even while that append awaits.
     if (pending.writing) pending.lease = prepare()
@@ -191,7 +193,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
     (!deferred || concreteService(listener.fiber) !== routingFiber)
   let stopEvents: (() => void) | undefined
   let stopFlush: (() => void) | undefined
-  let workspaceWrite: Promise<void> | undefined
+  let workspaceWrite: Promise<boolean> | undefined
   const workspace: WorkspacePublication = {}
   const release = (): void => {
     workspace.closed = true
@@ -217,7 +219,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
         // Let the provider route later events while flush/close still join the
         // first workspace write. Neither can finish ahead of that registration.
         deferred = false
-        try { if (workspaceWrite !== undefined) await workspaceWrite } finally { release() }
+        failed = false
         break
       }
       if (storedCount === 0) {
@@ -234,15 +236,30 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
         // The factory can supply its lease during append. Consume it only
         // after the first suffix succeeds; a failure must allow a fresh retry.
         const lease = workspace.lease
-        if (lease !== undefined) workspaceWrite = lease.attach().finally(lease.release)
-        pendingWorkspace.delete(session)
-        workspace.prepare = undefined
+        // A known registry may be between providers when the first suffix lands.
+        if (lease !== undefined) workspaceWrite = lease.attach()
+        else if (!workspace.expectRegistry) workspace.prepare = undefined
         workspace.lease = undefined
       } else {
         await writer.append(suffix)
       }
       storedCount = events.length
     }
+    if (workspace.closed) return
+    // JSONL routing now belongs to the provider. Retry only the registry on
+    // the next event or flush, with the provider that owns that attempt.
+    if (workspace.prepare !== undefined && storedCount > 0) {
+      if (workspaceWrite === undefined) {
+        const lease = workspace.prepare()
+        if (lease === undefined) return
+        workspaceWrite = lease.attach()
+      }
+      try {
+        if (!await workspaceWrite) return
+      } finally { workspaceWrite = undefined }
+    }
+    if (storedCount > 0) pendingWorkspace.delete(session)
+    release()
   })().finally(() => { draining = undefined })
 
   const guardedFlush = async (): Promise<void> => {
