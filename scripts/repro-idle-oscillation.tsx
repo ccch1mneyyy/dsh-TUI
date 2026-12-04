@@ -11,14 +11,16 @@
  * 运行：node --import tsx/esm scripts/repro-idle-oscillation.tsx
  */
 import { readFileSync, rmSync } from 'node:fs'
+import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 process.env.FORCE_COLOR = '3'
 process.env.TERM_PROGRAM = 'kitty'
 process.env.DSH_TUI_THEME = 'dark'
-const TRACE_PATH = join(tmpdir(), 'dsh-geometry-trace.jsonl')
-rmSync(TRACE_PATH, { force: true })
+const traceDir = await mkdtemp(join(tmpdir(), 'dsh-idle-oscillation-'))
+process.once('exit', () => rmSync(traceDir, { recursive: true, force: true }))
+const TRACE_PATH = join(traceDir, 'geometry-trace.jsonl')
 process.env.DSH_TUI_GEOMETRY_TRACE = TRACE_PATH
 
 const [{ PassThrough, Writable }, React, { Terminal: XTerm }, { render, AlternateScreen }, { Chat }, { QuestionStore }, { default: instances }, { sleep }] = await Promise.all([
@@ -165,5 +167,4 @@ console.log('  空转帧 cause 分布: ' + JSON.stringify(causeCount))
 check('风暴后画面回到基线', screenText() === baseline)
 
 console.log(failed === 0 ? '\nALL PASS' : '\n' + failed + ' 项失败')
-rmSync(TRACE_PATH, { force: true })
 process.exit(failed === 0 ? 0 : 1)
