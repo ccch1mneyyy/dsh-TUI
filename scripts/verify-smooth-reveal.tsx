@@ -51,6 +51,7 @@ import { RevealScopeContext } from '../src/components/revealScope.js'
 import { AssistantThinkingMessage } from '../src/components/messages/AssistantThinkingMessage.js'
 import { AssistantToolUseMessage } from '../src/components/messages/AssistantToolUseMessage.js'
 import type { AgentSession } from '../src/agent/session.js'
+import { foldRows } from '../src/dsh-adapter/channel/transcript.js'
 import { createChannel } from '../src/dsh-adapter/channel.js'
 import { createHostFacade } from '../src/adapter/kernel/host-facade.js'
 import { createChannelActions } from '../src/adapter/channel/actions.js'
@@ -63,6 +64,7 @@ import { createProjectorHarness } from './lib/projector-harness.js'
 import {
   REVEAL_MIN_STEP,
   getRevealVersion,
+  hasRevealHistoryForTest,
   isRevealTimerRunning,
   revealLengthOf,
   revealLinesOf,
@@ -772,6 +774,25 @@ resetRevealForTest()
     'F5 a live continuation never restarts at zero after the history read (it may paint whole if a tick already settled the cursor)',
     `len=${resumed}/${grown.length}`,
   )
+  resetRevealForTest()
+}
+
+// A history row may stay in the transcript while Ctrl+E hides it from future
+// layout reads. Folding the row must release the reveal's copy on the next tick.
+{
+  const row: ChatRow = { id: 1, kind: 'assistant', text: 'saved message  '.repeat(100) }
+  const rows: ChatRow[] = [row, { id: 2, kind: 'user', text: 'continue' }]
+  const key = scopeRevealKey('hidden-history', transcriptRowIdentity(row))
+  revealLengthOf(key, row.text, { enabled: true, active: false })
+  check(hasRevealHistoryForTest(key), 'F8 a newly painted historical prefix is available for a live append')
+  check(foldRows(rows, 1) === 1 && row.folded === true && row.text.length <= 201,
+    'F8 folding preserves the row object with only a short preview')
+  const version = getRevealVersion()
+  revealLengthOf(rowKey('tick', 'other-root'), 'another root is streaming', { enabled: true, active: true })
+  check(await settled(() => getRevealVersion() > version), 'F8 a real tick advances in another root')
+  check(!hasRevealHistoryForTest(key), 'F8 an unread folded row releases its full reveal prefix on that tick')
+  check(revealLengthOf(key, row.text, { enabled: true, active: true }) === row.text.length,
+    'F8 returning to the folded row still paints its preview in full')
   resetRevealForTest()
 }
 

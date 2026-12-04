@@ -87,18 +87,20 @@ type RevealPart = 'body' | 'split'
 type RevealMemory = {
   readonly rows: WeakMap<object, Partial<Record<RevealPart, RevealKey>>>
   readonly completed: WeakSet<RevealKey>
-  readonly history: WeakMap<RevealKey, { cursor: TextCursor; tick: number }>
 }
 
 const scopes = new Map<string | undefined, RevealMemory>()
 const textCursors = new Map<RevealKey, TextCursor>()
 const countCursors = new Map<RevealKey, CountCursor>()
-let tickNumber = 0
+// History needs the painted prefix only until the next real reveal tick.
+// Replacing this map releases folded text even when its row stays hidden.
+// The outer weak key also lets an unmounted root discard its current batch.
+let history: WeakMap<RevealMemory, WeakMap<RevealKey, TextCursor>> | undefined
 
 function memory(scope: string | undefined): RevealMemory {
   let state = scopes.get(scope)
   if (state === undefined) {
-    state = { rows: new WeakMap(), completed: new WeakSet(), history: new WeakMap() }
+    state = { rows: new WeakMap(), completed: new WeakSet() }
     scopes.set(scope, state)
   }
   return state
@@ -106,7 +108,7 @@ function memory(scope: string | undefined): RevealMemory {
 
 function markRevealCompleted(key: RevealKey): void {
   const state = memory(key.scope)
-  state.history.delete(key)
+  history?.get(state)?.delete(key)
   state.completed.add(key)
 }
 
@@ -150,7 +152,7 @@ registerOverflowQuench('reveal.tick', ms => {
 })
 
 function revealTick(): void {
-  tickNumber++
+  history = undefined
   let advanced = false
   for (const [key, cursor] of textCursors) {
     const total = cursor.text.length
@@ -202,7 +204,7 @@ export function getRevealVersion(): number {
 
 /** Force-complete (and forget) a cursor: expanded card, replaced view, … */
 export function snapReveal(key: RevealKey): void {
-  if (textCursors.delete(key) || countCursors.delete(key) || memory(key.scope).history.has(key)) markRevealCompleted(key)
+  if (textCursors.delete(key) || countCursors.delete(key) || history?.get(memory(key.scope))?.has(key)) markRevealCompleted(key)
 }
 
 /** Completion follows one row across immutable snapshots and remounts.
@@ -264,7 +266,7 @@ export type RevealReadOptions = {
 export function revealLengthOf(key: RevealKey, text: string, options: RevealReadOptions): number {
   if (!options.enabled) {
     // Mid-stream settings toggle off: retire any cursor, show everything.
-    if (textCursors.delete(key) || memory(key.scope).history.has(key)) {
+    if (textCursors.delete(key) || history?.get(memory(key.scope))?.has(key)) {
       markRevealCompleted(key)
       stopRevealTimerIfIdle()
     }
@@ -272,15 +274,13 @@ export function revealLengthOf(key: RevealKey, text: string, options: RevealRead
   }
   const state = memory(key.scope)
   let existing = textCursors.get(key)
-  const parked = state.history.get(key)
+  let pending = history?.get(state)
+  const parked = pending?.get(key)
   if (parked !== undefined) {
-    if (parked.tick !== tickNumber) {
-      markRevealCompleted(key)
-      return text.length
-    }
-    if (parked.cursor.text === text) return text.length
-    existing = parked.cursor
-    state.history.delete(key)
+    if (parked.text === text) return text.length
+    existing = parked
+    pending?.delete(key)
+    state.completed.delete(key)
     textCursors.set(key, existing)
   }
   if (existing === undefined) {
@@ -294,7 +294,13 @@ export function revealLengthOf(key: RevealKey, text: string, options: RevealRead
       // this key, and without the caught-up cursor it would fall into the
       // active branch below, create `revealed: 0` and typewrite the row
       // again from its first character. Already complete, so no timer.
-      state.history.set(key, { cursor: { text, revealed: text.length }, tick: tickNumber })
+      state.completed.add(key)
+      if (pending === undefined) {
+        pending = new WeakMap()
+        history ??= new WeakMap()
+        history.set(state, pending)
+      }
+      pending.set(key, { text, revealed: text.length })
       return text.length
     }
     textCursors.set(key, { text, revealed: 0 })
@@ -385,9 +391,16 @@ export function resetRevealForTest(): void {
   textCursors.clear()
   countCursors.clear()
   scopes.clear()
+  history = undefined
   stopRevealTimerIfIdle()
   revealListeners.clear()
   revealVersionValue = 0
+}
+
+/** Whether the full painted prefix is still available for a same-tick append. */
+export function hasRevealHistoryForTest(key: RevealKey): boolean {
+  const state = scopes.get(key.scope)
+  return state !== undefined && history?.get(state)?.has(key) === true
 }
 
 /** Whether the shared scheduler currently runs (refcount assertions). */
