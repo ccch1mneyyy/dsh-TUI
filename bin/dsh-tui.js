@@ -1077,9 +1077,9 @@ const isInteractive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY)
 
 // 子进程异常退出后终端可能停在脏状态（alt-screen/鼠标/隐藏光标——清理
 // 责任在 TUI 的 ink 退出路径，不保证完成）。进入询问/菜单前做最小恢复，
-// Reset the screen and mouse modes before prompting after a child exit.
+// Reset the screen, mouse, focus reporting and bracketed paste before readline.
 const restoreTerminalMinimal = () => {
-  process.stdout.write('\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h')
+  process.stdout.write('\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?25h')
 }
 
 const askSafeEntry = async pendingExitCode => {
