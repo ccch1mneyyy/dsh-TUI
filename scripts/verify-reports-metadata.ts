@@ -61,7 +61,7 @@ const metadata = createSessionMetadataActions(ctx as never, {
   owner, binding: binding as never,
   provider: () => 'deepseek', model: () => 'model', emit: () => undefined,
   sessionTitle: () => '', setSessionTitle: () => undefined, setSessionColor: () => undefined,
-  forgetAgentView: () => undefined, setPersistedSessions: () => undefined,
+  forgetAgentView: () => undefined, beginPersistedRead: () => () => undefined,
   skillRegistryFor: () => undefined, skillViewOptions: () => ({ scope: agent as never, cwd: '/repo' }),
 })
 
@@ -102,7 +102,7 @@ const cancellationMetadata = createSessionMetadataActions(cancellationCtx as nev
   owner: owner2, binding: binding2 as never,
   provider: () => 'deepseek', model: () => 'model', emit: () => undefined,
   sessionTitle: () => '', setSessionTitle: () => undefined, setSessionColor: () => undefined,
-  forgetAgentView: () => undefined, setPersistedSessions: () => undefined,
+  forgetAgentView: () => undefined, beginPersistedRead: () => () => undefined,
   skillRegistryFor: () => undefined, skillViewOptions: () => ({ scope: owner2Agent as never, cwd: '/repo' }),
 })
 const cancelled = cancellationMetadata.sideQuestion('cancel me')
@@ -133,7 +133,7 @@ const recapMetadata = createSessionMetadataActions({ get: (name: string) => name
   owner: recapOwner, binding: recapBinding as never,
   provider: () => 'deepseek', model: () => 'model', emit: () => undefined,
   sessionTitle: () => '', setSessionTitle: () => undefined, setSessionColor: () => undefined,
-  forgetAgentView: () => undefined, setPersistedSessions: () => undefined,
+  forgetAgentView: () => undefined, beginPersistedRead: () => () => undefined,
   skillRegistryFor: () => undefined, skillViewOptions: () => ({ scope: recapAgent as never, cwd: '/repo' }),
 })
 const recap = recapMetadata.recapRecent({ onText: text => recapVisible.push(text) })
@@ -210,7 +210,7 @@ const metadataErrors = createSessionMetadataActions({
   owner: metadataOwner, binding: metadataBinding as never,
   provider: () => 'deepseek', model: () => 'model', emit: () => undefined,
   sessionTitle: () => '', setSessionTitle: () => undefined, setSessionColor: () => undefined,
-  forgetAgentView: () => undefined, setPersistedSessions: rows => { persistedSnapshots.push(rows) },
+  forgetAgentView: () => undefined, beginPersistedRead: () => rows => { persistedSnapshots.push(rows) },
   skillRegistryFor: () => undefined, skillViewOptions: () => ({ scope: oldAgent as never, cwd: '/repo' }),
 })
 await assert.rejects(metadataErrors.describeCredential('DEEPSEEK_API_KEY'), /credential store unreadable/)
@@ -218,7 +218,7 @@ const noCredentials = createSessionMetadataActions({ get: () => undefined } as n
   owner: metadataOwner, binding: metadataBinding as never,
   provider: () => 'deepseek', model: () => 'model', emit: () => undefined,
   sessionTitle: () => '', setSessionTitle: () => undefined, setSessionColor: () => undefined,
-  forgetAgentView: () => undefined, setPersistedSessions: rows => { persistedSnapshots.push(rows) },
+  forgetAgentView: () => undefined, beginPersistedRead: () => rows => { persistedSnapshots.push(rows) },
   skillRegistryFor: () => undefined, skillViewOptions: () => ({ scope: oldAgent as never, cwd: '/repo' }),
 })
 assert.equal(await noCredentials.describeCredential('DEEPSEEK_API_KEY'), undefined,
@@ -230,7 +230,7 @@ const noPersistence = createSessionMetadataActions({ get: () => undefined } as n
   owner: metadataOwner, binding: metadataBinding as never,
   provider: () => 'deepseek', model: () => 'model', emit: () => undefined,
   sessionTitle: () => '', setSessionTitle: () => undefined, setSessionColor: () => undefined,
-  forgetAgentView: () => undefined, setPersistedSessions: rows => { persistedSnapshots.push(rows) },
+  forgetAgentView: () => undefined, beginPersistedRead: () => rows => { persistedSnapshots.push(rows) },
   skillRegistryFor: () => undefined, skillViewOptions: () => ({ scope: oldAgent as never, cwd: '/repo' }),
 })
 assert.deepEqual(await noPersistence.listSessions(), [])

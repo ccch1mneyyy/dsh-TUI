@@ -142,9 +142,12 @@ const PARENT_HEADER = { id: 'parent', cwd: '/work/repo', createdAt: 1000 }
 const childHeader = (parent, id) => ({ id, cwd: '/work/repo', createdAt: 2000, origin: 'subagent', parentSession: parent })
 
 let roster = []
-const makeProjection = listPersisted => createAgentViewProjection({
+const makeProjection = (listPersisted, hooks = new Map()) => createAgentViewProjection({
   get: name => name === 'agents' ? { list: () => roster } : undefined,
-  on: () => () => undefined,
+  on: (event, listener) => {
+    hooks.set(event, listener)
+    return () => hooks.delete(event)
+  },
 }, {
   owner: { current: () => true, assertActive: () => undefined, own: () => undefined },
   binding: { agent: { session: { id: 'parent' } } },
@@ -171,11 +174,62 @@ const projection = makeProjection(async () => [])
     reads += 1
     return [saved]
   }
-  const empty = makeProjection(list)
+  const hooks = new Map()
+  const empty = makeProjection(list, hooks)
+  const laterHooks = new Map()
+  const pending = Promise.withResolvers()
+  let delayedReads = 0
+  const delayed = makeProjection(() => { delayedReads++; return pending.promise }, laterHooks)
+  const retryHooks = new Map()
+  let retryReads = 0
+  const retrying = makeProjection(async () => {
+    if (++retryReads === 1) throw new Error('persistence temporarily unavailable')
+    return [saved]
+  }, retryHooks)
+  const stopHooks = new Map()
+  let stopReads = 0
+  const stopping = makeProjection(async () => { stopReads++; return [saved] }, stopHooks)
   empty.start()
+  delayed.start()
+  retrying.start()
+  stopping.start()
+  const earlierBrowser = empty.beginPersistedRead()
   check('starting with an empty agent-view ledger skips the persistence listing', reads === 0)
+  hooks.get('agent/disposed')({ agent: { id: 'unrecorded' } })
+  check('an unrecorded disposal does not start the deferred listing', reads === 0)
   touchAgentViewSession(saved.id)
   try {
+    hooks.get('agent/disposed')({ agent: { id: saved.id } })
+    await Promise.resolve()
+    check('a newly recorded session stays visible when its agent is disposed before the browser can publish',
+      reads === 1 && empty.rows().some(item => item.id === saved.id && item.status === 'stopped'))
+    earlierBrowser([])
+    check('a browser read started before the recovery cannot remove its stopped row',
+      empty.rows().some(item => item.id === saved.id && item.status === 'stopped'))
+    hooks.get('agent/disposed')({ agent: { id: saved.id } })
+    check('a cached stopped row needs no extra listing', reads === 1)
+
+    laterHooks.get('agent/disposed')({ agent: { id: saved.id } })
+    delayed.beginPersistedRead()([{ ...saved, title: { ...saved.title, text: 'Newer title' } }])
+    pending.resolve([saved])
+    await Promise.resolve()
+    check('a newer browser listing wins over an unfinished deferred read',
+      delayedReads === 1 && delayed.rows().some(item => item.title === 'Newer title'))
+
+    retryHooks.get('agent/disposed')({ agent: { id: saved.id } })
+    await new Promise(resolve => setImmediate(resolve))
+    retryHooks.get('agent/disposed')({ agent: { id: saved.id } })
+    await new Promise(resolve => setImmediate(resolve))
+    check('a failed deferred scan can retry on the next recorded disposal',
+      retryReads === 2 && retrying.rows().some(item => item.id === saved.id))
+
+    stopping.backgroundHandles.set(saved.id, {
+      agent: { cancel() {} },
+      async dispose() { stopHooks.get('agent/disposed')({ agent: { id: saved.id } }) },
+    })
+    check('an explicit background stop owns exactly one listing',
+      await stopping.stop(saved.id) && stopReads === 1 && stopping.rows().some(item => item.id === saved.id))
+
     const previousReads = reads
     const restored = makeProjection(list)
     restored.start()
