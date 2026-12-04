@@ -141,6 +141,7 @@ type ScrollNode = {
   scrollViewportHeight?: number
   scrollViewportTop?: number
   scrollPaintedTop?: number
+  pendingScrollDelta?: number
   scrollFollowPending?: boolean
   childNodes?: ScrollNode[]
 }
@@ -262,6 +263,19 @@ async function mount(): Promise<Rig> {
   }
   const scrollTo = async (marker: string): Promise<void> => {
     for (let i = 0; i < 600; i++) {
+      // The renderer can already have painted a newer row than xterm has
+      // parsed. Drain the wheel and its writes before reading click coordinates.
+      let queued = false
+      let parsed: boolean | Error = false
+      await ready('scroll and xterm output before marker lookup', () => {
+        if (parsed instanceof Error) throw parsed
+        if (node.pendingScrollDelta || node.scrollFollowPending || node.scrollTop !== node.scrollPaintedTop) return false
+        if (!queued) {
+          queued = true
+          stdout.write('', error => { parsed = error ?? true })
+        }
+        return parsed === true
+      })
       const at = find(marker)
       if (at && at.row <= 10) return
       stdin.write(`\x1b[<64;${Math.floor(COLS / 2)};${Math.floor(ROWS / 2)}M`)
