@@ -353,6 +353,19 @@ export const SETTING_DEFINITIONS = {
     kind: 'boolean',
     group: 'status-bar',
   },
+  'statusBar.cacheScope': {
+    label: 'Cache scope',
+    descriptions: { zh: '缓存口径' },
+    hint: 'Show this request, the session total, or both as request/session (default). Both shows only the session rate below 80 available footer columns, after page margins and the side panel. The info panel keeps the selected scope at any width. Applies immediately.',
+    hintDescriptions: { zh: '显示本次请求、会话累计，或本次/累计（默认）。选择都显示时，扣除页边距和侧栏后的底栏可用宽度不足 80 列会只显示累计；信息面板始终保留所选口径。立即生效。' },
+    kind: 'select',
+    options: [
+      { value: 'request', label: 'This request', descriptions: { zh: '本次' } },
+      { value: 'session', label: 'Session', descriptions: { zh: '累计' } },
+      { value: 'both', label: 'Both', descriptions: { zh: '都显示' } },
+    ],
+    group: 'status-bar',
+  },
   'statusBar.compact': {
     label: 'Compact status bar',
     descriptions: { zh: '紧凑状态栏' },
