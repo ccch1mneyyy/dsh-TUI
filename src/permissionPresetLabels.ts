@@ -14,6 +14,7 @@ interface PresetOptionLike {
   readonly value: string
   readonly name: string
   readonly description?: string
+  readonly useRegistryText?: true
 }
 
 const LOCALIZED: Readonly<Record<string, { label: I18nKey; description: I18nKey }>> = {
@@ -26,7 +27,7 @@ const LOCALIZED: Readonly<Record<string, { label: I18nKey; description: I18nKey 
 /** The i18n keys for one option, or undefined when the registry's text stands.
  *  `auto` is localized only while the registry still names it bare. */
 export function permissionPresetKeys(option: PresetOptionLike): { label: I18nKey; description: I18nKey } | undefined {
-  if (!Object.hasOwn(LOCALIZED, option.value)) return undefined
+  if (option.useRegistryText || !Object.hasOwn(LOCALIZED, option.value)) return undefined
   if (option.value === PERMISSION_PRESET_AUTO && option.name !== PERMISSION_PRESET_AUTO) return undefined
   return LOCALIZED[option.value]
 }

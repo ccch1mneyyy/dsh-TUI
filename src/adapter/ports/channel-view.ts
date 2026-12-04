@@ -1084,12 +1084,12 @@ export interface PermissionPresetOption {
   readonly value: string
   readonly name: string
   readonly description?: string
+  /** A runtime stock id whose configured bundle could not be confirmed.
+   *  Preserve the registry's wording for the picker and current selection. */
+  readonly useRegistryText?: true
 }
 
-export interface PermissionPresetCurrent {
-  readonly value: string
-  readonly name: string
-  readonly description?: string
+export interface PermissionPresetCurrent extends PermissionPresetOption {
   readonly kind: 'preset' | 'custom'
 }
 
