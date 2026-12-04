@@ -3038,13 +3038,15 @@ await checkPaletteCardGeometry(60, '窄终端（cardWidth = columns - 4）')
       options: Parameters<typeof openLaunchpad>[1],
       context: string,
     ): Promise<void> => {
-      // 等到底角铭牌画出来才算一帧完整版面：只等 '❯' 会读到还没排完版的中途帧。
+      // 输入框与底角铭牌都画出才就绪；22 列铭牌会截成 dsh-…9.9，不能等完整版本串。
       const plain = await openLaunchpad([], options)
-      await settled(() => plain.screen().includes(`dsh-tui v${VERSION}`))
+      const plainReady = await settled(() => plain.screen().includes('❯') && plain.screen().includes('dsh-'))
+      check(`启动页徽标·行不在场 ${name}：无选区夹具就绪`, plainReady, context)
       const plainLines = viewportLines(plain.term)
       plain.close()
       const withSelection = await openLaunchpad([], { ...options, selection: { path: '/p/a.ts', startLine: 2, endLine: 4, isEmpty: false } })
-      await settled(() => withSelection.screen().includes(`dsh-tui v${VERSION}`))
+      const selectionReady = await settled(() => withSelection.screen().includes('❯') && withSelection.screen().includes('dsh-'))
+      check(`启动页徽标·行不在场 ${name}：有选区夹具就绪`, selectionReady, context)
       const selLines = viewportLines(withSelection.term)
       withSelection.close()
       const badgeRow = badgeRowOf(selLines)
