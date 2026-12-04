@@ -54,6 +54,9 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     composerFocusRef.current = next
     setComposerFocusState(next)
   }, [])
+  // The next key may follow Enter in the same stdin batch, before an effect
+  // can re-register this handler with the new editor focus.
+  const editsText = React.useCallback(() => composerFocusRef.current, [])
   const activateComposer = React.useCallback(() => setComposerFocus(true), [setComposerFocus])
   // The caret rides a ref too: two keys arriving before a re-render must
   // see each other's caret (the draft itself is read from the store).
@@ -189,7 +192,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   const onKey = React.useCallback<PanelKeyHandler>((input, key) => {
     if (composerFocusRef.current) {
       const text = btwThreads.get(sessionId)?.draft ?? ''
-      const result = btwComposerKey({ text, caret: caretRef.current }, input, key as Parameters<typeof btwComposerKey>[2])
+      const result = btwComposerKey({ text, caret: caretRef.current }, input, key as Parameters<typeof btwComposerKey>[2], 'panel')
       if (result === null) return false
       if (result.exitFocus === true) { setComposerFocus(false); return true }
       if (result.submit === true) { submitDraft(); return true }
@@ -233,7 +236,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     return false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, submitDraft, newTopic, sendToChat, copySelected, moveSelection, selectedTurnNow, height, setCaret, paste])
-  usePanelInput(onKey, { active: focused && visible })
+  usePanelInput(onKey, { active: focused && visible, editsText })
 
   // ── 头部（只有线程后才画）：首问标题 + 状态徽 + 新话题，下压一条细线 ──
   // 空线程不画头部：标题没有内容，`新话题` 在空线程上也无事可做（清空/换题的

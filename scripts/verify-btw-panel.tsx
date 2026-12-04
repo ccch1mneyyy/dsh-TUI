@@ -1429,6 +1429,177 @@ for (const phase of ['running', 'failed', 'cancelled'] as const) {
   setBtwClipboardReaderForTest(undefined)
 }
 
+// ── P21: readline keys belong to the visible btw draft (#1825) ──
+{
+  const { parseMultipleKeypresses, INITIAL_STATE } = await import('../src/ink/parse-keypress.js')
+  const { InputEvent } = await import('../src/ink/events/input-event.js')
+  const cases: readonly [string, string, number, string, number][] = [
+    ['Ctrl+W', '\x17', 7, 'one ', 4],
+    ['Option+Backspace', '\x1b\x7f', 7, 'one ', 4],
+    ['Ctrl+U', '\x15', 4, 'two', 0],
+    ['Ctrl+K', '\x0b', 4, 'one ', 4],
+    ['Ctrl+A', '\x01', 4, 'one two', 0],
+    ['Ctrl+E', '\x05', 4, 'one two', 7],
+    ['Alt+B', '\x1bb', 7, 'one two', 4],
+    ['Alt+F', '\x1bf', 0, 'one two', 4],
+    ['Alt+B (CSI-u)', '\x1b[98;3u', 7, 'one two', 4],
+    ['Alt+F (CSI-u)', '\x1b[102;3u', 0, 'one two', 4],
+    ['Alt+Left', '\x1b[1;3D', 7, 'one two', 4],
+    ['Alt+Right', '\x1b[1;3C', 0, 'one two', 4],
+    ['Cmd+Backspace', '\x1b[127;9u', 4, 'two', 0],
+    ['Ctrl+Home', '\x1b[1;5H', 4, 'one two', 0],
+    ['Ctrl+End', '\x1b[1;5F', 4, 'one two', 7],
+    ['Ctrl+Backspace', '\x1b[127;5u', 7, 'one tw', 6],
+    ['Ctrl+W at start', '\x17', 0, 'one two', 0],
+    ['Ctrl+K at end', '\x0b', 7, 'one two', 7],
+    ['Alt+B at start', '\x1bb', 0, 'one two', 0],
+  ]
+  for (const [label, bytes, caret, text, nextCaret] of cases) {
+    const [items] = parseMultipleKeypresses(INITIAL_STATE, bytes)
+    const parsed = items[0]
+    if (items.length !== 1 || parsed?.kind !== 'key') throw new Error(`not one key: ${label}`)
+    const event = new InputEvent(parsed)
+    const result = btwComposerKey({ text: 'one two', caret }, event.input, event.key)
+    check(`P21 ${label}: parsed bytes edit the btw draft`,
+      result?.state?.text === text && result.state.caret === nextCaret, JSON.stringify(result))
+  }
+  for (const input of ['c', 'd', 'l']) {
+    check(`P21 Ctrl+${input.toUpperCase()} remains global`,
+      btwComposerKey({ text: 'one two', caret: 7 }, input, { ctrl: true }) === null)
+  }
+  check('P21 Cmd+Enter retains the existing submit action',
+    btwComposerKey({ text: 'one two', caret: 7 }, '', { return: true, super: true })?.submit === true)
+  const [editorKeys] = parseMultipleKeypresses(INITIAL_STATE, CTRL_SHIFT_E)
+  if (editorKeys[0]?.kind !== 'key') throw new Error('Ctrl+Shift+E did not parse as a key')
+  const editorEvent = new InputEvent(editorKeys[0])
+  check('P21 Ctrl+Shift+E yields to the fullscreen draft editor',
+    btwComposerKey({ text: 'one two', caret: 4 }, editorEvent.input, editorEvent.key) === null)
+
+  applySidePanelOpen(true)
+  applySidePanelRatio(0.62)
+  applySidePanelSplitEnabled(true)
+  applySidePanelPanels('btw')
+  btwThreads.resetForTest()
+  const chat = await mountChat(scriptedAsk(), 120)
+  try {
+    chat.stdin.write('KEEP MAIN')
+    await settle(() => chat.viewport().includes('KEEP MAIN'))
+    chat.stdin.write('\x02')
+    await settle(() => chat.viewport().includes('Esc 聊天'))
+    chat.stdin.write('\r')
+    await settle(() => chat.viewport().includes('↑ 选择'))
+    chat.stdin.write('BTW DRAFT')
+    await settle(() => btwThreads.get('probe-session')?.draft === 'BTW DRAFT')
+    chat.stdin.write('\x15')
+    check('P21 real Chat Ctrl+U clears the visible btw draft',
+      await settled(() => btwThreads.get('probe-session')?.draft === ''))
+    chat.stdin.write('BATCH DRAFT')
+    await settle(() => btwThreads.get('probe-session')?.draft === 'BATCH DRAFT')
+    chat.stdin.write(ESC)
+    await settle(() => !chat.viewport().includes('↑ 选择'))
+    // The next key in the same stdin batch must see Enter's focus change;
+    // React has not committed the new composerFocus state yet.
+    chat.stdin.write('\r\x15')
+    check('P21 same-batch Enter then Ctrl+U clears only the btw draft',
+      await settled(() => btwThreads.get('probe-session')?.draft === ''),
+      JSON.stringify({ draft: btwThreads.get('probe-session')?.draft, screen: chat.viewport() }))
+    chat.stdin.write('BTWNEXT')
+    await settle(() => chat.viewport().includes('BTWNEXT'))
+    console.log('P21 rendered drafts:\n' + chat.viewport())
+    chat.stdin.write(ESC)
+    await settle(() => !chat.viewport().includes('↑ 选择'))
+    chat.stdin.write(ESC)
+    await settle(() => chat.viewport().includes('Ctrl+B 聚焦侧栏'))
+    chat.stdin.write('END')
+    await settle(() => chat.viewport().includes('END'))
+    chat.stdin.write('\r')
+    check('P21 hidden main draft survives and submits exactly once',
+      await settled(() => chat.channel.submitCalls.length === 1)
+        && chat.channel.submitCalls[0] === 'KEEP MAINEND', JSON.stringify(chat.channel.submitCalls))
+  } finally {
+    await chat.unmount()
+  }
+}
+
+// Fullscreen btw uses the same composer without the side-panel router.
+{
+  btwThreads.resetForTest()
+  const frame = await mountTree(100, <BtwThreadScene channel={makePanelChannel(scriptedAsk()) as never} onClose={() => {}} />)
+  try {
+    frame.stdin.write('one two')
+    await settle(() => btwThreads.get('probe-session')?.draft === 'one two')
+    frame.stdin.write('\x1b[1;5Hx')
+    check('P22 fullscreen Ctrl+Home moves to the start before insertion',
+      await settled(() => btwThreads.get('probe-session')?.draft === 'xone two'))
+    frame.stdin.write('\x1b[1;5Fy')
+    check('P22 fullscreen Ctrl+End moves to the end before insertion',
+      await settled(() => btwThreads.get('probe-session')?.draft === 'xone twoy'))
+    frame.stdin.write('\x1b[127;5u')
+    check('P22 fullscreen Ctrl+Backspace retains the existing deletion',
+      await settled(() => btwThreads.get('probe-session')?.draft === 'xone two'))
+  } finally {
+    await frame.app.unmount()
+  }
+}
+
+// Explicit global remaps must retain their action, even while editing btw.
+{
+  const [{ setKeymapOverrides }, { default: instances }] = await Promise.all([
+    import('../src/utils/keymap.js'),
+    import('../src/ink/instances.js'),
+  ])
+  applySidePanelOpen(true)
+  applySidePanelPanels('btw')
+  btwThreads.resetForTest()
+  const chat = await mountChat(scriptedAsk(), 120)
+  const ink = instances.get(chat.stdout as unknown as NodeJS.WriteStream)
+  if (ink === undefined) throw new Error('Chat renderer was not registered')
+  const previousInk = instances.get(process.stdout)
+  const redraw = ink.forceRedraw
+  let redraws = 0
+  // Chat resolves global redraw through process.stdout in production.
+  instances.set(process.stdout, ink)
+  ink.forceRedraw = () => { redraws += 1; redraw.call(ink) }
+  try {
+    chat.stdin.write('KEEP MAIN')
+    await settle(() => chat.viewport().includes('KEEP MAIN'))
+    chat.stdin.write('\x02')
+    await settle(() => chat.viewport().includes('Esc 聊天'))
+    chat.stdin.write('\r')
+    await settle(() => chat.viewport().includes('↑ 选择'))
+    chat.stdin.write('one two')
+    await settle(() => btwThreads.get('probe-session')?.draft === 'one two')
+    setKeymapOverrides({ redraw: 'alt+b' })
+    chat.stdin.write('\x1b[98;3u')
+    check('P23 saved redraw=Alt+B reaches the real global redraw action',
+      await settled(() => redraws === 1), `redraws=${redraws}`)
+    chat.stdin.write('!')
+    check('P23 remapped Alt+B does not move the btw caret or change the main draft',
+      await settled(() => btwThreads.get('probe-session')?.draft === 'one two!')
+        && chat.viewport().includes('KEEP MAIN'))
+    setKeymapOverrides({ redraw: 'ctrl+up' })
+    chat.stdin.write('\x1b[1;5A')
+    check('P23 saved redraw=Ctrl+Up reaches Chat while the side draft is active',
+      await settled(() => redraws === 2), `redraws=${redraws}`)
+    chat.stdin.write('?')
+    check('P23 remapped Ctrl+Up keeps editing focus in the side draft',
+      await settled(() => btwThreads.get('probe-session')?.draft === 'one two!?'))
+    setKeymapOverrides({})
+    chat.stdin.write(CTRL_SHIFT_E)
+    const editorOpen = await settled(() => chat.viewport().includes(`✎ ${t('input-expand-editor-title')}`))
+    check('P23 active btw Ctrl+Shift+E opens the real fullscreen main editor',
+      editorOpen && chat.viewport().includes('KEEP MAIN'), chat.viewport())
+    check('P23 opening the main editor preserves the side draft',
+      btwThreads.get('probe-session')?.draft === 'one two!?')
+  } finally {
+    setKeymapOverrides({})
+    ink.forceRedraw = redraw
+    if (previousInk === undefined) instances.delete(process.stdout)
+    else instances.set(process.stdout, previousInk)
+    await chat.unmount()
+  }
+}
+
 btwThreads.resetForTest()
 console.log(failures === 0 ? '\nbtw-panel: ALL PASS' : '\nbtw-panel: ' + failures + ' FAIL')
 process.exit(failures === 0 ? 0 : 1)
