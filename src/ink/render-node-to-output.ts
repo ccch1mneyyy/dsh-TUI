@@ -1672,8 +1672,9 @@ function renderNodeToOutput(
         let cur = node.scrollTop ?? 0
         // An explicit jump resets scrollPaintedTop. Resolve its baseline after
         // anchor/bottom positioning but before a same-batch wheel is drained.
+        // Match the paint clamp: normalizing a negative anchor is not a scroll.
         const followOrigin = node.scrollPaintedTop === undefined
-          ? shrunk && !sticky ? cur : Math.max(0, Math.min(cur, maxScroll))
+          ? Math.max(0, shrunk && !sticky ? cur : Math.min(cur, maxScroll))
           : scrollTopBeforeFollow
         const pending = node.pendingScrollDelta
         const cMin = node.scrollClampMin
