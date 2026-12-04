@@ -18,6 +18,18 @@ export function markChannelReadDirty(value: object): void {
   dirtyRevisions.set(value, nextDirtyRevision++)
 }
 
+/** A row and its detached snapshots share this token without retaining one another. */
+const rowIdentities = new WeakMap<object, object>()
+
+export function transcriptRowIdentity(row: object): object {
+  let identity = rowIdentities.get(row)
+  if (identity === undefined) {
+    identity = {}
+    rowIdentities.set(row, identity)
+  }
+  return identity
+}
+
 function isTranscriptRow(value: object): boolean {
   return 'id' in value && 'kind' in value && 'text' in value
 }
@@ -115,6 +127,7 @@ export function createChannelReadView(check: (mutation: boolean) => void) {
       for (const [name, child] of Object.entries(value)) result[name] = copy(child, name, value)
     }
     const frozen = Object.freeze(result)
+    if (isTranscriptRow(value)) rowIdentities.set(frozen, transcriptRowIdentity(value))
     const executable = Object.values(result).some(child => child !== null && (typeof child === 'object' || typeof child === 'function') && projectedValues.get(child as object) === true)
     projectedValues.set(frozen, executable)
     copies.set(value, { value: frozen, version, dirtyRevision })

@@ -22,6 +22,7 @@ import { getNerdFontIcons, subscribeNerdFontIcons } from '../../tuiDisplayPrefs.
 import { getTheme, type Theme } from '../../theme.js'
 import type { ClickEvent } from '../../ink/events/click-event.js'
 import type { Color } from '../../ink/styles.js'
+import { transcriptRowIdentity } from '../../adapter/channel/read-view.js'
 import { revealLinesOf, scopeRevealKey, snapReveal } from '../smoothReveal.js'
 import { useRevealScope } from '../revealScope.js'
 import { useRevealVersion } from '../../hooks/useRevealVersion.js'
@@ -105,6 +106,7 @@ type Props = {
   fresh?: boolean
   /** Reveal version supplied by MessageList to avoid one store subscriber per card. */
   revealVersion?: number
+  revealOwner?: object
   /** The transcript window cap folded this row's source: full args/result
    *  payloads were dropped (the session log retains them) and only previews
    *  remain — the expanded card says so instead of passing the preview off
@@ -1038,6 +1040,7 @@ export function AssistantToolUseMessage({
   smoothReveal = false,
   fresh = false,
   revealVersion,
+  revealOwner,
   sourceFolded = false,
   fullscreen = false,
 }: Props): React.ReactNode {
@@ -1050,6 +1053,9 @@ export function AssistantToolUseMessage({
   useRevealVersion(revealVersion === undefined)
   // Per-root keyspace: a recompose can render this card under a new root.
   const revealScope = useRevealScope()
+  // Direct renders reuse the first tool object's token across updates. Keep
+  // only its token so folded args/results can be collected while mounted.
+  const owner = React.useMemo(() => revealOwner ?? transcriptRowIdentity(tool), [revealOwner, tool.callId])
   const isRunning = tool.status === 'running'
   const isError = tool.status === 'error'
   const sendMessage = sendMessageCardOf(tool)
@@ -1263,7 +1269,7 @@ export function AssistantToolUseMessage({
   // paint complete. `snapReveal` on every non-revealable render retires a
   // cursor the moment its card stops qualifying (result arrived, user
   // expanded) — idempotent, safe during render.
-  const revealKey = scopeRevealKey(revealScope, `tool:${tool.callId}`)
+  const revealKey = scopeRevealKey(revealScope, owner)
   const revealable = smoothReveal && !isError && isRunning && view !== undefined &&
     tool.resultView === undefined && !verbose && !isExpanded && fresh
   if (!revealable) snapReveal(revealKey)
@@ -1367,7 +1373,7 @@ export function AssistantToolUseMessage({
               maxRows={DIFF_BODY_MAX_LINES}
               verbose={verbose}
               toolBackground={ordinaryToolBackground}
-              reveal={revealable ? { key: `${revealKey}:split` } : undefined}
+              reveal={revealable ? { key: scopeRevealKey(revealScope, owner, 'split') } : undefined}
             />
           </Box>
         ) : (

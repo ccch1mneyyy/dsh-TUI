@@ -34,7 +34,7 @@ const [
   { createClock },
   { Context },
   { createChannel },
-  { resetRevealForTest, subscribeReveal, getRevealVersion, revealTextOf },
+  { resetRevealForTest, subscribeReveal, getRevealVersion, revealTextOf, scopeRevealKey },
   React,
   { render, Box, Text, useAnimationFrame },
 ] = await Promise.all([
@@ -185,7 +185,7 @@ console.log('--- B: hotspots ---')
   let boomLeft = 4
   const unsub = subscribeReveal(() => { if (boomLeft-- > 0) throw prodErr })
   // 创建一个活跃游标（render 期读、active 创建），让 revealTick 有工作。
-  const key = 'verify-185-guard'
+  const key = scopeRevealKey(undefined, {})
   revealTextOf(key, 'x'.repeat(24), { enabled: true, active: true })
   const v0 = getRevealVersion()
   let survived = true
