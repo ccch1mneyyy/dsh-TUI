@@ -243,15 +243,16 @@ try {
   // real 3-row footer; 100 columns keep the whole single line on screen (50
   // would truncate its tail).
   const cacheTree = (
-    lastUsage: typeof CACHE_USAGE,
+    lastUsage: typeof CACHE_USAGE | undefined,
     tokens: typeof CACHE_TOKENS = CACHE_TOKENS,
+    cacheScope: 'request' | 'session' | 'both' = 'both',
   ) => (
     <AlternateScreen>
       <Box flexDirection="column" flexGrow={1}>
         <Box flexGrow={1} />
         <KeySink />
         <StatusLine
-          channel={{ ...channelStub, contextBarEnabled: true, working: true, statusBar: { cache: true, cacheScope: 'both' }, lastUsage, tokens } as never}
+          channel={{ ...channelStub, contextBarEnabled: true, working: true, statusBar: { cache: true, cacheScope }, lastUsage, tokens } as never}
         />
         <tooltip.TooltipLayer />
       </Box>
@@ -353,6 +354,50 @@ try {
     const write = `write –/${formatTokens(WRITE_TOKENS.cacheWrite)}`
     check('H2d 累计 cacheWrite>0 时同一行给出成对 write（本次无值 → –）',
       await settled(() => detailLine().includes(write)), write)
+  }
+  for (const [label, lastUsage] of [
+    ['缺席', undefined],
+    ['分母为零', { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
+  ] as const) {
+    // The session field is valid independently of the latest request. Move
+    // away before rerendering so each case exercises an actual fresh hover.
+    hover(cacheStdin, 1, 1)
+    check(`H2e ${label}本次统计：旧明细已离开`, await settled(() => detailLine() === ''))
+    cacheInstance.rerender(cacheTree(lastUsage, CACHE_TOKENS, 'session'))
+    check(`H2e ${label}本次统计：session 字段在屏`,
+      await settled(() => screenHas(cacheTerm, '缓存') && screenHas(cacheTerm, '87.5%')))
+    hoverText(cacheStdin, cacheTerm, '缓存')
+    const expected = `cache session 87.5% · read ${formatTokens(CACHE_TOKENS.cacheRead)} · input ${formatTokens(CACHE_TOKENS.input)}`
+    check(`H2e ${label}本次统计：悬停给出单一 session 明细`,
+      await settled(() => detailLine().trim() === expected), detailLine())
+    const after = footerRows()
+    check(`H2e ${label}本次统计：仍使用原提示行，页脚高度不变`,
+      after.field === before.field && after.detail === before.hint && after.height === before.height)
+  }
+  {
+    cacheInstance.rerender(cacheTree(undefined, COLD_CACHE_TOKENS, 'session'))
+    check('H2f 只有 session 且命中率为零：明细保留真实 input，不虚构 read/write',
+      await settled(() => detailLine().trim() === `cache session 0.0% · input ${formatTokens(COLD_CACHE_TOKENS.input)}`),
+      detailLine())
+    const EMPTY_TOKENS = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    cacheInstance.rerender(cacheTree(CACHE_USAGE, EMPTY_TOKENS, 'request'))
+    check('H2g 只有 request：原单口径明细保留，无 session 或成对占位',
+      await settled(() => detailLine().trim() === `cache 89.3% · read ${formatTokens(CACHE_USAGE.cacheRead)} · input ${formatTokens(CACHE_USAGE.input)}`),
+      detailLine())
+  }
+  {
+    hover(cacheStdin, 1, 1)
+    check('H2h 窄屏切换前旧明细已离开', await settled(() => detailLine() === ''))
+    cacheRig.stdout.columns = 70
+    cacheTerm.resize(70, CACHE_ROWS)
+    cacheRig.stdout.emit('resize')
+    cacheInstance.rerender(cacheTree(undefined, COLD_CACHE_TOKENS))
+    check('H2h 窄屏 both 回退 session：没有本次统计时仍显示缓存字段',
+      await settled(() => screenHas(cacheTerm, '缓存') && screenHas(cacheTerm, '0.0%')))
+    hoverText(cacheStdin, cacheTerm, '缓存')
+    check('H2h 窄屏 both 回退 session：悬停给出累计明细',
+      await settled(() => detailLine().trim() === `cache session 0.0% · input ${formatTokens(COLD_CACHE_TOKENS.input)}`),
+      detailLine())
   }
   hover(cacheStdin, 1, 1)
   cacheInstance.unmount()

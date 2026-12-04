@@ -957,7 +957,25 @@ function buildHoverDetail(
     }
     case 'cache': {
       const rate = formatCacheHitRate(usage)
-      if (usage === undefined || rate === undefined) return null
+      const session = channel.tokens
+      const sessionRate = formatCacheHitRateFor('session', undefined, session)
+      if (usage === undefined || rate === undefined) {
+        if (sessionRate === undefined) return null
+        // Session scope can still render before the next request reports
+        // usage. Its hover must describe that available cumulative sample.
+        return (
+          <Text wrap="truncate">
+            {dim('cache ')}{dim('session ')}{sessionRate}
+            {(session.cacheRead ?? 0) > 0
+              ? <>{' · '}{dim('read ')}{formatTokens(session.cacheRead ?? 0)}</>
+              : null}
+            {(session.cacheWrite ?? 0) > 0
+              ? <>{' · '}{dim('write ')}{formatTokens(session.cacheWrite ?? 0)}</>
+              : null}
+            {' · '}{dim('input ')}{formatTokens(session.input ?? 0)}
+          </Text>
+        )
+      }
       // The cache split is optional on the wire (`cacheReadTokens?` /
       // `cacheWriteTokens?`), and a route that never writes the prompt cache
       // reports a zero or omits the field — every DeepSeek route does one or
@@ -965,8 +983,6 @@ function buildHoverDetail(
       // rendering the absence as `0` asserts a number no provider sent.
       // Keep both scopes on the existing single detail row. An absent or
       // zero cache bucket keeps its half of the pair as `–`.
-      const session = channel.tokens
-      const sessionRate = formatCacheHitRateFor('session', undefined, session)
       const side = (value: number | undefined): string =>
         (value ?? 0) > 0 ? formatTokens(value ?? 0) : '–'
       if (sessionRate === undefined) {
