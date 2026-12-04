@@ -57,7 +57,6 @@ Resuming a DSH session preserves its recorded reasoning effort (or its live sele
 - Live Compact partial checkpoints appear as folded summaries in chat and summary entries in `/tree`; they do not reset the whole context composition. Occupancy follows the host token meter. Folded previews use the durable summary with the same compactionId; expansion retains the complete text, which is also the fallback when the summary event is missing.
 - **Session workflow** — `/new` `/compact` `/export` `/btw`, model hot-switch, fork, rewind, vim, fullscreen draft editor.
   `/btw` uses an overlay when its sidebar cannot render. Main-task questionnaires and the fullscreen draft editor take priority while preserving the side question and draft.
-  While editing a `/btw` draft, `Ctrl+U/K/W/A/E`, `Alt+Backspace`, and `Alt+B/F` or `Alt+Left/Right` edit that draft; `Cmd+Backspace` deletes to its start. The main draft is preserved, and `Ctrl+C/D/L` and `Ctrl+Shift+E` keep their global actions. Custom shortcut bindings take priority over the `Alt+B/F` word-jump aliases.
 - **IDE selection channel** — a VS Code selection lands in the prompt.
 - **DSH integrations** — presets, skills, MCP, goals, todos, subagents, questionnaires.
 - **Account sign-in** — the standard profile offers pi-ai OAuth for ChatGPT/Codex, Claude, and Grok (plus OpenAI direct and Meta Muse when available), and Host-owned DeepSeek browser sign-in as `deepseek-account` on DSH 0.2.0-rc.1+. Use `/provider` or `/auth` without another plugin.
@@ -438,6 +437,8 @@ In the launchpad input, `Shift+Enter` (or `Option+Enter`) opens chat and inserts
 
 
 In both the launchpad and chat, `Alt/Option+←/→` moves by whitespace-delimited words and `Alt/Option+Backspace` deletes the previous word, like `Ctrl+W`. On macOS, configure your terminal to send Option as Meta.
+
+While editing a `/btw` draft, `Ctrl+U/K/W/A/E`, `Alt+Backspace`, and `Alt+B/F` or `Alt+Left/Right` edit that draft; `Cmd+Backspace` deletes to its start. The main draft is preserved, and `Ctrl+C/D/L` and `Ctrl+Shift+E` keep their global actions. Custom shortcut bindings take priority over the `Alt+B/F` word-jump aliases.
 
 Use `Alt+Up` / `Alt+Down` to page through question text and details, or approval previews on very short terminals, without moving the choice focus; these keys are remappable in `/settings` → `Shortcuts`. Fullscreen also supports the wheel over the preview. Complete OAuth links remain readable when browser and clipboard helpers are unavailable. Fixed-action permission questions offer only the caller's choices; ordinary questionnaires still accept free text.
 
