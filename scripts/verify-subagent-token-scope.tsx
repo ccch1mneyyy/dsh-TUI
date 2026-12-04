@@ -1,30 +1,19 @@
 /**
- * Subagent token scope regression (AC-1..AC-11).
+ * Subagent token scope regression.
  *
- * The dashboard card, embedded card and detail summary read TWO different
- * numbers from TWO different sources, and the difference is the whole change:
+ * The card, embedded card and detail summary read TWO different numbers from
+ * TWO different sources:
  *   - cumulative — the host `tokenUsage` projection for the child Session,
  *     live via its change feed + bind snapshot, historical via
  *     sessionPersistence.stat -> sessionProjectionCache.cachedSnapshot;
  *   - last request — the last settled `assistant/message|attempt` usage,
- *     folded by the store (same turn/step replacement, retry clear, seq
- *     dedupe) and, for history, replayed from the child log's bounded tail.
+ *     folded by the store (turn/step replacement, retry clear, seq dedupe)
+ *     and, for history, replayed from the child log's bounded tail.
  *
- * Harness: a real cordis Context + real createChannel (the
- * verify-subagent-stream-batching pattern) with fake agents / subagents /
- * sessionProjections / sessionProjectionCache / sessionPersistence services.
- * The side-panel block mounts the real SidePanelColumn + AgentsPanelAdapter
- * over a stub channel, so the T-FIX-01 requestTokens forwarding cannot
- * silently regress.
- *
- * Negative controls (each positive assertion has one):
- *   - the live card shows the host total (10.8m), not the last sample (240);
- *   - the historical row is `— tok` until the view asks for it, then reads
- *     exactly one cache row / one bounded tail;
- *   - the retried attempt's sample disappears on `llm/retry-started` and a
- *     same-seq replay cannot rewrite the settled sample;
- *   - the side-panel asserts are empty until the real adapter mounts the
- *     dashboard/detail (the T-FIX-01 RED probe recorded exactly that).
+ * A real cordis Context + createChannel runs over fake agents / subagents /
+ * sessionProjections / sessionProjectionCache / sessionPersistence services;
+ * the side-panel block mounts the real SidePanelColumn + AgentsPanelAdapter
+ * so requestTokens forwarding cannot hide behind a component-level test.
  *
  * Run: node --import tsx/esm scripts/verify-subagent-token-scope.tsx
  */
@@ -52,6 +41,7 @@ const [
   termTest,
   i18n,
   { formatCumulativeTokens },
+  { CHILD_TOKEN_TAIL_EVENTS },
 ] = await Promise.all([
   import('@deepseek-ai/cordis'),
   import('../src/dsh-adapter/channel.js'),
@@ -62,6 +52,7 @@ const [
   import('./lib/term-test.mjs'),
   import('../src/i18n.js'),
   import('../src/components/subagentTokens.js'),
+  import('../src/dsh-adapter/channel/subagent-transcript.js'),
 ])
 
 const { render, AlternateScreen, useInput, Box, Text } = uiMod as unknown as {
@@ -75,8 +66,7 @@ const { settled, sleep } = termTest as unknown as {
   settled: (pred: () => boolean, opts?: { timeoutMs?: number }) => Promise<boolean>
   sleep: (ms: number) => Promise<void>
 }
-const { setLang, t, i18nDict } = i18n
-setLang('zh')
+const { setLang, t } = i18n
 setLang('zh')
 
 let failed = 0
@@ -106,7 +96,6 @@ interface Frame {
   screen(): string
   lines(): string[]
   stdin: FakeStdin
-  rerender(node: React.ReactNode): void
 }
 async function withTerminal(
   make: () => React.ReactNode,
@@ -132,12 +121,22 @@ async function withTerminal(
       screen: () => lines().join('\n'),
       lines,
       stdin,
-      rerender: node => { instance.rerender(React.createElement(AlternateScreen, null, React.createElement(RawMode, null), node)) },
     })
   } finally {
     await instance.unmount()
     term.dispose()
   }
+}
+
+/** Render a node and return the frame after the settled screen flushes. */
+async function screenAfter(node: () => React.ReactNode, anchor: string, cols = 240, rows = 50): Promise<string> {
+  let screen = ''
+  await withTerminal(node, async frame => {
+    await settled(() => frame.screen().includes(anchor))
+    await sleep(20) // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
+    screen = frame.screen()
+  }, cols, rows)
+  return screen
 }
 
 // ── fake services ─────────────────────────────────────────────────────────
@@ -259,23 +258,21 @@ const catalog = (childId: string): Record<string, unknown> => ({
 })
 for (const id of catalogIds) parentEvent(catalog(id))
 await settled(() => channel.subagents.length === catalogIds.length)
-check('AC-10 resume: 100 historical rows appear without any persistence/cache read',
+check('a resumed 100-child catalog is discovered without any persistence or cache read',
   totalCounter().stat === 0 && totalCounter().cache === 0 && totalCounter().open === 0,
   JSON.stringify(totalCounter()))
-check('AC-10 resume: an untouched historical row has no reading',
-  panel(HIST)?.cumulativeTokens === undefined && panel(HIST)?.tokens === undefined)
-check('AC-11 before the view asks, the card reading is — tok',
-  (formatCumulativeTokens(panel(HIST)!) ?? '—') === '—',
-  String(formatCumulativeTokens(panel(HIST)!) ?? '—'))
+check('an untouched historical row carries no reading until a view asks',
+  panel(HIST)?.cumulativeTokens === undefined && panel(HIST)?.tokens === undefined
+  && formatCumulativeTokens(panel(HIST)!) === undefined)
 
-// ── AC-1: live cumulative comes from the host wire, not the last sample ───
+// ── live cumulative comes from the host wire, not the last sample ────────
 const liveSession = { id: 'live-child', seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
 liveSessions.set('live-child', { status: 'running', session: liveSession, options: { provider: 'fake-provider', model: 'model-00' } } as never)
 const liveBaseline = wire(1_000, 500, 2_000, 1_000) // total 4,500
 projectionsBySession.set(liveSession.id, liveBaseline)
 emit('subagent/start', { id: 'live-child', runId: 'live-run-1', provider: 'fake-provider' })
 await settled(() => panel('live-child') !== undefined)
-check('AC-1 live start takes the bind snapshot baseline',
+check('the live start takes the host bind snapshot as the baseline',
   panel('live-child')?.cumulativeTokens?.total === 4_500,
   String(panel('live-child')?.cumulativeTokens?.total))
 
@@ -285,7 +282,7 @@ pushTotals(liveSession, liveWire)
 // A sibling session's value must not land on this child.
 pushTotals({ id: 'peer-session' }, wire(9, 9, 9, 9))
 await settled(() => panel('live-child')?.cumulativeTokens?.total === 10_753_345)
-check('AC-1 the host feed replaces the baseline (foreign session ignored)',
+check('the host feed replaces the baseline and ignores a foreign session',
   panel('live-child')?.cumulativeTokens?.total === 10_753_345,
   JSON.stringify(panel('live-child')?.cumulativeTokens))
 
@@ -296,32 +293,28 @@ childEvent(liveSession, { type: 'assistant/message', seq: 10, data: { turn: 1, s
 childEvent(liveSession, { type: 'assistant/message', seq: 11, data: { turn: 1, step: 2, usage: { inputTokens: 200, outputTokens: 40 } } })
 await settled(() => panel('live-child')?.tokens?.total === 240)
 const live = panel('live-child')!
-check('AC-1 multi-step: cumulative is the whole session, not the last request',
-  live.cumulativeTokens?.total === 10_753_345 && live.tokens?.total === 240,
+check('the cumulative is the whole session; the last reading is the settled request, not the live chunk',
+  live.cumulativeTokens?.total === 10_753_345 && live.tokens?.input === 200 && live.tokens?.output === 40,
   JSON.stringify({ cumulative: live.cumulativeTokens, last: live.tokens }))
-check('AC-5 the settlement replaced the live chunk sample',
-  live.tokens?.input === 200 && live.tokens?.output === 40,
-  JSON.stringify(live.tokens))
 
 const { SubagentCard } = await import('../src/components/SubagentCard.js') as unknown as { SubagentCard: React.ComponentType<Record<string, unknown>> }
 const { SubagentMessage } = await import('../src/components/Chat/SubagentMessage.js') as unknown as { SubagentMessage: React.ComponentType<Record<string, unknown>> }
 const { SubagentDetailScene } = await import('../src/components/SubagentDetailScene.js') as unknown as { SubagentDetailScene: React.ComponentType<Record<string, unknown>> }
 const { AgentTranscriptScene } = await import('../src/screens/AgentTranscriptScene.js') as unknown as { AgentTranscriptScene: React.ComponentType<Record<string, unknown>> }
 
-const liveRow = rowOf('live-child')!
 await withTerminal(
   () => React.createElement(SubagentCard, { subagent: live }),
   async frame => {
-    check('AC-1 Ctrl+A card shows formatTokens(cumulative) + tok',
+    check('the Ctrl+A card shows the compact cumulative reading',
       await settled(() => frame.screen().includes('10.8m tok')) && !frame.screen().includes('240 tok'),
       frame.lines().find(line => line.includes('tok')) ?? '')
   },
   100, 10,
 )
 await withTerminal(
-  () => React.createElement(SubagentMessage, { subagent: liveRow, marginTopOnTurn: false, isExpanded: false }),
+  () => React.createElement(SubagentMessage, { subagent: rowOf('live-child')!, marginTopOnTurn: false, isExpanded: false }),
   async frame => {
-    check('AC-1 embedded transcript card shows the cumulative reading',
+    check('the embedded transcript card shows the compact cumulative reading',
       await settled(() => frame.screen().includes('10.8m tok')) && !frame.screen().includes('240 tok'),
       frame.lines().find(line => line.includes('tok')) ?? '')
   },
@@ -330,74 +323,50 @@ await withTerminal(
 await withTerminal(
   () => React.createElement(AgentTranscriptScene, { subagent: live, source: { kind: 'chat' }, onExit: () => {}, roster: [live] }),
   async frame => {
-    check('AC-1 Agent View right rail shows the cumulative reading',
+    check('the Agent View rail shows the compact cumulative reading',
       await settled(() => frame.screen().includes('10.8m tok')),
       frame.lines().find(line => line.includes('tok')) ?? '')
   },
   120, 40,
 )
 
-// ── AC-2 + AC-7: detail cumulative + last, both locales ──────────────────
-const zhDetail = await (async () => {
-  setLang('zh')
-  let screen = ''
-  await withTerminal(
-    () => React.createElement(SubagentDetailScene, { subagent: live, onBack: () => {} }),
-    async frame => { await settled(() => frame.screen().includes(t('subagent-token-cumulative'))); await sleep(20); screen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-    240, 50,
-  )
-  return screen
-})()
-check('AC-2 zh detail renders the cumulative four buckets',
-  zhDetail.includes('10,753,345'.replace(/,/g, '')) && zhDetail.includes('未缓存输入 1000000')
-  && zhDetail.includes('输出 500000') && zhDetail.includes('缓存读 9000000') && zhDetail.includes('缓存写 253345'),
-  zhDetail.split('\n').filter(line => line.includes('累计')).join(' | '))
-check('AC-2 zh detail renders the last request separately',
-  zhDetail.includes('最近一次请求') && zhDetail.includes('未缓存输入 200') && zhDetail.includes('输出 40'),
-  zhDetail.split('\n').filter(line => line.includes('最近一次请求')).join(' | '))
-check('AC-7 zh labels come from the dictionary',
-  i18nDict['subagent-token-cumulative']?.zh === '累计' && i18nDict['subagent-token-last-request']?.zh === '最近一次请求')
+// ── detail cumulative + last, both locales ───────────────────────────────
+const zhDetail = await screenAfter(
+  () => React.createElement(SubagentDetailScene, { subagent: live, onBack: () => {} }),
+  t('subagent-token-cumulative'),
+)
+check('the detail shows the cumulative four buckets and the last request separately',
+  zhDetail.includes('10753345') && zhDetail.includes('未缓存输入 1000000')
+  && zhDetail.includes('输出 500000') && zhDetail.includes('缓存读 9000000') && zhDetail.includes('缓存写 253345')
+  && zhDetail.includes('最近一次请求') && zhDetail.includes('未缓存输入 200') && zhDetail.includes('输出 40'),
+  zhDetail.split('\n').filter(line => line.includes('累计') || line.includes('最近一次请求')).join(' | '))
 
-const enDetail = await (async () => {
-  setLang('en')
-  let screen = ''
-  await withTerminal(
-    () => React.createElement(SubagentDetailScene, { subagent: live, onBack: () => {} }),
-    async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); screen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-    240, 50,
-  )
-  return screen
-})()
-check('AC-2 en detail renders both rows with ASCII parentheses',
+setLang('en')
+const enDetail = await screenAfter(
+  () => React.createElement(SubagentDetailScene, { subagent: live, onBack: () => {} }),
+  'Cumulative',
+)
+check('the detail renders both rows in English with ASCII parentheses',
   enDetail.includes('Cumulative') && enDetail.includes('10753345 (uncached input 1000000 · output 500000 · cache read 9000000 · cache write 253345)')
   && enDetail.includes('Last request') && enDetail.includes('240 (uncached input 200 · output 40)'),
   enDetail.split('\n').filter(line => /Cumulative|Last request/.test(line)).join(' | '))
-check('AC-7 en labels come from the dictionary',
-  i18nDict['subagent-token-cumulative']?.en === 'Cumulative' && i18nDict['subagent-token-cumulative-breakdown']?.en?.includes('cache write'))
 setLang('zh')
 
-// ── AC-8: the <44 / >=44 token visibility threshold is unchanged ─────────
+// ── the <44 / >=44 token visibility threshold is unchanged ───────────────
 setLang('en')
-const cardAt = async (cols: number): Promise<string> => {
-  let screen = ''
-  await withTerminal(
-    () => React.createElement(SubagentCard, { subagent: live }),
-    async frame => { await settled(() => frame.screen().includes('task')); await sleep(20); screen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-    cols, 10,
-  )
-  return screen
-}
+const cardAt = (cols: number): Promise<string> =>
+  screenAfter(() => React.createElement(SubagentCard, { subagent: live }), 'task', cols, 10)
 const width43 = await cardAt(43)
 const width44 = await cardAt(44)
 const visibleLines = (screen: string): number => screen.split('\n').filter(line => line.trim() !== '').length
-check('AC-8 <44 columns hides the token field',
+check('the token field is hidden below 44 columns',
   !width43.includes('tok') && !width43.includes('10.8m'), width43.split('\n').filter(Boolean).join(' | '))
-check('AC-8 >=44 columns shows the compact cumulative on the same height',
+check('44 columns show the compact cumulative at the same height',
   width44.includes('10.8m tok') && visibleLines(width44) === visibleLines(width43),
   `height=${visibleLines(width44)}/${visibleLines(width43)}`)
 setLang('zh')
 
-// ── AC-3: historical cache + bounded tail backfill, missing -> — ─────────
+// ── historical cache + bounded tail backfill, missing -> — ───────────────
 const header = { version: (await import('@deepseek-ai/dsh-session')).SESSION_FORMAT_VERSION, id: HIST, parentSession: 'parent-session' }
 cacheRows.set(HIST, wire(100, 50, 25, 5)) // 180
 const tail: Array<Record<string, unknown>> = []
@@ -407,38 +376,35 @@ for (let index = 0; index < 299; index += 1) {
 tail.push({ type: 'assistant/message', seq: 300, data: { turn: 4, step: 2, usage: { inputTokens: 7, outputTokens: 3 } } })
 logs.set(HIST, { header, events: tail })
 
-check('AC-3 the historical row is still — before any view asks',
-  formatCumulativeTokens(panel(HIST)!) === undefined)
 requestTokens(HIST, 'cumulative')
 await settled(() => panel(HIST)?.cumulativeTokens !== undefined)
-check('AC-3 cumulative backfill reads exactly one cache row and no log',
-  panel(HIST)?.cumulativeTokens?.total === 180 && counterOf(HIST).stat === 1 && counterOf(HIST).cache === 1 && counterOf(HIST).open === 0,
-  JSON.stringify({ totals: panel(HIST)?.cumulativeTokens, reads: counterOf(HIST) }))
-check('AC-10 only the asked row was read', counterOf('filler-0').stat === 0 && counterOf(MISSING).stat === 0)
+check('cumulative backfill reads one cache row, no log, and no other row',
+  panel(HIST)?.cumulativeTokens?.total === 180 && counterOf(HIST).stat === 1 && counterOf(HIST).cache === 1
+  && counterOf(HIST).open === 0 && counterOf('filler-0').stat === 0 && counterOf(MISSING).stat === 0,
+  JSON.stringify({ totals: panel(HIST)?.cumulativeTokens, reads: counterOf(HIST), filler: counterOf('filler-0') }))
 
 requestTokens(HIST, 'all')
 await settled(() => panel(HIST)?.tokens !== undefined)
 const histReads = counterOf(HIST)
-check('AC-3 historical last comes from the bounded log tail',
+check('the historical last request comes from the bounded log tail',
   panel(HIST)?.tokens?.total === 10 && panel(HIST)?.tokens?.input === 7 && panel(HIST)?.tokens?.output === 3,
   JSON.stringify(panel(HIST)?.tokens))
-check('AC-10 the tail read is bounded (<= 128 events + one freshness probe) and not a whole-log scan',
-  histReads.range === 2 && histReads.rangeEvents <= 128 + 1 && histReads.open === 1,
+check('the tail read stays inside the bounded window instead of scanning the whole log',
+  histReads.range === 2 && histReads.rangeEvents <= CHILD_TOKEN_TAIL_EVENTS
+  && histReads.rangeEvents < tail.length && histReads.open === 1,
   JSON.stringify(histReads))
 requestTokens(HIST, 'all')
 await sleep(20) // 固定窗:探针 重复 ensure 不得新增读取，轮询会立即返回等于没测
-check('AC-10 a repeated ensure does not re-read (per-agent+scope dedupe)',
+check('a repeated request does not re-read (dedupe by agent and scope)',
   counterOf(HIST).stat === 2 && counterOf(HIST).cache === 1 && counterOf(HIST).open === 1,
   JSON.stringify(counterOf(HIST)))
 
 setLang('en')
-let histDetail = ''
-await withTerminal(
+const histDetail = await screenAfter(
   () => React.createElement(SubagentDetailScene, { subagent: panel(HIST)!, onBack: () => {} }),
-  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); histDetail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-  240, 50,
+  'Cumulative',
 )
-check('AC-3 historical detail shows cache cumulative + tail last',
+check('the historical detail shows the cached cumulative and the tail last request',
   histDetail.includes('180 (uncached input 100 · output 50 · cache read 25 · cache write 5)')
   && histDetail.includes('10 (uncached input 7 · output 3)'),
   histDetail.split('\n').filter(line => /Cumulative|Last request/.test(line)).join(' | '))
@@ -447,37 +413,28 @@ setLang('zh')
 // Missing stats + unreadable log: both stay —, no crash.
 requestTokens(MISSING, 'all')
 await sleep(80) // 固定窗:探针 缺 stats/日志时必须保持 undefined，不得被回填
-check('AC-11 missing stats/log keep cumulative and last at —',
-  panel(MISSING)?.cumulativeTokens === undefined && panel(MISSING)?.tokens === undefined,
-  JSON.stringify({ cumulative: panel(MISSING)?.cumulativeTokens, last: panel(MISSING)?.tokens }))
-let missingScreen = ''
-await withTerminal(
-  () => React.createElement(SubagentCard, { subagent: panel(MISSING)! }),
-  async frame => { await settled(() => frame.screen().includes('— tok')); await sleep(20); missingScreen = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-  100, 10,
+const missingScreen = await screenAfter(
+  () => React.createElement(SubagentCard, { subagent: panel(MISSING)! }), '— tok', 100, 10,
 )
-check('AC-11 missing reads render — tok, never 0 tok', missingScreen.includes('— tok') && !missingScreen.includes('0 tok'),
+check('a card with no reading renders — tok, never 0 tok', missingScreen.includes('— tok') && !missingScreen.includes('0 tok'),
   missingScreen.split('\n').filter(Boolean).join(' | '))
-let missingRail = ''
-await withTerminal(
+const missingRail = await screenAfter(
   () => React.createElement(AgentTranscriptScene, { subagent: panel(MISSING)!, source: { kind: 'chat' }, onExit: () => {}, roster: [panel(MISSING)!] }),
-  async frame => { await settled(() => frame.screen().includes('— tok')); await sleep(20); missingRail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-  120, 40,
+  '— tok', 120, 40,
 )
-check('Agent View 缺读数显示 — tok，不隐藏也不伪造 0',
+check('the Agent View shows — tok instead of hiding the row or faking 0',
   missingRail.includes('— tok') && !missingRail.includes('0 tok'),
   missingRail.split('\n').filter(line => line.includes('tok')).join(' | '))
-let missingDetail = ''
 setLang('en')
-await withTerminal(
+const missingDetail = await screenAfter(
   () => React.createElement(SubagentDetailScene, { subagent: panel(MISSING)!, onBack: () => {} }),
-  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); missingDetail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-  240, 50,
+  'Cumulative',
 )
-const dashRow = (label: string): string => missingDetail.split('\n').find(line => line.trim().startsWith(label))?.trim() ?? ''
-check('AC-11 missing detail rows are —, not 0',
-  dashRow('Cumulative') === 'Cumulative      —' || dashRow('Cumulative').endsWith('—'),
-  JSON.stringify([dashRow('Cumulative'), dashRow('Last request')]))
+const dashRow = (screen: string, label: string): string => screen.split('\n').find(line => line.trim().startsWith(label))?.trim() ?? ''
+check('a detail with no readings shows — on both rows, not 0',
+  dashRow(missingDetail, 'Cumulative').endsWith('—') && dashRow(missingDetail, 'Last request').endsWith('—')
+  && !/\d$/.test(dashRow(missingDetail, 'Cumulative')) && !/\d$/.test(dashRow(missingDetail, 'Last request')),
+  JSON.stringify([dashRow(missingDetail, 'Cumulative'), dashRow(missingDetail, 'Last request')]))
 setLang('zh')
 
 // ── a host-metered cache miss must not relabel the last request ──────────
@@ -497,53 +454,36 @@ requestTokens(NO_CACHE, 'all')
 await settled(() => panel(NO_CACHE)?.tokens?.total === 240)
 await sleep(40) // 固定窗:探针 累计 miss 是终态，等观察窗后断言不变量
 const noCache = panel(NO_CACHE)!
-check('the host-metered cache miss keeps cumulative at — and last from the tail',
-  noCache.hostMetered === true && noCache.cumulativeTokens === undefined
-  && noCache.tokens?.input === 200 && noCache.tokens?.output === 40,
-  JSON.stringify({ hostMetered: noCache.hostMetered, cumulative: noCache.cumulativeTokens, last: noCache.tokens }))
-check('the compact cumulative reading is —, never the last 240',
-  formatCumulativeTokens(noCache) === undefined, `reading=${String(formatCumulativeTokens(noCache))}`)
-let noCacheCard = ''
-await withTerminal(
-  () => React.createElement(SubagentCard, { subagent: noCache }),
-  async frame => { await settled(() => frame.screen().includes('tok')); await sleep(20); noCacheCard = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-  100, 10,
+const noCacheCard = await screenAfter(
+  () => React.createElement(SubagentCard, { subagent: noCache }), 'tok', 100, 10,
 )
 check('the card shows — tok, not 240 tok', noCacheCard.includes('— tok') && !noCacheCard.includes('240 tok'),
   noCacheCard.split('\n').filter(Boolean).join(' | '))
 setLang('en')
-let noCacheDetail = ''
-await withTerminal(
+const noCacheDetail = await screenAfter(
   () => React.createElement(SubagentDetailScene, { subagent: noCache, onBack: () => {} }),
-  async frame => { await settled(() => frame.screen().includes('Cumulative')); await sleep(20); noCacheDetail = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-  240, 50,
+  'Cumulative',
 )
-const noCacheRow = (label: string): string => noCacheDetail.split('\n').find(line => line.trim().startsWith(label))?.trim() ?? ''
 check('the detail cumulative row is — while the last-request row keeps 240',
-  noCacheRow('Cumulative').endsWith('—') && noCacheDetail.includes('240 (uncached input 200 · output 40)'),
-  JSON.stringify([noCacheRow('Cumulative'), noCacheRow('Last request')]))
+  dashRow(noCacheDetail, 'Cumulative').endsWith('—') && noCacheDetail.includes('240 (uncached input 200 · output 40)'),
+  JSON.stringify([dashRow(noCacheDetail, 'Cumulative'), dashRow(noCacheDetail, 'Last request')]))
 setLang('zh')
 
 // The other direction: a generic backend (Claude/Codex) has no cumulative
 // concept, so its last sample stays the compact reading.
-check('a generic backend keeps the tokens.total cumulative fallback',
-  formatCumulativeTokens({ tokens: { input: 200, output: 40, total: 240 } }) === '240',
-  String(formatCumulativeTokens({ tokens: { input: 200, output: 40, total: 240 } })))
 const genericRow = {
   agentId: 'generic-child', description: 'generic task', status: 'completed' as const,
   startedAt: Date.now() - 1_000, durationMs: 1_000, outputLines: [], toolCalls: [],
   tokens: { input: 200, output: 40, total: 240 },
 }
-let genericCard = ''
-await withTerminal(
+const genericCard = await screenAfter(
   () => React.createElement(SubagentMessage, { subagent: genericRow, marginTopOnTurn: false, isExpanded: false }),
-  async frame => { await settled(() => frame.screen().includes('240 tok')); await sleep(20); genericCard = frame.screen() }, // 固定窗:pacing 等 settled 后末帧 flush，无独立可轮询锚点
-  120, 10,
+  '240 tok', 120, 10,
 )
-check('a generic backend card still shows its 240 tok reading', genericCard.includes('240 tok'),
+check('a generic backend card still shows its own total reading', genericCard.includes('240 tok'),
   genericCard.split('\n').filter(Boolean).join(' | '))
 
-// ── AC-4: a second runId keeps the cumulative and resets only last ───────
+// ── a second runId keeps the cumulative and resets only last ─────────────
 const runSession = { id: 'run-child', seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
 liveSessions.set('run-child', { status: 'running', session: runSession, options: { provider: 'fake-provider', model: 'model-00' } } as never)
 projectionsBySession.set(runSession.id, wire(600, 100, 200, 100)) // 1,000
@@ -556,17 +496,17 @@ pushTotals(runSession, wire(900, 200, 300, 100)) // 1,500 after run 1
 await settled(() => panel('run-child')?.cumulativeTokens?.total === 1_500)
 emit('subagent/start', { id: 'run-child', runId: 'run-2', provider: 'fake-provider' })
 await settled(() => panel('run-child')?.status === 'running')
-check('AC-4 a new runId keeps the cumulative and clears only the last sample',
+check('a new runId keeps the cumulative and clears only the last sample',
   panel('run-child')?.cumulativeTokens?.total === 1_500 && panel('run-child')?.tokens === undefined,
   JSON.stringify({ cumulative: panel('run-child')?.cumulativeTokens, last: panel('run-child')?.tokens }))
 childEvent(runSession, { type: 'assistant/message', seq: 20, data: { turn: 2, step: 1, usage: { inputTokens: 200, outputTokens: 40 } } })
 pushTotals(runSession, wire(2_000, 500, 1_200, 300)) // 4,000 across both runs
 await settled(() => panel('run-child')?.cumulativeTokens?.total === 4_000 && panel('run-child')?.tokens?.total === 240)
-check('AC-4 the second run accumulates onto the first and last is run-2',
+check('the second run accumulates onto the first and the last stays run-2',
   panel('run-child')?.cumulativeTokens?.total === 4_000 && panel('run-child')?.tokens?.total === 240,
   JSON.stringify({ cumulative: panel('run-child')?.cumulativeTokens, last: panel('run-child')?.tokens }))
 
-// ── AC-5 + AC-6: failed/retried attempt and same-seq replay ──────────────
+// ── failed/retried attempt and same-seq replay ───────────────────────────
 const retrySession = { id: 'retry-child', seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
 liveSessions.set('retry-child', { status: 'running', session: retrySession, options: { provider: 'fake-provider', model: 'model-00' } } as never)
 projectionsBySession.set(retrySession.id, wire(300, 100, 50, 50)) // 500 for both attempts
@@ -574,28 +514,31 @@ emit('subagent/start', { id: 'retry-child', runId: 'retry-run', provider: 'fake-
 await settled(() => panel('retry-child') !== undefined)
 childEvent(retrySession, { type: 'assistant/attempt', seq: 10, data: { turn: 1, step: 1, stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } } }] } })
 await settled(() => panel('retry-child')?.tokens?.total === 110)
-check('AC-5 a failed attempt is a last sample while it is the newest settled usage',
+check('a failed attempt is the last sample while it is the newest settled usage',
   panel('retry-child')?.tokens?.total === 110, JSON.stringify(panel('retry-child')?.tokens))
 childEvent(retrySession, { type: 'llm/retry-started', seq: 11, data: { turn: 1, step: 1 } })
 await settled(() => panel('retry-child')?.tokens === undefined)
-check('AC-5 llm/retry-started closes the abandoned sample',
+check('llm/retry-started closes the abandoned sample',
   panel('retry-child')?.tokens === undefined, JSON.stringify(panel('retry-child')?.tokens))
 childEvent(retrySession, { type: 'assistant/message', seq: 12, data: { turn: 1, step: 1, usage: { inputTokens: 80, outputTokens: 8 } } })
 await settled(() => panel('retry-child')?.tokens?.total === 88)
-check('AC-5 last is the retried request, not the abandoned attempt',
+check('the last reading is the retried request, not the abandoned attempt',
   panel('retry-child')?.tokens?.total === 88, JSON.stringify(panel('retry-child')?.tokens))
 // Same durable event (same seq) re-delivered with a different sample: the
 // seq guard must keep the settled reading.
 childEvent(retrySession, { type: 'assistant/message', seq: 12, data: { turn: 1, step: 1, usage: { inputTokens: 9_999, outputTokens: 1 } } })
 await sleep(30) // 固定窗:探针 同 seq 重投不得改写 last，等观察窗后断言不变量
-check('AC-6 same-seq replay does not rewrite the last sample',
+check('a same-seq replay does not rewrite the last sample',
   panel('retry-child')?.tokens?.total === 88, JSON.stringify(panel('retry-child')?.tokens))
-check('AC-5 the host cumulative counts each billed request once (wire is authoritative)',
+check('the host cumulative counts each billed request once',
   panel('retry-child')?.cumulativeTokens?.total === 500, JSON.stringify(panel('retry-child')?.cumulativeTokens))
 
-// ── T-FIX-01: the side-panel mounts forward requestTokens ────────────────
-// Real SidePanelColumn + registered AgentsPanelAdapter over a stub channel:
-// the dashboard card mount asks once for cumulative, the detail asks for all.
+// ── the side panel asks once per rendered historical row ──────────────────
+// The agents dashboard is not virtualized: every restored row mounts a card,
+// and a card with no cumulative reading asks once. So opening a panel with N
+// historical rows costs N metadata reads. This fixture pins that committed
+// cost (3 rows -> 3 reads, no repeats and no detail-only scope) and the
+// forwarding itself over the real SidePanelColumn + AgentsPanelAdapter.
 const prefs = await import('../src/tuiDisplayPrefs.js')
 const { SidePanelColumn } = await import('../src/components/sidePanel/SidePanelColumn.js')
 const { useSidePanel } = await import('../src/components/sidePanel/useSidePanel.js')
@@ -605,15 +548,16 @@ prefs.applySidePanelRatio(0.68)
 // panel's data, and mounting them would only exercise error boundaries.
 prefs.applySidePanelPanels('agents')
 const forwarded: Array<[string, string | undefined]> = []
-const histState = {
-  agentId: 'agent-hist-1', runId: 'hist-run', description: 'hist-side-task',
+const histState = (agentId: string): Record<string, unknown> => ({
+  agentId, runId: 'hist-run-' + agentId, description: 'hist-side-task',
   provider: 'fake-provider', model: 'fx-model', status: 'unknown',
   startedAt: Date.now() - 60_000, output: [], outputEvents: [], toolCalls: [],
-}
+})
+const histRows = [histState('agent-hist-1'), histState('agent-hist-2'), histState('agent-hist-3')]
 const panelListeners = new Set<() => void>()
 const stubChannel = {
   get version() { return 0 },
-  get subagents() { return [histState] },
+  get subagents() { return histRows },
   backgroundJobs: [] as unknown[],
   sessionId: 'parent-session',
   sessionRef: { backendId: 'fake-provider', sessionId: 'parent-session' },
@@ -638,16 +582,19 @@ function SidePanelHarness(): React.ReactNode {
 await withTerminal(
   () => React.createElement(SidePanelHarness),
   async frame => {
-    await settled(() => forwarded.length >= 1)
-    check('T-FIX-01 dashboard card mount forwards cumulative',
-      forwarded[0]?.[0] === 'agent-hist-1' && forwarded[0]?.[1] === 'cumulative', JSON.stringify(forwarded))
-    check('T-FIX-01 dashboard never asks for the detail-only last scope',
+    await settled(() => forwarded.length >= histRows.length)
+    check('opening the dashboard asks once per rendered historical row',
+      forwarded.length === histRows.length
+      && new Set(forwarded.map(([id]) => id)).size === histRows.length,
+      JSON.stringify(forwarded))
+    check('the dashboard asks only for cumulative, never the detail-only last reading',
       forwarded.every(([, scope]) => scope === 'cumulative'), JSON.stringify(forwarded))
     await sleep(80) // 固定窗:pacing 按键前等面板稳定，首帧无单一可轮询锚点
     frame.stdin.write('\r')
     const opened = await settled(() => forwarded.some(([, scope]) => scope === 'all'), { timeoutMs: 3000 })
-    check('T-FIX-01 detail open forwards all',
-      opened && forwarded[forwarded.length - 1]?.[0] === 'agent-hist-1' && forwarded[forwarded.length - 1]?.[1] === 'all',
+    check('opening a row asks for both readings',
+      opened && forwarded.filter(([, scope]) => scope === 'all').length === 1
+      && forwarded.find(([, scope]) => scope === 'all')?.[0] === 'agent-hist-1',
       JSON.stringify(forwarded))
   },
   120, 22,
