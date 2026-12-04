@@ -2073,7 +2073,7 @@ export function PromptInput({
     const includePending = !interruptWasPending || !interruptRequeuedRef.current
     const queued: ComposerSubmission[] = [
       ...(includePending
-        ? channel.pending.filter(item => item.docked !== true).map(item => ({ text: item.text, images: item.images ?? [] }))
+        ? channel.pending.filter(item => item.docked !== true).map(item => ({ pendingId: item.id, text: item.text, images: item.images ?? [], contexts: item.contexts }))
         : []),
       { text: value, images },
     ]

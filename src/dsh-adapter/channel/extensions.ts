@@ -546,13 +546,18 @@ export function attachDshExtensions(
     projector.apply(dshNative().translateReplay(events), { replay: true })
     subagentProjection.bootstrapFromLog(events)
   }
-  replaySessionSeed(initialNative.rawHistory())
+  const initialHistory = initialNative.rawHistory()
+  replaySessionSeed(initialHistory)
   projector.settleStreaming()
-  // Attached to an idle agent: any replayed turn/start belongs to a previous
-  // session run, so the spinner must not come up on boot.
-  state.working = false
-  state.cancelPending = false
   state.status = binding.agent.status
+  // A returning profile row may borrow a live agent mid-turn. Keep the
+  // replayed turn boundary while its driver is running.
+  if (state.status !== 'running') state.working = false
+  else if (state.working) {
+    const start = initialHistory.findLast(event => event.type === 'turn/start')
+    if (start !== undefined) state.turnStart = start.time
+  }
+  state.cancelPending = false
   state.emit()
 
   // Track all existing and newly published agent scopes, not only the screen's
