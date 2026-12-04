@@ -454,6 +454,8 @@ DeepSeek 品牌下，宠物皮肤 `deepy` 或 `whaleGirl` 会取代女仆娘立�
 
 DSH profile 继承官方上报默认：DeepSeek API 请求向配置的 `baseURL`（包括第三方网关）发送插件包身份和增量会话日志，OpenTelemetry 只在显式反馈后上传截至反馈的会话日志。用户仍可覆盖，详见[上报设置](docs/configuration.md#官方请求元数据与反馈上报)。
 
+**语言** — 启动器帮助与诊断按 `DSH_TUI_LANG`、已存 `/lang` 偏好、系统 locale 的顺序选语言；内置伙伴名称与发送到聊天的标签跟随界面语言。
+
 ## 工作原理
 
 ```text

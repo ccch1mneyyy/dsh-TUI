@@ -545,6 +545,8 @@ With the DeepSeek brand, Companion skins `deepy` and `whaleGirl` replace the mai
 
 DSH profiles inherit official reporting defaults: DeepSeek API requests carry plugin package identities and incremental Session logs to the configured `baseURL`, including third-party gateways, while OpenTelemetry uploads a Session-log prefix only after explicit feedback. User overrides remain supported; see [reporting settings](docs/configuration.en.md#official-request-metadata-and-feedback-reporting).
 
+**Language** — launcher help and diagnostics honor `DSH_TUI_LANG`, the saved `/lang` preference, then the OS locale; built-in companion names and send-to-chat labels follow the UI language.
+
 ## How It Works
 
 ```text
