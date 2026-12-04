@@ -22,6 +22,14 @@ for (const width of [20, 20.25, 20.75, 59.5, 96.03921568627452, 97]) {
   assert.deepEqual(scanPositions(rendered.screen, 'TAIL-END'), [{ row: expectedRows - 1, col: 0, len: 8 }], `painted tail at ${width} columns`)
 }
 
+// A sparse terminal update addresses the suffix by the grid column recorded
+// here. Decomposed Hangul keeps a single wide cell, while this unjoined
+// Devanagari conjunct occupies three adjacent terminal cells.
+for (const [glyph, col] of [['각', 3], ['स्त्र', 4]] as const) {
+  const { screen } = renderToScreen(<Text>{'X' + glyph + 'Z!'}</Text>, 24)
+  assert.deepEqual(scanPositions(screen, 'Z!'), [{ row: 0, col, len: 2 }], glyph)
+}
+
 // Each grapheme occupies one physical row below one cell. Keep these
 // expectations independent of wrapText so measurement and paint cannot agree
 // on the same wrong row count while silently dropping the tail.
