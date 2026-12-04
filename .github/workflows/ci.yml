@@ -706,6 +706,11 @@ jobs:
       - name: Smoke-import compiled entry
         run: node -e "import('./lib/types/index.js').then(() => console.log('entry import ok')).catch(e => { console.error(e); process.exit(1) })"
 
+      - name: Vite+ host discovery (cross-platform)
+        run: |
+          node --import tsx/esm scripts/verify-vite-plus-host.ts --compiled
+          node --import tsx/esm scripts/verify-vite-plus-trampoline.ts --compiled
+
       # Regression for the macOS Unix-domain socket path limit.
       # Force an intentionally long TMPDIR: before the Darwin-specific
       # short-temp-root fix, verify-inject-channel would derive its fake HOME
