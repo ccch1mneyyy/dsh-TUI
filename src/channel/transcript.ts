@@ -18,9 +18,17 @@ export const LOCAL_OUTPUT_LIMIT = 240
  */
 export const MAX_ROWS = 600
 
+// A short V8 slice can keep its entire source alive, even when the input
+// was already a short view. Copy only the displayed UTF-16 code units so
+// clipping at a surrogate boundary preserves the existing text exactly.
+function copyPreview(text: string, limit: number): string {
+  const result = text.length <= limit ? text : `${text.slice(0, limit)}…`
+  return Buffer.from(result, 'utf16le').toString('utf16le')
+}
+
 export function preview(text: string, limit: number): string {
   const flat = text.replace(/\s+/g, ' ').trim()
-  return flat.length <= limit ? flat : `${flat.slice(0, limit)}…`
+  return copyPreview(flat, limit)
 }
 
 /**
@@ -32,7 +40,7 @@ export function previewIndented(text: string, limit: number): string {
   // A truly empty Text node measures as zero height; one no-break space keeps
   // the blank row the report asked for without painting anything.
   if (line === '') return '\u00a0'
-  return line.length <= limit ? line : `${line.slice(0, limit)}…`
+  return copyPreview(line, limit)
 }
 
 /**

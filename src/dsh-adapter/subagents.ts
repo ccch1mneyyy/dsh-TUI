@@ -441,9 +441,7 @@ export class SubagentActivityStore {
       : Array.isArray(content)
         ? content.map(item => (typeof item === 'object' && item !== null && 'text' in item ? String((item as { text?: unknown }).text ?? '') : '')).join(' ')
         : ''
-    const short = preview(text, 80)
-    // Keep only the preview's UTF-16 code units, even when V8 slices a much larger string.
-    return short ? Buffer.from(short, 'utf16le').toString('utf16le') : undefined
+    return preview(text, 80) || undefined
   }
 
   recordTool(agentId: string, input: Partial<SubagentToolCall> & { name?: string }): void {
