@@ -584,7 +584,7 @@ For a TUI-only profile, configure the existing settings row in its `cordis.patch
         model: deepseek-flash
 ```
 
-If the profile instead inserts the official `subagent-model-selection-settings` row without a `disabled` condition into the same group, that row supplies the settings. For a conditional or nested profile row, configure the existing owner as above or explicitly disable it before inserting another owner. The host records the policy on agent creation and preserves an existing recorded policy.
+In the same Host service scope, a profile can also insert the official `subagent-model-selection-settings` row. While that row is enabled, it supplies the settings. Removing it, or setting its `disabled` condition to true, restores the current configuration of the scoped row. The host records the policy when an agent is created and preserves a policy already recorded in a session.
 
 - `user-interaction` normally comes from `dsh-base`. The plugin creates a
   fallback in a bare composition, but the profile patch must not insert a

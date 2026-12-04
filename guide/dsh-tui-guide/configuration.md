@@ -500,7 +500,7 @@ DeepSeek 流程必须经回调完成，**没有**手动粘贴授权码的回退�
         model: deepseek-flash
 ```
 
-若在同一组中直接插入未设 `disabled` 条件的官方 `subagent-model-selection-settings` 行，则由官方行提供设置。若自定义行带条件或位于嵌套组，可按上例覆盖已有设置行，或先禁用该行再插入自己的设置行。宿主在创建 Agent 时记录策略，保留会话中已有的策略事件。
+在同一 Host 服务隔离域内，也可以在 profile 中插入官方 `subagent-model-selection-settings` 行。该行启用时提供设置。移除官方行或让其 `disabled` 条件为真后，宿主恢复使用上述作用域行的当前配置。宿主在创建 Agent 时记录策略，保留会话中已有的策略事件。
 
 - `user-interaction` 服务通常由 `dsh-base` 提供。本插件会在裸装时兜底创建，
   但 profile patch 不应重复插入。

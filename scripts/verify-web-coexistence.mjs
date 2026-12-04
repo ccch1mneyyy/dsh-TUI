@@ -16,10 +16,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
 import { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
-import { Context } from '@deepseek-ai/cordis'
-import { evaluate, Loader } from '@deepseek-ai/cordis-plugin-loader'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { evaluate } from '@deepseek-ai/cordis-plugin-loader'
+import { profileEntryRows } from './profile-entry-rows.mjs'
 import { expectedUpstreamSourceVersion, prepareUpstreamSourceResolver } from './upstream-source-baseline.mjs'
 
 const yamlOptions = { logLevel: 'silent' }
@@ -126,7 +124,7 @@ for (const baseline of baselines) {
     `${baseline.label}: direct shipped command-goal ownership must match the official web override`,
   )
 
-  const officialRows = insertedRows([...basePatches, ...webPatches])
+  const officialRows = [...profileEntryRows(insertedRows([...basePatches, ...webPatches]))]
 
   // The installed dev tree has no dsh-base dependency. Use representative
   // rows there; the source lane exercises its actual official base rows.
@@ -169,7 +167,7 @@ for (const baseline of baselines) {
   assert.equal(disabledTelemetry.find(row => row.id === 'session-telemetry-otel')?.disabled, true,
     `${baseline.label}: the launcher telemetry disable patch must still win`)
 
-  const composed = applyEntryPatches([], [...basePatches, ...webPatches, ...tuiPatches], () => {})
+  const composed = [...profileEntryRows(applyEntryPatches([], [...basePatches, ...webPatches, ...tuiPatches], () => {}))]
   const counts = new Map()
   for (const row of composed) {
     if (typeof row?.id !== 'string') continue
@@ -199,13 +197,16 @@ for (const baseline of baselines) {
           : false
     assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, entries)), unavailable,
       `${baseline.label}: ${scopedId} must follow the installed package generation`)
-    assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: false }])), true,
-      `${baseline.label}: ${scopedId} must yield to an enabled official row`)
-    assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: true }])), unavailable,
-      `${baseline.label}: a disabled official row does not own ${scopedId}`)
-    for (const other of [{ id: `other-${id}`, name }, { id, name: `other-${name}` }]) {
-      assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: other, disabled: false }])), unavailable,
-        `${baseline.label}: ${scopedId} must match both the official id and plugin name`)
+    // Settings ownership is checked through the real Loader below.
+    if (id !== 'subagent-model-selection-settings') {
+      assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: false }])), true,
+        `${baseline.label}: ${scopedId} must yield to an enabled official row`)
+      assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: true }])), unavailable,
+        `${baseline.label}: a disabled official row does not own ${scopedId}`)
+      for (const other of [{ id: `other-${id}`, name }, { id, name: `other-${name}` }]) {
+        assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: other, disabled: false }])), unavailable,
+          `${baseline.label}: ${scopedId} must match both the official id and plugin name`)
+      }
     }
     if (id === 'webserver') {
       assert.ok(tuiRow.disabled.includes("require.resolve('@deepseek-ai/dsh-host-webserver/package.json')"),
@@ -249,24 +250,6 @@ for (const baseline of baselines) {
         !hasSubagentModelSelectionSettings,
         `${baseline.label}: ${scopedId} capability must follow the package export, not inventory state`,
       )
-      if (officialExpected) {
-        assert.equal(
-          Boolean(evaluateFor(baseline, tuiRow.disabled, [{
-            options: { id, name },
-            disabled: false,
-          }])),
-          true,
-          `${baseline.label}: ${scopedId} must yield to an enabled official row`,
-        )
-        assert.equal(
-          Boolean(evaluateFor(baseline, tuiRow.disabled, [{
-            options: { id, name },
-            disabled: true,
-          }])),
-          false,
-          `${baseline.label}: ${scopedId} may serve when the official row is disabled`,
-        )
-      }
     }
   }
 
@@ -299,52 +282,6 @@ for (const baseline of baselines) {
 }
 
 // Exercise actual entry creation order and the policy recorded on an agent's session.
-const fallback = insertedRows(tuiPatches).find(row => row.id === 'dsh-tui-subagent-model-selection-settings')
-const allowedModels = [{ provider: 'fixture-provider', model: 'fixture-model' }]
-const official = { id: 'subagent-model-selection-settings', name: fallback.name, config: { enabled: true, allowedModels } }
-const scoped = { ...fallback, disabled: { __jsExpr: fallback.disabled } }
-const optional = createRequire(import.meta.url)
-let hasSettings = true
-try { optional.resolve(official.name) } catch { hasSettings = false }
-if (hasSettings) {
-  for (const [label, patches, expected] of [
-    ['default', [{ insert: [scoped] }], undefined],
-    ['later profile insert', [{ insert: [scoped] }, { insert: [official] }], allowedModels],
-    ['already active official row', [{ insert: [official] }, { insert: [scoped] }], allowedModels],
-    ['disabled profile insert', [{ insert: [scoped] }, { insert: [{ ...official, disabled: true }] }], undefined],
-    ['disabled by an expression', [{ insert: [scoped] }, { insert: [{ ...official, disabled: { __jsExpr: 'true' } }] }], undefined],
-    ['override the scoped owner', [{ insert: [scoped] }, { id: scoped.id, config: official.config }], allowedModels],
-  ]) {
-    const ctx = new Context()
-    ctx.baseUrl = new URL('../cordis.patch.yml', import.meta.url).href
-    try {
-      ctx.provide('sessions', {})
-      await ctx.plugin(Loader)
-      await ctx.plugin(SessionProjectionRegistry)
-      const checkProfile = async (profile, models, step) => {
-        await ctx.loader.root.update(applyEntryPatches([], profile, message => { throw new Error(message) }))
-        await ctx.loader.await()
-        assert.deepEqual(ctx.get('subagentModelSelection')?.current(), {
-          enabled: models !== undefined, allowedModels: models ?? [],
-        }, step)
-        const session = Session.create(SessionId(`profile-settings-${step.replaceAll(' ', '-')}`))
-        await ctx.parallel('agent/created', { agent: { session } })
-        const policies = session.snapshotEvents().filter(event => event.type === 'subagent/model-selection-policy')
-        assert.deepEqual(policies.map(event => event.data.allowedModels), models ? [models] : [], step)
-      }
-      await checkProfile(patches, expected, label)
-      if (label === 'later profile insert') {
-        await checkProfile([{ insert: [scoped, { ...official, disabled: true }] }], undefined, 'disable later row')
-        await checkProfile(patches, expected, 'enable later row again')
-        await checkProfile([{ insert: [scoped] }], undefined, 'remove later row')
-        await checkProfile(patches, expected, 'insert later row again')
-      }
-    } finally {
-      await ctx.fiber.dispose()
-    }
-  }
-} else {
-  console.log('SKIP model-selection policy lifecycle: installed host has no settings subpath')
-}
+await import('./verify-model-selection-settings.mjs')
 
 console.log(`web coexistence OK (${baselines.map(({ label }) => label).join(' + ')})`)
