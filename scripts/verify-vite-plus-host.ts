@@ -5,7 +5,7 @@
  */
 import './lib/fake-home.mjs'
 import assert from 'node:assert/strict'
-import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const { findHostDsh } = await import(process.argv.includes('--compiled')
@@ -138,8 +138,12 @@ if (process.platform !== 'win32') {
     check('vite-plus: matching split bin and data do not prove an unrelated dispatcher', 'reason' in findHostDsh(splitEnv))
   }
 }
-// Also exercise the report's extensionless dsh entry on Windows.
-if (process.platform === 'win32') linkSync(join(vpRoot, 'current', 'bin', vpExecutable), join(vpRoot, 'bin', 'dsh'))
+// Exercise the extensionless fallback on its own; a sibling EXE would take precedence.
+if (process.platform === 'win32') {
+  renameSync(join(vpRoot, 'bin', dshExecutable), join(vpRoot, 'bin', 'dsh'))
+  const extensionless = vpLocation()
+  check('vite-plus: the extensionless dispatcher resolves the active install', 'packageDir' in extensionless && extensionless.packageDir === vpActive && extensionless.via === 'vite-plus', extensionless)
+}
 for (const [label, bin, metadata] of [
   ['another package', { ...vpBinRecord, package: '@deepseek-ai/other' }, vpMetadata],
   ['another binary', { ...vpBinRecord, name: 'other' }, vpMetadata],
