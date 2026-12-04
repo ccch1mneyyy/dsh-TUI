@@ -32,6 +32,12 @@ import React from 'react'
 import { t } from '../../i18n.js'
 import { Box, Text, useInput, ScrollBox, useTerminalSize, type ScrollBoxHandle } from '../../ui.js'
 import { useDeclaredCursor, useNativeCursor } from '../../ink/hooks/use-declared-cursor.js'
+import type { DOMElement } from '../../ink/dom.js'
+import measureElement from '../../ink/measure-element.js'
+import { stringWidth } from '../../ink/stringWidth.js'
+import wrapText from '../../ink/wrap-text.js'
+import { wrapPathWidth } from '../../sessions/format.js'
+import { getGraphemeSegmenter } from '../../utils/intl.js'
 import { Divider } from '../design-system/Divider.js'
 import { Markdown } from '../Markdown.js'
 import { POINTER } from '../../terminal-utils/figures.js'
@@ -42,6 +48,49 @@ import { flattenPasteInline } from '../../dsh-adapter/sanitize.js'
 import { readClipboard, type ClipboardRead } from '../../utils/clipboard.js'
 
 const PENCIL = '✎'
+
+/** Ink paints each grapheme into at most two cells. A mixed-script prefix
+ * can have a different width if measured as one string. */
+function feedbackCells(text: string): number {
+  let cells = 0
+  for (const { segment } of getGraphemeSegmenter().segment(text)) cells += Math.min(2, stringWidth(segment))
+  return cells
+}
+
+/** Paint one whole glyph at the caret cell without splitting a cluster or
+ * consuming the following text when editing inside a multi-point glyph. */
+function feedbackGlyphAt(text: string, column: number): { start: number; end: number } {
+  let cells = 0
+  for (const { segment, index } of getGraphemeSegmenter().segment(text)) {
+    cells += feedbackCells(segment)
+    if (cells > column) return { start: index, end: index + segment.length }
+  }
+  return { start: text.length, end: text.length }
+}
+
+function layoutFeedback(display: string, width: number, focused: boolean) {
+  const rows: { text: string; start: number; continuationWidth?: number }[] = []
+  let start = 0
+  for (const paragraph of display.split('\n')) {
+    const measure = (text: string) => ({ text, cells: feedbackCells(text) })
+    let pieces = wrapText(paragraph, width, 'wrap').split('\n').map(measure)
+    // wrap-ansi measures some Indic conjuncts more narrowly than Ink.
+    if (pieces.some(piece => piece.cells > width)) pieces = wrapPathWidth(paragraph.normalize(), width).map(measure)
+    let continuationWidth: number | undefined
+    for (const { text, cells } of pieces) {
+      rows.push({ text, start, continuationWidth })
+      start += text.length
+      continuationWidth = cells
+    }
+    if (focused) {
+      // Reserve the caret cell at a hard line ending (or end of input).
+      if (continuationWidth === width) rows.push({ text: ' ', start, continuationWidth })
+      else rows[rows.length - 1]!.text += ' '
+    }
+    start++ // the LF in the source, absent from the painted rows
+  }
+  return rows
+}
 
 /**
  * Paste cap for the feedback field, in code points — twin constant of
@@ -108,17 +157,51 @@ export function PlanReviewPanel({
   /** True while a clipboard read is in flight (ignore repeat Ctrl+V). */
   const pasteBusyRef = React.useRef(false)
   const clipboardReader = readClipboardOverride ?? readClipboard
-  const { rows: terminalRows } = useTerminalSize()
+  const { rows: terminalRows, columns } = useTerminalSize()
+  const field = React.useRef<DOMElement | null>(null)
+  const [feedbackWidth, setFeedbackWidth] = React.useState(Math.max(1, columns - 7))
+  React.useLayoutEffect(() => {
+    if (!field.current) return
+    const measured = measureElement(field.current).width
+    if (measured > 0 && measured !== feedbackWidth) setFeedbackWidth(measured)
+  })
+  const inputFocused = focusIndex === options.length
+  const offset = [...feedback].slice(0, cursor).join('').length
+  // Editing counts code points, including positions inside a grapheme. Keep
+  // that source prefix for the cursor; only the painted glyph is clustered.
+  const beforeCaret = feedback.slice(0, offset)
+  const display = inputFocused ? feedback : beforeCaret + '▏' + feedback.slice(offset)
+  // Paint these same rows explicitly. In an editor a space at a soft wrap
+  // needs its own cell: both sides of it are distinct insertion positions.
+  const lines = React.useMemo(() => layoutFeedback(display, feedbackWidth, inputFocused), [display, feedbackWidth, inputFocused])
+  const displayOffset = beforeCaret.normalize().length
+  let caretLine = lines.findLastIndex(row => row.start <= displayOffset)
+  const inLine = displayOffset - lines[caretLine]!.start
+  let caretColumn = feedbackCells(lines[caretLine]!.text.slice(0, inLine))
+  // A partial ZWJ cluster can already occupy its full cell width while its
+  // UTF-16 offset is still inside the previous row's text.
+  if (caretColumn >= feedbackWidth && caretLine + 1 < lines.length) {
+    caretLine++
+    caretColumn = 0
+  }
+  const native = useNativeCursor()
+  const caretRef = useDeclaredCursor({
+    line: 0, column: caretColumn, active: true, visible: native && inputFocused,
+  })
   // Chat chrome (status line) + panel scaffolding (divider, question,
   // spacings, hint) consume twelve rows before the plan body — same
   // constant as AskUserQuestionPanel. Option/feedback/error rows are
   // charged on top so a long markdown detail cannot push them off-screen.
   // A definite `height` (not just maxHeight) is required: otherwise the
   // ScrollBox grows with the markdown and scrollBy is a no-op.
-  const optionRows = options.reduce(
-    (sum, option) => sum + (option.description === undefined ? 1 : 2),
-    0,
-  ) + 1 /* extra gap on the focused option */ + 1 /* feedback row */
+  const optionRows = React.useMemo(() => {
+    // Option text starts one cell earlier than the feedback. Long labels
+    // and descriptions take several rows when a split pane narrows.
+    const width = feedbackWidth + 1
+    const height = (text: string): number => wrapText(text, width, 'wrap').split('\n').length
+    return options.reduce((sum, option, i) =>
+      sum + height(`${i + 1}. ${option.label}`) + (option.description === undefined ? 0 : height(option.description)), 0)
+  }, [options, feedbackWidth]) + 1 /* focused-row gap */ + 1 /* feedback row */
   const reservedRows = 12 + optionRows + (error === null ? 0 : 2)
   // Floor at zero, not four: on a short terminal the decision rows fill the
   // budget and no plan-body rows remain. Forcing four here would re-inflate
@@ -126,20 +209,11 @@ export function PlanReviewPanel({
   // exact regression this panel exists to prevent. When nothing remains, the
   // body viewport is omitted entirely (a zero-height ScrollBox is neither
   // readable nor a useful wheel target).
-  const detailMax = Math.max(0, terminalRows - reservedRows)
+  const bodyReserve = question.detail === undefined ? 0 : 1
+  const feedbackRows = Math.min(lines.length, Math.max(1, terminalRows - reservedRows + 1 - bodyReserve))
+  const firstLine = Math.max(0, caretLine - feedbackRows + 1)
+  const detailMax = Math.max(0, terminalRows - reservedRows - (feedbackRows - 1))
   const detailScrollRef = React.useRef<ScrollBoxHandle | null>(null)
-
-  const inputFocused = focusIndex === options.length
-
-  // Park the native terminal cursor on the feedback caret so IME preedit
-  // (pinyin) renders inline at the input instead of the screen's bottom row
-  // (same mechanism as AskUserQuestionPanel / PromptInput). Always active —
-  // typing on an option row also lands in the feedback buffer. The ref rides
-  // on the caret Text itself (all visual variants): its nodeCache rect IS
-  // the caret cell, so (0, 0) stays exact under wrapping without a
-  // layout-affecting wrapper Box.
-  const nativeCursor = useNativeCursor()
-  const caretRef = useDeclaredCursor({ line: 0, column: 0, active: true, visible: nativeCursor && inputFocused })
 
   const moveFocus = (delta: 1 | -1): void => {
     setFocusIndex(index => (index + delta + rowCount) % rowCount)
@@ -370,11 +444,6 @@ export function PlanReviewPanel({
     }
   }, { isActive: true })
 
-  // The caret counts code points (see the module header), so the caret
-  // char and the visual split index into the point array — never raw
-  // UTF-16 offsets, which could land inside a surrogate pair.
-  const feedbackPoints = [...feedback]
-  const cursorChar = cursor < feedbackPoints.length ? feedbackPoints[cursor] : ' '
   /** Mouse: click a decision row = focus it + submit (same as Enter). */
   const [hoverIndex, setHoverIndex] = React.useState(-1)
   const clickOption = (index: number): void => {
@@ -457,27 +526,23 @@ export function PlanReviewPanel({
           <Box width={1} flexShrink={0}>
             <Text color={inputFocused ? 'accent' : 'suggestion'}>{PENCIL}</Text>
           </Box>
-          <Box flexDirection="row" marginLeft={1}>
+          <Box ref={field} flexDirection="column" flexGrow={1} flexBasis={0} marginLeft={1}>
             {feedback === '' && !inputFocused ? (
-              // Same IME contract as AskUserQuestionPanel's input row: the
-              // anchor cell must carry the plain answer-text style, because
-              // the terminal renders the preedit with THAT cell's attributes.
-              // A dim placeholder under the anchor made pinyin dim, and the
-              // suggestion-colored caret made it blue (reported on the ask
-              // panel; this panel shares the input contract).
-              <>
-                <Text ref={caretRef}>{' '}</Text>
-                <Text dimColor>{t('plan-review-feedback-placeholder')}</Text>
-              </>
-            ) : (
-              <>
-                <Text wrap="wrap">{feedbackPoints.slice(0, cursor).join('')}</Text>
-                {inputFocused
-                  ? <Text ref={caretRef} inverse={!nativeCursor}>{cursorChar}</Text>
-                  : <Text ref={caretRef}>▏</Text>}
-                <Text wrap="wrap">{feedbackPoints.slice(inputFocused ? cursor + 1 : cursor).join('')}</Text>
-              </>
-            )}
+              <Text ref={caretRef}>{' '}<Text dimColor>{t('plan-review-feedback-placeholder')}</Text></Text>
+            ) : lines.slice(firstLine, firstLine + feedbackRows).map(({ text: line, continuationWidth }, index) => {
+              const active = firstLine + index === caretLine
+              const glyph = active && inputFocused && !native ? feedbackGlyphAt(line, caretColumn) : undefined
+              return (
+                <Box key={firstLine + index} width={feedbackWidth} flexShrink={0}
+                  softWrapContinuation={index === 0 ? undefined : continuationWidth}>
+                  <Text ref={active ? caretRef : undefined} wrap="truncate-end">
+                    {glyph !== undefined
+                      ? <>{line.slice(0, glyph.start)}<Text inverse>{line.slice(glyph.start, glyph.end) || ' '}</Text>{line.slice(glyph.end)}</>
+                      : line}
+                  </Text>
+                </Box>
+              )
+            })}
           </Box>
         </Box>
       </Box>
