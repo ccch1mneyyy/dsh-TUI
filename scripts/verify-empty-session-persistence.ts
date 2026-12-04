@@ -841,6 +841,24 @@ async function verifyCutPolicyReplay(): Promise<void> {
       void ctx.sessions.flush(session)
     })
     const persistence = concreteService(ctx.sessionPersistence)
+    const pauseFirstAppend = (fail = false) => {
+      const entered = Promise.withResolvers<void>()
+      const permit = Promise.withResolvers<void>()
+      const createWriter = persistence.create
+      persistence.create = async function (header, config) {
+        const writer = await createWriter.call(this, header, config)
+        const append = writer.append.bind(writer)
+        writer.append = async events => {
+          writer.append = append
+          entered.resolve()
+          await permit.promise
+          if (fail) throw new Error('injected first append failure')
+          await append(events)
+        }
+        return writer
+      }
+      return { entered: entered.promise, resume: permit.resolve, restore: () => { persistence.create = createWriter } }
+    }
     const artifact = (session: Session): string => persistence.locate(session.header).path
     const fresh = async (id: string): Promise<AgentHandle> => {
       const handle = await createFreshAgent(ctx, ctx.agents, {
@@ -945,6 +963,21 @@ async function verifyCutPolicyReplay(): Promise<void> {
     )
     console.log('PASS CR-1 /fork reverse: a source with real content is unchanged, policy included')
 
+    if (negativeControls) {
+      const preFix = await fresh('cut-pre-fix')
+      assert.notDeepEqual(policyOf(ctx, preFix.agent), RESTRICTED_POLICY, 'negative control: without the replay an unseeded child loses the source policy')
+      assert.deepEqual(policyOf(ctx, preFix.agent), { plan: false, sandbox: 'workspace-write', approval: 'ask', preset: 'workspace-write' }, 'negative control: it falls back to the deployment defaults')
+      await sleep(250) // 固定窗:探针 — an absent artifact is already true, so the window is what makes the silence observable.
+      assert.equal(existsSync(artifact(preFix.agent.session)), false, 'negative control: and it publishes nothing, so only the policy assertion can see the loss')
+      console.log('PASS negative control: an unseeded child without the replay loses the source policy while publishing nothing')
+
+      const started = await fresh('cut-pre-fix-started')
+      title(started.agent.session, 'a replayed non-policy event')
+      assert.equal(isUnstoredFreshSession(started.agent.session), false, 'negative control: a non-policy append starts the deferral')
+      assert.ok(await settled(() => existsSync(artifact(started.agent.session))), 'negative control: and that replay publishes the shell')
+      console.log('PASS negative control: replaying a non-policy cut event starts the deferral and publishes the shell')
+    }
+
     const rewound = await fresh('cut-rewind-source')
     restrictPolicy(ctx, rewound.agent)
     for (const [turn, text] of [[1, 'first prompt'], [2, 'second prompt']] as const) {
@@ -974,31 +1007,18 @@ async function verifyCutPolicyReplay(): Promise<void> {
       await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
       assert.equal(existsSync(artifact(child.session)), false, '(D) and it leaves no log on disk')
       checkOwnership(child.session, false)
-      const entered = Promise.withResolvers<void>()
-      const permit = Promise.withResolvers<void>()
-      const createWriter = persistence.create
-      persistence.create = async function (header, config) {
-        const writer = await createWriter.call(this, header, config)
-        const append = writer.append.bind(writer)
-        writer.append = async events => {
-          writer.append = append
-          entered.resolve()
-          await permit.promise
-          throw new Error('injected first append failure')
-        }
-        return writer
-      }
+      const retryGate = pauseFirstAppend(true)
       try {
         assert.equal(await rewindChannel.rewindToNode(String(rewound.agent.session.id), rows[0]!.seq!, 'rewind'), 'first prompt')
-      } finally { persistence.create = createWriter }
+      } finally { retryGate.restore() }
       const treeChild = ctx.agents.get(SessionId(rewindChannel.agentId))!.session
       checkOwnership(child.session, false) // Abandoning the previous rewind did not publish it.
       checkOwnership(treeChild, false)
       assert.equal(existsSync(artifact(treeChild)), false)
       treeChild.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'kept prompt' }] }), { surfaceOp: 'append' })
-      await entered.promise
+      await retryGate.entered
       const failedFlush = ctx.sessions.flush(treeChild)
-      try { checkOwnership(treeChild, false) } finally { permit.resolve() }
+      try { checkOwnership(treeChild, false) } finally { retryGate.resume() }
       await assert.rejects(failedFlush, /injected first append failure/)
       checkOwnership(treeChild, false)
       pausedId = treeChild.id
@@ -1025,22 +1045,42 @@ async function verifyCutPolicyReplay(): Promise<void> {
       checkOwnership(treeChild, true)
       console.log('PASS fresh child ownership follows the first successful append once, including a flush retry')
       console.log('PASS CR-1 /rewind: an unseeded child keeps the cut policy and stays unpublished')
+      // A plugin can begin the first append before /tree finishes creating
+      // the child and asks for workspace ownership. Exercise both exits.
+      const cutDuringAppend = async () => {
+        const gate = pauseFirstAppend()
+        const stop = ctx.on('agent/created', ({ agent }) => title(agent.session, 'title during creation'))
+        try {
+          assert.equal(await rewindChannel.rewindToNode(String(rewound.agent.session.id), rows[0]!.seq!, 'rewind'), 'first prompt')
+          await gate.entered
+          return { gate, session: ctx.agents.get(SessionId(rewindChannel.agentId))!.session }
+        } catch (error) {
+          gate.resume()
+          throw error
+        } finally { stop(); gate.restore() }
+      }
+      const late = await cutDuringAppend()
+      try { checkOwnership(late.session, false) } finally { late.gate.resume() }
+      await ctx.sessions.flush(late.session)
+      checkOwnership(late.session, true)
+      assert.equal((await stored(late.session)).filter(event => event.type === 'session/title').length, 1)
+      console.log('PASS /tree adopts a first append started during agent creation exactly once')
+
+      const { gate: exitGate, session: lastChild } = await cutDuringAppend()
+      const lastLog = artifact(lastChild)
+      try { checkOwnership(lastChild, false) } catch (error) { exitGate.resume(); throw error }
+      const disposed = ctx.root.fiber.dispose()
+      try {
+        await setImmediate()
+        assert.equal(ctx.get('workspaceRegistry'), undefined, 'root disposal has made new registry lookups inactive')
+        assert.equal(onDisk(lastChild), false)
+      } finally { exitGate.resume() }
+      await disposed
+      assert.ok(readFileSync(lastLog, 'utf8').includes('title during creation'))
+      assert.equal(onDisk(lastChild), true, 'a first append completed during root disposal is accounted on disk')
+      assert.equal(attachmentCalls.get(lastChild.id), 1)
+      console.log('PASS root shutdown waits for a first fork append and its durable workspace registration')
     } finally { rewindChannel.releaseContributions() }
-
-    if (negativeControls) {
-      const preFix = await fresh('cut-pre-fix')
-      assert.notDeepEqual(policyOf(ctx, preFix.agent), RESTRICTED_POLICY, 'negative control: without the replay an unseeded child loses the source policy')
-      assert.deepEqual(policyOf(ctx, preFix.agent), { plan: false, sandbox: 'workspace-write', approval: 'ask', preset: 'workspace-write' }, 'negative control: it falls back to the deployment defaults')
-      await sleep(250) // 固定窗:探针 — an absent artifact is already true, so the window is what makes the silence observable.
-      assert.equal(existsSync(artifact(preFix.agent.session)), false, 'negative control: and it publishes nothing, so only the policy assertion can see the loss')
-      console.log('PASS negative control: an unseeded child without the replay loses the source policy while publishing nothing')
-
-      const started = await fresh('cut-pre-fix-started')
-      title(started.agent.session, 'a replayed non-policy event')
-      assert.equal(isUnstoredFreshSession(started.agent.session), false, 'negative control: a non-policy append starts the deferral')
-      assert.ok(await settled(() => existsSync(artifact(started.agent.session))), 'negative control: and that replay publishes the shell')
-      console.log('PASS negative control: replaying a non-policy cut event starts the deferral and publishes the shell')
-    }
   } finally {
     for (const handle of handles) await handle.dispose()
     await ctx.fiber.dispose()

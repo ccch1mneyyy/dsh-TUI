@@ -133,13 +133,29 @@ const unstoredSessions = new WeakSet<Session>()
 // A fork's workspace ownership follows its first successful JSONL append.
 // A discarded, never-written session must also stay unregistered if a late
 // factory continuation tries to attach it after the writer closed.
-interface WorkspacePublication { attach?: () => Promise<unknown>; closed?: boolean }
+interface WorkspaceLease {
+  ready: Promise<void>
+  attach(): Promise<void>
+  release(): void
+}
+type PrepareWorkspace = () => WorkspaceLease | undefined
+interface WorkspacePublication {
+  prepare?: PrepareWorkspace
+  lease?: WorkspaceLease
+  writing?: boolean
+  closed?: boolean
+}
 const pendingWorkspace = new WeakMap<Session, WorkspacePublication>()
 
-export function deferFreshWorkspace(session: Session, attach: () => Promise<unknown>): boolean {
+export function deferFreshWorkspace(session: Session, prepare: PrepareWorkspace): boolean {
   const pending = pendingWorkspace.get(session)
   if (pending === undefined) return false
-  if (!pending.closed) pending.attach ??= attach
+  if (!pending.closed && pending.prepare === undefined) {
+    pending.prepare = prepare
+    // An agent/created listener can start the first append before the fork
+    // factory returns. Claim its live provider even while that append awaits.
+    if (pending.writing) pending.lease = prepare()
+  }
   return true
 }
 
@@ -175,11 +191,11 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
     (!deferred || concreteService(listener.fiber) !== routingFiber)
   let stopEvents: (() => void) | undefined
   let stopFlush: (() => void) | undefined
-  let workspaceWrite: Promise<unknown> | undefined
+  let workspaceWrite: Promise<void> | undefined
   const workspace: WorkspacePublication = {}
   const release = (): void => {
     workspace.closed = true
-    workspace.attach = undefined
+    workspace.prepare = undefined
     deferred = false
     stopEvents?.()
     stopFlush?.()
@@ -204,15 +220,28 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
         try { if (workspaceWrite !== undefined) await workspaceWrite } finally { release() }
         break
       }
-      await writer.append(suffix)
-      storedCount = events.length
-      if (pendingWorkspace.delete(session)) {
-        const attach = workspace.attach
-        workspace.attach = undefined
-        workspaceWrite = attach?.().catch((error: unknown) => {
-          ctx.logger.warn(`dsh-tui: fresh session "${session.id}" workspace registration failed: ${String(error)}`)
-        })
+      if (storedCount === 0) {
+        workspace.writing = true
+        workspace.lease = workspace.prepare?.()
+        try {
+          if (workspace.lease !== undefined) await workspace.lease.ready
+          await writer.append(suffix)
+        } catch (error) {
+          workspace.lease?.release()
+          workspace.lease = undefined
+          throw error
+        } finally { workspace.writing = false }
+        // The factory can supply its lease during append. Consume it only
+        // after the first suffix succeeds; a failure must allow a fresh retry.
+        const lease = workspace.lease
+        if (lease !== undefined) workspaceWrite = lease.attach().finally(lease.release)
+        pendingWorkspace.delete(session)
+        workspace.prepare = undefined
+        workspace.lease = undefined
+      } else {
+        await writer.append(suffix)
       }
+      storedCount = events.length
     }
   })().finally(() => { draining = undefined })
 

@@ -29,14 +29,47 @@ export async function attachSessionToWorkspace(
   const registry = ctx.get('workspaceRegistry') as WorkspaceRegistry | undefined
   if (registry === undefined) return false
 
+  await attachToRegistry(registry, cwd, sessionId)
+  return true
+}
+
+async function attachToRegistry(registry: WorkspaceRegistry, cwd: string, sessionId: SessionId): Promise<void> {
   const workspace = await registry.resolveByPath(cwd) ?? await registry.create(cwd)
   await workspace.attachSession(sessionId)
-  return true
 }
 
 /** Seeded forks own their workspace immediately. A fresh cut first earns
  * ownership when its JSONL writer successfully hands off the first suffix. */
 export async function attachForkToWorkspace(ctx: Context, cwd: string, session: Session): Promise<void> {
-  const attach = () => attachSessionToWorkspace(ctx, cwd, session.id)
-  if (!deferFreshWorkspace(session, attach)) await attach()
+  const deferred = deferFreshWorkspace(session, () => {
+    const offered = ctx.get('workspaceRegistry')
+    if (offered === undefined) return undefined
+    // Cordis makes strict service lookups inactive before cleanup. Keep the
+    // actual injected provider and its storage dependencies alive across the
+    // first JSONL append and the ensuing durable registration.
+    let registry = offered
+    const done = Promise.withResolvers<void>()
+    const ready = (async () => {
+      try {
+        const hold = ctx.inject(['workspaceRegistry'], scope => {
+          registry = scope.workspaceRegistry
+          scope.effect(() => () => done.promise, 'dsh-tui first fork write')
+        })
+        void done.promise.then(() => hold.dispose()).catch(error => ctx.logger.warn(String(error)))
+        await hold
+      } catch (error) {
+        ctx.logger.warn(`dsh-tui: could not retain the workspace registry: ${String(error)}`)
+      }
+    })()
+    return {
+      ready,
+      release: done.resolve,
+      async attach() {
+        await ready
+        try { await attachToRegistry(registry, cwd, session.id) }
+        catch (error) { ctx.logger.warn(`dsh-tui: fresh session "${session.id}" workspace registration failed: ${String(error)}`) }
+      },
+    }
+  })
+  if (!deferred) await attachSessionToWorkspace(ctx, cwd, session.id)
 }
