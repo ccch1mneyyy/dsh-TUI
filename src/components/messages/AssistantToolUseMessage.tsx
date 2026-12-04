@@ -23,7 +23,7 @@ import { getTheme, type Theme } from '../../theme.js'
 import type { ClickEvent } from '../../ink/events/click-event.js'
 import type { Color } from '../../ink/styles.js'
 import { transcriptRowIdentity } from '../../adapter/channel/read-view.js'
-import { revealLinesOf, scopeRevealKey, snapReveal } from '../smoothReveal.js'
+import { findRevealKey, revealLinesOf, scopeRevealKey, snapReveal } from '../smoothReveal.js'
 import { useRevealScope } from '../revealScope.js'
 import { useRevealVersion } from '../../hooks/useRevealVersion.js'
 import { primaryComboString } from '../../utils/keymap.js'
@@ -1269,13 +1269,15 @@ export function AssistantToolUseMessage({
   // paint complete. `snapReveal` on every non-revealable render retires a
   // cursor the moment its card stops qualifying (result arrived, user
   // expanded) — idempotent, safe during render.
-  const revealKey = scopeRevealKey(revealScope, owner)
   const revealable = smoothReveal && !isError && isRunning && view !== undefined &&
     tool.resultView === undefined && !verbose && !isExpanded && fresh
-  if (!revealable) snapReveal(revealKey)
-  const revealedLineCount = revealable
-    ? revealLinesOf(revealKey, rendered.length, { enabled: true, active: true })
-    : rendered.length
+  let revealedLineCount = rendered.length
+  if (revealable) {
+    revealedLineCount = revealLinesOf(scopeRevealKey(revealScope, owner), rendered.length, { enabled: true, active: true })
+  } else {
+    const key = findRevealKey(revealScope, owner)
+    if (key !== undefined) snapReveal(key)
+  }
   const revealedLines: BodyLine[] =
     revealedLineCount >= rendered.length ? rendered : rendered.slice(0, revealedLineCount)
   // Live output rides OUTSIDE the line cap and the smooth reveal: it is the

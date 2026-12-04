@@ -207,6 +207,12 @@ export function snapReveal(key: RevealKey): void {
   if (textCursors.delete(key) || countCursors.delete(key) || history?.get(memory(key.scope))?.has(key)) markRevealCompleted(key)
 }
 
+/** A cleanup or a disabled animation may retire a cursor without ever
+ *  creating a key for a row that has always painted in full. */
+export function findRevealKey(scope: string | undefined, row: object, part: RevealPart = 'body'): RevealKey | undefined {
+  return scopes.get(scope)?.rows.get(row)?.[part]
+}
+
 /** Completion follows one row across immutable snapshots and remounts.
  * Each scope only weakly references rows. Sibling roots and different tool
  * surfaces have independent keys when they render the same row.

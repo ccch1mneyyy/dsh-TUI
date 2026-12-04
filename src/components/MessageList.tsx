@@ -32,7 +32,7 @@ import { truncateToWidth } from '../ink/truncateToWidth.js'
 import { clipPreview, type TimelineSnapshot, type TimelineTurn } from '../ink/timeline-rail.js'
 import type { ToolBackground } from '../tuiDisplayPrefs.js'
 import { transcriptRowIdentity } from '../adapter/channel/read-view.js'
-import { getRevealVersion, revealLengthOf, revealTextOf, scopeRevealKey } from './smoothReveal.js'
+import { findRevealKey, getRevealVersion, revealLengthOf, revealTextOf, scopeRevealKey } from './smoothReveal.js'
 import { useRevealScope } from './revealScope.js'
 import { useRevealVersion } from '../hooks/useRevealVersion.js'
 import { TranscriptImages } from './messages/TranscriptImages.js'
@@ -117,17 +117,13 @@ function assistantDisplayText(row: ChatRow): string {
 
 /** Display length only (layout signature; no slice allocation). */
 function revealDisplayLen(row: ChatRow, enabled: boolean, scope: string | undefined): number {
-  if (row.kind === 'assistant') {
-    const stripped = assistantDisplayText(row)
-    return revealLengthOf(scopeRevealKey(scope, transcriptRowIdentity(row)), stripped, {
-      enabled,
-      active: row.streaming === true || row.fresh === true,
-    })
-  }
-  if (row.kind === 'reasoning') {
-    return revealLengthOf(scopeRevealKey(scope, transcriptRowIdentity(row)), row.text, { enabled, active: row.streaming === true })
-  }
-  return row.text.length
+  if (row.kind !== 'assistant' && row.kind !== 'reasoning') return row.text.length
+  const text = row.kind === 'assistant' ? assistantDisplayText(row) : row.text
+  const owner = transcriptRowIdentity(row)
+  const key = enabled ? scopeRevealKey(scope, owner) : findRevealKey(scope, owner)
+  return key === undefined ? text.length : revealLengthOf(key, text, {
+    enabled, active: row.streaming === true || (row.kind === 'assistant' && row.fresh === true),
+  })
 }
 
 /**
