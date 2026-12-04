@@ -374,6 +374,7 @@ async function sessionRepaintOwners(): Promise<void> {
     settlement.resolve(true)
     // A channel promise continuation queues one post-commit task for the redraw.
     await new Promise(resolve => setImmediate(resolve))
+    // 固定窗:探针 负断言：让已完成的 /new 有机会执行零延迟重绘，观察两端调用数仍为零。
     await sleep(30)
     check('a released Chat cannot repaint a surviving window', counters[0] === 0 && counters[1] === 0, counters.join('/'))
 
