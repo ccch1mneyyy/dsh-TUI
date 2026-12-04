@@ -602,6 +602,44 @@ async function main(): Promise<void> {
     hangFixture.close()
   }
 
+  // A selection can synchronously rebind the channel before the successful
+  // dial's awaiting attempt resumes. That old attempt must not cancel the
+  // new phase's retry while its workspace lock has yet to appear.
+  {
+    const dir = join(tmpRoot, 'success-rebind')
+    mkdirSync(dir, { recursive: true })
+    const oldCwd = join(tmpRoot, 'old-workspace')
+    const nextCwd = join(tmpRoot, 'next-workspace')
+    const oldPeer = await startWsFixture('tok-old-success', [oldCwd], { clearSelectionAfterMs: null })
+    const nextPeer = await startWsFixture('tok-next-success', [nextCwd], { clearSelectionAfterMs: null })
+    const channel = new mod.IdeChannel()
+    let rebinding: Promise<void> | undefined
+    try {
+      writeFileSync(join(dir, `${oldPeer.port}.lock`), JSON.stringify({
+        port: oldPeer.port, token: 'tok-old-success', workspaceFolders: [oldCwd], pid: process.pid,
+      }))
+      channel.onSelection(snapshot => {
+        if (!snapshot.isEmpty && rebinding === undefined) rebinding = channel.rebind(nextCwd)
+      })
+      await channel.start({}, dir, oldCwd)
+      const rebound = await waitFor(() => rebinding !== undefined, 2000)
+      check('成功后重绑：首个真实选区同步启动新工作区发现', rebound && oldPeer.helloCount() === 1)
+      await rebinding
+      writeFileSync(join(dir, `${nextPeer.port}.lock`), JSON.stringify({
+        port: nextPeer.port, token: 'tok-next-success', workspaceFolders: [nextCwd], pid: process.pid,
+      }))
+      const connected = await waitFor(() => channel.connected && channel.selection !== undefined, 2000)
+      check('成功后重绑：旧尝试返回后仍能发现迟到的新锁', connected)
+      check('成功后重绑：新工作区实际收到一次 hello', nextPeer.helloCount() === 1)
+      check('成功后重绑：ACK 工作区属于新连接',
+        JSON.stringify(channel.workspaceFolders) === JSON.stringify([nextCwd]))
+    } finally {
+      channel.stop()
+      oldPeer.close()
+      nextPeer.close()
+    }
+  }
+
   // ── 7. loopback 对连 · lock 发现路径（端到端集成 pickLockCandidates）────────
   const lockFixture = await startWsFixture('tok-lock')
   {

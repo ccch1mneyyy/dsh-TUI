@@ -551,6 +551,8 @@ export class IdeChannel {
       if (operation !== this.generation || this.state !== 'connecting') return
       const outcome = await this.tryConnect(target, remaining, operation)
       if (outcome === 'connected') {
+        // A selection listener may rebind before this continuation resumes.
+        if (operation !== this.generation) return
         this.clearRetryTimer()
         return
       }
