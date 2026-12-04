@@ -39,4 +39,6 @@ for (const [label, read, expected] of [
   assert.ok(saved.every(text => text.length === expected), label)
   assert.ok(retained < 8 * 1024 * 1024, `${label}: retained ${retained} bytes`)
   console.log(`PASS ${label}: ${retained} retained bytes`)
+  // Release this cohort before measuring the next baseline.
+  saved.length = 0
 }
