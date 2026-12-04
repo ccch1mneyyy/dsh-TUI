@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -81,6 +81,7 @@ process.env.USERPROFILE = root
 process.env.DSH_HOME = join(root, 'home')
 process.env.DSH_TUI_LANG = 'en'
 const { createFreshAgent, isUnstoredFreshSession, INITIAL_POLICY_EVENTS } = await import('../src/dsh-adapter/fresh-agent.js')
+const { attachForkToWorkspace } = await import('../src/dsh-adapter/workspace.js')
 const { createChannel } = await import('../src/dsh-adapter/channel.js')
 const { createForkSessionAction } = await import('../src/dsh-adapter/channel/session-fork.js')
 const { createRewindToAction } = await import('../src/dsh-adapter/channel/session-rewind.js')
@@ -1147,10 +1148,57 @@ async function verifyCutPolicyReplay(): Promise<void> {
   }
 }
 
+async function verifyPermanentRegistryFailure(): Promise<void> {
+  const cwd = join(root, 'permanent-registry-failure')
+  const ctx = new Context()
+  try {
+    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+      await ctx.plugin(plugin)
+    }
+    await ctx.plugin(JsonlSessionPersistence, { root: join(cwd, 'sessions'), compression: 'none' })
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(Storage)
+    await ctx.plugin(StorageJson, { root: join(cwd, 'registry') })
+    await ctx.plugin(StorageDomain, { backend: 'json' })
+    await ctx.plugin(WorkspaceRegistry)
+    const workspace = await ctx.workspaceRegistry.create(cwd)
+    const workspaceId = workspace.id
+    const { agent } = await createFreshAgent(ctx, ctx.agents, { sessionId: SessionId('failed-registry-exit'), meta: { cwd } })
+    const session = agent.session
+    await attachForkToWorkspace(ctx, cwd, session)
+    const ledger = join(cwd, 'registry', 'workspace.json')
+    renameSync(ledger, ledger + '.saved')
+    mkdirSync(ledger)
+    let failures = 0
+    const attach = workspace.attachSession.bind(workspace)
+    workspace.attachSession = async id => {
+      try { await attach(id) } catch (error) { failures++; throw error }
+    }
+    title(session, 'keep this event once')
+    await ctx.sessions.flush(session)
+    assert.ok(failures > 0, 'the live registry write actually failed')
+    const failuresBeforeExit = failures
+    const log = concreteService(ctx.sessionPersistence).locate(session.header).path
+    const beforeExit = readFileSync(log, 'utf8')
+    assert.equal(beforeExit.split('keep this event once').length, 2)
+    await ctx.root.fiber.dispose()
+    assert.ok(failures > failuresBeforeExit, 'root shutdown attempted registration on the still-broken store')
+    assert.equal(statSync(ledger).isDirectory(), true)
+    assert.equal(readFileSync(log, 'utf8'), beforeExit)
+    const saved = JSON.parse(readFileSync(ledger + '.saved', 'utf8'))
+    assert.equal(saved.tables.workspaces[workspaceId].sessionIds.includes(session.id), false)
+    console.log('PASS root shutdown completes when the workspace write keeps failing and preserves the JSONL')
+  } finally { await ctx.fiber.dispose() }
+}
+
 try {
   const savedId = await verify('none')
   await verify('zstd')
   await verifyCutPolicyReplay()
+  const deadline = Promise.withResolvers<never>()
+  const timer = setTimeout(() => deadline.reject(new Error('root shutdown timed out with a failed workspace write')), 15_000)
+  try { await Promise.race([verifyPermanentRegistryFailure(), deadline.promise]) }
+  finally { clearTimeout(timer) }
   verifyHandoffs(savedId)
 } finally {
   rmSync(root, { recursive: true, force: true })
