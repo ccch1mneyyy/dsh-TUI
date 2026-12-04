@@ -319,12 +319,15 @@ interface Scene {
   app: { unmount: () => Promise<unknown> }
   term: import('@xterm/headless').Terminal
   stdin: FakeStdin
-  controller: { openPanel: (id: string, opts?: { focus?: boolean }) => void; readonly focus: 'chat' | 'panel' } | undefined
+  controller: { openPanel: (id: string, opts?: { focus?: boolean }) => void; focusChat: () => void; readonly focus: 'chat' | 'panel' } | undefined
   lines: () => string[]
   writes: { count: number }
 }
 
-async function scene(cols: number, rows: number, activity: unknown, attention: unknown, panels: string): Promise<Scene> {
+async function scene(
+  cols: number, rows: number, activity: unknown, attention: unknown, panels: string,
+  onFocusCommit?: (focus: 'panel' | 'chat', runtime: ReturnType<typeof useSidePanel>['runtime']) => void,
+): Promise<Scene> {
   applySidePanelPanels(panels)
   applySidePanelOpen(true)
   const term = new XTerm({ cols, rows, scrollback: 0, allowProposedApi: true })
@@ -345,6 +348,9 @@ async function scene(cols: number, rows: number, activity: unknown, attention: u
     const sp = useSidePanel({ columns: cols, fullscreen: true, editorOpen: false })
     const [, setV] = React.useState(0)
     controller = sp
+    React.useLayoutEffect(() => {
+      onFocusCommit?.(sp.focus, sp.runtime)
+    }, [sp.focus, sp.runtime, onFocusCommit])
     React.useEffect(
       () => (fakeChannel.subscribe as (listener: () => void) => () => void)(() => setV(previous => previous + 1)),
       [],
@@ -484,6 +490,32 @@ try {
     delete fakeChannel.attachContext
     setLang('zh')
     applyCompanionSkin('deepy')
+  }
+  // A key can arrive between a painted focus transition and passive effects.
+  // Observe receipt at the commit boundary independently of the two real
+  // stdin cases above. The host also consumes an unhandled plain key.
+  let attachedAtCommit = 0
+  const delivered: Array<[string, boolean]> = []
+  fakeChannel.attachContext = () => { attachedAtCommit += 1 }
+  try {
+    const immediate = await scene(140, 30, fakeActivity, { approvals: 0, questions: 0 }, 'companion', (focus, runtime) => {
+      delivered.push([focus, runtime.dispatchKey('companion', 's', {})])
+    })
+    try {
+      await settled(() => immediate.controller !== undefined)
+      immediate.controller?.openPanel('companion', { focus: true })
+      const painted = await settled(() => immediate.lines().some(line => line.includes('Esc 聊天')))
+      immediate.controller?.focusChat()
+      await settled(() => delivered.length >= 3)
+      check('keys: panel input follows both focus transitions at the commit boundary',
+        painted && attachedAtCommit === 1 && JSON.stringify(delivered) === JSON.stringify([['chat', false], ['panel', true], ['chat', false]]),
+        JSON.stringify(delivered))
+    } finally {
+      await immediate.app.unmount()
+      immediate.term.dispose()
+    }
+  } finally {
+    delete fakeChannel.attachContext
   }
   // ================= scene A: wide 140x30, working, interactions =========
   applySidePanelRatio(0.55)

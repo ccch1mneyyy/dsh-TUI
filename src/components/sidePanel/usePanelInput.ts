@@ -41,7 +41,9 @@ export function usePanelInput(
   const handlerRef = React.useRef(handler)
   handlerRef.current = handler
 
-  React.useEffect(() => {
+  // The focus hint can paint before passive effects run. Publish the new
+  // input owner in the same commit, before the first key can reach it.
+  React.useLayoutEffect(() => {
     if (!inPanel) return undefined
     return runtimeCtx.runtime.registerInput(
       panelCtx.panelId,
