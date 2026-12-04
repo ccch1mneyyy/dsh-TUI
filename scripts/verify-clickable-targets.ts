@@ -183,6 +183,19 @@ const rejected = 'src/a.ts' + 'a'.repeat(240) + '.ts'
 checkEq('a rejected long span does not hide the next file target',
   linkifyFilePaths(rejected + ' then src/ok.ts', wrap), rejected + ' then ' + wrap('src/ok.ts', 'src/ok.ts'))
 
+for (const path of ['[slug]/page.tsx', '[[...slug]]/page.tsx', '(app)/page.tsx', '{name}/file.ts']) {
+  for (const prefix of ['', 'a'.repeat(201) + ' ']) {
+    checkEq(`bracket directory keeps the complete target: ${JSON.stringify(prefix.length)} ${path}`,
+      linkifyFilePaths(prefix + path, wrap), prefix + wrap(path, path))
+  }
+}
+for (const path of ['src/' + 'a'.repeat(193) + '.ts', 'src/' + '文'.repeat(193) + '.ts', 'src/' + '😀'.repeat(96) + '.tsx']) {
+  for (const closer of [')', ']', '}']) {
+    checkEq(`a closing ${closer} stays outside the 200-unit relative path budget`,
+      linkifyFilePaths(path + closer, wrap), wrap(path, path) + closer)
+  }
+}
+
 // ── 3. dsh-file: URL round-trip ─────────────────────────────────────────
 const tricky = [
   'src/foo.ts',

@@ -149,11 +149,9 @@ export function pathExistsOnDisk(path: string): boolean {
  * searching every suffix of an unbroken log/base64 token is quadratic.
  */
 const PATH_SPAN_RE =
-  /(?:\.{1,2}[\\/]|[\\/]|~[\\/]|[A-Za-z]:[\\/])[^\s<>"'`|?#]*|(?:[^\s<>"'`|?#([{=][^\s<>"'`|?#]*[\\/][^\s<>"'`|?#]*\.[A-Za-z0-9]{1,6})/gu
+  /(?:\.{1,2}[\\/]|[\\/]|~[\\/]|[A-Za-z]:[\\/])[^\s<>"'`|?#]*|(?:[^\s<>"'`|?#]*[\\/][^\s<>"'`|?#]*\.[A-Za-z0-9]{1,6})/gu
 // A single character class visits each word once, without suffix retries.
 const PATH_WORD_RE = /[^\s<>"'`|?#]+/gu
-// Count UTF-16 units, like string.length in looksLikeFilePath.
-const OVERLONG_PATH_WORD_RE = /(?:^|[\s<>"'`|?#])[^\s<>"'`|?#]{201}/
 const LEADING_PATH_BOUNDARY_RE = /^[([{=]+/u
 const TRAILING_PATH_PUNCTUATION_RE = /[.,;:!?]/u
 
@@ -180,17 +178,33 @@ export function linkifyFilePaths(
     if (display === '' || !looksLikeFilePath(display)) return match
     return wrap(display, display) + match.slice(display.length)
   })
-  // Keep ordinary prose on the direct path. The preflight starts only at
-  // word boundaries, so even a long separator-free prefix is scanned once.
-  if (!OVERLONG_PATH_WORD_RE.test(text)) return link(text, 0)
   return text.replace(PATH_WORD_RE, (word, wordOffset) => {
-    if (!word.includes('/') && !word.includes('\\')) return word
+    const firstSeparator = word.search(/[\\/]/u)
+    if (firstSeparator === -1) return word
     // Opening prose/assignment delimiters and trailing punctuation are
     // outside the path budget. Reject the whole overlong word, never a
     // short prefix of it, before invoking the more expensive path search.
-    const start = LEADING_PATH_BOUNDARY_RE.exec(word)?.[0].length ?? 0
+    const leading = LEADING_PATH_BOUNDARY_RE.exec(word)?.[0].length ?? 0
+    let start = 0
+    if (leading > 0) {
+      // A closer before the first slash keeps its opener in the directory:
+      // [slug]/page.tsx, [[...slug]]/page.tsx and (app)/page.tsx. Scan each
+      // closer once, so a long run of unmatched openers stays linear too.
+      const closers = [...')]}'].map(char => word.lastIndexOf(char, firstSeparator - 1))
+      while (start < leading) {
+        const opener = '([{'.indexOf(word[start]!)
+        if (opener !== -1 && closers[opener]! > start) break
+        start++
+      }
+    }
     let end = word.length
-    while (end > start && TRAILING_PATH_PUNCTUATION_RE.test(word[end - 1]!)) end--
+    const anchored = PATH_ANCHOR_RE.test(word.slice(start))
+    // The relative-span regex ends at the extension, so a closing prose
+    // bracket is outside its budget. Anchored paths may contain that bracket.
+    while (end > start && (
+      TRAILING_PATH_PUNCTUATION_RE.test(word[end - 1]!) ||
+      (!anchored && ')]}'.includes(word[end - 1]!))
+    )) end--
     if (end - start > 200) return word
     const linked = link(word.slice(start, end), wordOffset + start)
     return word.slice(0, start) + linked + word.slice(end)

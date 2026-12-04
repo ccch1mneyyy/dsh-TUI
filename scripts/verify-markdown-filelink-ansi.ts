@@ -57,6 +57,24 @@ try {
     JSON.stringify(explicit),
   )
 
+  const boundedPath = 'src/' + 'a'.repeat(193) + '.ts'
+  for (const [label, path, source] of [
+    ['方括号目录', '[slug]/page.tsx', 'Edit [slug]/page.tsx now.'],
+    ['圆括号目录', '(app)/page.tsx', 'Edit (app)/page.tsx now.'],
+    ['满长度路径和闭括号', boundedPath, `See ${boundedPath})`],
+  ] as const) {
+    for (const [name, Component] of [['Markdown', Markdown], ['StreamingMarkdown', StreamingMarkdown]] as const) {
+      const { screen, height } = renderToScreen(React.createElement(Component, { children: source, cacheTokens: false }), 80)
+      const cells = Array.from({ length: 80 * height }, (_, index) => cellAtIndex(screen, index))
+      const linked = cells.filter(cell => cell.hyperlink !== undefined)
+      check(`${name} ${label} 保留完整正文`,
+        cells.map(cell => cell.char).join('').replace(/\s/gu, '') === source.replace(/\s/gu, ''))
+      check(`${name} ${label} 的可点击文字和目标保留完整路径`,
+        linked.length > 0 && linked.every(cell => cell.hyperlink === 'dsh-file:' + encodeURIComponent(path)) &&
+          linked.map(cell => cell.char).join('') === path)
+    }
+  }
+
   const source = 'working/idle/needs-input state,\n\nsrc/utils/fileTarget.ts'
   for (const [name, Component] of [['Markdown', Markdown], ['StreamingMarkdown', StreamingMarkdown]] as const) {
     for (const width of [24, 80]) {
@@ -211,7 +229,7 @@ try {
       check('Markdown 100k 屏幕保留完整正文', painted === longSource)
     } else {
       check('StreamingMarkdown 保留既有截尾提示和完整末尾',
-        painted.includes(t('streaming-folded', { count: longSource.length - 3584 })) &&
+        painted.replace(/\s+/gu, ' ').includes(t('streaming-folded', { count: longSource.length - 3584 })) &&
           painted.endsWith(longSource.slice(-3584)))
     }
     check(`${name} 100k 屏幕不产生部分文件链接`, cells.every(cell => cell.hyperlink === undefined))
