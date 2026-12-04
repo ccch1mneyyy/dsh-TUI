@@ -530,10 +530,12 @@ bound from `os.homedir()` at import time, and submitted text lands in
 `~/.dsh-tui/history.jsonl` — running an unisolated script by hand mixes its
 fixtures into the developer's real ↑ history (#1788). The
 `verify:script-home-isolation` gate scans `scripts/` and fails when the isolation
-is missing or lands after the component import, for either entry in source or
+is missing or a local module loads before HOME is set, for either entry in source or
 compiled form. Each entry has its own coverage floor to catch a broken matcher.
 Chat and launchpad submissions also write history (#1790), so direct script
-execution outside CI must be isolated too.
+execution outside CI must be isolated too. The opt-in `verify-claude-headless`
+loads the TUI with a throwaway HOME to bind its history path, then restores the
+original environment so the CLI can find its executable, login and sessions.
 
 Some scripts are forensic or interactive tools, not bounded tests. In
 particular, heap/leak scripts, PTY probes, replay capture, performance probes,

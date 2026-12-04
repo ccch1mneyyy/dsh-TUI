@@ -31,6 +31,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SCRIPTS = join(ROOT, 'scripts')
@@ -52,10 +53,6 @@ const HOME_ASSIGNMENTS = [
   /\bprocess\.env\.HOME\s*=/m,
   /\bprocess\.env\.USERPROFILE\s*=/m,
 ]
-// The dynamic form runs in the body too, so it owns HOME only when it precedes
-// the composer import it guards.
-const FAKE_HOME_IMPORT_CALL = /import\s*\(\s*['"][^'"]*fake-home\.mjs['"]\s*\)/
-
 /**
  * Split a file into its static import statements, one entry per `import` line or
  * per multi-line `import { ... } from`. Returns `{ line, text }` with the 0-based
@@ -108,7 +105,44 @@ function composerImports(source) {
   return { statements, staticAt, dynamicAt }
 }
 
-function ownershipProblem(source, statements, staticAt, dynamicAt) {
+// A module-body import() can pin DATA_DIR even when the composer itself loads
+// later. Count only completed, unconditional ownership before a local import.
+// Types and function declarations do not evaluate their imports here.
+function bodyOwnershipProblem(source) {
+  const file = ts.createSourceFile('script.tsx', source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
+  function localImport(node) {
+    if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const path = node.arguments[0]
+      if (path && ts.isStringLiteralLike(path) && /^\.\.?\//.test(path.text)) return path
+    }
+    return ts.forEachChild(node, localImport)
+  }
+  const assigned = new Set()
+  for (const statement of file.statements) {
+    // The existing dynamic helper forms are a standalone await and a single
+    // declaration taking its default export. An unawaited import is not ready.
+    let expression = ts.isExpressionStatement(statement) ? statement.expression : undefined
+    const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations : undefined
+    const initializer = declarations?.length === 1 ? declarations[0].initializer : expression
+    const awaited = initializer && ts.isAwaitExpression(initializer) ? initializer.expression : undefined
+    const early = localImport(statement)
+    if (early) {
+      if (awaited && ts.isCallExpression(awaited) && awaited.arguments[0] === early && FAKE_HOME_RE.test(early.getText(file))) return
+      return landsAfter({ text: JSON.stringify(early.text) })
+    }
+    // A script may assign both names in one chained assignment.
+    while (expression && ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const key = /^process\.env\.(HOME|USERPROFILE)$/.exec(expression.left.getText(file))?.[1]
+      if (key) assigned.add(key)
+      expression = expression.right
+    }
+    if (assigned.size === 2) return
+  }
+  return "relies on the machine's real HOME"
+}
+
+function ownershipProblem(source, statements, staticAt) {
   // Static imports evaluate in source order, so a fake-home import wins only if
   // no earlier repository module already pinned a `DATA_DIR`-derived path.
   const ownerAt = statements.findIndex(ownsHomeByImport)
@@ -126,21 +160,8 @@ function ownershipProblem(source, statements, staticAt, dynamicAt) {
         : "relies on the machine's real HOME"
   }
 
-  // Composer reached only through `import(...)` in the body: a body owner counts
-  // when it runs first. A static owner is already evaluated by then. Both names
-  // must be set, and the later of the two has to precede the composer import.
-  const assignments = HOME_ASSIGNMENTS.map(pattern => lineOf(source, pattern))
-  const importCallAt = lineOf(source, FAKE_HOME_IMPORT_CALL)
-  const bodyAt = [...assignments, importCallAt].filter(at => at >= 0)
-  const ownsBothNames = assignments.every(at => at >= 0)
   if (earlyLocal !== undefined) return landsAfter(earlyLocal)
-  if (ownerAt >= 0 || ((ownsBothNames || importCallAt >= 0) && Math.max(...bodyAt) < dynamicAt))
-    return undefined
-  return bodyAt.length === 0
-    ? "relies on the machine's real HOME"
-    : ownsBothNames
-      ? 'takes over HOME only after the composer import'
-      : 'owns only one of HOME / USERPROFILE before the composer import'
+  return ownerAt >= 0 ? undefined : bodyOwnershipProblem(source)
 }
 
 function walk(dir) {
@@ -155,8 +176,13 @@ function walk(dir) {
 const orderFixture = readFileSync(join(SCRIPTS, 'fixtures/home-before-dynamic-chat.txt'), 'utf8')
 const { statements, staticAt, dynamicAt } = composerImports(orderFixture)
 if (staticAt !== -1 || dynamicAt < 0 ||
-    ownershipProblem(orderFixture, statements, staticAt, dynamicAt) !== landsAfter(statements[0])) {
+    ownershipProblem(orderFixture, statements, staticAt) !== landsAfter(statements[0])) {
   throw new Error('expected a static history import to invalidate later HOME assignments')
+}
+
+const dynamicFixture = readFileSync(join(SCRIPTS, 'fixtures/dynamic-history-before-home.txt'), 'utf8')
+if (bodyOwnershipProblem(dynamicFixture) !== landsAfter({ text: "'../src/history.js'" })) {
+  throw new Error('expected a dynamic history import to invalidate later HOME assignments')
 }
 
 const mounted = []
@@ -176,7 +202,7 @@ for (const path of walk(SCRIPTS)) {
   if (reaches('components/PromptInput.js')) promptMounted += 1
   if (reaches('screens/Chat.js')) chatMounted += 1
 
-  const issue = ownershipProblem(source, statements, staticAt, dynamicAt)
+  const issue = ownershipProblem(source, statements, staticAt)
   if (issue !== undefined) failures.push([name, issue])
 }
 

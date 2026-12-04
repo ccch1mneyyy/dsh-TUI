@@ -401,9 +401,11 @@ TypeScript 源的脚本在头部声明 `node --import tsx/esm <script>` 形式�
 import 之前 `import './lib/fake-home.mjs'`。`DATA_DIR` 在 import 时由
 `os.homedir()` 定死，而提交的文本会写进 `~/.dsh-tui/history.jsonl`——直跑
 未隔离的脚本会把 fixture 混进开发者真实的 ↑ 历史（#1788）。`verify:script-home-isolation`
-门禁扫描 `scripts/`，同时覆盖源码与编译镜像的两个入口，缺隔离或隔离晚于组件
-import 即失败；两个入口各有覆盖数量下限，防止匹配失效而假绿。`Chat` 的对话和
-落地页提交同样会写历史（#1790），CI 外直跑脚本也必须隔离。
+门禁扫描 `scripts/`，同时覆盖源码与编译镜像的两个入口，在接管 HOME 前执行本地
+模块导入也会失败。两个入口各有覆盖数量下限，防止匹配失效而假绿。`Chat` 的对话和
+落地页提交同样会写历史（#1790），CI 外直跑脚本也必须隔离。显式启用的
+`verify-claude-headless` 在临时 HOME 下加载 TUI、固定历史路径后，恢复原环境以便 CLI
+找到原有可执行文件、登录和会话目录。
 
 部分脚本是取证/交互工具而非有界测试：堆/泄漏脚本、PTY 探针、回放捕获、
 性能探针与 `scripts/run.ts` 可能依赖特定 OS、终端、原生依赖、DSH 检出或长时
