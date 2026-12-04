@@ -268,7 +268,7 @@ if (tool === 'npm') {
       env[pathKey] = env.DSH_FIXTURE_ORIGINAL_PATH
       env.npm_config_prefix = config.prefix
       const win = process.platform === 'win32'
-      const query = spawnSync(win ? env.ComSpec : 'npm', win ? ['/d', '/c', 'npm.cmd', ...args] : args, {
+      const query = spawnSync(win ? process.env.ComSpec : 'npm', win ? ['/d', '/c', 'npm.cmd', ...args] : args, {
         env, encoding: 'utf8', timeout: 5000, windowsHide: true,
       })
       process.stdout.write(query.stdout ?? '')
