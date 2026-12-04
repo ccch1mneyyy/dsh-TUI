@@ -183,7 +183,8 @@ for (const [version, supported] of [
   ['10.0.0+build..1', false], ['10.0.0+build+other', false], ['10.0.0-alpha_beta', false],
   ['secret probe output', false], ['11.21.0\nwrapper-secret-marker', true],
   ['wrapper-secret-marker\n11.21.0', false], ['  11.21.0\r\n', true],
-  ['11.21.0\r\nwrapper-secret-marker', false], ['00010.0.0', true],
+  ['11.21.0\r\nwrapper-secret-marker', true],
+  ['11.21.0\rwrapper-secret-marker', true], ['wrapper-secret-marker\r11.21.0', false], ['00010.0.0', true],
   ['\u00a011.21.0\u00a0', false], ['\ufeff11.21.0', false],
   ['\u300011.21.0\u3000', false], ['00009.0.0', false], ['9'.repeat(80) + '.0.0', true],
 ]) {

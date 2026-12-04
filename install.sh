@@ -28,6 +28,7 @@ pnpm_supported() {
   pnpm_core=${pnpm_core%"${pnpm_core##*[![:space:]]}"}
   pnpm_core=${pnpm_core%%'
 '*}
+  pnpm_core=${pnpm_core%%"$(printf '\r')"*}
   pnpm_core=${pnpm_core#v}
   case "$pnpm_core" in
     *+*)

@@ -717,8 +717,9 @@ const probeVersion = command => {
   // Only a version-shaped first line may be echoed; wrappers can print secrets.
   const output = String(probe.stdout ?? '')
   // The standalone POSIX installer accepts the same ASCII whitespace.
-  const trimmed = command === 'pnpm' ? output.replace(/^[\t-\r ]+|[\t-\r ]+$/g, '') : output.trim()
-  const line = trimmed.split('\n')[0] ?? ''
+  const line = command === 'pnpm'
+    ? output.replace(/^[\t-\r ]+|[\t-\r ]+$/g, '').split(/[\r\n]/, 1)[0]
+    : output.trim().split('\n', 1)[0]
   return /^v?\d[\w.+-]*$/.test(line) ? line : '(version unreadable)'
 }
 const readPnpmStatus = () => {
