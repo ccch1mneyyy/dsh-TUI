@@ -89,7 +89,7 @@ export function findHostDsh(env: NodeJS.ProcessEnv = process.env, platform: Node
       const candidate = join(dir, name)
       if (!existsSync(candidate)) continue
       // npm's Windows shims sit beside the global node_modules.
-      if (platform === 'win32') {
+      if (platform === 'win32' && name !== 'dsh.exe') {
         const beside = join(dir, 'node_modules', '@deepseek-ai', 'dsh')
         if (isHostPackage(beside)) return { packageDir: beside, via: 'beside' }
       }
@@ -244,7 +244,7 @@ function vitePlusTrampolineRoot(candidate: string): string | undefined {
     if (!info.isFile() || info.size > LAUNCHER_SCRIPT_MAX) return undefined
     const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(pointer)).trim()
     const [header, ...lines] = text.split(/\r?\n/u)
-    if (header !== 'vite-plus-shim-v1' || lines.length !== 4) return undefined
+    if (header !== 'vite-plus-shim-v1') return undefined
     const fields = new Map<string, string>()
     for (const line of lines) {
       const at = line.indexOf('=')
@@ -253,14 +253,16 @@ function vitePlusTrampolineRoot(candidate: string): string | undefined {
       fields.set(key, line.slice(at + 1))
     }
     const data = fields.get('data')
-    const bin = fields.get('bin')
+    // Older Vite+ sidecars name only data and cache; their bin is the executable's directory.
+    const candidateBin = realpathSync(dirname(candidate))
+    const bin = fields.get('bin') ?? candidateBin
     const cache = fields.get('cache')
     const layout = fields.get('layout')
-    if (data === undefined || bin === undefined || cache === undefined
+    if (data === undefined || cache === undefined
       || !isAbsolute(data) || !isAbsolute(bin) || !isAbsolute(cache)
       || (layout !== 'single-root' && layout !== 'split')) return undefined
-    if (realpathSync(bin) !== realpathSync(dirname(candidate))) return undefined
-    if (layout === 'single-root' && (realpathSync(bin) !== realpathSync(join(data, 'bin'))
+    if (realpathSync(bin) !== candidateBin) return undefined
+    if (layout === 'single-root' && (candidateBin !== realpathSync(join(data, 'bin'))
       || realpathSync(cache) !== realpathSync(join(data, 'cache')))) return undefined
     const original = join(data, 'current', 'bin', 'vp-shim.exe')
     const copyInfo = statSync(candidate)

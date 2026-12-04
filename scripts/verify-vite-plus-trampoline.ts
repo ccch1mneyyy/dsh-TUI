@@ -41,6 +41,14 @@ for (const layout of ['single-root', 'split'] as const) {
   const pointer = `vite-plus-shim-v1\nlayout=${layout}\ndata=${data}\ncache=${cache}\nbin=${bin}\n`
   const sidecar = join(bin, 'dsh.shim')
   const found = (): ReturnType<typeof findHostDsh> => findHostDsh({ PATH: bin }, 'win32')
+  const olderPointer = pointer.replace(`bin=${bin}\n`, '')
+  writeFileSync(sidecar, olderPointer)
+  const older = found()
+  check(`${layout}: older v1 sidecar derives bin from the executable`,
+    'packageDir' in older && older.packageDir === realpathSync(packageDir) && older.via === 'vite-plus', older)
+  const beside = join(bin, 'node_modules', '@deepseek-ai', 'dsh')
+  mkdirSync(beside, { recursive: true })
+  writeFileSync(join(beside, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.0.1' }))
   writeFileSync(sidecar, pointer)
   const good = found()
   check(`${layout}: copied trampoline follows its active data root`, 'packageDir' in good && good.packageDir === realpathSync(packageDir) && good.via === 'vite-plus', good)
@@ -58,12 +66,15 @@ for (const layout of ['single-root', 'split'] as const) {
     writeFileSync(sidecar, content)
     check(`${layout}: ${label} is refused`, 'reason' in found(), found())
   }
-  writeFileSync(sidecar, pointer)
+  writeFileSync(sidecar, olderPointer)
   writeFileSync(exe, Buffer.from('MZ\0unrelated executable'))
   check(`${layout}: matching sidecar cannot prove different program bytes`, 'reason' in found(), found())
   copyFileSync(trampoline, exe)
   writeFileSync(join(payload, 'vp-shim.exe'), Buffer.from('MZ\0changed installed trampoline'))
   check(`${layout}: stale copied trampoline is refused`, 'reason' in found(), found())
+  writeFileSync(join(bin, 'dsh.cmd'), '@echo off\r\n')
+  const npm = found()
+  check(`${layout}: npm command shim still resolves its beside package`, 'packageDir' in npm && npm.packageDir === beside && npm.via === 'beside', npm)
 }
 // A normal standalone dsh.exe can be larger than any launcher script. Using
 // one byte over the budget keeps the fixture small while distinguishing an
