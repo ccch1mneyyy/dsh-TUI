@@ -79,7 +79,7 @@ function makeRows(): any[] {
   return rows
 }
 
-function makeChannel(rows: any[]): any {
+function makeChannel(rows: any[], notify: () => void): any {
   return {
     whaleIdle: false,
     version: 0,
@@ -111,7 +111,7 @@ function makeChannel(rows: any[]): any {
     submit: () => {},
     cancel: () => {},
     clear: () => {},
-    notify: () => {},
+    notify,
     listModels: () => Promise.resolve([]),
     listSessions: () => Promise.resolve([]),
     deleteSession: () => Promise.resolve(true),
@@ -162,6 +162,8 @@ type Rig = {
   release: (col: number, row: number) => void
   wheel: (direction: 'up' | 'down', ticks: number) => Promise<void>
   page: (direction: 'up' | 'down') => Promise<void>
+  readonly clipboardWrites: number
+  readonly notices: number
   copyMarkers: () => number[]
   copyText: () => string
   state: () => SelectionSnapshot
@@ -186,19 +188,23 @@ function transcriptNode(root: ScrollNode | undefined): ScrollNode | undefined {
 
 async function mount(): Promise<Rig> {
   const term = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
+  let clipboardWrites = 0
+  let notices = 0
   class FakeStdout extends Writable {
     columns = COLS
     rows = ROWS
     isTTY = true
     _write(chunk: unknown, _e: BufferEncoding, cb: () => void): void {
+      clipboardWrites += String(chunk).match(/\x1b\]52;c;/g)?.length ?? 0
       term.write(String(chunk), cb)
     }
   }
   const stdout = new FakeStdout()
   const stdin = new FakeStdin()
+  const channel = makeChannel(makeRows(), () => { notices++ })
   const tree = (
     <AlternateScreen>
-      <Chat channel={makeChannel(makeRows())} questionStore={new QuestionStore()} fullscreen />
+      <Chat channel={channel} questionStore={new QuestionStore()} fullscreen />
     </AlternateScreen>
   )
   const instance = await render(tree, {
@@ -209,7 +215,6 @@ async function mount(): Promise<Rig> {
     patchConsole: false,
   })
   const ink = instances.get(stdout as never)
-  if (ink) instances.set(process.stdout, ink)
   // 固定窗:pacing 等首帧铺满与鼠标/选区 hook 挂接，无单一可轮询锚点。
   await sleep(900)
   const node = transcriptNode(ink?.rootNode as ScrollNode | undefined)
@@ -285,13 +290,14 @@ async function mount(): Promise<Rig> {
     release: (col, row) => stdin.write(`\x1b[<0;${col + 1};${row + 1}m`),
     wheel,
     page,
+    get clipboardWrites() { return clipboardWrites },
+    get notices() { return notices },
     copyMarkers: () => [],
     copyText: () => '',
     state: () => ({ anchor: null, focus: null }),
     unmount: async () => {
       await instance.unmount()
       instances.delete(stdout as never)
-      if (ink) instances.delete(process.stdout)
       term.dispose()
     },
   }
@@ -307,6 +313,35 @@ async function mount(): Promise<Rig> {
     focus: rig.ink.selection?.focus ? { ...rig.ink.selection.focus } : null,
   })
   return rig
+}
+
+// Two independently rendered Chats can share a process. Each release must
+// settle on its own output, and closing a sibling must leave the first
+// highlight intact. Count OSC 52 messages without reading clipboard data.
+async function scenarioRootOwnership(): Promise<void> {
+  const first = await mount()
+  try {
+    const second = await mount()
+    try {
+      const before = [first.notices, second.notices]
+      for (const rig of [first, second]) {
+        const marker = rig.lines().join('\n').match(/LINE_\d{3}/)?.[0]
+        const point = marker === undefined ? null : rig.find(marker)
+        if (point === null) throw new Error('visible selection marker missing')
+        rig.press(point.col, point.row)
+        rig.drag(point.col + 3, point.row)
+        rig.release(point.col + 3, point.row)
+        check('root selection reaches its own output once', await settled(() => rig.clipboardWrites === 1))
+        if (rig === first) {
+          check('only the active root sent a notification', first.notices === before[0] + 1 && second.notices === before[1])
+          check('the idle sibling has no clipboard write', second.clipboardWrites === 0)
+        }
+      }
+      check('one notification per root after both gestures', first.notices === before[0] + 1 && second.notices === before[1] + 1)
+      check('one clipboard write per root after both gestures', first.clipboardWrites === 1 && second.clipboardWrites === 1)
+    } finally { await second.unmount() }
+    check('closing the sibling keeps the first root selection', first.ink.hasTextSelection())
+  } finally { await first.unmount() }
 }
 
 // The source marker under/before the settled pointer is the independent end
@@ -864,7 +899,7 @@ async function scenarioJumpCancellation(): Promise<void> {
 }
 
 for (const [name, scenario] of [
-  ['Chat drag', scenarioA], ['Chat retained', scenarioB], ['Chat bottom', scenarioBottomEdge], ['footer', scenarioFooterGuard],
+  ['independent roots', scenarioRootOwnership], ['Chat drag', scenarioA], ['Chat retained', scenarioB], ['Chat bottom', scenarioBottomEdge], ['footer', scenarioFooterGuard],
   ['source hard newlines', scenarioHardLineEndings],
   ['middle focus', scenarioMiddleFocus], ['direction flip', scenarioDirectionFlip], ['press before motion', scenarioPressBeforeMotion],
   ['anchor correction', scenarioAnchorCorrection], ['pane resize', scenarioPaneResize],
