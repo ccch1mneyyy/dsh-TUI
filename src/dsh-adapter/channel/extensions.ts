@@ -548,11 +548,11 @@ export function attachDshExtensions(
   }
   replaySessionSeed(initialNative.rawHistory())
   projector.settleStreaming()
-  // Attached to an idle agent: any replayed turn/start belongs to a previous
-  // session run, so the spinner must not come up on boot.
-  state.working = false
-  state.cancelPending = false
   state.status = binding.agent.status
+  // A returning profile row may borrow a live agent mid-turn. Keep the
+  // replayed turn boundary while its driver is running.
+  if (state.status !== 'running') state.working = false
+  state.cancelPending = false
   state.emit()
 
   // Track all existing and newly published agent scopes, not only the screen's

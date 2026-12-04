@@ -99,8 +99,8 @@ async function settled(predicate: () => boolean, rounds = 50): Promise<boolean> 
 
 /** A DSH agent stub: the surface `createDshSession` and the Channel read,
  *  plus a record of every input the kernel would have received. */
-function stubAgent(root: Context, id: string) {
-  const session = { id: `${id}-session`, seq: 0, events: [], header: { cwd: '/tmp' } }
+function stubAgent(root: Context, id: string, events: object[] = []) {
+  const session = { id: `${id}-session`, seq: events.length, events, header: { cwd: '/tmp' } }
   const calls: string[] = []
   let scope: ReturnType<typeof createScope>
   const agent = {
@@ -127,6 +127,26 @@ async function mountRow(root: Context, name: string): Promise<{ ctx: Context; un
 }
 
 const root = new Context()
+
+// A remounted profile row may borrow a live agent mid-turn (#1992).
+// Running also covers wake-up and drain, outside a durable turn.
+{
+  const start = { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } }
+  const end = { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } }
+  for (const [label, status, history, expected] of [
+    ['driver waking', 'running', [], false],
+    ['driver draining', 'running', [start, end], false],
+    ['idle with unfinished history', 'idle', [start], false],
+    ['live turn in progress', 'running', [start], true],
+  ] as const) {
+    const { agent } = stubAgent(root, label, [...history])
+    agent.status = status
+    const channel = createChannel(root, agent as never, { provider: 'test', model: 'test-model', cwd: '/tmp', activity: false })
+    check(`a new channel projects ${label}`, channel.working === expected && channel.status === status)
+    if (expected) check('the reopened turn keeps its original start time', channel.turnStart === start.time, channel.turnStart)
+    channel.releaseContributions()
+  }
+}
 
 // ── A–C: the Channel on the root, its startup session on the row ─────────
 {
