@@ -550,6 +550,8 @@ PID reuse across platforms.
 
 **Background sessions**: On the DSH backend, `/bg` or `←` on an empty prompt backgrounds the current session and opens the session manager; `Esc` returns to it. Background sessions run in this process and stop when the TUI exits. Logs survive. On Claude/Codex, those entries open the session manager without backgrounding the session.
 
+**JetBrains terminals**: Inline updates preserve shell output above the TUI. After `Ctrl+L`, `/new`, or returning from an external editor, short content is redrawn near the bottom of the visible terminal.
+
 Full commands: [Interaction and commands](docs/interaction.en.md).
 
 ## Configuration & Extensions
