@@ -42,7 +42,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
   setSessionTitle(title: string): void
   setSessionColor(color: string): void
   forgetAgentView(sessionId: string): void
-  setPersistedSessions(rows: readonly SessionSummary[]): void
+  beginPersistedRead(): (rows: readonly SessionSummary[]) => void
   skillRegistryFor(agent: Agent): { snapshot(options: { scope: Agent; cwd: string }): Promise<{ skills: readonly { name: string; description: string; source: string; invocation: unknown }[]; complete: boolean }> } | undefined
   skillViewOptions(agent: Agent): { scope: Agent; cwd: string }
 }) {
@@ -91,9 +91,10 @@ export function createSessionMetadataActions(ctx: Context, deps: {
       }
     },
     async read(listingCurrent, onEnriched, onPartial) {
+      const publish = deps.beginPersistedRead()
       const source = persistence()
       if (!source) {
-        if (listingCurrent()) deps.setPersistedSessions([])
+        if (listingCurrent()) publish([])
         return []
       }
       const projectArchive = archiveProjection()
@@ -103,7 +104,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
         enriched = projectArchive(enriched)
         summaries = summaries.map(row => row.id === enriched.id ? enriched : row)
         remember(source, summaries)
-        deps.setPersistedSessions(summaries)
+        publish(summaries)
         onEnriched(enriched)
       }, rows => {
         if (listingCurrent()) onPartial(rows.map(projectArchive))
@@ -111,7 +112,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
       if (!listingCurrent()) return []
       summaries = summaries.map(projectArchive)
       remember(source, summaries)
-      deps.setPersistedSessions(summaries)
+      publish(summaries)
       return summaries
     },
   })
