@@ -98,8 +98,19 @@ const lineOf = (source, pattern) => {
   return at < 0 ? -1 : source.slice(0, at).split('\n').length - 1
 }
 
-function composerImports(source) {
-  const statements = importStatements(source)
+function composerImports(source, fileName = 'script.tsx') {
+  let statements = importStatements(source)
+  // TypeScript erases type-only and unused bindings. If ownership depends on
+  // a bound helper import, check whether the compiler actually retains it.
+  if (!fileName.endsWith('.mjs') && statements.some(statement =>
+    ownsHomeByImport(statement) && !/^\s*import\s+['"]/.test(statement.text),
+  )) {
+    const emitted = ts.transpileModule(source, {
+      fileName,
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve },
+    })
+    statements = importStatements(emitted.outputText)
+  }
   const staticAt = statements.findIndex(importsComposer)
   const dynamicAt = lineOf(source, new RegExp(String.raw`import\s*\(\s*['"][^'"]*${COMPONENT}['"]`))
   return { statements, staticAt, dynamicAt }
@@ -109,17 +120,35 @@ function composerImports(source) {
 // later. Count only completed, unconditional ownership before a local import.
 // Types and function declarations do not evaluate their imports here.
 function bodyOwnershipProblem(source) {
-  const file = ts.createSourceFile('script.tsx', source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
+  // Scripts run as ESM even when they use dynamic imports exclusively.
+  // Mark the parse as a module so `await (expression)` is an await-expression.
+  const file = ts.createSourceFile('script.tsx', source + '\nexport {}', ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
   function localImport(node) {
     if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const path = node.arguments[0]
       if (path && ts.isStringLiteralLike(path) && /^\.\.?\//.test(path.text)) return path
     }
+    if (ts.isCallExpression(node)) {
+      let callee = node.expression
+      while (ts.isParenthesizedExpression(callee)) callee = callee.expression
+      if (ts.isFunctionExpression(callee) || ts.isArrowFunction(callee)) {
+        const invoked = ts.forEachChild(callee, localImport)
+        if (invoked) return invoked
+      }
+    }
     return ts.forEachChild(node, localImport)
   }
+  // Bare blocks run in their parent's sequence. Keep branch/loop bodies
+  // opaque for ownership: neither is guaranteed to assign both names.
+  function* inOrder(statements) {
+    for (const statement of statements) {
+      if (ts.isBlock(statement)) yield* inOrder(statement.statements)
+      else yield statement
+    }
+  }
   const assigned = new Set()
-  for (const statement of file.statements) {
+  for (const statement of inOrder(file.statements)) {
     // The existing dynamic helper forms are a standalone await and a single
     // declaration taking its default export. An unawaited import is not ready.
     let expression = ts.isExpressionStatement(statement) ? statement.expression : undefined
@@ -181,8 +210,23 @@ if (staticAt !== -1 || dynamicAt < 0 ||
 }
 
 const dynamicFixture = readFileSync(join(SCRIPTS, 'fixtures/dynamic-history-before-home.txt'), 'utf8')
-if (bodyOwnershipProblem(dynamicFixture) !== landsAfter({ text: "'../src/history.js'" })) {
-  throw new Error('expected a dynamic history import to invalidate later HOME assignments')
+for (const source of [
+  dynamicFixture,
+  `{${dynamicFixture}}`,
+  dynamicFixture.replace("await import('../src/history.js')", "await (async () => import('../src/history.js'))()"),
+]) {
+  if (bodyOwnershipProblem(source) !== landsAfter({ text: "'../src/history.js'" })) {
+    throw new Error('expected a dynamic history import to invalidate later HOME assignments')
+  }
+}
+const typeOnlyFixture = "import type fixtureHome from './lib/fake-home.mjs'\n" + dynamicFixture
+const erased = composerImports(typeOnlyFixture)
+if (ownershipProblem(typeOnlyFixture, erased.statements, erased.staticAt) === undefined) {
+  throw new Error('expected a type-only helper import to leave HOME unowned')
+}
+const blockFixture = readFileSync(join(SCRIPTS, 'fixtures/block-home-before-dynamic-chat.txt'), 'utf8')
+if (bodyOwnershipProblem(blockFixture) !== undefined || bodyOwnershipProblem(`if (flag) ${blockFixture}`) === undefined) {
+  throw new Error('expected only an unconditional block to own HOME before history loads')
 }
 
 const mounted = []
@@ -191,7 +235,7 @@ let promptMounted = 0
 let chatMounted = 0
 for (const path of walk(SCRIPTS)) {
   const source = readFileSync(path, 'utf8')
-  const { statements, staticAt, dynamicAt } = composerImports(source)
+  const { statements, staticAt, dynamicAt } = composerImports(source, path)
   if (staticAt < 0 && dynamicAt < 0) continue
   const name = relative(ROOT, path)
   mounted.push(name)
