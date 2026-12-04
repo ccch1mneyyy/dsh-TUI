@@ -47,12 +47,11 @@ side panel (`Ctrl+B`/`Alt+Z`), subagent dashboard, show-all, and todo fold are r
 - Combos that clash with the fixed editing keys or another action are rejected.
 - Deployments can also pin them via `shortcuts.<action>` in cordis.yml.
 
-**macOS modifier keys**:
+**macOS modifier keys**
 
-- The `Ctrl+<key>` bindings above also work with `⌘<key>` on macOS (e.g. `⌘V` paste, `⌘O` expand details, `⌘Enter` send immediately).
-- Only `Ctrl+C` / `Ctrl+D` (interrupt/exit) stay on Ctrl, to avoid clashing with muscle memory for macOS system-level `⌘C` copy and similar.
-- `⌘` requires terminal support for the extended keyboard protocol (iTerm2 / kitty / WezTerm / ghostty / rio / Orca / tmux). A terminal outside that list can opt in with `DSH_TUI_FORCE_EXTENDED_KEYS=1`; rio 0.5.x enables the protocol by default.
-- macOS's built-in Terminal.app consumes `⌘` shortcuts itself, so keep using `Ctrl`.
+- In a terminal that forwards `⌘`, the default shortcuts include `⌘V` to paste and `⌘O` to toggle transcript details. In both the input box and the expanded draft editor, `⌘Enter` performs the `Ctrl+Enter` action listed above for that editor.
+- Use `Ctrl+C` or `Ctrl+D` to interrupt or exit. The default shortcut for word-level draft undo is `Ctrl+Z`. You can remap it in `/settings`.
+- If your terminal supports extended keyboard reporting and dsh-tui hasn't enabled it automatically, set `DSH_TUI_FORCE_EXTENDED_KEYS=1`. In Terminal.app, use `Ctrl` for shortcuts that the terminal handles itself.
 
 `/` has two meanings:
 

@@ -46,6 +46,12 @@
 - 与固定编辑键或其它动作冲突的组合会被拒绝。
 - cordis.yml 可用 `shortcuts.<action>` 静态指定。
 
+**macOS 修饰键**
+
+- 在能上报 `⌘` 的终端里，默认用 `⌘V` 粘贴、`⌘O` 切换会话详情。普通输入框和展开的草稿编辑器里，`⌘Enter` 都执行上表中该处的 `Ctrl+Enter` 动作。
+- 中断或退出用 `Ctrl+C` 或 `Ctrl+D`。草稿的词级撤销默认用 `Ctrl+Z`，可以在 `/settings` 里改键。
+- 如果终端支持扩展键盘协议，而 dsh-tui 未自动启用，可以设置 `DSH_TUI_FORCE_EXTENDED_KEYS=1`。Terminal.app 会自行处理部分 `⌘` 组合键，遇到这些快捷键请用 `Ctrl`。
+
 `/` 有两种用途：普通输入模式打开 slash command 补全；`Ctrl+O` 的 transcript 模式打开会话全文搜索。
 
 - 全文搜索用 `n`/`N` 在结果间前后跳转。
