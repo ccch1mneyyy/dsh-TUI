@@ -34,7 +34,7 @@ import {
   shiftRows,
   type CellRun,
 } from './screen.js'
-import { stringWidth } from './stringWidth.js'
+import { graphemeGridWidth, stringWidth } from './stringWidth.js'
 import { expandTabs } from './tabstops.js'
 import type { DOMElement } from './dom.js'
 import {
@@ -1508,9 +1508,23 @@ function flushBuffer(
   const styleId = stylePool.intern(filteredStyles)
 
   for (const { segment: grapheme } of getGraphemeSegmenter().segment(buffer)) {
+    const width = graphemeGridWidth(grapheme)
+    // Store each occupied cell so a subsequent sparse update clears its old value.
+    if (width > 2) {
+      let cell: ClusteredChar | undefined
+      for (const point of grapheme) {
+        const pointWidth = stringWidth(point)
+        if (pointWidth === 0 && cell !== undefined) cell.value += point
+        else {
+          cell = { value: point, width: pointWidth, styleId, hyperlink }
+          out.push(cell)
+        }
+      }
+      continue
+    }
     out.push({
       value: grapheme,
-      width: stringWidth(grapheme),
+      width,
       styleId,
       hyperlink,
     })

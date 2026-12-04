@@ -344,7 +344,7 @@ const feedbackGrid = () => {
 }
 const gridMatches = (expected: string[]) => {
   const actual = feedbackGrid()
-  return expected.every((line, i) => actual[i] === (i === 0 ? '  ❯✎ ' : '     ') + line)
+  return expected.every((line, i) => actual[i] === ((i === 0 ? '  ❯✎ ' : '     ') + line).trimEnd())
 }
 check('8e: the whole feedback is visible at the panel width', await settled(() => gridMatches(feedbackLines)), JSON.stringify(feedbackGrid()))
 for (const [direction, glyph] of [['D', 'Z'], ['D', 'Y'], ['C', 'Z']]) {
@@ -409,11 +409,15 @@ for (const [input, steps, column, expected] of [
 
 // Code-point editing can stop inside a grapheme. The declared cursor uses
 // that prefix's cell position; a painted caret must not eat the next glyph.
+// Pre-wrapped rows must also fit Text's width, including the final caret cell.
 for (const native of [true, false]) {
-  for (const { input, steps, rows, caretRow, caretColumn, inverseColumns, expected } of [
-    { input: 'e\u0301Z', steps: 2, rows: ['éZ'], caretRow: 0, caretColumn: 1, inverseColumns: [1], expected: 'eK\u0301Z' },
-    { input: 'क्षZ', steps: 2, rows: ['क्षZ'], caretRow: 0, caretColumn: 1, inverseColumns: [0, 1], expected: 'क्KषZ' },
-    { input: 'x'.repeat(56) + 'e\u0301Z', steps: 2, rows: ['x'.repeat(56) + 'é', 'Z'], caretRow: 1, caretColumn: 0, inverseColumns: [0], expected: 'x'.repeat(56) + 'eK\u0301Z' },
+  for (const { input, steps, rows, caretRow, caretColumn, caretText, inverseColumns, expected } of [
+    { input: 'e\u0301Z', steps: 2, rows: ['éZ'], caretRow: 0, caretColumn: 1, caretText: 'Z', inverseColumns: [1], expected: 'eK\u0301Z' },
+    { input: 'क्षZ', steps: 2, rows: ['क्षZ'], caretRow: 0, caretColumn: 1, caretText: 'ष', inverseColumns: [0, 1], expected: 'क्KषZ' },
+    { input: 'x'.repeat(56) + 'e\u0301Z', steps: 2, rows: ['x'.repeat(56) + 'é', 'Z'], caretRow: 1, caretColumn: 0, caretText: 'Z', inverseColumns: [0], expected: 'x'.repeat(56) + 'eK\u0301Z' },
+    { input: 'x'.repeat(54) + 'स्त्रZ', steps: 1, rows: ['x'.repeat(54) + 'स्त्र', 'Z'], caretRow: 1, caretColumn: 0, caretText: 'Z', inverseColumns: [0], expected: 'x'.repeat(54) + 'स्त्रKZ' },
+    { input: 'x'.repeat(53) + 'स्त्रZ', steps: 0, rows: ['x'.repeat(53) + 'स्त्रZ', ''], caretRow: 1, caretColumn: 0, caretText: '', inverseColumns: [0], expected: 'x'.repeat(53) + 'स्त्रZK' },
+    { input: 'x'.repeat(53) + 'स्त्रZ', steps: 1, rows: ['x'.repeat(53) + 'स्त्रZ', ''], caretRow: 0, caretColumn: 56, caretText: 'Z', inverseColumns: [56], expected: 'x'.repeat(53) + 'स्त्रKZ' },
   ]) {
     lastAnswer = undefined
     await mount(planReviewQuestion, undefined, 64, native)
@@ -425,20 +429,48 @@ for (const native of [true, false]) {
       const first = viewportLines(term, ROWS).findIndex(line => line.includes('✎'))
       const targetRow = first + caretRow
       if (native) return buffer.cursorY === targetRow && buffer.cursorX === 5 + caretColumn
+        && caretCell()?.trim() === caretText
       const row = buffer.getLine(buffer.baseY + targetRow)
       // Inspect actual xterm styles, independent of the renderer's range helper.
       return Array.from({ length: 59 }, (_, column) => column).every(column =>
         Boolean(row?.getCell(5 + column)?.isInverse()) === inverseColumns.includes(column))
     }
-    check(`8p: ${native ? 'native' : 'painted'} caret preserves the grid inside ${JSON.stringify(input)}`,
+    check(`8p: ${native ? 'native' : 'painted'} caret preserves the grid for ${JSON.stringify(input)}`,
       await settled(caretMatches), JSON.stringify({ x: buffer.cursorX, y: buffer.cursorY, rows: feedbackGrid() }))
     stdin.write('K')
     await settle(() => feedbackGrid().some(line => line.includes('K')))
     stdin.write('\r')
-    check('8q: intra-grapheme insertion still submits the original code points',
+    check('8q: insertion still submits the original code points',
       await settled(() => answerSelected().join() === '继续计划' && answerCustom() === expected), JSON.stringify(lastAnswer))
   }
 }
+
+// A three-column cluster must not pull the native caret back onto the text.
+// This shorter prefix avoids wrapping and isolates cursor coordinates.
+lastAnswer = undefined
+await mount(planReviewQuestion, undefined, 64, true)
+const nativeConjunct = 'x'.repeat(52) + 'स्त्रZ'
+stdin.write(CHUNK(nativeConjunct))
+check('8r: native End is on the blank cell after a three-column conjunct and suffix',
+  await settled(() => gridMatches([nativeConjunct]) && caretVisible
+    && buffer.cursorY === viewportLines(term, ROWS).findIndex(line => line.includes('✎'))
+    && buffer.cursorX === 61 && caretCell()?.trim() === ''),
+  JSON.stringify({ x: buffer.cursorX, glyph: caretCell(), rows: feedbackGrid() }))
+const beforeConjunctLeft = buffer.cursorX
+stdin.write('\x1b[D')
+check('8s: native Left reaches the actual Z cell without changing the conjunct',
+  await settled(() => gridMatches([nativeConjunct]) && caretVisible
+    && buffer.cursorY === viewportLines(term, ROWS).findIndex(line => line.includes('✎'))
+    && buffer.cursorX !== beforeConjunctLeft && buffer.cursorX === 60 && caretCell() === 'Z'),
+  JSON.stringify({ x: buffer.cursorX, glyph: caretCell(), rows: feedbackGrid() }))
+stdin.write('K')
+check('8t: moving the edited row clears every old cell on the row below',
+  await settled(() => gridMatches(['x'.repeat(52) + 'स्त्रKZ', '']) && caretCell() === 'Z'),
+  JSON.stringify({ glyph: caretCell(), rows: feedbackGrid() }))
+stdin.write('\r')
+check('8u: native conjunct insertion submits every original code point',
+  await settled(() => answerSelected().join() === '继续计划' && answerCustom() === 'x'.repeat(52) + 'स्त्रKZ'),
+  JSON.stringify(lastAnswer))
 
 // ── 9. Pure-option questions (hideCustomInput): paste is inert. ────────
 lastAnswer = undefined

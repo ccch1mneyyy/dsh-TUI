@@ -34,7 +34,7 @@ import { Box, Text, useInput, ScrollBox, useTerminalSize, type ScrollBoxHandle }
 import { useDeclaredCursor, useNativeCursor } from '../../ink/hooks/use-declared-cursor.js'
 import type { DOMElement } from '../../ink/dom.js'
 import measureElement from '../../ink/measure-element.js'
-import { stringWidth } from '../../ink/stringWidth.js'
+import { graphemeGridWidth, stringWidth } from '../../ink/stringWidth.js'
 import wrapText from '../../ink/wrap-text.js'
 import { wrapPathWidth } from '../../sessions/format.js'
 import { getGraphemeSegmenter } from '../../utils/intl.js'
@@ -49,11 +49,12 @@ import { readClipboard, type ClipboardRead } from '../../utils/clipboard.js'
 
 const PENCIL = '✎'
 
-/** Ink paints each grapheme into at most two cells. A mixed-script prefix
- * can have a different width if measured as one string. */
-function feedbackCells(text: string): number {
+/** Grid painting and native cursor movement each follow their own cell model. */
+function feedbackCells(text: string, native = false): number {
   let cells = 0
-  for (const { segment } of getGraphemeSegmenter().segment(text)) cells += Math.min(2, stringWidth(segment))
+  for (const { segment } of getGraphemeSegmenter().segment(text)) {
+    cells += native ? stringWidth(segment) : graphemeGridWidth(segment)
+  }
   return cells
 }
 
@@ -74,8 +75,10 @@ function layoutFeedback(display: string, width: number, focused: boolean) {
   for (const paragraph of display.split('\n')) {
     const measure = (text: string) => ({ text, cells: feedbackCells(text) })
     let pieces = wrapText(paragraph, width, 'wrap').split('\n').map(measure)
-    // wrap-ansi measures some Indic conjuncts more narrowly than Ink.
-    if (pieces.some(piece => piece.cells > width)) pieces = wrapPathWidth(paragraph.normalize(), width).map(measure)
+    // Conjuncts can differ between wrap-ansi, cell painting and Text truncation.
+    if (pieces.some(piece => piece.cells > width || stringWidth(piece.text) > width)) {
+      pieces = wrapPathWidth(paragraph.normalize(), width).map(measure)
+    }
     let continuationWidth: number | undefined
     for (const { text, cells } of pieces) {
       rows.push({ text, start, continuationWidth })
@@ -84,8 +87,9 @@ function layoutFeedback(display: string, width: number, focused: boolean) {
     }
     if (focused) {
       // Reserve the caret cell at a hard line ending (or end of input).
-      if (continuationWidth === width) rows.push({ text: ' ', start, continuationWidth })
-      else rows[rows.length - 1]!.text += ' '
+      if (continuationWidth === width || stringWidth(rows[rows.length - 1]!.text) === width) {
+        rows.push({ text: ' ', start, continuationWidth })
+      } else rows[rows.length - 1]!.text += ' '
     }
     start++ // the LF in the source, absent from the painted rows
   }
@@ -177,14 +181,14 @@ export function PlanReviewPanel({
   const displayOffset = beforeCaret.normalize().length
   let caretLine = lines.findLastIndex(row => row.start <= displayOffset)
   const inLine = displayOffset - lines[caretLine]!.start
-  let caretColumn = feedbackCells(lines[caretLine]!.text.slice(0, inLine))
+  const native = useNativeCursor()
+  let caretColumn = feedbackCells(lines[caretLine]!.text.slice(0, inLine), native)
   // A partial ZWJ cluster can already occupy its full cell width while its
   // UTF-16 offset is still inside the previous row's text.
   if (caretColumn >= feedbackWidth && caretLine + 1 < lines.length) {
     caretLine++
     caretColumn = 0
   }
-  const native = useNativeCursor()
   const caretRef = useDeclaredCursor({
     line: 0, column: caretColumn, active: true, visible: native && inputFocused,
   })
