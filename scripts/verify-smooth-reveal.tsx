@@ -63,6 +63,7 @@ import { settled } from './lib/term-test.mjs'
 import { createProjectorHarness } from './lib/projector-harness.js'
 import {
   REVEAL_MIN_STEP,
+  findRevealKey,
   getRevealVersion,
   hasRevealHistoryForTest,
   isRevealTimerRunning,
@@ -307,6 +308,8 @@ console.log('--- B: MessageList integration ---')
       // 遮蔽 bug；只能给一个短窗后断言已经完整
       await sleep(80)
       check(screen().includes('omega-end'), 'B4 smoothStreaming=false: full text paints immediately')
+      check(findRevealKey(undefined, transcriptRowIdentity(rows[0]!)) === undefined,
+        'B4 a never-enabled text reveal has no cursor key')
     },
   )
 }
@@ -435,13 +438,20 @@ console.log('--- D: long-session reveal subscriber fanout ---')
       startedAt: Date.now(),
     },
   }
+  const mounted = new Set<number>()
   await withTerminal(
-    () => <MessageList rows={[...historyTools, activeTool]} smoothStreaming {...listProps} />,
+    () => <MessageList rows={[...historyTools, activeTool]} smoothStreaming {...listProps}
+      registerRowRef={(id, node) => { if (node !== null) mounted.add(id) }} />,
     async screen => {
       await sleep(120) // 固定窗:墙钟 采样揭示动画早期（活动卡头部已出现）
       check(screen().includes('old line 0'), 'D1 active tool remains visible with many history cards')
       await sleep(2200) // 固定窗:墙钟 等揭示动画把活动卡追平
       check(screen().includes('lines (ctrl+o to expand)'), 'D1 active tool reveal completes without nested store updates')
+      const mountedHistory = historyTools.filter(row => mounted.has(row.id))
+      check(mountedHistory.length > 0 && mountedHistory.every(row => findRevealKey(undefined, transcriptRowIdentity(row)) === undefined),
+        'D1 settled result cards allocate no reveal keys', String(mountedHistory.length))
+      check(findRevealKey(undefined, transcriptRowIdentity(activeTool)) !== undefined,
+        'D1 the completed live card keeps its key')
     },
   )
 }
