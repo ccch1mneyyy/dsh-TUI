@@ -1021,6 +1021,9 @@ export interface ComposerImageRef {
 
 /** Text plus the image capabilities that belong to that exact draft. */
 export interface ComposerSubmission {
+  /** Only on a queued preview passed back through interruptAndDeliver: a
+   *  backend with targeted withdrawal must confirm this copy before resend. */
+  readonly pendingId?: string
   readonly text: string
   readonly images?: readonly ComposerImageRef[]
   /** "Send to Chat" snapshots the submission carried: a row that is parked

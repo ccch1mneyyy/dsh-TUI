@@ -30,6 +30,8 @@ export interface InputConvergence {
    *  undefined when none is. */
   provisionalDockIds?: string[]
 }
+type InputActions = Pick<ChannelState, 'submit' | 'steer' | 'removePending' | 'cancel' | 'interruptAndDeliver' | 'interruptAndDock' | 'deliverDocked' | 'swapDockedForDraft' | 'holdInputs'>
+
 export function createInputActions(
   getState: () => Pick<ChannelState, 'agentId' | 'pending' | 'cancelPending' | 'emit' | 'notify' | 'backendCapabilities' | 'status'>,
   getSession: () => AgentSession,
@@ -42,8 +44,8 @@ export function createInputActions(
    *  history); a backend whose sessions that list cannot open passes a no-op. */
   touch: (sessionId: string) => void = touchSession,
   onCancelPending?: (session: AgentSession) => void,
-): Pick<ChannelState, 'submit' | 'steer' | 'removePending' | 'cancel' | 'interruptAndDeliver' | 'interruptAndDock' | 'deliverDocked' | 'swapDockedForDraft' | 'holdInputs'> {
-  return {
+): InputActions {
+  const actions: InputActions = {
     submit(text, images = []) {
       owner.assertActive()
       const state = getState()
@@ -227,6 +229,9 @@ export function createInputActions(
         // could no longer reach.
         const revoke = new Set([...stillQueued, ...uncovered])
         if (outcome !== 'confirmed') for (const id of provisional) revoke.add(id)
+        // A separate discard can land synchronously during withdrawal. That
+        // copy is now known lost to the backend and owned by the orphan dock.
+        for (const item of state.pending) if (item.orphaned === true) revoke.delete(item.id)
         // A newer request that carried our rows over holds them no longer
         // than this answer needs.
         const held = input.provisionalDockIds
@@ -252,11 +257,17 @@ export function createInputActions(
           : t('interrupt-unconfirmed')
         if (notice !== undefined) state.notify(notice, { color: 'warning', timeoutMs: 6000 })
       }
-      void session.cancel('interrupt')
-        .then(receipt => { settle(receipt.outcome, receipt.stillQueued) })
-        // A backend that breaks the receipt contract by throwing gets the
-        // same revocation; the catch must not keep the dock.
-        .catch(() => { settle('failed', dockedNow) })
+      const retraction = session.capabilities.pendingRetraction
+      if (retraction?.interrupt !== undefined) {
+        const withdrawn = retraction.interrupt(dockedNow)
+        const unconfirmed = new Set(dockedNow.filter(id => !withdrawn.has(id)))
+        // Claims retire their previews synchronously; they need no notice.
+        settle('confirmed', state.pending.filter(item => unconfirmed.has(item.id)).map(item => item.id))
+      } else {
+        void session.cancel('interrupt')
+          .then(receipt => { settle(receipt.outcome, receipt.stillQueued) })
+          .catch(() => { settle('failed', dockedNow) })
+      }
       onCancelPending?.(session)
       return dockable.length
     },
@@ -375,8 +386,8 @@ export function createInputActions(
       const session = getSession()
       const queued = inputs
         .map(input => typeof input === 'string'
-          ? { text: input.trim(), images: [] as readonly ComposerImageRef[], contexts: undefined }
-          : { text: input.text.trim(), images: [...(input.images ?? [])], contexts: undefined })
+          ? { text: input.trim(), images: [] as readonly ComposerImageRef[], contexts: undefined, pendingId: undefined }
+          : { text: input.text.trim(), images: [...(input.images ?? [])], contexts: input.contexts, pendingId: input.pendingId })
         .filter(input => input.text !== '')
       if (queued.length === 0) return 0
       // An `interrupt` cancel drops the parked copies (their discard events
@@ -389,14 +400,22 @@ export function createInputActions(
       // interrupt delivery; fake/embedded agents may not emit turn/end.
       // (Exception: an in-flight 'user' cancel kept the backend queue, so
       // drop it now or the re-queue below would double with its own run.)
-      if (!input.cancelInFlight || input.cancelCause === 'user') {
-        input.cancelInFlight = true
-        input.cancelCause = 'interrupt'
-        void session.cancel('interrupt')
+      const scoped = session.capabilities.pendingRetraction?.interrupt !== undefined
+      const needsCancel = !input.cancelInFlight || input.cancelCause === 'user'
+      if (scoped && needsCancel) {
+        // Use the same confirmed dock as Esc. It holds the withdrawn rows
+        // even if another Ctrl+Enter supersedes this draft before deliver().
+        actions.interruptAndDock()
+      } else {
+        if (needsCancel) {
+          input.cancelInFlight = true
+          input.cancelCause = 'interrupt'
+          void session.cancel('interrupt')
+        }
+        state.cancelPending = true
+        onCancelPending?.(session)
       }
-      state.cancelPending = true
       const token = ++input.interruptSeq
-      onCancelPending?.(session)
       const deliver = (): void => {
         // A second interrupt while the abort is still settling must not
         // double-deliver: only the latest request's re-queue runs.
@@ -412,7 +431,11 @@ export function createInputActions(
           state.pending = state.pending.filter(item => item.docked !== true || heldHere(item.id))
           state.emit()
         }
-        for (const entry of [...docked, ...queued]) {
+        // On a targeted backend the confirmed dock already owns the
+        // withdrawn inputs. A racing claim removed its row and cannot be
+        // re-sent from the composer's older snapshot.
+        const send = scoped ? queued.filter(entry => entry.pendingId === undefined) : queued
+        for (const entry of [...docked, ...send]) {
           touch(state.agentId)
           // Same tui/input decision pass as a typed submit: Ctrl+Enter must
           // not bypass a plugin's cancel/transform policy, and re-queued
@@ -430,4 +453,5 @@ export function createInputActions(
       return queued.length
     },
   }
+  return actions
 }

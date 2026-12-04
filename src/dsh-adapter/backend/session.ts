@@ -104,6 +104,20 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
     try { return drop() } finally { dropping = false }
   }
 
+  // A targeted withdrawal owns only its own discard. Synchronous subscribers
+  // may claim or discard a different input before inbox.remove returns.
+  const retracting = new Set<string>()
+  const removePending = (id: string): boolean => {
+    retracting.add(id)
+    try {
+      const removed = agent.inbox.remove(MessageId(id))
+      if (removed) pending.delete(id)
+      return removed
+    } finally {
+      retracting.delete(id)
+    }
+  }
+
   /**
    * One `session/event` listener per subscription period, shared by raw and
    * translated subscribers. Raw subscribers (the DSH extensions) see each
@@ -190,10 +204,19 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
     },
     capabilities: {
       pendingRetraction: {
-        remove(clientMessageId: string): boolean {
-          const removed = dropOwn(() => agent.inbox.remove(MessageId(clientMessageId)))
-          if (removed) pending.delete(clientMessageId)
-          return removed
+        remove: removePending,
+        interrupt(ids) {
+          // A borrowed agent can still hold another screen's or producer's
+          // input. Only success from the live inbox transfers a copy to us.
+          const withdrawn = new Set<string>()
+          for (const id of ids) {
+            if (!pending.has(id)) continue
+            try {
+              if (removePending(id)) withdrawn.add(id)
+            } catch { /* No withdrawal receipt: the backend keeps ownership. */ }
+          }
+          agent.cancel({ kind: 'user' }, { keepInbox: true })
+          return withdrawn
         },
       },
       native: { dsh: native },
@@ -261,7 +284,7 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
           const items = [...pending.values()]
           listener([how === 'claimed'
             ? { type: 'pending.changed', items, claimed: [messageId] }
-            : dropping
+            : dropping || retracting.has(messageId)
               ? { type: 'pending.changed', items, discarded: [messageId] }
               : { type: 'pending.changed', items, dropped: [messageId] }], QUIET)
         }

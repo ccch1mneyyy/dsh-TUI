@@ -168,7 +168,12 @@ export interface SessionAuthView {
 
 /** Every optional capability of one live session. */
 export interface SessionCapabilities {
-  readonly pendingRetraction?: { remove(clientMessageId: string): boolean }
+  readonly pendingRetraction?: {
+    remove(clientMessageId: string): boolean
+    /** Interrupt the turn while preserving all other inbox copies. The live
+     *  backend returns only the requested ids it synchronously withdrew. */
+    interrupt?(clientMessageIds: readonly string[]): ReadonlySet<string>
+  }
   readonly permissions?: {
     respond(requestId: string, decision: PermissionDecision): void
     pending(): readonly PermissionRequestView[]
