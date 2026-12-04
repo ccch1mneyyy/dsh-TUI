@@ -113,7 +113,6 @@ export function startWsFixture(
 ): Promise<WsFixture> {
   return new Promise(resolveFixture => {
     let socketRef: Socket | null = null
-    let buffer = Buffer.alloc(0)
     /** `ide/hello` frames seen, across every connection (test instrument). */
     let helloCount = 0
     /** Upgrades accepted; drives the delayAckConnections window. */
@@ -172,6 +171,7 @@ export function startWsFixture(
       )
       socketRef = socket
       connectionCount += 1
+      let buffer = Buffer.alloc(0)
       // A client that drops the link (stop/rebind) resets the socket; that is
       // the client's business, not a fixture crash.
       socket.on('error', () => { socket.destroy() })

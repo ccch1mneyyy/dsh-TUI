@@ -614,6 +614,20 @@ async function main(): Promise<void> {
     const nextPeer = await startWsFixture('tok-next-success', [nextCwd], { clearSelectionAfterMs: null })
     const channel = new mod.IdeChannel()
     let rebinding: Promise<void> | undefined
+    const dispatch = WebSocket.prototype.dispatchEvent
+    const greeting: Event[] = []
+    // TCP may split the two server writes. Keep the native parser and its
+    // real events, but dispatch this peer's ACK and selection together so
+    // rebind always precedes the successful dial's awaiting continuation.
+    WebSocket.prototype.dispatchEvent = function (event: Event): boolean {
+      if (this.url !== `ws://127.0.0.1:${oldPeer.port}/`
+        || event.type !== 'message' || greeting.length === 2) return dispatch.call(this, event)
+      greeting.push(event)
+      if (greeting.length === 2) {
+        for (const message of greeting) dispatch.call(this, message)
+      }
+      return true
+    }
     try {
       writeFileSync(join(dir, `${oldPeer.port}.lock`), JSON.stringify({
         port: oldPeer.port, token: 'tok-old-success', workspaceFolders: [oldCwd], pid: process.pid,
@@ -623,6 +637,7 @@ async function main(): Promise<void> {
       })
       await channel.start({}, dir, oldCwd)
       const rebound = await waitFor(() => rebinding !== undefined, 2000)
+      check('成功后重绑：真实 ACK 与选区在同一任务派发', greeting.length === 2)
       check('成功后重绑：首个真实选区同步启动新工作区发现', rebound && oldPeer.helloCount() === 1)
       await rebinding
       writeFileSync(join(dir, `${nextPeer.port}.lock`), JSON.stringify({
@@ -634,6 +649,7 @@ async function main(): Promise<void> {
       check('成功后重绑：ACK 工作区属于新连接',
         JSON.stringify(channel.workspaceFolders) === JSON.stringify([nextCwd]))
     } finally {
+      WebSocket.prototype.dispatchEvent = dispatch
       channel.stop()
       oldPeer.close()
       nextPeer.close()
