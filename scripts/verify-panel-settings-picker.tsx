@@ -550,20 +550,20 @@ const ROW_JOBS = 1, ROW_COMPANION = 7
   screen.stdin.write('\r')
   check('a Enter opens the raw draft editor', await settled(() => screen.has('todo,jobs▌'), { timeoutMs: 4000 }))
   screen.stdin.write(',btw')
-  await sleep(150) // 固定窗:pacing 打字与确认须分两个 stdin chunk——ink 单事件批处理会把确认键并进文本
+  check('a valid edit appears before confirmation', await settled(() => screen.has('todo,jobs,btw▌'), { timeoutMs: 4000 }))
   screen.stdin.write('\r')
   check('a confirmed raw draft saves as the comma string',
-    await settled(() => panelSetWrites().includes('todo,jobs,btw'), { timeoutMs: 4000 }),
+    await settled(() => panelSetWrites().includes('todo,jobs,btw') && !screen.has('▌'), { timeoutMs: 4000 }),
     panelSetWrites().join(' | '))
 
   cursor = 9
   screen.stdin.write('\r')
-  await settled(() => screen.has('▌'), { timeoutMs: 4000 })
+  check('a reopening edits the saved value', await settled(() => screen.has('todo,jobs,btw▌'), { timeoutMs: 4000 }))
   screen.stdin.write(',BAD!')
-  await sleep(150) // 固定窗:pacing 打字与确认须分两个 stdin chunk——ink 单事件批处理会把确认键并进文本
+  check('a malformed edit appears before confirmation', await settled(() => screen.has('todo,jobs,btw,BAD!▌'), { timeoutMs: 4000 }))
   screen.stdin.write('\r')
   check('a malformed draft is refused (invalid badge, editor stays)',
-    await settled(() => screen.has(t('settings-field-invalid')), { timeoutMs: 4000 }) && screen.has('▌'))
+    await settled(() => screen.has(t('settings-field-invalid')) && screen.has('todo,jobs,btw,BAD!▌'), { timeoutMs: 4000 }))
   const before = panelSetWrites().length
   screen.stdin.write('\x1b') // Esc leaves without saving
   await settled(() => !screen.has('▌'), { timeoutMs: 4000 })
