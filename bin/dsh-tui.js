@@ -1541,15 +1541,15 @@ if (subcommand === 'update') {
     console.error(msg('updateUnavailable'))
     process.exit(1)
   }
-  process.exit(await cliUpdate(PROFILE))
-}
-
-// ─── 子命令：migrate ─────────────────────────────────────────────────────────
-// 跨代理会话迁移（claude-code / codex / omp → DSH sessions）。与 update 同
-// 一条委托路径：动态 import **profile 的**编译产物（瘦壳零 lib 依赖不变），
-// 落盘走上游官方 JsonlSessionPersistence（见 src/dsh-adapter/migrate/）。
-// profile 未初始化时先自举；产物缺失或旧版无 cliMigrate 导出给升级指引。
-if (subcommand === 'migrate') {
+  // Let registry I/O drain on Windows. An older profile updater may leave a
+  // response open, so give it one registry timeout without keeping Node alive.
+  process.exitCode = await cliUpdate(PROFILE)
+  setTimeout(() => process.exit(), 4_000).unref()
+} else if (subcommand === 'migrate') {
+  // 跨代理会话迁移（claude-code / codex / omp → DSH sessions）。与 update 同
+  // 一条委托路径：动态 import **profile 的**编译产物（瘦壳零 lib 依赖不变），
+  // 落盘走上游官方 JsonlSessionPersistence（见 src/dsh-adapter/migrate/）。
+  // profile 未初始化时先自举；产物缺失或旧版无 cliMigrate 导出给升级指引。
   if (!profileReady()) bootstrapProfile()
   const migrateDir = join(profilePkgDir, 'lib', 'types', 'dsh-adapter', 'migrate')
   const cli = join(migrateDir, 'cli.js')
@@ -1576,12 +1576,9 @@ if (subcommand === 'migrate') {
     console.error(msg('migrateFailed')(reason))
     process.exit(1)
   }
-}
-
-// ─── 全局副本：瘦壳角色 ───────────────────────────────────────────────────────
-// DSH_TUI_NO_DELEGATE=1 是测试/调试逃生口：强制走完整逻辑（verify-launcher
-// 的沙箱用它直接驱动全量路径；现场排查委托链时同样可用）。
-if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
+} else if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
+  // 全局副本：瘦壳角色。DSH_TUI_NO_DELEGATE=1 是测试/调试逃生口：
+  // 强制走完整逻辑（verify-launcher 的沙箱用它直接驱动全量路径；现场排查委托链时同样可用）。
   if (!profileReady()) bootstrapProfile()
   // Refuse to delegate into a profile from an older release line: the profile
   // copy would launch `dsh --profile dsh-tui` against a composition built from
