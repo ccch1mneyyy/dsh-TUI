@@ -22,7 +22,7 @@ export function mountChannelUi(
   mode: AdapterMode,
   /** Look the plugin host up per probe (late row); absent = `pluginHost`. */
   resolvePluginHost?: () => unknown,
-): { channel: ChannelUi; dispose(): void } {
+): { channel: ChannelUi; own(cleanup: () => void): () => void; dispose(): void } {
   // A registration, rather than Channel object equality, is the authority for
   // this mount. Re-registering the same Channel revokes retained UI handles.
   const registration = getTuiChannelRegistration(ctx)
@@ -107,6 +107,7 @@ export function mountChannelUi(
   }
   return {
     channel: Object.freeze(view) as unknown as ChannelUi,
+    own: lease.own,
     dispose() {
       const failures: unknown[] = []
       const releaseOwner = () => {
