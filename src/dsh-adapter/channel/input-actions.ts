@@ -45,7 +45,7 @@ export function createInputActions(
   touch: (sessionId: string) => void = touchSession,
   onCancelPending?: (session: AgentSession) => void,
 ): InputActions {
-  const actions: InputActions = {
+  const actions = {
     submit(text, images = []) {
       owner.assertActive()
       const state = getState()
@@ -157,17 +157,18 @@ export function createInputActions(
      *  un-dock with a notice so the still-live backend copy is not sent
      *  twice. Returns the count docked; 0 means nothing new was parked
      *  (already-docked rows stay put; the caller may still plain-cancel). */
-    interruptAndDock(): number {
+    interruptAndDock(only?: ReadonlySet<string>): number {
       owner.assertActive()
       const state = getState()
       const session = getSession()
-      const dockable = state.pending.filter(item => item.docked !== true)
+      const shouldDock = (item: PendingMessage): boolean => item.docked !== true && (only === undefined || only.has(item.id))
+      const dockable = state.pending.filter(shouldDock)
       const dockedNow = dockable.map(item => item.id)
       if (dockable.length > 0) {
         // Mark before the cancel fires: the discard events the backend's
         // queue drop produces must not delete the previews (binding-feed
         // keeps `docked` rows alive on discard; the dock owns them now).
-        state.pending = state.pending.map(item => item.docked === true ? item : { ...item, docked: true })
+        state.pending = state.pending.map(item => shouldDock(item) ? { ...item, docked: true } : item)
         state.emit()
       }
       state.cancelPending = true
@@ -405,7 +406,8 @@ export function createInputActions(
       if (scoped && needsCancel) {
         // Use the same confirmed dock as Esc. It holds the withdrawn rows
         // even if another Ctrl+Enter supersedes this draft before deliver().
-        actions.interruptAndDock()
+        const selected = new Set(queued.flatMap(entry => entry.pendingId === undefined ? [] : [entry.pendingId]))
+        actions.interruptAndDock(selected)
       } else {
         if (needsCancel) {
           input.cancelInFlight = true
@@ -452,6 +454,6 @@ export function createInputActions(
       queueMicrotask(deliver)
       return queued.length
     },
-  }
+  } satisfies InputActions
   return actions
 }

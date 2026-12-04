@@ -210,6 +210,9 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
   latest.steer('claimed')
   await settle(() => latest.pending.length === 2)
   const inputs = latest.pending.map(item => ({ text: item.text, pendingId: item.id }))
+  latest.steer('outside this interrupt')
+  await settle(() => latest.pending.length === 3)
+  const unselectedId = latest.pending[2].id
   claimDuringRemoval = inputs[1].pendingId
   const before = submitted.length
   latest.interruptAndDeliver([...inputs, 'fresh'])
@@ -218,6 +221,9 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
   check('A11 a reentrant claim cannot be resent by Ctrl+Enter',
     JSON.stringify(texts()) === JSON.stringify(['withdrawn', 'fresh'])
     && inbox.has(previousId) && inbox.has('external'), texts())
+  check('A11 a same-screen steer omitted from this batch retains its original id and placement',
+    inbox.has(unselectedId) && latest.pending.some(item => item.id === unselectedId && !item.docked)
+    && !texts().includes('outside this interrupt'))
   latest.releaseContributions()
 
   const repeated = createChannel(ctx, agent, launchOptions)
