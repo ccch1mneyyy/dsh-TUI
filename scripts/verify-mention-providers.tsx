@@ -43,7 +43,7 @@ const [
   { mergeMentionCandidates },
   { PromptInput },
   { completeCommands },
-  { settle, settled, viewportLines },
+  { settle, settled, sleep, viewportLines },
   instances,
 ] = await Promise.all([
   import('@deepseek-ai/cordis'),
@@ -433,9 +433,15 @@ await settled(() => live.lines().some(line => line.includes('Cube（Blender 对�
   check('Enter inserts the plain insertText in place of @cu', lines.some(line => line.includes('Cube（Blender 对象）')) && !lines.some(line => line.includes('@cu')),
     lines.filter(line => line.trim() !== '').join('\n'))
 }
+// 固定窗:墙钟 PromptInput merges Enter events less than 80 ms apart as one keypress.
+await sleep(100)
+const beforeSubmit = live.channel.submitted.length
+check('accepting the mention leaves the draft unsent', beforeSubmit === 0, JSON.stringify(live.channel.submitted))
 live.stdin.write('\r')
-await settled(() => live.channel.submitted.length > 0)
-check('submit sends the inserted text verbatim', live.channel.submitted[0] === 'Cube（Blender 对象）', JSON.stringify(live.channel.submitted))
+check('submit sends the inserted text verbatim',
+  await settled(() => live.controllerRef.current?.text() === '' && live.channel.submitted.length > beforeSubmit)
+    && live.channel.submitted.length === 1 && live.channel.submitted[0] === 'Cube（Blender 对象）',
+  JSON.stringify(live.channel.submitted))
 live.instance.unmount()
 
 // Controlled completion order: no sleeps decide which response arrives first.
