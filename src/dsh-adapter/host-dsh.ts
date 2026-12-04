@@ -73,6 +73,18 @@ export type HostDshLocation =
 /** `findHostDsh`'s reason when PATH has no `dsh` at all. */
 export const NO_DSH_ON_PATH = 'no dsh on PATH'
 
+function windowsDshNames(env: NodeJS.ProcessEnv): Set<string> {
+  const names = new Set<string>()
+  for (const entry of (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')) {
+    const extension = entry.trim().toLowerCase()
+    if (/^\.[a-z0-9]+$/u.test(extension)) names.add('dsh' + extension)
+  }
+  // Also recognize the PowerShell and extensionless shims published by npm.
+  names.add('dsh.ps1')
+  names.add('dsh')
+  return names
+}
+
 /**
  * Find the installed host package from the first `dsh` on PATH, following
  * what a launch would run: a link (npm on Unix) by its realpath, an npm /
@@ -82,14 +94,14 @@ export const NO_DSH_ON_PATH = 'no dsh on PATH'
  * cannot be followed is no host: the reason says what was found.
  */
 export function findHostDsh(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): HostDshLocation {
-  const names = platform === 'win32' ? ['dsh.cmd', 'dsh.ps1', 'dsh', 'dsh.exe'] : ['dsh']
+  const names = platform === 'win32' ? windowsDshNames(env) : ['dsh']
   for (const dir of (env.PATH ?? env.Path ?? '').split(delimiter)) {
     if (dir === '') continue
     for (const name of names) {
       const candidate = join(dir, name)
       if (!existsSync(candidate)) continue
       // npm's Windows shims sit beside the global node_modules.
-      if (platform === 'win32' && name !== 'dsh.exe') {
+      if (platform === 'win32' && ['dsh.cmd', 'dsh.ps1', 'dsh'].includes(name)) {
         const beside = join(dir, 'node_modules', '@deepseek-ai', 'dsh')
         if (isHostPackage(beside)) return { packageDir: beside, via: 'beside' }
       }
@@ -219,14 +231,17 @@ function followVitePlus(candidate: string, real: string, env: NodeJS.ProcessEnv,
 function vitePlusUnixRoot(candidate: string, env: NodeJS.ProcessEnv): string | undefined {
   const bin = dirname(candidate)
   const legacy = env.HOME && join(env.HOME, '.vite-plus')
-  const pinned = env.VP_HOME || (legacy && existsSync(join(legacy, 'current')) ? legacy : undefined)
+  const pinned = env.VP_HOME && isAbsolute(env.VP_HOME)
+    ? env.VP_HOME
+    : legacy && existsSync(join(legacy, 'current')) ? legacy : undefined
   if (pinned !== undefined) {
     return isAbsolute(pinned) && realpathSync(join(pinned, 'bin')) === realpathSync(bin) ? pinned : undefined
   }
   const { VP_BIN_DIR, VP_DATA_DIR, VP_CACHE_DIR } = env
-  if (VP_BIN_DIR || VP_DATA_DIR || VP_CACHE_DIR) {
-    if (!VP_BIN_DIR || !VP_DATA_DIR || !VP_CACHE_DIR
-      || !isAbsolute(VP_BIN_DIR) || !isAbsolute(VP_DATA_DIR) || !isAbsolute(VP_CACHE_DIR)) return undefined
+  // Runtime ignores an incomplete or relative group and tries the default
+  // layout. A valid explicit group still selects its own bin and data pair.
+  if (VP_BIN_DIR && VP_DATA_DIR && VP_CACHE_DIR
+    && isAbsolute(VP_BIN_DIR) && isAbsolute(VP_DATA_DIR) && isAbsolute(VP_CACHE_DIR)) {
     return realpathSync(VP_BIN_DIR) === realpathSync(bin) ? VP_DATA_DIR : undefined
   }
   return basename(bin) === 'bin' ? dirname(bin) : undefined

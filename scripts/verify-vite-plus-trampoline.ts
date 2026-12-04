@@ -1,14 +1,16 @@
 /** Copied Windows Vite+ trampolines and versioned sidecars, on real files.
- * Tests filename dispatch with win32 selection on every platform; no exe runs.
+ * Tests filename dispatch with win32 selection on every platform. On Windows,
+ * a separate cmd.exe fixture measures the native extension search order.
  * Run: node --import tsx/esm scripts/verify-vite-plus-trampoline.ts --compiled
  */
 import './lib/fake-home.mjs'
 import assert from 'node:assert/strict'
-import fs, { copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import fs, { copyFileSync, mkdirSync, mkdtempSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { mock } from 'node:test'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 const { findHostDsh } = await import(process.argv.includes('--compiled')
   ? '../lib/types/dsh-adapter/host-dsh.js'
   : '../src/dsh-adapter/host-dsh.js') as typeof import('../src/dsh-adapter/host-dsh.js')
@@ -18,6 +20,19 @@ const check = (label: string, ok: boolean, detail?: unknown): void => {
   assert.ok(ok, `${label}: ${JSON.stringify(detail)}`)
   passed += 1
   console.log(`PASS ${label}`)
+}
+if (process.platform === 'win32') {
+  const nativeBin = join(root, 'native-command-order')
+  mkdirSync(nativeBin)
+  const systemCmd = join(process.env.SystemRoot!, 'System32', 'cmd.exe')
+  copyFileSync(systemCmd, join(nativeBin, 'dsh.exe'))
+  writeFileSync(join(nativeBin, 'dsh.cmd'), '@exit /b 42\r\n')
+  for (const [order, expected] of [['.EXE;.CMD', 7], ['.CMD;.EXE', 42]] as const) {
+    const result = spawnSync(systemCmd, ['/d', '/c', 'dsh /d /c exit 7'], {
+      cwd: root, env: { ...process.env, PATH: nativeBin, PATHEXT: order }, windowsHide: true,
+    })
+    check(`native cmd.exe selects the first available extension in ${order}`, result.status === expected, result.status)
+  }
 }
 for (const layout of ['single-root', 'split'] as const) {
   const data = join(root, layout, 'data')
@@ -52,6 +67,12 @@ for (const layout of ['single-root', 'split'] as const) {
   writeFileSync(sidecar, pointer)
   const good = found()
   check(`${layout}: copied trampoline follows its active data root`, 'packageDir' in good && good.packageDir === realpathSync(packageDir) && good.via === 'vite-plus', good)
+  const cmd = join(bin, 'dsh.cmd')
+  writeFileSync(cmd, '@echo off\r\n')
+  const both = found()
+  check(`${layout}: the default EXE wins over a sibling npm CMD`, 'packageDir' in both && both.packageDir === realpathSync(packageDir) && both.via === 'vite-plus', both)
+  const cmdFirst = findHostDsh({ PATH: bin, PATHEXT: '.cMd;.eXe' }, 'win32')
+  check(`${layout}: a CMD-first PATHEXT selects the npm shim`, 'packageDir' in cmdFirst && cmdFirst.packageDir === beside && cmdFirst.via === 'beside', cmdFirst)
   writeFileSync(sidecar, '\uFEFF' + pointer.replaceAll('\n', '\r\n'))
   check(`${layout}: UTF-8 BOM and CRLF sidecar is accepted`, 'packageDir' in found(), found())
   for (const [label, content] of [
@@ -72,7 +93,13 @@ for (const layout of ['single-root', 'split'] as const) {
   copyFileSync(trampoline, exe)
   writeFileSync(join(payload, 'vp-shim.exe'), Buffer.from('MZ\0changed installed trampoline'))
   check(`${layout}: stale copied trampoline is refused`, 'reason' in found(), found())
-  writeFileSync(join(bin, 'dsh.cmd'), '@echo off\r\n')
+  const other = join(root, layout, 'other-bin')
+  mkdirSync(join(other, 'node_modules', '@deepseek-ai', 'dsh'), { recursive: true })
+  copyFileSync(join(beside, 'package.json'), join(other, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
+  copyFileSync(cmd, join(other, 'dsh.cmd'))
+  const hidden = findHostDsh({ PATH: [bin, other].join(delimiter) }, 'win32')
+  check(`${layout}: the selected unrecognized EXE hides sibling and later npm shims`, 'reason' in hidden && hidden.reason.includes(exe), hidden)
+  unlinkSync(exe)
   const npm = found()
   check(`${layout}: npm command shim still resolves its beside package`, 'packageDir' in npm && npm.packageDir === beside && npm.via === 'beside', npm)
 }

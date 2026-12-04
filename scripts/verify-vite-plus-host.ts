@@ -104,6 +104,14 @@ for (const [dir, installer] of [[plainNpm, 'npm'], [lookalike, 'npm'], [pnpm, 'p
   check(`update: ${dir} retains its ${installer} classification`, install.installer === installer, install)
 }
 if (process.platform !== 'win32') {
+  for (const [label, vars] of [
+    ['cache only', { VP_CACHE_DIR: join(root, 'cache') }],
+    ['relative member', { VP_BIN_DIR: join(root, 'ignored-bin'), VP_DATA_DIR: 'relative', VP_CACHE_DIR: join(root, 'cache') }],
+    ['relative home and partial group', { VP_HOME: 'relative', VP_CACHE_DIR: join(root, 'cache') }],
+  ] as const) {
+    const fallback = findHostDsh({ PATH: join(vpRoot, 'bin'), XDG_DATA_HOME: root, ...vars })
+    check(`vite-plus: ${label} leaves the default dispatcher active`, 'packageDir' in fallback && fallback.packageDir === vpActive && fallback.via === 'vite-plus', fallback)
+  }
   for (const leaf of ['bin', 'tools']) {
     const splitBin = join(root, 'integration', leaf)
     mkdirSync(splitBin, { recursive: true })
@@ -111,6 +119,8 @@ if (process.platform !== 'win32') {
     const splitEnv = { PATH: splitBin, VP_BIN_DIR: splitBin, VP_DATA_DIR: vpRoot, VP_CACHE_DIR: join(root, 'cache') }
     const split = findHostDsh(splitEnv)
     check(`vite-plus: explicit split ${leaf} follows the active registry`, 'packageDir' in split && split.via === 'vite-plus' && split.packageDir === vpActive, split)
+    const relativeHome = findHostDsh({ ...splitEnv, VP_HOME: 'relative' })
+    check(`vite-plus: a relative home leaves the complete split ${leaf} active`, 'packageDir' in relativeHome && relativeHome.packageDir === vpActive, relativeHome)
     const legacyHome = join(root, 'legacy-home')
     const legacy = join(legacyHome, '.vite-plus')
     mkdirSync(legacy, { recursive: true })
