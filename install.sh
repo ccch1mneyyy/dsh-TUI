@@ -19,6 +19,44 @@ if ! command -v pnpm >/dev/null 2>&1; then
   exit 1
 fi
 
+pnpm_version=$(pnpm --version 2>/dev/null) || pnpm_version=''
+# Consumer prerequisite, independent of the repository's development pin.
+# Shell builtins only: standalone dsh/pnpm need not expose a node executable.
+# Match the launcher's trim-then-first-line probe; never echo wrapper output.
+pnpm_supported() {
+  pnpm_core=${1#"${1%%[![:space:]]*}"}
+  pnpm_core=${pnpm_core%"${pnpm_core##*[![:space:]]}"}
+  pnpm_core=${pnpm_core%%'
+'*}
+  pnpm_core=${pnpm_core#v}
+  case "$pnpm_core" in
+    *+*)
+      pnpm_suffix=${pnpm_core#*+}
+      pnpm_core=${pnpm_core%%+*}
+      case "$pnpm_suffix" in ''|*[!0-9A-Za-z.-]*|.*|*..*|*.) return 1 ;; esac
+      ;;
+  esac
+  case "$pnpm_core" in
+    *-*)
+      pnpm_suffix=${pnpm_core#*-}
+      pnpm_core=${pnpm_core%%-*}
+      case "$pnpm_suffix" in ''|*[!0-9A-Za-z.-]*|.*|*..*|*.) return 1 ;; esac
+      ;;
+  esac
+  case "$pnpm_core" in *[!0-9.]*|.*|*..*|*.) return 1 ;; esac
+  case "$pnpm_core" in *.*.*) ;; *) return 1 ;; esac
+  case "${pnpm_core#*.}" in *.*.*) return 1 ;; esac
+  pnpm_major=${pnpm_core%%.*}
+  pnpm_major=${pnpm_major#"${pnpm_major%%[!0]*}"}
+  # At least two decimal digits after leading zeros means major >= 10.
+  [ "${#pnpm_major}" -ge 2 ]
+}
+if ! LC_ALL=C pnpm_supported "$pnpm_version"; then
+  echo "无法确认 pnpm 满足安装要求（10 或更高）。请先升级：" >&2
+  echo "  npm install -g pnpm" >&2
+  exit 1
+fi
+
 dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui
 echo
 echo "安装完成。启动：dsh --profile dsh-tui"
