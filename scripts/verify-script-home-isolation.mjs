@@ -36,133 +36,97 @@ import ts from 'typescript'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const SCRIPTS = join(ROOT, 'scripts')
 const SUFFIXES = ['.mjs', '.ts', '.tsx']
-// Coverage floor: the scan is textual, so a pattern that stops matching still
-// reports success. Anything below this means the scan broke (or the composer
-// moved out of src/components/), not that the scripts got cleaner.
+// Keep separate coverage floors so losing either composer entry fails the gate.
 const MIN_PROMPT = 20
 const MIN_CHAT = 100
-const COMPONENT = String.raw`(?:lib\/types|src)\/(?:components\/PromptInput|screens\/Chat)\.js`
-const COMPONENT_RE = new RegExp(String.raw`['"][^'"]*${COMPONENT}['"]`)
-const FAKE_HOME_RE = /['"][^'"]*fake-home\.mjs['"]/
-// Body owners: assignments in the module body, which ESM runs after the whole
-// static import list has been evaluated. `os.homedir()` reads `USERPROFILE` on
-// Windows and `HOME` elsewhere, so owning one name leaves the other platform
-// writing into the real home; both are required. Line-anchored, so a
-// commented-out line or a one-line string mention does not count.
-const HOME_ASSIGNMENTS = [
-  /\bprocess\.env\.HOME\s*=/m,
-  /\bprocess\.env\.USERPROFILE\s*=/m,
-]
-/**
- * Split a file into its static import statements, one entry per `import` line or
- * per multi-line `import { ... } from`. Returns `{ line, text }` with the 0-based
- * line the statement starts on. A bare `import './x.js'` is its own statement, so
- * walking statements never runs one import's `from` into the next one's path.
- */
-function importStatements(source) {
-  const lines = source.split('\n')
-  const statements = []
-  let buffer = null
-  let start = 0
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]
-    if (buffer === null) {
-      if (!/^[ \t]*import\s/.test(line)) continue
-      buffer = line
-      start = index
-    } else {
-      buffer += `\n${line}`
-    }
-    if (/\bfrom\s*['"]/.test(buffer) || /^[ \t]*import\s+['"]/.test(buffer)) {
-      statements.push({ line: start, text: buffer })
-      buffer = null
-    }
+const COMPONENT = /(?:^|\/)(?:src|lib\/types)\/(components\/PromptInput|screens\/Chat)\.js$/
+const local = path => /^\.\.?\//.test(path)
+const ownsHome = path => local(path) && /(?:^|\/)fake-home\.mjs$/.test(path)
+const landsAfter = path =>
+  `imports ${path} before the fake home, which then lands too late to redirect that module's DATA_DIR`
+
+function dynamicPath(node) {
+  if (!ts.isCallExpression(node) || node.expression.kind !== ts.SyntaxKind.ImportKeyword) return
+  const path = node.arguments[0]
+  if (path && ts.isStringLiteralLike(path)) return path
+}
+
+// Parse all three script formats as ESM, including files with only dynamic imports.
+function parseScript(source, fileName) {
+  return ts.createSourceFile(fileName, source + '\nexport {}', ts.ScriptTarget.Latest, false)
+}
+
+function runtimeImports(file) {
+  const statics = []
+  const components = new Set()
+  function record(path) {
+    const part = COMPONENT.exec(path)?.[1]
+    if (part) components.add(part)
   }
-  return statements
-}
-
-const importsComposer = ({ text }) =>
-  !/^[ \t]*import\s+type\b/.test(text) && COMPONENT_RE.test(text)
-
-const ownsHomeByImport = ({ text }) => FAKE_HOME_RE.test(text)
-// Any repository module can reach `src/utils/paths.ts`, so the fake home has to
-// come before the first one. `import type` is erased and cannot pin a path.
-const importsLocalModule = ({ text }) =>
-  !/^[ \t]*import\s+type\b/.test(text) && /(?:from|import)\s*['"]\.\.?\//.test(text)
-const importedFrom = ({ text }) => text.match(/['"]([^'"]+)['"]/)?.[1] ?? 'a local module'
-const landsAfter = statement =>
-  `imports ${importedFrom(statement)} before the fake home, which then lands too late to redirect that module's DATA_DIR`
-
-const lineOf = (source, pattern) => {
-  const at = source.search(pattern)
-  return at < 0 ? -1 : source.slice(0, at).split('\n').length - 1
-}
-
-function composerImports(source, fileName = 'script.tsx') {
-  let statements = importStatements(source)
-  // TypeScript erases type-only and unused bindings. If ownership depends on
-  // a bound helper import, check whether the compiler actually retains it.
-  if (!fileName.endsWith('.mjs') && statements.some(statement =>
-    ownsHomeByImport(statement) && !/^\s*import\s+['"]/.test(statement.text),
-  )) {
-    const emitted = ts.transpileModule(source, {
-      fileName,
-      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve },
-    })
-    statements = importStatements(emitted.outputText)
-  }
-  const staticAt = statements.findIndex(importsComposer)
-  const dynamicAt = lineOf(source, new RegExp(String.raw`import\s*\(\s*['"][^'"]*${COMPONENT}['"]`))
-  return { statements, staticAt, dynamicAt }
-}
-
-// A module-body import() can pin DATA_DIR even when the composer itself loads
-// later. Count only completed, unconditional ownership before a local import.
-// Types and function declarations do not evaluate their imports here.
-function bodyOwnershipProblem(source) {
-  // Scripts run as ESM even when they use dynamic imports exclusively.
-  // Mark the parse as a module so `await (expression)` is an await-expression.
-  const file = ts.createSourceFile('script.tsx', source + '\nexport {}', ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX)
-  function localImport(node) {
-    if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      const path = node.arguments[0]
-      if (path && ts.isStringLiteralLike(path) && /^\.\.?\//.test(path.text)) return path
-    }
-    if (ts.isCallExpression(node)) {
-      let callee = node.expression
-      while (ts.isParenthesizedExpression(callee)) callee = callee.expression
-      if (ts.isFunctionExpression(callee) || ts.isArrowFunction(callee)) {
-        const invoked = ts.forEachChild(callee, localImport)
-        if (invoked) return invoked
+  function visit(node) {
+    if (ts.isTypeNode(node)) return
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const path = node.moduleSpecifier
+      if (path && ts.isStringLiteralLike(path) && !node.importClause?.isTypeOnly && !node.isTypeOnly) {
+        statics.push(path.text)
+        record(path.text)
       }
+      return
     }
-    return ts.forEachChild(node, localImport)
+    const path = dynamicPath(node)
+    if (path) record(path.text)
+    ts.forEachChild(node, visit)
   }
-  // Bare blocks run in their parent's sequence. Keep branch/loop bodies
-  // opaque for ownership: neither is guaranteed to assign both names.
-  function* inOrder(statements) {
-    for (const statement of statements) {
-      if (ts.isBlock(statement)) yield* inOrder(statement.statements)
-      else yield statement
+  ts.forEachChild(file, visit)
+  return { statics, components }
+}
+
+// An early import in a module-body statement can pin DATA_DIR. Function bodies
+// defer their work, except for a function expression called by that statement.
+function eagerLocal(node) {
+  if (ts.isFunctionLike(node) || ts.isTypeNode(node)) return
+  const path = dynamicPath(node)
+  if (path && local(path.text)) return path
+  if (ts.isCallExpression(node)) {
+    let callee = node.expression
+    while (ts.isParenthesizedExpression(callee)) callee = callee.expression
+    if (ts.isFunctionExpression(callee) || ts.isArrowFunction(callee)) {
+      const invoked = ts.forEachChild(callee, eagerLocal)
+      if (invoked) return invoked
     }
   }
+  return ts.forEachChild(node, eagerLocal)
+}
+
+function* inOrder(statements) {
+  for (const statement of statements) {
+    if (ts.isBlock(statement)) yield* inOrder(statement.statements)
+    else yield statement
+  }
+}
+
+function assignedHome(node) {
+  if (!ts.isPropertyAccessExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return
+  const env = node.expression
+  if (!ts.isIdentifier(env.expression) || env.expression.text !== 'process' || env.name.text !== 'env') return
+  const key = node.name.text
+  if (key === 'HOME' || key === 'USERPROFILE') return key
+}
+
+function bodyOwnershipProblem(file) {
   const assigned = new Set()
   for (const statement of inOrder(file.statements)) {
-    // The existing dynamic helper forms are a standalone await and a single
-    // declaration taking its default export. An unawaited import is not ready.
     let expression = ts.isExpressionStatement(statement) ? statement.expression : undefined
     const declarations = ts.isVariableStatement(statement) ? statement.declarationList.declarations : undefined
     const initializer = declarations?.length === 1 ? declarations[0].initializer : expression
     const awaited = initializer && ts.isAwaitExpression(initializer) ? initializer.expression : undefined
-    const early = localImport(statement)
+    const early = eagerLocal(statement)
     if (early) {
-      if (awaited && ts.isCallExpression(awaited) && awaited.arguments[0] === early && FAKE_HOME_RE.test(early.getText(file))) return
-      return landsAfter({ text: JSON.stringify(early.text) })
+      if (awaited && dynamicPath(awaited) === early && ownsHome(early.text)) return
+      return landsAfter(early.text)
     }
-    // A script may assign both names in one chained assignment.
     while (expression && ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      const key = /^process\.env\.(HOME|USERPROFILE)$/.exec(expression.left.getText(file))?.[1]
+      const key = assignedHome(expression.left)
       if (key) assigned.add(key)
       expression = expression.right
     }
@@ -171,26 +135,25 @@ function bodyOwnershipProblem(source) {
   return "relies on the machine's real HOME"
 }
 
-function ownershipProblem(source, statements, staticAt) {
-  // Static imports evaluate in source order, so a fake-home import wins only if
-  // no earlier repository module already pinned a `DATA_DIR`-derived path.
-  const ownerAt = statements.findIndex(ownsHomeByImport)
-  // Without a static owner, every static import runs before ownership in the body.
-  const earlyLocal = (ownerAt < 0 ? statements : statements.slice(0, ownerAt)).find(importsLocalModule)
-  if (staticAt >= 0) {
-    if (ownerAt >= 0 && ownerAt < staticAt) {
-      return earlyLocal === undefined ? undefined : landsAfter(earlyLocal)
-    }
-    const lateBody = HOME_ASSIGNMENTS.some(pattern => lineOf(source, pattern) >= 0)
-    return ownerAt >= 0
-      ? 'takes over HOME only after the composer import'
-      : lateBody
-        ? 'sets HOME in the module body, which runs after the static composer import'
-        : "relies on the machine's real HOME"
+function inspectScript(source, fileName = 'script.tsx') {
+  let file = parseScript(source, fileName)
+  let imports = runtimeImports(file)
+  // TS erases type-only and unused bound imports. Classify the emitted runtime
+  // edges before deciding either coverage or which static module pins DATA_DIR.
+  if (imports.components.size && !fileName.endsWith('.mjs') && imports.statics.length) {
+    const emitted = ts.transpileModule(source, {
+      fileName,
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve },
+    })
+    file = parseScript(emitted.outputText, fileName)
+    imports = runtimeImports(file)
   }
-
-  if (earlyLocal !== undefined) return landsAfter(earlyLocal)
-  return ownerAt >= 0 ? undefined : bodyOwnershipProblem(source)
+  const { components, statics } = imports
+  if (components.size === 0) return { components }
+  // ESM evaluates static dependencies in source order before the module body.
+  const first = statics.find(path => local(path) || COMPONENT.test(path))
+  const issue = first === undefined ? bodyOwnershipProblem(file) : ownsHome(first) ? undefined : landsAfter(first)
+  return { components, issue }
 }
 
 function walk(dir) {
@@ -201,32 +164,45 @@ function walk(dir) {
   })
 }
 
-// Regression for body-owned dynamic imports. The fixture is scanned as source and never executed.
-const orderFixture = readFileSync(join(SCRIPTS, 'fixtures/home-before-dynamic-chat.txt'), 'utf8')
-const { statements, staticAt, dynamicAt } = composerImports(orderFixture)
-if (staticAt !== -1 || dynamicAt < 0 ||
-    ownershipProblem(orderFixture, statements, staticAt) !== landsAfter(statements[0])) {
-  throw new Error('expected a static history import to invalidate later HOME assignments')
-}
-
-const dynamicFixture = readFileSync(join(SCRIPTS, 'fixtures/dynamic-history-before-home.txt'), 'utf8')
+// Exercise the public scan, including the coverage set, with inert source fixtures.
+const fixture = name => readFileSync(join(SCRIPTS, 'fixtures', name), 'utf8')
+const orderFixture = fixture('home-before-dynamic-chat.txt')
+const dynamicFixture = fixture('dynamic-history-before-home.txt')
+const blockFixture = fixture('block-home-before-dynamic-chat.txt')
 for (const source of [
+  orderFixture,
   dynamicFixture,
   `{${dynamicFixture}}`,
   dynamicFixture.replace("await import('../src/history.js')", "await (async () => import('../src/history.js'))()"),
+  "import type fixtureHome from './lib/fake-home.mjs'\n" + dynamicFixture,
+  "import unused from './lib/fake-home.mjs'\n" + dynamicFixture,
 ]) {
-  if (bodyOwnershipProblem(source) !== landsAfter({ text: "'../src/history.js'" })) {
-    throw new Error('expected a dynamic history import to invalidate later HOME assignments')
+  const { components, issue } = inspectScript(source)
+  if (!components.has('screens/Chat') || issue !== landsAfter('../src/history.js')) {
+    throw new Error('expected an early history import to invalidate later HOME ownership')
   }
 }
-const typeOnlyFixture = "import type fixtureHome from './lib/fake-home.mjs'\n" + dynamicFixture
-const erased = composerImports(typeOnlyFixture)
-if (ownershipProblem(typeOnlyFixture, erased.statements, erased.staticAt) === undefined) {
-  throw new Error('expected a type-only helper import to leave HOME unowned')
-}
-const blockFixture = readFileSync(join(SCRIPTS, 'fixtures/block-home-before-dynamic-chat.txt'), 'utf8')
-if (bodyOwnershipProblem(blockFixture) !== undefined || bodyOwnershipProblem(`if (flag) ${blockFixture}`) === undefined) {
+if (inspectScript(blockFixture).issue !== undefined || inspectScript('if (flag) ' + blockFixture).issue === undefined) {
   throw new Error('expected only an unconditional block to own HOME before history loads')
+}
+const chatImport = "import('../src/screens/Chat.js')"
+for (const source of [
+  '// const { Chat } = await ' + chatImport,
+  '/* ' + chatImport + ' */',
+  'const sample = ' + JSON.stringify(chatImport),
+  "type Sample = typeof import('../src/screens/Chat.js')",
+  "import type { Chat } from '../src/screens/Chat.js'",
+  "import { Chat } from '../src/screens/Chat.js'\ntype Sample = typeof Chat",
+  "const text = \"import '../src/components/PromptInput.js'\"",
+]) {
+  if (inspectScript(source).components.size) throw new Error('inert source counted toward composer coverage')
+}
+const fakeOwner = inspectScript("// import './lib/fake-home.mjs'\nawait " + chatImport)
+if (!fakeOwner.issue || fakeOwner.components.size !== 1) throw new Error('a commented owner cannot isolate a real import')
+const mixed = inspectScript("import './lib/fake-home.mjs'\nawait /* runtime */ " + chatImport
+  + "\n// await import('../src/components/PromptInput.js')")
+if (mixed.issue !== undefined || mixed.components.size !== 1 || !mixed.components.has('screens/Chat')) {
+  throw new Error('expected only the executed Chat import to count toward coverage')
 }
 
 const mounted = []
@@ -234,19 +210,12 @@ const failures = []
 let promptMounted = 0
 let chatMounted = 0
 for (const path of walk(SCRIPTS)) {
-  const source = readFileSync(path, 'utf8')
-  const { statements, staticAt, dynamicAt } = composerImports(source, path)
-  if (staticAt < 0 && dynamicAt < 0) continue
+  const { components, issue } = inspectScript(readFileSync(path, 'utf8'), path)
+  if (components.size === 0) continue
   const name = relative(ROOT, path)
   mounted.push(name)
-  // Separate floors catch losing either entry pattern: Chat alone is large
-  // enough to hide a broken PromptInput matcher behind a combined count.
-  const reaches = part => statements.some(statement => importsComposer(statement) && statement.text.includes(part))
-    || new RegExp(String.raw`import\s*\(\s*['"][^'"]*${part.replaceAll('.', '\\.')}['"]`).test(source)
-  if (reaches('components/PromptInput.js')) promptMounted += 1
-  if (reaches('screens/Chat.js')) chatMounted += 1
-
-  const issue = ownershipProblem(source, statements, staticAt)
+  if (components.has('components/PromptInput')) promptMounted += 1
+  if (components.has('screens/Chat')) chatMounted += 1
   if (issue !== undefined) failures.push([name, issue])
 }
 
