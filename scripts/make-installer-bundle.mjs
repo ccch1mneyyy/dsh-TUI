@@ -145,7 +145,7 @@ if (-not $npmCmd) {
 $previousEncoding = [System.Console]::OutputEncoding
 try {
   [System.Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-  $prefix = & $npmCmd config get prefix 2>$null
+  $prefix = & $npmCmd prefix --global 2>$null
   $prefixCode = $LASTEXITCODE
 } finally { [System.Console]::OutputEncoding = $previousEncoding }
 if ($prefixCode -ne 0 -or -not $prefix) { Fail '无法读取 npm 全局安装目录，请检查 npm 配置后重跑' }

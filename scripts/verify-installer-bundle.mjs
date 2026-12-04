@@ -227,6 +227,7 @@ try {
       { name: 'reject Node 22.19 for the current DSH CLI', node: '22.19.0', code: 1, installs: 0, complete: false },
       { name: 'reject Node 24.8 for the current DSH CLI', node: '24.8.0', code: 1, installs: 0, complete: false },
       { name: 'reject a Node prerelease', node: '24.9.0-rc.1', code: 1, installs: 0, complete: false },
+      { name: 'read the real npm global prefix inside a workspace member', npmWorkspace: true },
       { name: 'accept Node 24.9 and keep compatible pnpm 10', node: '24.9.0', pnpm: '10.20.0' },
       { name: 'keep a supported prerelease with build metadata', pnpm: 'v10.0.0-rc.1+build.7' },
       { name: 'repair an unreadable version', pnpm: '11.0.0+', pnpmInstalls: 1 },
@@ -260,7 +261,23 @@ if (tool.startsWith('old-')) {
   process.exit(0)
 }
 if (tool === 'npm') {
-  if (args[0] === 'config') { console.log(config.prefix); process.exit(0) }
+  if (args[0] === 'config' || args[0] === 'prefix') {
+    if (config.npmWorkspace) {
+      const env = { ...process.env }
+      const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path')
+      env[pathKey] = env.DSH_FIXTURE_ORIGINAL_PATH
+      env.npm_config_prefix = config.prefix
+      const win = process.platform === 'win32'
+      const query = spawnSync(win ? env.ComSpec : 'npm', win ? ['/d', '/c', 'npm.cmd', ...args] : args, {
+        env, encoding: 'utf8', timeout: 5000, windowsHide: true,
+      })
+      process.stdout.write(query.stdout ?? '')
+      process.stderr.write(query.stderr ?? '')
+      process.exit(query.status ?? 1)
+    }
+    console.log(config.prefix)
+    process.exit(0)
+  }
   assert.equal(args[0], 'install', 'Expected npm install')
   assert.ok(args.includes('-g'), 'CLI packages must be installed globally')
   if (args.some(arg => arg.startsWith('pnpm@'))) {
@@ -383,9 +400,17 @@ exit $code
       const env = { ...process.env, DSH_FIXTURE_NODE: process.execPath, DSH_FIXTURE_DRIVER: driver,
         DSH_FIXTURE_CONFIG: configPath, DEEPSEEK_API_KEY: config.processKey ? 'fixture-process-secret' : '' }
       const pathKey = Object.keys(env).find(name => name.toLowerCase() === 'path') ?? 'PATH'
+      let cwd = flowDir
+      if (config.npmWorkspace) {
+        writeFileSync(join(flowDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['member'] }))
+        cwd = join(flowDir, 'member')
+        mkdirSync(cwd)
+        writeFileSync(join(cwd, 'package.json'), JSON.stringify({ name: 'fixture-member', version: '1.0.0' }))
+        env.DSH_FIXTURE_ORIGINAL_PATH = env[pathKey]
+      }
       env[pathKey] = [oldBin, lowerBin, env[pathKey] ?? ''].join(isWin ? ';' : ':')
       const run = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', wrapper], {
-        env, encoding: 'utf8', timeout: 20_000, windowsHide: true,
+        env, cwd, encoding: 'utf8', timeout: 20_000, windowsHide: true,
       })
       const output = (run.stdout ?? '') + (run.stderr ?? '')
       let result
