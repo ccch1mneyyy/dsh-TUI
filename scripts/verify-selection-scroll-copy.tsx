@@ -501,7 +501,7 @@ type ProbeInk = {
   clearTextSelection(): void
   setSelectionBgColor(color: string): void
 }
-type ProbeLayout = { top: number; height: number; prefix: number }
+type ProbeLayout = { top: number; height: number; prefix: number; count: number }
 const SOURCE = Array.from({ length: 100 }, (_, i) => `LINE_${String(i).padStart(2, '0')}_abcdefghij`)
 
 function sourceSelection(first: number, last: number, firstCol = 0, lastCol = SOURCE[last]!.length - 1): string {
@@ -533,7 +533,7 @@ async function mountProbe(pane = false, source: readonly string[] = SOURCE) {
   const scroll = React.createRef<ScrollBoxHandle>()
   const sourceNodes = source.map(() => React.createRef<DOMElement>())
   let inputReady = false
-  let layout: ProbeLayout = { top: 0, height: 10, prefix: 0 }
+  let layout: ProbeLayout = { top: 0, height: 10, prefix: 0, count: source.length }
   function Scene() {
     useInput((input, key) => {
       if (input === 'x') inputReady = true
@@ -548,7 +548,7 @@ async function mountProbe(pane = false, source: readonly string[] = SOURCE) {
         {layout.top > 0 && <Box height={layout.top} flexShrink={0}><Text>HEADER</Text></Box>}
         <ScrollBox ref={scroll} width={width} height={layout.height} flexDirection="column" flexShrink={0}>
           {Array.from({ length: layout.prefix }, (_, i) => <Box key={`prefix-${i}`} height={1} flexShrink={0}><Text>PREFIX</Text></Box>)}
-          {source.map((line, i) => <Box key={i} ref={sourceNodes[i]} height={1} flexShrink={0}><Text>{line}</Text></Box>)}
+          {source.slice(0, layout.count).map((line, i) => <Box key={i} ref={sourceNodes[i]} height={1} flexShrink={0}><Text>{line}</Text></Box>)}
         </ScrollBox>
         <Text>FOOTER</Text>
       </Box>
@@ -795,6 +795,30 @@ async function scenarioRetainedGeometry(): Promise<void> {
   }
 }
 
+async function scenarioNegativeAnchorShrink(): Promise<void> {
+  const rig = await mountProbe()
+  try {
+    rig.handle.scrollTo(0)
+    await rig.paint(0)
+    await rig.press(0, 5)
+    await rig.drag(8, 6)
+    await rig.release(8, 6)
+    const expected = sourceSelection(5, 6, 0, 8)
+    check('负锚点收缩前复制精确选中源行', rig.copy() === expected)
+    const before = rig.viewport()
+    rig.handle.scrollToElement(rig.sourceNodes[0]!.current!, -3)
+    rig.relayout({ count: 20 })
+    await ready('negative anchor shrink', () => rig.handle.getScrollHeight() === 20 && rig.handle.getScrollTop() === 0)
+    await rig.flush()
+    check('负锚点收缩保持顶部可见正文', JSON.stringify(rig.viewport()) === JSON.stringify(before))
+    check('负锚点归零不产生选区滚动位移', JSON.stringify(rig.state()) === JSON.stringify({
+      anchor: { col: 0, row: 5 }, focus: { col: 8, row: 6 },
+    }), JSON.stringify(rig.state()))
+    const copied = rig.copy()
+    check('负锚点收缩后仍复制原选中源行', copied === expected, JSON.stringify(copied))
+  } finally { await rig.unmount() }
+}
+
 async function scenarioJumpCancellation(): Promise<void> {
   for (const jump of ['scrollTo', 'scrollToElement', 'scrollToBottom'] as const) {
     for (const timing of ['none', 'same-batch', 'later'] as const) for (const heldClamp of [false, true]) {
@@ -846,6 +870,7 @@ for (const [name, scenario] of [
   ['anchor correction', scenarioAnchorCorrection], ['pane resize', scenarioPaneResize],
   ['viewport capture', scenarioViewportCapture], ['retained geometry', scenarioRetainedGeometry],
   ['jump cancellation', scenarioJumpCancellation],
+  ['negative anchor shrink', scenarioNegativeAnchorShrink],
 ] as const) {
   try { await scenario() }
   catch (error) { check(name, false, error instanceof Error ? error.message : String(error)) }
