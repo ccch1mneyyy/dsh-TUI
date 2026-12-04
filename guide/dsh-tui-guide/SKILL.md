@@ -36,5 +36,5 @@ description: Use when the user asks about dsh-tui itself (usage, shortcuts, conf
 
 英文提问时把上表文件名接上后缀（例如 `user-guide.en.md`）。
 
-> 除本文件外，这些副本由 `scripts/build-guide.mjs` 从仓库 `docs/` 逐字节同步生成，
-> 不要手改；改文档请改 `docs/` 再跑一次构建。
+> 本路由表与[离线阅读目录](README.md)由人工维护。22 份中英章节由
+> `scripts/build-guide.mjs` 从仓库 `docs/` 逐字节复制。更新章节请改 `docs/` 再运行构建。
