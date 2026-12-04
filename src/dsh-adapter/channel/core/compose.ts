@@ -250,18 +250,22 @@ export function createCoreChannel(
   // direct-connect does not). start() never throws and degrades on its
   // own, so a missing IDE costs nothing and startup never waits on the
   // loopback dial.
-  const ideChannel = new IdeChannel(() => {
+  const ideChannel = new IdeChannel(async current => {
     if (!owner.current()) return
+    notify(t('ide-discovery-ambiguous'), { color: 'warning', timeoutMs: 8000 })
+    // An embedder may still be loading history. Local output must follow it
+    // without reserving the transcript ahead of a genuine live event.
+    const history = feed.historyReplay
+    if (history !== undefined) await history
+    if (!owner.current() || !current()) return
     channelCommands(state).pushLocal(t('ide-discovery-ambiguous'), [
       t('ide-discovery-ambiguous-reason'), t('ide-discovery-ambiguous-recovery'),
     ])
-    notify(t('ide-discovery-ambiguous'), { color: 'warning', timeoutMs: 8000 })
   })
   // The loopback link lives outside every other owner: own its stop at once
   // so a construction failure past this line releases it (`stop` is
   // idempotent; `releaseContributions` stops it again in its finally).
   owner.own(() => { ideChannel.stop() })
-  void ideChannel.start(process.env, ideLockDir(), options.cwd).catch(() => {})
   let currentSelection: SelectionSnapshot | undefined
   ideChannel.onSelection(snapshot => {
     // The channel already clears empty snapshots internally; mirror that here
@@ -968,7 +972,6 @@ export function createCoreChannel(
       return opened.session
     }).then(async candidate => {
       try {
-        const previousCwd = state.cwd
         binding.adopt(candidate, adoption, (_previous, disposePrevious) => {
           feed.resetProjection()
           if (activityOwned()) {
@@ -996,7 +999,8 @@ export function createCoreChannel(
           disposePrevious('dispose')
           state.emit()
         })
-        if (state.cwd !== previousCwd) resetIdeSelection()
+        // The placeholder's cwd is provisional, even when it happens to match.
+        resetIdeSelection()
         refreshGitBranch()
         scheduleSessionPreload()
         markBoot('startup-adopted')
@@ -1175,6 +1179,7 @@ export function createCoreChannel(
       refreshGitBranch()
       if (extension.bind?.ownsSessionFacts !== true) state.emit()
       if (options.startup !== undefined) adoptStartup(options.startup)
+      else void ideChannel.start(process.env, ideLockDir(), state.cwd).catch(() => {})
       return state
     },
   }

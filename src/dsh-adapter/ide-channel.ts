@@ -448,7 +448,7 @@ export class IdeChannel {
   private ackedWorkspaceFolders: string[] | undefined = undefined
   private readonly listeners = new Set<SelectionListener>()
 
-  constructor(private readonly onAmbiguous?: () => void) {}
+  constructor(private readonly onAmbiguous?: (current: () => boolean) => void) {}
 
   /** Deliver terminal discovery results after Channel construction finishes. */
   private finishDiscovery(operation: number, ambiguous: boolean): void {
@@ -457,7 +457,7 @@ export class IdeChannel {
     const report = this.onAmbiguous
     if (!ambiguous || !report) return
     void Promise.resolve().then(() => {
-      if (operation === this.generation) report()
+      if (operation === this.generation) return report(() => operation === this.generation)
     }).catch(() => {})
   }
 

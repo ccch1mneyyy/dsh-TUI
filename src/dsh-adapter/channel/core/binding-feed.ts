@@ -374,8 +374,9 @@ export function createBindingFeed(ctx: { readonly logger: ChannelHostLogger }, d
    * Every core adoption (`/new`, `/resume`, a rewind's fork) and the plugin's
    * startup session pass the history in instead.
    */
-  const replayHistory = (capture: BindingCapture, current: () => boolean): void => {
-    void capture.session.history().then(events => {
+  let historyReplay: Promise<void> | undefined
+  const replayHistory = (capture: BindingCapture, current: () => boolean): Promise<void> => {
+    return capture.session.history().then(events => {
       if (events.length === 0 || !current()) return
       if (state.rows.length > 0) {
         logForDebugging('channel: history arrived after live rows; not replayed')
@@ -408,7 +409,7 @@ export function createBindingFeed(ctx: { readonly logger: ChannelHostLogger }, d
       replay: paintHistory,
       seed(capture, current, replayed) {
         state.status = statusOf(capture.session)
-        if (!replayed) replayHistory(capture, current)
+        if (!replayed) historyReplay = replayHistory(capture, current)
         controls.seed(capture.session, current)
       },
     },
@@ -465,8 +466,10 @@ export function createBindingFeed(ctx: { readonly logger: ChannelHostLogger }, d
     projector,
     router,
     watchCancellation,
+    get historyReplay() { return historyReplay },
     liveTurnEnds: (): number => router.turnEnds() - endsBeforeBind,
     bind(seed?: readonly AgentEvent[]): void {
+      historyReplay = undefined
       clearCancelStatusTimer()
       // Capture before subscribe can synchronously deliver an entire live turn.
       endsBeforeBind = router.turnEnds()
