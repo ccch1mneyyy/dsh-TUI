@@ -231,7 +231,7 @@ export interface CacheHitRateInput {
 }
 
 /**
- * Use the latest request, session totals, or request/session in one field.
+ * Use the latest usage sample, session totals, or request/session in one field.
  * A missing side hides the pair so one value cannot imply the wrong scope.
  */
 export function formatCacheHitRateFor(

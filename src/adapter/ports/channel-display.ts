@@ -80,7 +80,7 @@ export type BrandSetting = 'auto' | 'deepseek' | 'claude' | 'codex'
 /**
  * Which prompt-cache hit rate the status footer reports (settings
  * `statusBar.cacheScope`), independent of whether it is shown at all:
- *  - `request`: the most recent message's usage — "this request";
+ *  - `request`: the latest usage sample — "this request";
  *  - `session`: the whole session's accumulated tokens;
  *  - `both` (default): `request/session`, the request rate first.
  * A narrow terminal renders `both` as `session` (see `resolveCacheScope`).
