@@ -5,6 +5,8 @@ import { t } from '../i18n.js'
 import { jobOutputRows } from './Chat/JobCard.js'
 import { isMinimalUiMode } from '../minimalUiMode.js'
 import type { ClickEvent } from '../ink/events/click-event.js'
+import { stringWidth } from '../ink/stringWidth.js'
+import { truncateWidth } from '../trajectory/format.js'
 import type { TeamMemberStatus } from './teamRoster.js'
 import { formatCumulativeTokens } from './subagentTokens.js'
 
@@ -12,6 +14,11 @@ function formatDuration(ms: number): string {
   const seconds = Math.floor(ms / 1000)
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`
 }
+
+/** Cells the panel metadata row loses before its text: the dashboard's
+ *  one-cell inset on each side, the card's `paddingLeft` and the row's own
+ *  three-cell indent. */
+const PANEL_META_INSET = 6
 
 export interface SubagentCardProps {
   subagent: SubagentState
@@ -95,15 +102,28 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   // Panel rows hide the meta line above, so the reading rides this line
   // instead. A split sidebar is narrower than the chat column (a 120-column
   // terminal leaves it ~38 columns at the default ratio), so the reading does
-  // not inherit the transcript's 44-column gate; the model and effort are the
-  // metadata that give way first. Duration and reading fit down to the panel
-  // floor, and a missing reading still shows `—` rather than vanishing.
-  const panelMeta = [
-    subagent.model ?? subagent.provider,
+  // not inherit the transcript's 44-column gate; the model is the metadata
+  // that gives way first. Duration and reading fit down to the panel floor,
+  // and a missing reading still shows `—` rather than vanishing.
+  const panelModel = subagent.model ?? subagent.provider ?? ''
+  const panelTail = [
     subagent.effort,
     shownDuration === undefined ? undefined : formatDuration(shownDuration),
     `${tokenReading ?? '—'} tok`,
-  ].filter(part => part !== undefined && part !== '').join(' · ')
+  ].filter(part => part !== undefined && part !== '')
+  const panelRow = [panelModel, ...panelTail].filter(part => part !== '').join(' · ')
+  // The row is a one-line contract, so it must fit the panel box rather than
+  // wrap. That box is the panel column minus the dashboard's one-cell side
+  // inset, the card's `paddingLeft` and this row's three-cell indent; effort,
+  // duration and the reading are reserved, and only the model is shortened to
+  // reclaim exactly the cells the assembled row overflows by.
+  const panelOverflow = stringWidth(panelRow) - (columns - PANEL_META_INSET)
+  const panelModelBudget = stringWidth(panelModel) - panelOverflow
+  const panelMeta = panelOverflow <= 0
+    ? panelRow
+    : [panelModelBudget > 0 ? truncateWidth(panelModel, panelModelBudget) : '', ...panelTail]
+      .filter(part => part !== '')
+      .join(' · ')
   return <Box
     ref={clockRef}
     flexDirection="column"
