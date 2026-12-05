@@ -302,16 +302,16 @@ export function SubagentDetailScene({
     ? Date.now() - subagent.startedAt
     : subagent.completedAt !== undefined ? subagent.completedAt - subagent.startedAt : undefined
   const info = statusGlyph(subagent.status)
-  // 历史行（进程已不在）的累计与最近一次请求只能按需回填：详情打开时请求
-  // 一次，projection 内部按 agent+scope 去重，miss 是终态。
+  // 累计与最近一次请求可能只在历史里：恢复的 workflow/team 子行会落成终态，
+  // 不一定标着 unknown。读数缺失就按需回填——详情打开时请求一次，projection
+  // 内部按 agent+scope 去重，miss 是终态。
   const requestedTokens = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
-    if (subagent.status !== 'unknown') return
     if (subagent.cumulativeTokens !== undefined && subagent.tokens !== undefined) return
     if (requestedTokens.current === subagent.agentId) return
     requestedTokens.current = subagent.agentId
     onRequestTokens?.(subagent.agentId, 'all')
-  }, [subagent.agentId, subagent.status, subagent.cumulativeTokens, subagent.tokens, onRequestTokens])
+  }, [subagent.agentId, subagent.cumulativeTokens, subagent.tokens, onRequestTokens])
   const cumulativeReading = formatCumulativeTokens(subagent)
   // The backend's own counts win over the locally kept records (a missed
   // lane frame must not undercount); no report → the local records.

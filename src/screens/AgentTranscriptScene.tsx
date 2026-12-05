@@ -95,6 +95,10 @@ export interface AgentTranscriptSceneProps {
    *  source stack is preserved — Esc still returns to the original entry
    *  point. Absent = the panel renders read-only rows without switching. */
   onSwitchAgent?: (agentId: string) => void
+  /** Historical cumulative backfill (`subagentControl.requestTokens`,
+   *  cumulative scope only): absent = the binding serves no persistence; the
+   *  rail keeps its `—`. */
+  onRequestTokens?(agentId: string): void
 }
 
 /**
@@ -105,10 +109,20 @@ export interface AgentTranscriptSceneProps {
  * The body uses the same transcript pager as the Detail page, with the
  * live SubagentState tail merged in.
  */
-export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, loadTranscript, messages = [], compose, roster, onSwitchAgent }: AgentTranscriptSceneProps): React.ReactNode {
+export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, loadTranscript, messages = [], compose, roster, onSwitchAgent, onRequestTokens }: AgentTranscriptSceneProps): React.ReactNode {
   React.useEffect(() => {
     if (subagent.status === 'failed') onFailureRead?.(subagent)
   }, [subagent, onFailureRead])
+  // 恢复行（进程已不在）的累计只能按需回填：读数缺失时请求一次，与卡片同
+  // 口径——只请求累计，不读详情才需要的最近一次请求。projection 内部按
+  // agent+scope 去重，miss 是终态，所以一个 agent 只问一次。
+  const tokenRequestedFor = React.useRef<string | undefined>(undefined)
+  React.useEffect(() => {
+    if (subagent.cumulativeTokens !== undefined) return
+    if (tokenRequestedFor.current === subagent.agentId) return
+    tokenRequestedFor.current = subagent.agentId
+    onRequestTokens?.(subagent.agentId)
+  }, [subagent.agentId, subagent.cumulativeTokens, onRequestTokens])
   const scrollRef = React.useRef<ScrollBoxHandle | null>(null)
   const followRef = React.useRef(true)
   React.useEffect(() => {

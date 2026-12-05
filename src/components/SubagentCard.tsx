@@ -52,16 +52,17 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   const shownDuration = subagent.reportedDurationMs ?? elapsed
   // 累计来自宿主 tokenUsage 投影；宿主计量缺失显示 —，只有通用后端回退 last。
   const tokenReading = formatCumulativeTokens(subagent)
-  // A historical row (its run's process is gone) may carry totals the live
-  // feed never replayed. Ask once per agent: the projection dedupes by
-  // agent+scope and a miss is final, so a card never spins on its reading.
+  // A restored row may carry totals the live feed never replayed — workflow
+  // and team children fold back completed/failed/cancelled, not `unknown`.
+  // Ask once per agent while the reading is missing: the projection dedupes
+  // by agent+scope and a miss is final, so a card never spins on its reading.
   const tokenRequestedFor = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
-    if (subagent.status !== 'unknown' || subagent.cumulativeTokens !== undefined) return
+    if (subagent.cumulativeTokens !== undefined) return
     if (tokenRequestedFor.current === subagent.agentId) return
     tokenRequestedFor.current = subagent.agentId
     onRequestTokens?.(subagent.agentId)
-  }, [subagent.agentId, subagent.status, subagent.cumulativeTokens, onRequestTokens])
+  }, [subagent.agentId, subagent.cumulativeTokens, onRequestTokens])
   // Mouse affordance: clickable cards tint on hover; the keyboard-focused
   // card keeps its brand-color header (no double highlight).
   const [hovered, setHovered] = useState(false)
@@ -91,10 +92,13 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   if (columns >= 44) metaParts.push(`${tokenReading ?? '—'} tok`)
   if (columns >= 34 && (!panelMode || toolsCount > 0)) metaParts.push(`${toolsCount} tools`)
   const meta = metaParts.join(' · ')
+  // Panel rows hide the meta line above, so the reading rides this line
+  // instead: same 44-column threshold, same `—` when the host meter is absent.
   const panelMeta = [
     subagent.model ?? subagent.provider,
     subagent.effort,
     shownDuration === undefined ? undefined : formatDuration(shownDuration),
+    columns >= 44 ? `${tokenReading ?? '—'} tok` : undefined,
   ].filter(part => part !== undefined && part !== '').join(' · ')
   return <Box
     ref={clockRef}

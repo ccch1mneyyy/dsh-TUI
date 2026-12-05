@@ -6902,6 +6902,7 @@ export function Chat({
         messages={viewMessages}
         {...(messageControl === undefined ? {} : { compose: { control: messageControl, target: viewTarget } })}
         roster={channel.subagents}
+        onRequestTokens={(id) => channel.subagentControl?.requestTokens?.(id, 'cumulative')}
         // Switching to a sibling or the parent swaps the viewed agent in
         // place; Esc still returns to the original entry point.
         onSwitchAgent={switchViewedAgent}
