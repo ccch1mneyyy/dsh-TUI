@@ -511,13 +511,14 @@ function createSessionSubagentProjection(
     getState().emit()
     return true
   }
-  /** One backfill per agent and scope: a miss is final, and an answer that
-   *  arrives after this reducer is retired is dropped. */
+  /** One backfill per agent and scope: a miss is final, a live reading that
+   *  lands while the read is in flight wins, and an answer that arrives after
+   *  this reducer is retired is dropped. */
   const backfillTokens = <T>(
     agentId: string,
     scope: 'cumulative' | 'last',
     read: (id: string) => Promise<T | undefined>,
-    apply: (value: T) => void,
+    apply: (value: T) => boolean,
   ): void => {
     if (!live) return
     const key = `${scope}:${agentId}`
@@ -530,7 +531,7 @@ function createSessionSubagentProjection(
         return
       }
       tokenBackfill.set(key, 'ready')
-      apply(value)
+      if (!apply(value)) return
       syncNow()
       getState().emit()
     }, () => {
@@ -543,7 +544,13 @@ function createSessionSubagentProjection(
     if (read === undefined) return
     const state = store.get(agentId)
     if (state === undefined || state.cumulativeTokens !== undefined) return
-    backfillTokens(agentId, 'cumulative', read, totals => store.setCumulativeTokens(agentId, totals))
+    backfillTokens(agentId, 'cumulative', read, totals => {
+      // The read is async: a live feed delivery may have filled the field
+      // meanwhile, and the older history must not overwrite the newer reading.
+      if (store.get(agentId)?.cumulativeTokens !== undefined) return false
+      store.setCumulativeTokens(agentId, totals)
+      return true
+    })
   }
   /** View-triggered historical last-request backfill (detail only). */
   const ensureLastUsage = (agentId: string): void => {
@@ -551,7 +558,11 @@ function createSessionSubagentProjection(
     if (read === undefined) return
     const state = store.get(agentId)
     if (state === undefined || state.tokens !== undefined) return
-    backfillTokens(agentId, 'last', read, sample => store.setTokens(agentId, sample))
+    backfillTokens(agentId, 'last', read, sample => {
+      if (store.get(agentId)?.tokens !== undefined) return false
+      store.setTokens(agentId, sample)
+      return true
+    })
   }
   const requestTokens = (agentId: string, scope: SubagentTokenRequestScope = 'all'): void => {
     if (scope === 'cumulative' || scope === 'all') ensureTokenTotals(agentId)
