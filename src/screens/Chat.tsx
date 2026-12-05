@@ -1939,7 +1939,13 @@ export function Chat({
   const exitAgentView = React.useCallback((source: AgentViewSource): void => {
     setAgentView(null)
     // 场景帧高与聊天不同时，增量重绘会在退出的那一帧留下旧字符：整屏重绘。
-    repaintTranscript()
+    // 这里只清可见屏（forceRedraw），不动终端原生 scrollback——退出视图不是
+    // `/new` 那种销毁历史的边界，用户上翻看过的内容必须留着。
+    setTimeout(() => {
+      const ink = instances.get(process.stdout) ?? instances.values().next().value
+      handle?.scrollToBottom()
+      ink?.forceRedraw()
+    }, 0)
     const sidePanel = sidePanelRef.current
     const panelReturn = (sidePanel !== null && sidePanel.split && sidePanel.enabledPanelIds.includes('agents'))
     if (source.kind === 'agents-dashboard') {
@@ -1951,7 +1957,7 @@ export function Chat({
       if (source.panel === true && panelReturn) sidePanel.openPanel('agents', { focus: true })
       else setSubagentDetailId(source.agentId)
     }
-  }, [repaintTranscript])
+  }, [handle])
   /**
    * Hidden `/deepseek` easter egg: each invocation bumps this key so the
    * logo header remounts and replays the whale spout + text shimmer.
