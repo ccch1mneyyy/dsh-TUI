@@ -384,6 +384,45 @@ await withTerminal(
   },
   38, 10,
 )
+// Every narrower panel width must keep the reading intact on ONE metadata
+// row: a row wider than its box wraps, which splits `10.8m` from `tok`, and
+// a row that gives the reading up loses the number altogether. Widths 30–32
+// wrapped and split the unit, while 34, 43 and 44 dropped the reading.
+for (const cols of [30, 32, 34, 43, 44]) {
+  await withTerminal(
+    () => React.createElement(SubagentCard, { subagent: splitRow, variant: 'panel' }),
+    async frame => {
+      const rows = (): string[] => frame.lines().map(line => line.trim()).filter(Boolean)
+      const reading = await settled(() => frame.screen().includes('10.8m tok'))
+      const readingRows = rows().filter(row => row.includes('tok'))
+      check(`${cols}-column panel keeps 10.8m tok intact on one metadata row`,
+        reading && readingRows.length === 1 && readingRows[0]?.includes('10.8m tok') && rows().length === 2,
+        rows().join(' | '))
+    },
+    cols, 10,
+  )
+}
+// A dash is the missing-reading placeholder, not a number: it must give way
+// before the model, effort or elapsed do, so the row keeps its facts.
+for (const cols of [28, 34]) {
+  const unread = { ...splitRow, cumulativeTokens: undefined, tokens: undefined }
+  await withTerminal(
+    () => React.createElement(SubagentCard, { subagent: unread, variant: 'panel' }),
+    async frame => {
+      const rows = (): string[] => frame.lines().map(line => line.trim()).filter(Boolean)
+      const metaRow = (): string => rows().find(row => row.includes('high')) ?? ''
+      const settledRow = await settled(() => rows().some(row => row.includes('high')))
+      const shownModel = metaRow().split(' · ')[0] ?? ''
+      const modelVisible = shownModel === 'deepseek-chat'
+        || (shownModel.endsWith('…') && 'deepseek-chat'.startsWith(shownModel.slice(0, -1)))
+      check(`${cols}-column panel with a dash reading keeps model, effort and elapsed, dropping the dash first`,
+        settledRow && rows().length === 2 && modelVisible && metaRow().includes('1m0s')
+        && !frame.screen().includes('— tok'),
+        rows().join(' | '))
+    },
+    cols, 10,
+  )
+}
 // A restored workflow/team row folds back completed/failed/cancelled — never
 // `unknown` — and still has to ask for the reading it is missing.
 const restoredRow = {

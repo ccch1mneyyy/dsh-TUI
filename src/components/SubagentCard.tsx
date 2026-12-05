@@ -102,35 +102,57 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   // Panel rows hide the meta line above, so the reading rides this line
   // instead. A split sidebar is narrower than the chat column (a 120-column
   // terminal leaves it ~38 columns at the default ratio), so the reading does
-  // not inherit the transcript's 44-column gate; the model is the metadata
-  // that gives way first. Duration and reading fit down to the panel floor,
-  // and a missing reading still shows `—` rather than vanishing.
+  // not inherit the transcript's 44-column gate. A real reading is kept while
+  // the model shortens or drops; the missing-reading dash goes first.
   const panelModel = subagent.model ?? subagent.provider ?? ''
+  const panelReading = `${tokenReading ?? '—'} tok`
   const panelTail = [
     subagent.effort,
     shownDuration === undefined ? undefined : formatDuration(shownDuration),
-    `${tokenReading ?? '—'} tok`,
-  ].filter(part => part !== undefined && part !== '')
-  const panelRow = [panelModel, ...panelTail].filter(part => part !== '').join(' · ')
+    panelReading,
+  ].filter((part): part is string => part !== undefined && part !== '')
   // The row is a one-line contract, so it must fit the panel box rather than
   // wrap. That box is the panel column minus the dashboard's one-cell side
-  // inset, the card's `paddingLeft` and this row's three-cell indent; effort,
-  // duration and the reading are reserved, and only the model is shortened to
-  // reclaim exactly the cells the assembled row overflows by.
-  const panelOverflow = stringWidth(panelRow) - (columns - PANEL_META_INSET)
-  // Shaving one or two cells off a model name makes it unreadable without
-  // buying enough room, so the reading yields instead; a longer model is worth
-  // shortening because it keeps the reading on the row.
-  const panelModelBudget = stringWidth(panelModel) - panelOverflow
-  const shortenModel = panelOverflow > 2 && panelModelBudget >= 4
-  const panelWithoutReading = [panelModel, ...panelTail.slice(0, -1)].filter(part => part !== '').join(' · ')
-  const panelMeta = panelOverflow <= 0
-    ? panelRow
-    : shortenModel
-      ? [truncateWidth(panelModel, panelModelBudget), ...panelTail].filter(part => part !== '').join(' · ')
-      : stringWidth(panelWithoutReading) <= columns - PANEL_META_INSET
-        ? panelWithoutReading
-        : [truncateWidth(panelModel, Math.max(4, panelModelBudget)), ...panelTail].filter(part => part !== '').join(' · ')
+  // inset, the card's `paddingLeft` and this row's three-cell indent.
+  const panelBox = columns - PANEL_META_INSET
+  const joinParts = (parts: ReadonlyArray<string | undefined>): string =>
+    parts.filter((part): part is string => part !== undefined && part !== '').join(' · ')
+  // The model takes whatever cells a fixed tail leaves; under four cells a
+  // name reads as noise, so the caller gives up a segment instead.
+  const withPanelModel = (tail: ReadonlyArray<string | undefined>): string | undefined => {
+    const rest = tail.filter((part): part is string => part !== undefined && part !== '')
+    const restText = joinParts(rest)
+    const modelBudget = panelBox - stringWidth(restText) - (restText === '' ? 0 : 3)
+    if (modelBudget < 4) return undefined
+    return joinParts([truncateWidth(panelModel, modelBudget), ...rest])
+  }
+  // Give segments up in a fixed order until the row fits. A `—` slot holds
+  // no number, so it yields before the model, effort or elapsed it sits
+  // beside; a real reading is kept while the model shortens, then effort
+  // goes, then the model as a whole.
+  const fitPanelRow = (): string => {
+    const full = joinParts([panelModel, ...panelTail])
+    if (stringWidth(full) <= panelBox) return full
+    const facts = panelTail.slice(0, -1)
+    if (tokenReading === undefined) {
+      const kept = joinParts([panelModel, ...facts])
+      if (stringWidth(kept) <= panelBox) return kept
+      const shortenedModel = withPanelModel(facts)
+      if (shortenedModel !== undefined) return shortenedModel
+      const withoutEffort = withPanelModel(facts.slice(1))
+      if (withoutEffort !== undefined) return withoutEffort
+      return truncateWidth(kept, panelBox)
+    }
+    const shortenedModel = withPanelModel([...facts, panelReading])
+    if (shortenedModel !== undefined) return shortenedModel
+    const withoutEffort = withPanelModel([facts[1], panelReading])
+    if (withoutEffort !== undefined) return withoutEffort
+    const withoutModel = joinParts([facts[1], panelReading])
+    if (stringWidth(withoutModel) <= panelBox) return withoutModel
+    // Last resort: anything wider would wrap and split the `tok` unit.
+    return truncateWidth(full, panelBox)
+  }
+  const panelMeta = fitPanelRow()
   return <Box
     ref={clockRef}
     flexDirection="column"
