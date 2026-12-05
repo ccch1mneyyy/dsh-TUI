@@ -483,6 +483,28 @@ const genericCard = await screenAfter(
 check('a generic backend card still shows its own total reading', genericCard.includes('240 tok'),
   genericCard.split('\n').filter(Boolean).join(' | '))
 
+// That backend never reports a per-request sample, so its detail must not
+// repeat the same run total under a "Last request" label: the cumulative row
+// (which falls back to the run total) is the only row with anything to say.
+const genericChild = {
+  agentId: 'generic-child', description: 'generic task', provider: 'claude-code', model: 'claude-x',
+  status: 'completed' as const, startedAt: Date.now() - 8_000, completedAt: Date.now() - 1_000,
+  output: [], outputEvents: [], toolCalls: [],
+  tokens: { input: 200, output: 40, total: 240 },
+}
+setLang('en')
+const genericDetail = await screenAfter(
+  () => React.createElement(SubagentDetailScene, { subagent: genericChild, onBack: () => {} }),
+  'Cumulative',
+)
+check('a generic backend detail shows its total once, with no last-request row',
+  dashRow(genericDetail, 'Cumulative').endsWith('240') && !genericDetail.includes('Last request'),
+  JSON.stringify({
+    cumulative: dashRow(genericDetail, 'Cumulative'),
+    lastRequest: genericDetail.split('\n').filter(line => line.includes('Last request')),
+  }))
+setLang('zh')
+
 // ── a second runId keeps the cumulative and resets only last ─────────────
 const runSession = { id: 'run-child', seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
 liveSessions.set('run-child', { status: 'running', session: runSession, options: { provider: 'fake-provider', model: 'model-00' } } as never)

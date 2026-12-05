@@ -73,6 +73,8 @@ function StatGrid({ subagent, elapsed, statusLabel, statusColor }: {
 }): React.ReactNode {
   // 累计是整段子会话（跨 run）的宿主 tokenUsage 投影；宿主计量缺失显示 —，
   // 只有没有累计概念的通用后端回退 tokens.total；最近一次请求是独立样本，两者互不反推。
+  // 通用后端只报一个 run 合计、没有按请求的样本：再渲染一行「最近一次请求」
+  // 会把同一个数字错标成请求级读数，所以该行只对宿主计量的子会话出现。
   const cumulativeTotal = cumulativeTokenTotal(subagent)
   const cumulative = subagent.cumulativeTokens
   const lastRequest = lastRequestTokens(subagent.tokens)
@@ -102,19 +104,21 @@ function StatGrid({ subagent, elapsed, statusLabel, statusColor }: {
               })}
         </Text>
       </StatRow>
-      <StatRow label={t('subagent-token-last-request')}>
-        <Text wrap="wrap">
-          {lastRequest === undefined || lastRequest.total === undefined
-            ? '—'
-            : lastRequest.input === undefined || lastRequest.output === undefined
-              ? String(lastRequest.total)
-              : t('subagent-token-last-breakdown', {
-                total: String(lastRequest.total),
-                input: String(lastRequest.input),
-                output: String(lastRequest.output),
-              })}
-        </Text>
-      </StatRow>
+      {subagent.hostMetered === true && (
+        <StatRow label={t('subagent-token-last-request')}>
+          <Text wrap="wrap">
+            {lastRequest === undefined || lastRequest.total === undefined
+              ? '—'
+              : lastRequest.input === undefined || lastRequest.output === undefined
+                ? String(lastRequest.total)
+                : t('subagent-token-last-breakdown', {
+                  total: String(lastRequest.total),
+                  input: String(lastRequest.input),
+                  output: String(lastRequest.output),
+                })}
+          </Text>
+        </StatRow>
+      )}
       <StatRow label={t('subagent-tools')}>
         <Text>{subagent.reportedToolUses ?? subagent.toolCalls.length}</Text>
       </StatRow>

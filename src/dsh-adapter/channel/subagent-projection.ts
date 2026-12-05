@@ -28,9 +28,9 @@ const MAX_PENDING_TASK_DESCRIPTIONS = 32
  *  whole value is the four cumulative buckets). */
 export const TOKEN_USAGE_PROJECTION_KEY = 'tokenUsage'
 
-/** A cumulative token count on the wire: non-negative safe integer, else the
- *  field is unknown (a partially-filled wire value must not zero-fill a
- *  reading it never stated). */
+/** A cumulative token count on the wire: non-negative safe integer, else this
+ *  bucket is unknown. A malformed bucket is never read as 0 here; how an
+ *  incomplete value is treated belongs to the mapping below. */
 const tokenCountOf = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 
@@ -41,7 +41,10 @@ const tokenCountOf = (value: unknown): number | undefined =>
  * (four disjoint buckets, reasoning already inside `outputTokens`): the value
  * is host data, so it is read and displayed, never folded here. `total` is the
  * sum of the four. A value carrying no known bucket — absent, malformed, or a
- * future shape — is `undefined` (the views render `—`, not 0).
+ * future shape — is `undefined` (the views render `—`, not 0). Once at least
+ * one bucket is known, the missing ones read as 0: the host wire always
+ * carries all four, so an incomplete value is malformed as a whole rather
+ * than partially readable.
  * @param value - Raw projection value.
  * @returns the display totals, or `undefined` when nothing usable is present.
  */
