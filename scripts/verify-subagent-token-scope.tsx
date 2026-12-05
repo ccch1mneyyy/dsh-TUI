@@ -756,6 +756,30 @@ pushTotals(runSession, wire(900, 200, 300, 100)) // 1,500 after run 1
 await settled(() => panel('run-child')?.cumulativeTokens?.total === 1_500)
 emit('subagent/start', { id: 'run-child', runId: 'run-2', provider: 'fake-provider' })
 await settled(() => panel('run-child')?.status === 'running')
+// A history read started for a stored child must not become the sample of a
+// run that starts while the read is in flight: the new run begins without one.
+{
+  const RUN_SWITCH = 'run-switch-child'
+  catalogIds.push(RUN_SWITCH)
+  parentEvent(catalog(RUN_SWITCH))
+  await settled(() => channel.subagents.some(row => row.agentId === RUN_SWITCH))
+  logs.set(RUN_SWITCH, {
+    header: { version: sessionVersion, id: RUN_SWITCH, parentSession: 'parent-session' },
+    events: [{ type: 'assistant/message', seq: 1, data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 40 } } }],
+  })
+  let releaseOpen!: () => void
+  openGates.set(RUN_SWITCH, new Promise<void>(resolve => { releaseOpen = resolve }))
+  requestTokens(RUN_SWITCH, 'last')
+  const parked = await settled(() => counterOf(RUN_SWITCH).open === 1)
+  emit('subagent/start', { id: RUN_SWITCH, runId: 'switch-run-2', provider: 'fake-provider' })
+  await settled(() => panel(RUN_SWITCH)?.runId === 'switch-run-2')
+  releaseOpen()
+  const delivered = await settled(() => counterOf(RUN_SWITCH).rangeEvents === 1)
+  check('a straggler read from before a run start does not become the new run sample',
+    parked && delivered && panel(RUN_SWITCH)?.tokens === undefined,
+    JSON.stringify({ reads: counterOf(RUN_SWITCH), tokens: panel(RUN_SWITCH)?.tokens ?? null }))
+}
+
 check('a new runId keeps the cumulative and clears only the last sample',
   panel('run-child')?.cumulativeTokens?.total === 1_500 && panel('run-child')?.tokens === undefined,
   JSON.stringify({ cumulative: panel('run-child')?.cumulativeTokens, last: panel('run-child')?.tokens }))

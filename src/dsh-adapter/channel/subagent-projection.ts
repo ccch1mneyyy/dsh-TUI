@@ -545,10 +545,15 @@ function createSessionSubagentProjection(
     if (read === undefined) return
     const state = store.get(agentId)
     if (state === undefined || state.cumulativeTokens !== undefined) return
+    const run = state.runId
     backfillTokens(agentId, 'cumulative', read, totals => {
       // The read is async: a live feed delivery may have filled the field
       // meanwhile, and the older history must not overwrite the newer reading.
-      if (store.get(agentId)?.cumulativeTokens !== undefined) return false
+      const current = store.get(agentId)
+      if (current?.cumulativeTokens !== undefined) return false
+      // A new run starts with an empty sample; history from the previous run
+      // must not become this run's reading.
+      if (current?.runId !== run) return false
       store.setCumulativeTokens(agentId, totals)
       return true
     })
@@ -559,8 +564,11 @@ function createSessionSubagentProjection(
     if (read === undefined) return
     const state = store.get(agentId)
     if (state === undefined || state.tokens !== undefined) return
+    const run = state.runId
     backfillTokens(agentId, 'last', read, sample => {
-      if (store.get(agentId)?.tokens !== undefined) return false
+      const current = store.get(agentId)
+      if (current?.tokens !== undefined) return false
+      if (current?.runId !== run) return false
       store.setTokens(agentId, sample)
       return true
     })

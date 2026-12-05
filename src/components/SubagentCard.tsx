@@ -118,12 +118,19 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   // duration and the reading are reserved, and only the model is shortened to
   // reclaim exactly the cells the assembled row overflows by.
   const panelOverflow = stringWidth(panelRow) - (columns - PANEL_META_INSET)
+  // Shaving one or two cells off a model name makes it unreadable without
+  // buying enough room, so the reading yields instead; a longer model is worth
+  // shortening because it keeps the reading on the row.
   const panelModelBudget = stringWidth(panelModel) - panelOverflow
+  const shortenModel = panelOverflow > 2 && panelModelBudget >= 4
+  const panelWithoutReading = [panelModel, ...panelTail.slice(0, -1)].filter(part => part !== '').join(' · ')
   const panelMeta = panelOverflow <= 0
     ? panelRow
-    : [panelModelBudget > 0 ? truncateWidth(panelModel, panelModelBudget) : '', ...panelTail]
-      .filter(part => part !== '')
-      .join(' · ')
+    : shortenModel
+      ? [truncateWidth(panelModel, panelModelBudget), ...panelTail].filter(part => part !== '').join(' · ')
+      : stringWidth(panelWithoutReading) <= columns - PANEL_META_INSET
+        ? panelWithoutReading
+        : [truncateWidth(panelModel, Math.max(4, panelModelBudget)), ...panelTail].filter(part => part !== '').join(' · ')
   return <Box
     ref={clockRef}
     flexDirection="column"
