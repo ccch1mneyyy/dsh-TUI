@@ -1641,7 +1641,7 @@ DSH_TUI_DEBUG=1 dsh --profile dsh-tui      # 需要调试时
 | --- | --- | --- | --- | --- |
 | **仓内 profile 准入** | 本仓库（`tui-profile/`，随代码修订） | 协议 / 形状 / 坐标 / digest / conformance（本指南与 `conformance/`） | `compatible`、`compatible_degraded`、`waiting_authorization`、`rejected`、`unknown` 五态 | 安全性、质量、"官方认证" |
 | **首方 feed** | 本仓库随包发布（`tui-profile/feed/first-party.json`） | 精确 `name@version`、只收 scoped、一个版本钉死一份 | 安装时**免一次信任确认**的那份名单 | 准入结论；不在名单里不等于不能用 |
-| **生态收录** | 生态组织（`dsh-tui-ecosystem`） | `plugins.json` + `plugins-pr.yml` 的校验（下表） | 出现在 [dshtui.com/plugins](https://dshtui.com/plugins) 的目录条目 | 准入、验证、背书 |
+| **生态收录** | 生态组织（`dsh-tui-ecosystem`） | `plugins.json` + `plugins-pr.yml` 的校验（下表） | 出现在 [tui.chimneys.ai/plugins](https://tui.chimneys.ai/plugins) 的目录条目 | 准入、验证、背书 |
 
 **生态收录实际查什么**（收录仓的 `plugins-pr.yml` → `.github/scripts/validate-plugins.mjs`，
 2026-10 口径）：
@@ -1651,7 +1651,7 @@ DSH_TUI_DEBUG=1 dsh --profile dsh-tui      # 需要调试时
    `kind` 只能是 `plugin` / `template` / `core`；
 3. `repo` 是 `https://github.com/owner/repo`；插件名与仓库地址都不重复（大小写不敏感）；
 4. **新增**条目：仓库真实存在且公开，PR 提交者是该仓库 owner 或 collaborator；
-5. **新增**条目：仓库 README 里有指向 dsh-TUI 的链接（`https://dshtui.com` 或主仓地址）。
+5. **新增**条目：仓库 README 里有指向 dsh-TUI 的链接（`https://tui.chimneys.ai` 或主仓地址）。
 
 五条过了之后可选一次 AI 审查（没有 API key 就跳过；审查标记为需要复核时不自动合并），再由
 `MERGE_TOKEN` 自动 squash 合并并触发站点部署。

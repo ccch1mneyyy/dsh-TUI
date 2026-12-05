@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://dshtui.com/schemas/cli-v1.json",
+  "$id": "https://tui.chimneys.ai/schemas/cli-v1.json",
   "title": "dst CLI v1 record",
   "type": "object",
   "required": ["schemaVersion", "type"],

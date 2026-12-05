@@ -106,7 +106,7 @@ if ($LaunchOnly) {
 Write-Host ''
 Write-Host '============================================' -ForegroundColor Cyan
 Write-Host '   dsh-TUI 一键安装（Windows）' -ForegroundColor Cyan
-Write-Host '   官网：https://dshtui.com' -ForegroundColor Cyan
+Write-Host '   官网：https://tui.chimneys.ai' -ForegroundColor Cyan
 Write-Host '============================================' -ForegroundColor Cyan
 
 # 1. Node.js
@@ -243,7 +243,7 @@ Write-Host '  安装完成！启动方式：' -ForegroundColor Green
 Write-Host '    双击本目录下的：启动 dsh-tui.bat（使用本次安装的版本）' -ForegroundColor Green
 Write-Host '  请保留整个解压文件夹，供下次双击启动。' -ForegroundColor Green
 Write-Host '  首次启动会自动初始化 profile，稍等片刻即可进入界面。' -ForegroundColor Green
-Write-Host '  更新：重新运行本目录的 install.bat ｜ 文档：https://dshtui.com' -ForegroundColor Green
+Write-Host '  更新：重新运行本目录的 install.bat ｜ 文档：https://tui.chimneys.ai' -ForegroundColor Green
 Write-Host '============================================' -ForegroundColor Green
 Write-Host ''
 Write-Host '  按回车键立即启动；输入 N 后回车退出。' -ForegroundColor Green
@@ -326,7 +326,7 @@ ensure_key() {
 echo ''
 echo '============================================'
 echo '   dsh-TUI 一键安装（macOS / Linux）'
-echo '   官网：https://dshtui.com'
+echo '   官网：https://tui.chimneys.ai'
 echo '============================================'
 need_node
 need_pnpm
@@ -339,7 +339,7 @@ echo ''
 echo '============================================'
 echo '  安装完成！启动方式：dsh-tui 或 dst'
 echo '  首次启动会自动初始化 profile，稍等片刻即可进入界面。'
-echo '  更新：dsh-tui update ｜ 文档：https://dshtui.com'
+echo '  更新：dsh-tui update ｜ 文档：https://tui.chimneys.ai'
 echo '============================================'
 `
 
@@ -387,7 +387,7 @@ API Key 从哪来？
 
 日常使用
   更新：Windows 重新运行 install.bat；macOS / Linux 运行 dsh-tui update；也可在界面使用 /update
-  文档：https://dshtui.com ｜ GitHub：https://github.com/ccch1mneyyy/dsh-TUI
+  文档：https://tui.chimneys.ai ｜ GitHub：https://github.com/ccch1mneyyy/dsh-TUI
   卸载：npm uninstall -g @deepseek-harness-tui/dsh-tui @deepseek-ai/dsh
         并删除 %USERPROFILE%\\.dsh-tui 与 ~/.dsh/profiles/dsh-tui 目录
 
