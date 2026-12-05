@@ -230,8 +230,8 @@ export function attachDshExtensions(
       try { offs.add(registry.onChanged(onChange)) } catch { /* optional service */ }
     }
     attach(serviceOf('sessionProjections') as ProjectionRegistryLike | undefined)
-    // A stand-in context (verify harnesses, a bare channel) has no injection
-    // seam: the feed stays absent instead of failing the whole assembly.
+    // A stand-in context with no injection seam keeps the feed absent
+    // instead of failing the whole assembly.
     if (offs.size === 0 && typeof (ctx as { inject?: unknown }).inject === 'function') {
       // The meter unit mounts by another plugin: subscribe through the
       // injected fiber so a late registry is picked up and a re-provide

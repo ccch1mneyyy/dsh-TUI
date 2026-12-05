@@ -170,7 +170,7 @@ function AgentsPanelAdapter({ focused, visible }: PanelProps): React.ReactNode {
   // subagentControl 的桩 channel（回归夹具）用的。
   const messageControl = channel.subagentControl?.message
   // 历史行（本进程没跑过的子代理）的 token 读数只在视图打开时按需回填：
-  // 卡片挂载请求累计，详情打开请求累计 + 最近一次（DESIGN D4/D5）。卡片的
+  // 卡片挂载请求累计，详情打开请求累计 + 最近一次。卡片的
   // 回调不带 scope，这里缺省按累计处理——否则会落到 projection 的 'all'，
   // 侧栏每张可见历史卡都多读一次日志尾部，违背「last 只在详情读」。
   const requestTokens = (id: string, scope?: SubagentTokenRequestScope): void => {

@@ -791,8 +791,8 @@ export interface SubagentControl {
    *  parent-mediated relay, DSH's direct continuable prompt control plane. */
   message?: AgentMessageControl
   /**
-   * Read the missing historical token readings for one child on demand
-   * (DESIGN D5): a dashboard card asks for cumulative totals when it mounts,
+   * Read the missing historical token readings for one child on demand:
+   * a dashboard card asks for cumulative totals when it mounts,
    * the detail asks for both. Per agent and scope the projection reads at
    * most once, a miss is final (`—`, never a retry loop), and an answer that
    * settles after a session swap is fenced out.
