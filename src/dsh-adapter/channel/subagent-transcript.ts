@@ -190,8 +190,8 @@ async function probeLogEnd(
   return absent
 }
 
-/** The token tail scan budget (DESIGN R3): the last settled request sits near
- *  the log end, so a bounded window shows it instead of scanning the log. */
+/** The token tail scan budget: the last settled request sits near the log
+ *  end, so a bounded window shows it instead of scanning the log. */
 export const CHILD_TOKEN_TAIL_EVENTS = 128
 
 /**
@@ -391,7 +391,7 @@ export async function readChildTranscriptPage(
 /**
  * Historical cumulative totals of one child with no live Session: the durable
  * header identifies the record, and the host projection cache views its
- * `tokenUsage` row. Zero log reads (DESIGN D1) and no cold fold; `undefined`
+ * `tokenUsage` row. Zero log reads and no cold fold; `undefined`
  * means "nothing to show" so the view renders `—`, never 0.
  */
 export async function readChildTokenTotals(

@@ -83,7 +83,7 @@ export class SubagentActivityStore {
   /** 每个 agent 最近一次请求样本所在的 (turn, step)：replacement slot 由
    *  `llm/retry-started` 关闭（宿主 tokenUsage 投影的 last 语义）。 */
   private lastUsageAt = new Map<string, { turn?: number; step?: number }>()
-  /** 最近一次请求样本已消费的最大 durable seq（L-002：重投不重复消费）。 */
+  /** 最近一次请求样本已消费的最大 durable seq：重投的事件不重复消费。 */
   private lastUsageSeq = new Map<string, number>()
   /** 描述的来源。spawn 首帧的描述来自一条**无身份**的 FIFO 队列（并发派发
    *  时可能是别的 child 的），只有 childId-keyed 的权威 label
@@ -532,7 +532,7 @@ export class SubagentActivityStore {
   }
 
   /** durable 结算的 last 样本：同一 (turn, step) 替换该位置的样本，并按
-   *  (agent, seq) 去重（L-002：durable 事件重投不得改写读数）。 */
+   *  (agent, seq) 去重，重复投递的事件不得改写读数。 */
   private foldLastUsage(agentId: string, usage: UsageSample, turn: unknown, step: unknown, seq: unknown): void {
     const state = this.states.get(agentId)
     if (state === undefined) return

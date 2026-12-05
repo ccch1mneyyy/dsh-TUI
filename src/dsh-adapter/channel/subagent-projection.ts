@@ -330,7 +330,7 @@ export function createSubagentProjection(getState: () => ProjectionState, deps: 
     get pendingTaskDescriptions() { return active.pendingTaskDescriptions },
     control: {
       interrupt: (id: string) => active.control.interrupt(id),
-      // The view-triggered historical backfill (D5): the views hold the
+      // The view-triggered historical backfill: the views hold the
       // current session's control, so it delegates to the active reducer.
       requestTokens: (id: string, scope?: SubagentTokenRequestScope) => active.control.requestTokens?.(id, scope),
       // The shared transcript page source: the capability exists exactly
@@ -534,7 +534,7 @@ function createSessionSubagentProjection(
       if (live) tokenBackfill.set(key, 'unavailable')
     })
   }
-  /** View-triggered historical cumulative backfill (D5). */
+  /** View-triggered historical cumulative backfill. */
   const ensureTokenTotals = (agentId: string): void => {
     const read = deps.historicalTotals
     if (read === undefined) return
@@ -542,7 +542,7 @@ function createSessionSubagentProjection(
     if (state === undefined || state.cumulativeTokens !== undefined) return
     backfillTokens(agentId, 'cumulative', read, totals => store.setCumulativeTokens(agentId, totals))
   }
-  /** View-triggered historical last-request backfill (D4: detail only). */
+  /** View-triggered historical last-request backfill (detail only). */
   const ensureLastUsage = (agentId: string): void => {
     const read = deps.historicalLast
     if (read === undefined) return
@@ -669,7 +669,7 @@ function createSessionSubagentProjection(
       cardedIds.add(childId)
       // A live child's baseline is one registry read. Historical (idle)
       // children are read on demand instead: a resume with 100 of them must
-      // not mirror 100 rows before the first paint (AC-10).
+      // not mirror 100 rows before the first paint.
       syncTokenBaseline(childId)
     }
   }

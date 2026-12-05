@@ -72,7 +72,7 @@ function StatGrid({ subagent, elapsed, statusLabel, statusColor }: {
   statusColor: keyof Theme | undefined
 }): React.ReactNode {
   // 累计是整段子会话（跨 run）的宿主 tokenUsage 投影；宿主计量缺失显示 —，
-  // 只有没有累计概念的通用后端回退 tokens.total。最近一次请求是独立样本，两者互不反推（DESIGN D3/D7）。
+  // 只有没有累计概念的通用后端回退 tokens.total；最近一次请求是独立样本，两者互不反推。
   const cumulativeTotal = cumulativeTokenTotal(subagent)
   const cumulative = subagent.cumulativeTokens
   const lastRequest = lastRequestTokens(subagent.tokens)
@@ -299,7 +299,7 @@ export function SubagentDetailScene({
     : subagent.completedAt !== undefined ? subagent.completedAt - subagent.startedAt : undefined
   const info = statusGlyph(subagent.status)
   // 历史行（进程已不在）的累计与最近一次请求只能按需回填：详情打开时请求
-  // 一次，projection 内部按 agent+scope 去重，miss 是终态（D4/D5）。
+  // 一次，projection 内部按 agent+scope 去重，miss 是终态。
   const requestedTokens = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
     if (subagent.status !== 'unknown') return
