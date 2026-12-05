@@ -93,12 +93,16 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   if (columns >= 34 && (!panelMode || toolsCount > 0)) metaParts.push(`${toolsCount} tools`)
   const meta = metaParts.join(' · ')
   // Panel rows hide the meta line above, so the reading rides this line
-  // instead: same 44-column threshold, same `—` when the host meter is absent.
+  // instead. A split sidebar is narrower than the chat column (a 120-column
+  // terminal leaves it ~38 columns at the default ratio), so the reading does
+  // not inherit the transcript's 44-column gate; the model and effort are the
+  // metadata that give way first. Duration and reading fit down to the panel
+  // floor, and a missing reading still shows `—` rather than vanishing.
   const panelMeta = [
-    subagent.model ?? subagent.provider,
-    subagent.effort,
+    columns >= 56 ? subagent.model ?? subagent.provider : undefined,
+    columns >= 56 ? subagent.effort : undefined,
     shownDuration === undefined ? undefined : formatDuration(shownDuration),
-    columns >= 44 ? `${tokenReading ?? '—'} tok` : undefined,
+    `${tokenReading ?? '—'} tok`,
   ].filter(part => part !== undefined && part !== '').join(' · ')
   return <Box
     ref={clockRef}
