@@ -1458,6 +1458,12 @@ const GROUPS = {
 // 往返不变、无 history 时回退 tail 并注明范围、queue/steer 与失败保草稿、降级路径、
 // 28/40 列不溢出、Detail Messages 页与 Dashboard 摘要行。
     ["verify-agent-view-ui", ['node', '--import', 'tsx/esm', 'scripts/verify-agent-view-ui.tsx']],
+// 子代理 token 口径回归：卡片/内嵌卡/Agent View 只读宿主 sessionProjections
+// 的累计（多步 10.8m 而非 last 240），详情两行（累计四桶 + 最近一次）；历史走
+// sessionProjectionCache + 有界日志尾部、缺失 —；跨 run 保留累计只清 last、失败/重试
+// 与同 seq 重投、zh/en、<44/≥44 列；100 条历史恢复零读取、按需单行去重。侧栏真实
+// SidePanelColumn + 假 channel 钉住卡片按累计、详情按 all 的请求转发。
+    ["verify-subagent-token-scope", ['node', '--import', 'tsx/esm', 'scripts/verify-subagent-token-scope.tsx']],
 // agent-team 工作台：父/兄弟关系纯函数、replay 的 parentAgentId、Agent View 右侧工作台与
 // 兄弟切换不串消息、Dashboard 的 children/peers 分区与跨会话降级。
     ["verify-agent-workbench", ['node', '--import', 'tsx/esm', 'scripts/verify-agent-workbench.tsx']],

@@ -14,6 +14,7 @@ import { ExitButton } from '../components/SubagentDashboard.js'
 import { t } from '../i18n.js'
 import type { AgentComposeTarget, AgentMessageControl, AgentMessageView, AgentViewSource } from '../components/messages/agentTeam.js'
 import { agentNeighbourhood, type AgentParentFact } from '../components/messages/agentTeam.js'
+import { formatCumulativeTokens } from '../components/subagentTokens.js'
 
 /** The workbench rail only appears on wide terminals; below this the view
  *  is the single transcript column. */
@@ -468,6 +469,8 @@ function WorkbenchPanel({ subagent, parent, parentRow, rosterIds, siblings, swit
   // the roster, then the siblings); the rows below render in that same
   // order, so the marker lands on what Enter will switch to.
   const cursorOf = (agentId: string): boolean => focused && switchTargets[cursor]?.agentId === agentId
+  // 与卡片/面板同口径：整段子会话的累计（通用后端回退 tokens.total）。
+  const tokenReading = formatCumulativeTokens(subagent)
   return (
     <Box
       flexDirection="column"
@@ -485,7 +488,8 @@ function WorkbenchPanel({ subagent, parent, parentRow, rosterIds, siblings, swit
       <PanelMetaRow label={t('agent-view-field-status')} value={subagent.status} />
       <PanelMetaRow label={t('agent-view-field-mode')} value={subagent.mode} />
       <PanelMetaRow label={t('agent-view-field-model')} value={subagent.model ?? subagent.provider} />
-      <PanelMetaRow label={t('agent-view-field-tokens')} value={subagent.tokens === undefined ? undefined : String(subagent.tokens.total ?? ((subagent.tokens.input ?? 0) + (subagent.tokens.output ?? 0)))} />
+      {/* 与卡片/详情同口径：缺读数显示 — tok，不隐藏也不伪造 0。 */}
+      <PanelMetaRow label={t('agent-view-field-tokens')} value={tokenReading === undefined ? '— tok' : `${tokenReading} tok`} />
       <PanelMetaRow label={t('agent-view-field-duration')} value={shownDuration === undefined ? undefined : panelFormatDuration(shownDuration)} />
       <PanelMetaRow label={t('agent-view-field-run')} value={subagent.runId === undefined ? undefined : subagent.runId.slice(0, 8)} />
       <PanelMetaRow label={t('agent-view-field-session')} value={subagent.sessionId === undefined ? undefined : subagent.sessionId.slice(0, 8)} />

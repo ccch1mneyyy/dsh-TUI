@@ -6,6 +6,7 @@ import { jobOutputRows } from './Chat/JobCard.js'
 import { isMinimalUiMode } from '../minimalUiMode.js'
 import type { ClickEvent } from '../ink/events/click-event.js'
 import type { TeamMemberStatus } from './teamRoster.js'
+import { formatCumulativeTokens } from './subagentTokens.js'
 
 function formatDuration(ms: number): string {
   const seconds = Math.floor(ms / 1000)
@@ -20,6 +21,9 @@ export interface SubagentCardProps {
   /** Agent Teams: the row is this teammate — its name replaces the
    *  description and its member state replaces the run status. */
   teamMember?: { readonly name: string; readonly status: TeamMemberStatus }
+  /** Historical cumulative backfill (`subagentControl.requestTokens`):
+   *  absent = the binding serves no persistence; the card keeps its `—`. */
+  onRequestTokens?(agentId: string): void
 }
 
 /** Status glyph and color of a team member (`·`-style in minimal UI). */
@@ -33,7 +37,7 @@ export function teamStatusGlyph(status: TeamMemberStatus, minimalUi: boolean): {
   }
 }
 
-export function SubagentCard({ subagent, focused, onClick, variant = 'default', teamMember }: SubagentCardProps): React.ReactNode {
+export function SubagentCard({ subagent, focused, onClick, variant = 'default', teamMember, onRequestTokens }: SubagentCardProps): React.ReactNode {
   const panelMode = variant === 'panel'
   const running = teamMember !== undefined
     ? teamMember.status === 'running'
@@ -46,7 +50,18 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   // Prefer backend-reported totals; fall back to the locally observed records.
   const toolsCount = subagent.reportedToolUses ?? subagent.toolCalls.length
   const shownDuration = subagent.reportedDurationMs ?? elapsed
-  const total = subagent.tokens?.total ?? ((subagent.tokens?.input ?? 0) + (subagent.tokens?.output ?? 0) || 0)
+  // 累计来自宿主 tokenUsage 投影；宿主计量缺失显示 —，只有通用后端回退 last。
+  const tokenReading = formatCumulativeTokens(subagent)
+  // A historical row (its run's process is gone) may carry totals the live
+  // feed never replayed. Ask once per agent: the projection dedupes by
+  // agent+scope and a miss is final, so a card never spins on its reading.
+  const tokenRequestedFor = React.useRef<string | undefined>(undefined)
+  React.useEffect(() => {
+    if (subagent.status !== 'unknown' || subagent.cumulativeTokens !== undefined) return
+    if (tokenRequestedFor.current === subagent.agentId) return
+    tokenRequestedFor.current = subagent.agentId
+    onRequestTokens?.(subagent.agentId)
+  }, [subagent.agentId, subagent.status, subagent.cumulativeTokens, onRequestTokens])
   // Mouse affordance: clickable cards tint on hover; the keyboard-focused
   // card keeps its brand-color header (no double highlight).
   const [hovered, setHovered] = useState(false)
@@ -73,7 +88,7 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   const metaParts: string[] = []
   if (columns >= 56) metaParts.push(subagent.model ?? subagent.provider ?? 'default')
   if (shownDuration !== undefined) metaParts.push(formatDuration(shownDuration))
-  if (columns >= 44) metaParts.push(`${total || '—'} tok`)
+  if (columns >= 44) metaParts.push(`${tokenReading ?? '—'} tok`)
   if (columns >= 34 && (!panelMode || toolsCount > 0)) metaParts.push(`${toolsCount} tools`)
   const meta = metaParts.join(' · ')
   const panelMeta = [
