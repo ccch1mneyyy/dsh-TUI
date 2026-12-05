@@ -237,6 +237,9 @@ export function attachDshExtensions(
       // injected fiber so a late registry is picked up and a re-provide
       // cannot stack listeners.
       ctx.inject(['sessionProjections'] as never, ((projectionCtx: Context) => {
+        // A channel swap disposes this owner first; a late injection must not
+        // re-attach a feed into the projection that teardown already retired.
+        if (!owner.current()) return
         const registry = (projectionCtx as unknown as { sessionProjections?: ProjectionRegistryLike }).sessionProjections
         if (registry === undefined) return
         let off: (() => void) | undefined
