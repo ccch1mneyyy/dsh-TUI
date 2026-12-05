@@ -384,10 +384,11 @@ export function createSubagentProjection(getState: () => ProjectionState, deps: 
     park, restore,
     forget(agent: Agent) { parked.delete(agent) },
     dispose() { offTokenUsage?.(); parked.clear(); active.reset() },
-    // The outgoing reducer is NOT reset here: a session switch parks it first
-    // (`park`), and its store is exactly what the later `restore` re-activates.
-    // Abandoning the reference is the switch; its lifetime fence only fires on
-    // `dispose` (the whole projection is torn down).
+    // The outgoing reducer is NOT reset here: a switch that keeps the previous
+    // Agent parks it first (`park`), and its store is exactly what the later
+    // `restore` re-activates. A switch that keeps nothing simply abandons the
+    // reference; its lifetime fence only fires on `dispose` (the whole
+    // projection is torn down).
     reset() { active = make(); activeParent = deps.agent(); restored = false; getState().subagents = []; getState().subagentCost = [] },
   }
 }
