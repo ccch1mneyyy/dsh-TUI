@@ -346,14 +346,15 @@ await withTerminal(
 )
 // A split sidebar is narrower than the chat column: a 120-column terminal
 // leaves the panel ~38 columns at the default ratio. The reading must survive
-// there; model/effort are the metadata that give way instead.
+// there on the same one metadata row the panel always used.
 await withTerminal(
   () => React.createElement(SubagentCard, { subagent: live, variant: 'panel' }),
   async frame => {
-    check('a split-width panel card keeps the cumulative reading and drops model/effort',
+    const rows = (): string[] => frame.lines().map(line => line.trim()).filter(Boolean)
+    check('a split-width panel card keeps the cumulative reading on one row',
       await settled(() => frame.screen().includes('10.8m tok'))
-      && !frame.screen().includes('model-00') && !frame.screen().includes('240 tok'),
-      frame.lines().filter(Boolean).join(' | '))
+      && !frame.screen().includes('240 tok') && rows().length === 2,
+      rows().join(' | '))
   },
   38, 10,
 )

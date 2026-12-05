@@ -99,8 +99,8 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   // metadata that give way first. Duration and reading fit down to the panel
   // floor, and a missing reading still shows `—` rather than vanishing.
   const panelMeta = [
-    columns >= 56 ? subagent.model ?? subagent.provider : undefined,
-    columns >= 56 ? subagent.effort : undefined,
+    subagent.model ?? subagent.provider,
+    subagent.effort,
     shownDuration === undefined ? undefined : formatDuration(shownDuration),
     `${tokenReading ?? '—'} tok`,
   ].filter(part => part !== undefined && part !== '').join(' · ')
