@@ -345,15 +345,32 @@ await withTerminal(
   100, 10,
 )
 // A split sidebar is narrower than the chat column: a 120-column terminal
-// leaves the panel ~38 columns at the default ratio. The reading must survive
-// there on the same one metadata row the panel always used.
+// leaves the panel ~38 columns at the default ratio. The one metadata row
+// must carry model, effort, elapsed AND the reading there — a row count of
+// two alone would also pass if the model and effort were gated away, and a
+// wrapped long model still leaves the reading on a row of its own.
+const splitRow = {
+  ...live,
+  model: 'deepseek-chat',
+  effort: 'high',
+  status: 'completed' as const,
+  startedAt: Date.now() - 60_000,
+  completedAt: Date.now(),
+}
 await withTerminal(
-  () => React.createElement(SubagentCard, { subagent: live, variant: 'panel' }),
+  () => React.createElement(SubagentCard, { subagent: splitRow, variant: 'panel' }),
   async frame => {
     const rows = (): string[] => frame.lines().map(line => line.trim()).filter(Boolean)
-    check('a split-width panel card keeps the cumulative reading on one row',
-      await settled(() => frame.screen().includes('10.8m tok'))
-      && !frame.screen().includes('240 tok') && rows().length === 2,
+    const metaRow = (): string => rows().find(row => row.includes('tok')) ?? ''
+    const reading = await settled(() => frame.screen().includes('10.8m tok'))
+    // The model either fits whole or is cut to a prefix plus `…`; a missing
+    // segment (gated behind 56 columns) leaves the effort first and fails.
+    const shownModel = metaRow().split(' · ')[0] ?? ''
+    const modelVisible = shownModel === 'deepseek-chat'
+      || (shownModel.endsWith('…') && 'deepseek-chat'.startsWith(shownModel.slice(0, -1)))
+    check('a split-width panel card keeps model, effort, elapsed and the reading on one row',
+      reading && !frame.screen().includes('240 tok') && rows().length === 2
+      && metaRow().includes('high') && metaRow().includes('1m0s') && modelVisible,
       rows().join(' | '))
   },
   38, 10,
