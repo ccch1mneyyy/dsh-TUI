@@ -168,9 +168,20 @@ const cacheRows = new Map<string, unknown>()
 const projectionsBySession = new Map<string, unknown>()
 const projectionListeners = new Set<(session: unknown, key: string, value: unknown) => void>()
 
+/** Gates that hold one read open, so a live delivery can land mid-read. */
+const statGates = new Map<string, Promise<void>>()
+const openGates = new Map<string, Promise<void>>()
+const gateFor = (gates: Map<string, Promise<void>>, id: string): Promise<void> | undefined => {
+  const gate = gates.get(id)
+  if (gate === undefined) return undefined
+  gates.delete(id)
+  return gate
+}
 const persistence = {
   async stat(id: string): Promise<{ eventCount?: number; header?: unknown } | undefined> {
     bump(id, 'stat')
+    const gate = gateFor(statGates, id)
+    if (gate !== undefined) await gate
     const log = logs.get(id)
     return log === undefined ? undefined : { eventCount: log.events.length, header: log.header }
   },
@@ -181,6 +192,8 @@ const persistence = {
     close(): Promise<void>
   }> {
     bump(id, 'open')
+    const gate = gateFor(openGates, id)
+    if (gate !== undefined) await gate
     const log = logs.get(id)
     if (log === undefined) throw new Error('dsh-tui fixture: no stored child ' + id)
     return {
@@ -305,11 +318,68 @@ const { AgentTranscriptScene } = await import('../src/screens/AgentTranscriptSce
 await withTerminal(
   () => React.createElement(SubagentCard, { subagent: live }),
   async frame => {
-    check('the Ctrl+A card shows the compact cumulative reading',
+    check('the default card shows the compact cumulative reading',
       await settled(() => frame.screen().includes('10.8m tok')) && !frame.screen().includes('240 tok'),
       frame.lines().find(line => line.includes('tok')) ?? '')
   },
   100, 10,
+)
+// The panel variant hides the meta line, so the reading rides its second
+// line: a reading must show there, and a missing one must still read `— tok`.
+await withTerminal(
+  () => React.createElement(SubagentCard, { subagent: live, variant: 'panel' }),
+  async frame => {
+    check('the Ctrl+A panel card shows the compact cumulative reading',
+      await settled(() => frame.screen().includes('10.8m tok')) && !frame.screen().includes('240 tok'),
+      frame.lines().join(' | '))
+  },
+  100, 10,
+)
+await withTerminal(
+  () => React.createElement(SubagentCard, { subagent: panel(MISSING)!, variant: 'panel' }),
+  async frame => {
+    check('a Ctrl+A panel card with no reading shows — tok, never 0 tok',
+      await settled(() => frame.screen().includes('— tok')) && !frame.screen().includes('0 tok'),
+      frame.lines().join(' | '))
+  },
+  100, 10,
+)
+// A restored workflow/team row folds back completed/failed/cancelled — never
+// `unknown` — and still has to ask for the reading it is missing.
+const restoredRow = {
+  agentId: 'restored-child', runId: 'restored-run', description: 'restored task',
+  provider: 'fake-provider', model: 'model-00', status: 'completed' as const,
+  startedAt: Date.now() - 30_000, completedAt: Date.now() - 1_000,
+  output: [], outputEvents: [], toolCalls: [],
+}
+const restoredCardAsks: string[] = []
+await withTerminal(
+  () => React.createElement(SubagentCard, {
+    subagent: restoredRow,
+    onRequestTokens: (id: string) => { restoredCardAsks.push(id) },
+  }),
+  async frame => {
+    await settled(() => restoredCardAsks.length > 0)
+    check('a restored completed card asks for its missing cumulative',
+      restoredCardAsks.length === 1 && restoredCardAsks[0] === 'restored-child',
+      JSON.stringify(restoredCardAsks))
+  },
+  100, 10,
+)
+const restoredDetailAsks: Array<[string, string | undefined]> = []
+await withTerminal(
+  () => React.createElement(SubagentDetailScene, {
+    subagent: restoredRow, onBack: () => {},
+    onRequestTokens: (id: string, scope?: string) => { restoredDetailAsks.push([id, scope]) },
+  }),
+  async frame => {
+    await settled(() => restoredDetailAsks.length > 0)
+    check('a restored completed detail asks for both readings once',
+      restoredDetailAsks.length === 1 && restoredDetailAsks[0]?.[0] === 'restored-child'
+      && restoredDetailAsks[0]?.[1] === 'all',
+      JSON.stringify(restoredDetailAsks))
+  },
+  120, 40,
 )
 await withTerminal(
   () => React.createElement(SubagentMessage, { subagent: rowOf('live-child')!, marginTopOnTurn: false, isExpanded: false }),
@@ -326,6 +396,36 @@ await withTerminal(
     check('the Agent View rail shows the compact cumulative reading',
       await settled(() => frame.screen().includes('10.8m tok')),
       frame.lines().find(line => line.includes('tok')) ?? '')
+  },
+  120, 40,
+)
+// The rail cannot read a restored row's cumulative by itself: the scene must
+// ask once for a missing reading, and must not ask when it already has one.
+const viewRequests: string[] = []
+await withTerminal(
+  () => React.createElement(AgentTranscriptScene, {
+    subagent: panel(MISSING)!, source: { kind: 'transcript-card', rowId: 7 }, onExit: () => {},
+    roster: [panel(MISSING)!], onRequestTokens: (id: string) => { viewRequests.push(id) },
+  }),
+  async frame => {
+    await settled(() => viewRequests.length === 1)
+    await sleep(30) // 固定窗:探针 一次请求后不得重问（每次渲染都触发就是刷屏）
+    check('the Agent View asks once for a missing historical cumulative',
+      viewRequests.length === 1 && viewRequests[0] === MISSING, JSON.stringify(viewRequests))
+  },
+  120, 40,
+)
+const reusedRequests: string[] = []
+await withTerminal(
+  () => React.createElement(AgentTranscriptScene, {
+    subagent: live, source: { kind: 'chat' }, onExit: () => {}, roster: [live],
+    onRequestTokens: (id: string) => { reusedRequests.push(id) },
+  }),
+  async frame => {
+    await settled(() => frame.screen().includes('10.8m tok'))
+    await sleep(30) // 固定窗:探针 已有读数不得触发回填
+    check('the Agent View does not ask for a reading it already has',
+      reusedRequests.length === 0, JSON.stringify(reusedRequests))
   },
   120, 40,
 )
@@ -377,6 +477,10 @@ tail.push({ type: 'assistant/message', seq: 300, data: { turn: 4, step: 2, usage
 logs.set(HIST, { header, events: tail })
 
 requestTokens(HIST, 'cumulative')
+// A second ensure while the first read is in flight must ride that same
+// request: only the projection's dedupe map stands between N mounts of one
+// row and N metadata reads.
+requestTokens(HIST, 'cumulative')
 await settled(() => panel(HIST)?.cumulativeTokens !== undefined)
 check('cumulative backfill reads one cache row, no log, and no other row',
   panel(HIST)?.cumulativeTokens?.total === 180 && counterOf(HIST).stat === 1 && counterOf(HIST).cache === 1
@@ -394,8 +498,8 @@ check('the tail read stays inside the bounded window instead of scanning the who
   && histReads.rangeEvents < tail.length && histReads.open === 1,
   JSON.stringify(histReads))
 requestTokens(HIST, 'all')
-await sleep(20) // 固定窗:探针 重复 ensure 不得新增读取，轮询会立即返回等于没测
-check('a repeated request does not re-read (dedupe by agent and scope)',
+await sleep(20) // 固定窗:探针 两个读数都已在场，重复 ensure 直接返回，不得新增读取
+check('a row that already has both readings is not re-read',
   counterOf(HIST).stat === 2 && counterOf(HIST).cache === 1 && counterOf(HIST).open === 1,
   JSON.stringify(counterOf(HIST)))
 
@@ -413,6 +517,16 @@ setLang('zh')
 // Missing stats + unreadable log: both stay —, no crash.
 requestTokens(MISSING, 'all')
 await sleep(80) // 固定窗:探针 缺 stats/日志时必须保持 undefined，不得被回填
+// A miss is final: the dedupe entries keep a second mount/view from paying
+// for the same missing read again.
+const missingReads = counterOf(MISSING)
+const beforeMissing = { ...missingReads }
+requestTokens(MISSING, 'all')
+await sleep(30) // 固定窗:探针 第二次 ensure 不得新增读取
+check('a missing reading is final: a later ask does not re-read',
+  missingReads.stat === beforeMissing.stat && missingReads.cache === beforeMissing.cache
+  && missingReads.open === beforeMissing.open,
+  JSON.stringify({ before: beforeMissing, after: missingReads }))
 const missingScreen = await screenAfter(
   () => React.createElement(SubagentCard, { subagent: panel(MISSING)! }), '— tok', 100, 10,
 )
@@ -436,6 +550,57 @@ check('a detail with no readings shows — on both rows, not 0',
   && !/\d$/.test(dashRow(missingDetail, 'Cumulative')) && !/\d$/.test(dashRow(missingDetail, 'Last request')),
   JSON.stringify([dashRow(missingDetail, 'Cumulative'), dashRow(missingDetail, 'Last request')]))
 setLang('zh')
+
+// ── a live reading that lands mid-read wins over the older history ──────
+// The historical reads are async: a feed delivery can fill the field while a
+// read is in flight. That result must be dropped, never applied on top.
+const RACE = 'race-child'
+const RACE_LAST = 'race-last-child'
+const sessionVersion = (await import('@deepseek-ai/dsh-session')).SESSION_FORMAT_VERSION
+catalogIds.push(RACE, RACE_LAST)
+parentEvent(catalog(RACE))
+parentEvent(catalog(RACE_LAST))
+await settled(() => channel.subagents.length === catalogIds.length)
+const raceSession = { id: RACE, seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
+liveSessions.set(RACE, { status: 'running', session: raceSession, options: { provider: 'fake-provider', model: 'model-00' } } as never)
+cacheRows.set(RACE, wire(100, 50, 25, 5)) // 180 — older than the live 9,000
+logs.set(RACE, { header: { version: sessionVersion, id: RACE, parentSession: 'parent-session' }, events: [] })
+emit('subagent/start', { id: RACE, runId: 'race-run-1', provider: 'fake-provider' })
+await settled(() => panel(RACE) !== undefined)
+
+let releaseStat!: () => void
+statGates.set(RACE, new Promise<void>(resolve => { releaseStat = resolve }))
+requestTokens(RACE, 'cumulative')
+await settled(() => counterOf(RACE).stat === 1) // the cache read is held open
+pushTotals(raceSession, wire(5_000, 3_000, 900, 100)) // 9,000 live
+await settled(() => panel(RACE)?.cumulativeTokens?.total === 9_000)
+releaseStat()
+await sleep(30) // 固定窗:探针 历史 180 解析后必须被丢弃，不得覆盖 9,000
+check('a live cumulative that lands mid-read is not overwritten by the older history',
+  panel(RACE)?.cumulativeTokens?.total === 9_000,
+  JSON.stringify({ cumulative: panel(RACE)?.cumulativeTokens, reads: counterOf(RACE) }))
+
+const raceLastSession = { id: RACE_LAST, seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
+liveSessions.set(RACE_LAST, { status: 'running', session: raceLastSession, options: { provider: 'fake-provider', model: 'model-00' } } as never)
+projectionsBySession.set(RACE_LAST, wire(900, 400, 100, 100)) // 1,500 baseline
+logs.set(RACE_LAST, {
+  header: { version: sessionVersion, id: RACE_LAST, parentSession: 'parent-session' },
+  events: [{ type: 'assistant/message', seq: 1, data: { turn: 1, step: 1, usage: { inputTokens: 7, outputTokens: 3 } } }],
+})
+emit('subagent/start', { id: RACE_LAST, runId: 'race-last-run-1', provider: 'fake-provider' })
+await settled(() => panel(RACE_LAST)?.cumulativeTokens !== undefined)
+
+let releaseOpen!: () => void
+openGates.set(RACE_LAST, new Promise<void>(resolve => { releaseOpen = resolve }))
+requestTokens(RACE_LAST, 'all') // the cumulative is present: only the tail read runs
+await settled(() => counterOf(RACE_LAST).open === 1) // the log read is held open
+childEvent(raceLastSession, { type: 'assistant/message', seq: 5, data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 40 } } })
+await settled(() => panel(RACE_LAST)?.tokens?.total === 240)
+releaseOpen()
+await sleep(30) // 固定窗:探针 历史最近一次请求 10 解析后必须被丢弃，不得覆盖 240
+check('a live last request that lands mid-read is not overwritten by the older tail',
+  panel(RACE_LAST)?.tokens?.total === 240,
+  JSON.stringify({ last: panel(RACE_LAST)?.tokens, reads: counterOf(RACE_LAST) }))
 
 // ── a host-metered cache miss must not relabel the last request ──────────
 // The cumulative read misses (no cache row), while the bounded tail holds a
