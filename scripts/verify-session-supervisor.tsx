@@ -62,7 +62,7 @@ process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_THEME = 'dark'
 process.env.DSH_TUI_LANG = 'en'
 
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -70,6 +70,11 @@ import React from 'react'
 import xterm from '@xterm/headless'
 import fakeHome from './lib/fake-home.mjs'
 import { findText, settled, sleep, viewportLines, writeParsed } from './lib/term-test.mjs'
+
+const sandbox = mkdtempSync(join(tmpdir(), 'dsh-sup-'))
+process.once('exit', () => {
+  for (const dir of [sandbox, fakeHome]) rmSync(dir, { recursive: true, force: true })
+})
 
 const { Terminal: XTerm } = xterm
 const [
@@ -137,8 +142,6 @@ const COLS = 120
 const ROWS = 28
 /** Workspaces in the long-rail case: comfortably more than the rail can show. */
 const RAIL_ENTRIES = 24
-/** The directory an unregistered-only listing falls back to; never created. */
-const GHOST_DIR = join(tmpdir(), 'dsh-tui-supervisor-ghost')
 
 class FakeStdout extends Writable {
   isTTY = true
@@ -169,7 +172,8 @@ class FakeStdin extends PassThrough {
   override unref(): this { return this }
 }
 
-const sandbox = mkdtempSync(join(tmpdir(), 'dsh-tui-supervisor-'))
+/** The directory an unregistered-only listing falls back to; never created. */
+const GHOST_DIR = join(sandbox, 'dsh-tui-supervisor-ghost')
 const alphaDir = join(sandbox, 'alpha')
 mkdirSync(alphaDir)
 // A SECOND workspace that sorts BEFORE the terminal's own directory. It exists
@@ -609,6 +613,47 @@ async function mountSupervisor(target: StubChannel): Promise<SupervisorScreen> {
 /** A screen over a channel of its own, for the cases that mount once. */
 async function openSupervisor(config: StubChannelConfig): Promise<SupervisorScreen> {
   return mountSupervisor(makeChannel(config))
+}
+
+// A real SGR first-click can arrive after the rail is painted and before
+// React flushes its passive effects. Exercise that ordering on every run.
+{
+  const { useSessionSupervisor } = await import('../src/screens/sessionSupervisor/useSessionSupervisor.js')
+  const groupA = session({ id: 'early-a', cwd: alphaDir })
+  const groupB = session({ id: 'early-b', cwd: betaDir })
+  const target = makeChannel({ registry: [], cwd: betaDir, backendId: 'claude', sessions: [groupA, groupB] })
+  let latest: ReturnType<typeof useSessionSupervisor> | undefined
+  let picked = false
+  function FirstPick(): null {
+    const model = useSessionSupervisor({ channel: target.channel, home: sandbox, columns: COLS, rows: ROWS,
+      onOpenSession: async () => ({ ok: true }), onNewSession: async () => true,
+      onStopSession: async () => true, liveStateOf: () => undefined })
+    React.useLayoutEffect(() => {
+      const index = model.railEntries.findIndex(entry => entry.path === alphaDir)
+      if (picked || index < 0) return
+      picked = true
+      model.railRef.current = index
+      model.setRailFocus(index)
+      model.selectEntry(model.railEntries[index]!)
+    })
+    React.useEffect(() => { latest = model })
+    return null
+  }
+  const screen = new XTerm({ cols: COLS, rows: ROWS })
+  const app = await render(<React.StrictMode><FirstPick /></React.StrictMode>, {
+    stdin: new FakeStdin() as never, stdout: new FakeStdout(screen) as never,
+    stderr: new FakeStderr() as never, exitOnCtrlC: false, patchConsole: false,
+  })
+  try {
+    check('a first-commit pick keeps its group, focused rail row and session', await settled(() => picked
+      && latest?.selected?.path === alphaDir && latest.railEntries[latest.railFocus]?.path === alphaDir
+      && latest.visibleSessions.some(row => row.id === 'early-a')))
+    target.plan = { sessions: [groupB] }
+    await latest?.reload()
+    check('removing the picked group restores the remaining workspace and its cursor', await settled(() =>
+      latest?.railEntries.length === 1 && latest.selected?.path === betaDir
+      && latest.railEntries[latest.railFocus]?.path === betaDir && latest.visibleSessions.some(row => row.id === 'early-b')))
+  } finally { app.unmount() }
 }
 
 console.log('native caret follows workspace, session and live filter focus')
@@ -1562,8 +1607,9 @@ const railCursor = (marker: string, title: string): boolean =>
   viewportLines(terminal).some(raw => new RegExp(`^\\s*❯\\s+${marker} ${title}\\b`, 'u').test(raw))
 check(
   'the cursor opens in the session column, leaving both workspace rows quiet',
-  !railCursor('▣', 'Alpha') && !railCursor('▢', 'Beta')
-    && line(rowOf('free session')).includes('❯'),
+  // The pane header can paint before the listing and its default-focus effect.
+  await settled(() => !railCursor('▣', 'Alpha') && !railCursor('▢', 'Beta')
+    && line(rowOf('free session')).includes('❯')),
   `alpha marked: ${railCursor('▣', 'Alpha')}, beta marked: ${railCursor('▢', 'Beta')}`,
 )
 check('the live-state counts render', /\d+ working · \d+ live · \d+ total/u.test(text()))
@@ -2109,11 +2155,18 @@ for (const source of foreignConfig.sources) {
     if (cols >= 84) {
       const rail = app.lines().map((line, index) => /[▣▢] Same project/u.test(line) ? index : -1).filter(index => index >= 0)
       check(`${source.label} ${cols}: same-name projects use adjacent lines`, rail.length === 2 && rail[1] === rail[0]! + 1, app.lines().join('\n'))
-      check(`${source.label} ${cols}: selected path is above the panes`, app.lines()[2]?.trim() === alphaDir, app.lines().join('\n'))
+      // A long temporary root can wrap even at 90 columns. Read the whole
+      // path bar, keeping it separate from the identically named projects.
+      const shownPath = (): string => {
+        const lines = app.lines()
+        const pane = lines.findIndex(line => line.includes('Workspaces ('))
+        return pane > 2 ? lines.slice(2, pane).map(line => line.trim()).join('') : ''
+      }
+      check(`${source.label} ${cols}: selected path is above the panes`, shownPath() === alphaDir, app.lines().join('\n'))
       app.write('\u001b[D')
       await settled(() => app.lines().some(line => /❯\s+▣ Same project/u.test(line)))
       app.write('\u001b[B')
-      check(`${source.label} ${cols}: same-name selection updates the path`, await settled(() => app.lines()[2]?.trim() === betaDir && app.lines().join('\n').includes('compact-beta')), app.lines().join('\n'))
+      check(`${source.label} ${cols}: same-name selection updates the path`, await settled(() => shownPath() === betaDir && app.lines().join('\n').includes('compact-beta')), app.lines().join('\n'))
     } else {
       const banner = app.lines().findIndex(line => line.includes('sessions in Same project'))
       const pathLines = app.lines().slice(2, banner).map(line => line.trim()).filter(Boolean)

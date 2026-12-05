@@ -73,11 +73,26 @@ file 0600).
   whose workspace covers the session directory are ever dialed. With no
   match the integration stays silently disabled and a foreign project is
   never connected.
+- **Connect-phase retry**: before the first connection is established, the
+  TUI makes up to five attempts, with chained delays of 0.5s / 1.5s / 3s / 6s
+  after failed attempts. Each attempt shares a 300 ms handshake budget across
+  its candidates. Exhaustion normally takes about 11–12.5 seconds; event-loop
+  delays can extend it. Retries continue in the background without blocking
+  the TUI. Once connected, a later drop still degrades
+  silently by design and is **not** reconnected automatically — rediscovery
+  happens when you switch sessions or change the working directory.
 
 Afterwards:
 
 - Selecting code in the editor instantly shows a `⧉ N lines selected` badge
   under the TUI prompt (it disappears when the selection clears);
+- **The launchpad shows it too**: the same badge sits at the right edge of
+  the blank line under the param row, so the selection is confirmed before
+  the first message is sent. The badge only fills that line's existing
+  whitespace (no extra row, no width taken from the param row), so a
+  selection coming or going never moves what is below it; that blank line is
+  dropped stage by stage on short terminals, and where it is absent the badge
+  goes with it instead of moving elsewhere;
 - Submitting a message attaches only the selected lines to the model
   context, with a `⧉ Selected N lines from <relative path>` indicator above
   the user bubble (resuming after a restart still rebuilds that indicator);
@@ -88,6 +103,8 @@ Afterwards:
   impact on the rest of the TUI.
 
 ![IDE selection channel: live footer badge and transcript indicator](../screenshots/ide-selection-badge.png)
+
+When several windows cover the same directory equally, discovery stops and the TUI shows how to select the intended window. Start a new session from that window’s extension. An explicit connection and a unique, more-specific workspace take priority.
 
 **Protocol & versions**:
 
@@ -177,8 +194,9 @@ appears; clicking it starts a new session (`dsh-tui-vscode.open`).
 - The connection speaks protocol v2: the TUI sends `ide/hello`, the
   extension answers `ide/hello_ack`, then `selection_changed` pushes
   selections.
-- Without an IDE or on disconnect, everything degrades silently with zero
-  impact on the rest of the TUI.
+- Until the first connection is established, the client makes at most five
+  attempts with backoff; without an IDE, or after a drop once connected,
+  everything degrades silently with zero impact on the rest of the TUI.
 
 ### Configuration
 

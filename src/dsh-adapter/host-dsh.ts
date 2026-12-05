@@ -6,10 +6,10 @@
  * composition takes the caller's sink.
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { basename, delimiter, dirname, join, posix, win32 } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, posix, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
@@ -20,6 +20,7 @@ import type * as HttpProxy from '@deepseek-ai/dsh-http-proxy'
 import type * as LaunchEnvironment from '@deepseek-ai/dsh-launch-environment'
 import { compareVersions, parseUpstreamVersion } from './contract.js'
 import { HOST_MODULES, HOST_PACKAGE } from './host-contract.js'
+import { activeVitePlusPackage } from './vite-plus-install.js'
 import { LITE_PROFILE_EXCLUDED_BUNDLES, liteProfilePlan } from './lite-profile.js'
 import { PROCESS_SHUTDOWN_TIMEOUT_MS, type ProcessExitSeam } from './process-exit.js'
 
@@ -66,28 +67,41 @@ export interface HostDsh {
 
 /** Where the host came from, or why there is none (shown to the user). */
 export type HostDshLocation =
-  | { readonly packageDir: string; readonly via: 'link' | 'shim' | 'beside' | 'volta' }
+  | { readonly packageDir: string; readonly via: 'link' | 'shim' | 'beside' | 'volta' | 'vite-plus' }
   | { readonly reason: string }
 
 /** `findHostDsh`'s reason when PATH has no `dsh` at all. */
 export const NO_DSH_ON_PATH = 'no dsh on PATH'
 
+function windowsDshNames(env: NodeJS.ProcessEnv): Set<string> {
+  const names = new Set<string>()
+  for (const entry of (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')) {
+    const extension = entry.trim().toLowerCase()
+    if (/^\.[a-z0-9]+$/u.test(extension)) names.add('dsh' + extension)
+  }
+  // Also recognize the PowerShell and extensionless shims published by npm.
+  names.add('dsh.ps1')
+  names.add('dsh')
+  return names
+}
+
 /**
  * Find the installed host package from the first `dsh` on PATH, following
  * what a launch would run: a link (npm on Unix) by its realpath, an npm /
  * pnpm / yarn launcher script (sh, `.cmd`, `.ps1`) by the script path it
- * starts, a volta shim through volta's package image. A launcher that
+ * starts, a volta shim through volta's package image, or a Vite+ dispatcher
+ * through its active-install metadata. A launcher that
  * cannot be followed is no host: the reason says what was found.
  */
 export function findHostDsh(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): HostDshLocation {
-  const names = platform === 'win32' ? ['dsh.cmd', 'dsh.ps1', 'dsh'] : ['dsh']
+  const names = platform === 'win32' ? windowsDshNames(env) : ['dsh']
   for (const dir of (env.PATH ?? env.Path ?? '').split(delimiter)) {
     if (dir === '') continue
     for (const name of names) {
       const candidate = join(dir, name)
       if (!existsSync(candidate)) continue
       // npm's Windows shims sit beside the global node_modules.
-      if (platform === 'win32') {
+      if (platform === 'win32' && ['dsh.cmd', 'dsh.ps1', 'dsh'].includes(name)) {
         const beside = join(dir, 'node_modules', '@deepseek-ai', 'dsh')
         if (isHostPackage(beside)) return { packageDir: beside, via: 'beside' }
       }
@@ -130,13 +144,14 @@ function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv,
     }
     return { reason: `${candidate} is a volta shim and volta's image has no @deepseek-ai/dsh under ${image}` }
   }
-  let text: string
+  const vitePlus = followVitePlus(candidate, real, env, platform)
+  if (vitePlus !== undefined) return { packageDir: vitePlus, via: 'vite-plus' }
+  let text: string | undefined
   try {
-    const content = readFileSync(real)
-    if (content.length > LAUNCHER_SCRIPT_MAX || content.subarray(0, 4096).includes(0)) {
+    text = readLauncherText(real)
+    if (text === undefined) {
       return { reason: `${candidate} is neither a link into @deepseek-ai/dsh nor a launcher script` }
     }
-    text = content.toString('utf8')
   } catch (error) {
     return { reason: `${candidate} cannot be read (${error instanceof Error ? error.message : String(error)})` }
   }
@@ -154,6 +169,126 @@ function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv,
     if (packageDir !== undefined) return { packageDir, via: 'shim' }
   }
   return { reason: `${candidate} is a launcher script that starts no @deepseek-ai/dsh script found on disk` }
+}
+
+/** Read a regular launcher within its text budget, even if it grows during discovery. */
+function readLauncherText(path: string): string | undefined {
+  const info = statSync(path)
+  if (!info.isFile() || info.size > LAUNCHER_SCRIPT_MAX) return undefined
+  // One extra byte detects growth after stat without increasing the read
+  // budget to the size of a replacement file.
+  const bytes = Buffer.allocUnsafe(info.size + 1)
+  const fd = openSync(path, 'r')
+  try {
+    let length = 0
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null)
+      if (count === 0) break
+      length += count
+    }
+    if (length !== info.size || bytes.subarray(0, Math.min(length, 4096)).includes(0)) return undefined
+    return bytes.toString('utf8', 0, length)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Vite+ dispatches the same binary by name; follow its two active registries,
+ * not a directory scan that could choose an obsolete copy of the same version.
+ */
+function followVitePlus(candidate: string, real: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+  const trampolineRoot = vitePlusTrampolineRoot(candidate)
+  try {
+    const bin = dirname(candidate)
+    const root = trampolineRoot ?? (platform === 'win32'
+      ? (basename(bin) === 'bin' ? dirname(bin) : undefined)
+      : vitePlusUnixRoot(candidate, env))
+    if (root === undefined) return undefined
+    if (trampolineRoot === undefined) {
+      const own = statSync(real, { bigint: true })
+      // POSIX symlinks and older hardlinks must identify this root's vp.
+      const dispatcher = ['vp', 'vp.exe'].some(name => {
+        for (const path of [join(root, 'current', 'bin', name), join(root, 'bin', name)]) {
+          try {
+            if (realpathSync(path) === real) return true
+            const vp = statSync(path, { bigint: true })
+            if (own.ino !== 0n && own.ino === vp.ino && own.dev === vp.dev) return true
+          } catch { /* This layout need not provide both dispatcher names. */ }
+        }
+        return false
+      })
+      if (!dispatcher) return undefined
+    }
+    return activeVitePlusPackage(root)
+  } catch {
+    return undefined
+  }
+}
+
+/** Vite+ gives a pinned home and a previous single-root install precedence
+ * over the explicit split layout. Split overrides are valid only as a trio.
+ */
+function vitePlusUnixRoot(candidate: string, env: NodeJS.ProcessEnv): string | undefined {
+  const bin = dirname(candidate)
+  const legacy = env.HOME && join(env.HOME, '.vite-plus')
+  const pinned = env.VP_HOME && isAbsolute(env.VP_HOME)
+    ? env.VP_HOME
+    : legacy && existsSync(join(legacy, 'current')) ? legacy : undefined
+  if (pinned !== undefined) {
+    return isAbsolute(pinned) && realpathSync(join(pinned, 'bin')) === realpathSync(bin) ? pinned : undefined
+  }
+  const { VP_BIN_DIR, VP_DATA_DIR, VP_CACHE_DIR } = env
+  // Runtime ignores an incomplete or relative group and tries the default
+  // layout. A valid explicit group still selects its own bin and data pair.
+  if (VP_BIN_DIR && VP_DATA_DIR && VP_CACHE_DIR
+    && isAbsolute(VP_BIN_DIR) && isAbsolute(VP_DATA_DIR) && isAbsolute(VP_CACHE_DIR)) {
+    return realpathSync(VP_BIN_DIR) === realpathSync(bin) ? VP_DATA_DIR : undefined
+  }
+  return basename(bin) === 'bin' ? dirname(bin) : undefined
+}
+
+/** Windows installs a COPY of vp-shim.exe, with a versioned sidecar naming
+ * the data root. Prove both the sidecar's bin and the copied program bytes;
+ * a marker next to an unrelated executable must not select a host.
+ */
+function vitePlusTrampolineRoot(candidate: string): string | undefined {
+  if (!/\.exe$/iu.test(candidate)) return undefined
+  try {
+    const pointer = candidate.slice(0, -4) + '.shim'
+    const info = statSync(pointer)
+    if (!info.isFile() || info.size > LAUNCHER_SCRIPT_MAX) return undefined
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(pointer)).trim()
+    const [header, ...lines] = text.split(/\r?\n/u)
+    if (header !== 'vite-plus-shim-v1') return undefined
+    const fields = new Map<string, string>()
+    for (const line of lines) {
+      const at = line.indexOf('=')
+      const key = line.slice(0, at)
+      if (at < 1 || fields.has(key) || !['layout', 'data', 'cache', 'bin'].includes(key)) return undefined
+      fields.set(key, line.slice(at + 1))
+    }
+    const data = fields.get('data')
+    // Older Vite+ sidecars name only data and cache; their bin is the executable's directory.
+    const candidateBin = realpathSync(dirname(candidate))
+    const bin = fields.get('bin') ?? candidateBin
+    const cache = fields.get('cache')
+    const layout = fields.get('layout')
+    if (data === undefined || cache === undefined
+      || !isAbsolute(data) || !isAbsolute(bin) || !isAbsolute(cache)
+      || (layout !== 'single-root' && layout !== 'split')) return undefined
+    if (realpathSync(bin) !== candidateBin) return undefined
+    if (layout === 'single-root' && (candidateBin !== realpathSync(join(data, 'bin'))
+      || realpathSync(cache) !== realpathSync(join(data, 'cache')))) return undefined
+    const original = join(data, 'current', 'bin', 'vp-shim.exe')
+    const copyInfo = statSync(candidate)
+    const originalInfo = statSync(original)
+    if (!copyInfo.isFile() || !originalInfo.isFile() || copyInfo.size !== originalInfo.size
+      || copyInfo.size > LAUNCHER_SCRIPT_MAX || !statSync(join(data, 'current', 'bin', 'vp.exe')).isFile()) return undefined
+    if (!readFileSync(candidate).equals(readFileSync(original))) return undefined
+    return realpathSync(data)
+  } catch {
+    return undefined
+  }
 }
 
 /**

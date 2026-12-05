@@ -70,6 +70,10 @@
       "types": "./lib/types/preset-patch.d.ts",
       "import": "./lib/types/preset-patch.js"
     },
+    "./model-selection-settings": {
+      "types": "./lib/types/dsh-adapter/model-selection-settings.d.ts",
+      "import": "./lib/types/dsh-adapter/model-selection-settings.js"
+    },
     "./settings-sections": {
       "types": "./lib/types/settings-sections.d.ts",
       "import": "./lib/types/settings-sections.js"
@@ -170,6 +174,7 @@
     "verify:plugin-storage": "node --import tsx/esm scripts/verify-plugin-storage.ts",
     "verify:plugin-messages": "node --import tsx/esm scripts/verify-plugin-messages.ts",
     "verify:packaged-presets": "node scripts/verify-packaged-presets.mjs",
+    "verify:publish-bundles": "node scripts/verify-publish-bundles.mjs",
     "verify:minimal-preset-tools": "node scripts/verify-minimal-preset-tools.mjs",
     "verify:agent-capabilities": "node --import tsx/esm scripts/verify-agent-capabilities.ts",
     "verify:minimal-ui-naming": "node --import tsx/esm scripts/verify-minimal-ui-naming.ts",
@@ -191,6 +196,7 @@
     "verify:plugin-lifecycle": "node --import tsx/esm scripts/verify-plugin-lifecycle.ts",
     "verify:plugin-panels": "node --import tsx/esm scripts/verify-plugin-panels.tsx",
     "verify:root-guard-events": "node --import tsx/esm scripts/verify-root-guard-events.ts",
+    "verify:fresh-agent-activation": "node --import tsx/esm scripts/verify-fresh-agent-activation.ts",
     "verify:runtime-themes": "node --import tsx/esm scripts/verify-runtime-themes.ts",
     "verify:theme-hotswap": "node --import tsx/esm scripts/verify-theme-hotswap.tsx",
     "verify:theme-preview": "node --import tsx/esm scripts/verify-theme-preview.tsx",
@@ -490,7 +496,7 @@
     "type-fest": "^5.8.0",
     "usehooks-ts": "^3.1.0",
     "wrap-ansi": "^10.0.1",
-    "ws": "^8.21.3",
+    "ws": "^8.23.0",
     "yaml": "^2.9.0",
     "zod": "^4.4.3"
   },

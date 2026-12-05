@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
 import { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
 import { evaluate } from '@deepseek-ai/cordis-plugin-loader'
+import { profileEntryRows } from './profile-entry-rows.mjs'
 import { expectedUpstreamSourceVersion, prepareUpstreamSourceResolver } from './upstream-source-baseline.mjs'
 
 const yamlOptions = { logLevel: 'silent' }
@@ -123,7 +124,7 @@ for (const baseline of baselines) {
     `${baseline.label}: direct shipped command-goal ownership must match the official web override`,
   )
 
-  const officialRows = insertedRows([...basePatches, ...webPatches])
+  const officialRows = [...profileEntryRows(insertedRows([...basePatches, ...webPatches]))]
 
   // The installed dev tree has no dsh-base dependency. Use representative
   // rows there; the source lane exercises its actual official base rows.
@@ -166,7 +167,7 @@ for (const baseline of baselines) {
   assert.equal(disabledTelemetry.find(row => row.id === 'session-telemetry-otel')?.disabled, true,
     `${baseline.label}: the launcher telemetry disable patch must still win`)
 
-  const composed = applyEntryPatches([], [...basePatches, ...webPatches, ...tuiPatches], () => {})
+  const composed = [...profileEntryRows(applyEntryPatches([], [...basePatches, ...webPatches, ...tuiPatches], () => {}))]
   const counts = new Map()
   for (const row of composed) {
     if (typeof row?.id !== 'string') continue
@@ -189,10 +190,6 @@ for (const baseline of baselines) {
     const tuiRow = composed.find(row => row?.id === scopedId && row?.name === name)
     assert.ok(tuiRow, `${baseline.label}: dsh-tui patch must mount ${scopedId}`)
     assert.equal(typeof tuiRow.disabled, 'string', `${baseline.label}: ${scopedId} needs a !!js disabled expression`)
-    assert.ok(
-      tuiRow.disabled.includes(`entry.options.id === '${id}'`) && tuiRow.disabled.includes(`'${name}'`),
-      `${baseline.label}: ${scopedId} must yield to ${id}/${name}`,
-    )
     const unavailable = id === 'agent-preset-registry' ? !hasRegistry
       : (id === 'agent-presets' || id === 'code-runtime') ? hasRegistry
         : id === 'subagent-model-selection-settings' ? !hasSubagentModelSelectionSettings
@@ -200,10 +197,17 @@ for (const baseline of baselines) {
           : false
     assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, entries)), unavailable,
       `${baseline.label}: ${scopedId} must follow the installed package generation`)
-    assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: false }])), true,
-      `${baseline.label}: ${scopedId} must yield to an enabled official row`)
-    assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: true }])), unavailable,
-      `${baseline.label}: a disabled official row does not own ${scopedId}`)
+    // Settings ownership is checked through the real Loader below.
+    if (id !== 'subagent-model-selection-settings') {
+      assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: false }])), true,
+        `${baseline.label}: ${scopedId} must yield to an enabled official row`)
+      assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: { id, name }, disabled: true }])), unavailable,
+        `${baseline.label}: a disabled official row does not own ${scopedId}`)
+      for (const other of [{ id: `other-${id}`, name }, { id, name: `other-${name}` }]) {
+        assert.equal(Boolean(evaluateFor(baseline, tuiRow.disabled, [...entries, { options: other, disabled: false }])), unavailable,
+          `${baseline.label}: ${scopedId} must match both the official id and plugin name`)
+      }
+    }
     if (id === 'webserver') {
       assert.ok(tuiRow.disabled.includes("require.resolve('@deepseek-ai/dsh-host-webserver/package.json')"),
         `${baseline.label}: ${scopedId} must probe its own Host package`)
@@ -246,24 +250,6 @@ for (const baseline of baselines) {
         !hasSubagentModelSelectionSettings,
         `${baseline.label}: ${scopedId} capability must follow the package export, not inventory state`,
       )
-      if (officialExpected) {
-        assert.equal(
-          Boolean(evaluateFor(baseline, tuiRow.disabled, [{
-            options: { id, name },
-            disabled: false,
-          }])),
-          true,
-          `${baseline.label}: ${scopedId} must yield to an enabled official row`,
-        )
-        assert.equal(
-          Boolean(evaluateFor(baseline, tuiRow.disabled, [{
-            options: { id, name },
-            disabled: true,
-          }])),
-          false,
-          `${baseline.label}: ${scopedId} may serve when the official row is disabled`,
-        )
-      }
     }
   }
 
@@ -294,5 +280,8 @@ for (const baseline of baselines) {
     assert.equal(presetConfig.roots[0]?.trust, 'system', `${baseline.label}: legacy preset root must keep system trust`)
   }
 }
+
+// Exercise actual entry creation order and the policy recorded on an agent's session.
+await import('./verify-model-selection-settings.mjs')
 
 console.log(`web coexistence OK (${baselines.map(({ label }) => label).join(' + ')})`)

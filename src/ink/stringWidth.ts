@@ -264,3 +264,11 @@ function isZeroWidth(codePoint: number): boolean {
 
 /** Terminal display cells, including ANSI, emoji and combining marks. */
 export const stringWidth: (str: string) => number = stringWidthJavaScript
+
+/** Width stored in the terminal grid for an already segmented grapheme. */
+export function graphemeGridWidth(grapheme: string): number {
+  const width = stringWidth(grapheme)
+  // Unjoined Devanagari consonants separated by viramas occupy one cell per
+  // base in xterm. Other clusters keep the existing single narrow/wide cell.
+  return width > 2 && !/^(?:\p{Letter}\u094d){2,}\p{Letter}$/u.test(grapheme) ? 2 : width
+}

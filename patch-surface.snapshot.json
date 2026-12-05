@@ -5,6 +5,7 @@
     "dsh-tui-storage-domain",
     "dsh-tui-workspace",
     "dsh-tui-code-runtime",
+    "dsh-tui-model-selection-defaults",
     "dsh-tui-subagent-model-selection-settings",
     "dsh-tui-workspaces",
     "dsh-tui-command-trees",

@@ -353,6 +353,19 @@ export const SETTING_DEFINITIONS = {
     kind: 'boolean',
     group: 'status-bar',
   },
+  'statusBar.cacheScope': {
+    label: 'Cache scope',
+    descriptions: { zh: '缓存口径' },
+    hint: 'Show this request, the session total, or both as request/session (default). Both shows only the session rate below 80 available footer columns, after page margins and the side panel. The info panel keeps the selected scope at any width. Applies immediately.',
+    hintDescriptions: { zh: '显示本次请求、会话累计，或本次/累计（默认）。选择都显示时，扣除页边距和侧栏后的底栏可用宽度不足 80 列会只显示累计；信息面板始终保留所选口径。立即生效。' },
+    kind: 'select',
+    options: [
+      { value: 'request', label: 'This request', descriptions: { zh: '本次' } },
+      { value: 'session', label: 'Session', descriptions: { zh: '累计' } },
+      { value: 'both', label: 'Both', descriptions: { zh: '都显示' } },
+    ],
+    group: 'status-bar',
+  },
   'statusBar.compact': {
     label: 'Compact status bar',
     descriptions: { zh: '紧凑状态栏' },
@@ -555,8 +568,8 @@ export const SETTING_DEFINITIONS = {
     label: 'Header art',
     descriptions: { zh: '标题图形 logo' },
     group: 'splash',
-    hint: 'Header art. DeepSeek follows Companion skin and the maid toggle; Claude uses its own art; Codex uses its own raster portrait or maid character-art fallback. Off leaves a text-only header.',
-    hintDescriptions: { zh: '标题图形：DeepSeek 品牌随宠物皮肤与女仆娘开关，Claude 使用自己的图案；Codex 优先显示自己的真图，不可用时回落女仆娘字符画。关闭则只留文字标题。' },
+    hint: 'Off keeps the text intro. Minimal UI hides the whole header. DeepSeek follows Companion skin and the maid toggle. Claude uses its own art. Codex uses its own raster portrait or maid character-art fallback.',
+    hintDescriptions: { zh: '关闭后保留文字动画。开启极简界面可隐藏整个标题区。DeepSeek 品牌随宠物皮肤与女仆娘开关，Claude 使用自己的图案，Codex 优先显示自己的真图，不可用时回落女仆娘字符画。' },
     kind: 'boolean',
   },
   'whaleGirl': {

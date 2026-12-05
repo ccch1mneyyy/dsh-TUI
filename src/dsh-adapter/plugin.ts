@@ -46,6 +46,7 @@ import { isEnvTruthy } from '../utils/envUtils.js'
 import { QuestionStore, bindQuestionStore } from './questions.js'
 import type { QuestionItem, QuestionRequest } from '../channel/questions.js'
 import { prepareQuestionAnswerer } from './questions-answerer.js'
+import { observeQuestionWaits } from './question-wait-notice.js'
 import { adapterRuntimeFor } from '../adapter/kernel/runtime-context.js'
 import { ApprovalStore, bindApprovalStore, reasonOf } from './approvals.js'
 import { PermissionStore } from '../channel/permissions.js'
@@ -73,7 +74,7 @@ import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
 import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
-import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isPageMarginMode, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
+import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
 import {
   draftComboConflicts,
   effectiveComboString,
@@ -2118,6 +2119,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           cwd: Schema.boolean().default(DEFAULT_STATUS_BAR.cwd),
           contextUsage: Schema.boolean().default(DEFAULT_STATUS_BAR.contextUsage),
           cache: Schema.boolean().default(DEFAULT_STATUS_BAR.cache),
+          cacheScope: Schema.transform(
+            Schema.string().default(DEFAULT_STATUS_BAR.cacheScope),
+            value => normalizeCacheScope(value),
+          ),
           tokens: Schema.boolean().default(DEFAULT_STATUS_BAR.tokens),
           cost: Schema.boolean().default(DEFAULT_STATUS_BAR.cost),
           tps: Schema.boolean().default(DEFAULT_STATUS_BAR.tps),
@@ -2707,6 +2712,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           ...settingField('statusBar.cache'),
         },
         {
+          ...settingField('statusBar.cacheScope'),
+        },
+        {
           ...settingField('statusBar.tokens'),
         },
         {
@@ -2945,9 +2953,17 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       dshCtx.effect(() => () => approvalStore.settleAll('cancelled'))
     }
   }
-  if (!dshInEntry) mountDshApprovals(ctx)
+  if (!dshInEntry) {
+    mountDshApprovals(ctx)
+    if (!shadow && backendStart === undefined && questionSeams?.registration.kind === 'waterfall') {
+      observeQuestionWaits(ctx, uiMount, questionStore, approvalStore)
+    }
+  }
   // The agent view reads parked ask ids for its "needs input" state.
   rawChannel.bindApprovalStore(approvalStore)
+  // A child waiting on a questionnaire is unsettled too, so its parent row
+  // must not claim completion while the panel holds the answer.
+  rawChannel.bindQuestionStore(questionStore)
   // The panel source Chat renders: the backend's own prompts off DSH.
   const panelApprovals = backendPermissions ?? approvalStore
   const herdr = attachHerdrIntegration({
@@ -3763,7 +3779,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         await installPresets(dshCtx)
         const seams = mountDshQuestionSeams(dshCtx)
         if (seams.notice !== undefined) notifyChannel(seams.notice, { color: 'error' })
-        if (seams.registration.kind === 'waterfall') seams.registration.register(channel)
+        if (seams.registration.kind === 'waterfall') {
+          seams.registration.register(channel)
+          if (!shadow && backendStart === undefined) observeQuestionWaits(dshCtx, uiMount, questionStore, approvalStore)
+        }
         mountDshApprovals(dshCtx)
         refreshHostServices()
       },

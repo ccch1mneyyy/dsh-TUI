@@ -2,7 +2,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle, AgentSetup, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
-import { concreteService } from './host-access.js'
+import { concreteService, outsideActivation } from './host-access.js'
 
 interface SessionWriter {
   readonly id: string
@@ -130,6 +130,37 @@ export function isPolicyPlaneActivity(event: SessionEvent): boolean {
 
 const unstoredSessions = new WeakSet<Session>()
 
+// A fork's workspace ownership follows its first successful JSONL append.
+// A discarded, never-written session must also stay unregistered if a late
+// factory continuation tries to attach it after the writer closed.
+export interface WorkspaceLease {
+  ready: Promise<void>
+  attach(): Promise<boolean>
+  release(): void
+}
+type PrepareWorkspace = () => WorkspaceLease | undefined
+interface WorkspacePublication {
+  expectRegistry?: boolean
+  prepare?: PrepareWorkspace
+  lease?: WorkspaceLease
+  writing?: boolean
+  closed?: boolean
+}
+const pendingWorkspace = new WeakMap<Session, WorkspacePublication>()
+
+export function deferFreshWorkspace(session: Session, prepare: PrepareWorkspace, expectRegistry = false): boolean {
+  const pending = pendingWorkspace.get(session)
+  if (pending === undefined) return false
+  if (!pending.closed && pending.prepare === undefined) {
+    pending.prepare = prepare
+    pending.expectRegistry = expectRegistry
+    // An agent/created listener can start the first append before the fork
+    // factory returns. Claim its live provider even while that append awaits.
+    if (pending.writing) pending.lease = prepare()
+  }
+  return true
+}
+
 /** Initialization-only fresh session with no persistence requested yet. */
 export function isUnstoredFreshSession(session: Session | undefined): boolean {
   return session !== undefined && unstoredSessions.has(session)
@@ -162,7 +193,11 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
     (!deferred || concreteService(listener.fiber) !== routingFiber)
   let stopEvents: (() => void) | undefined
   let stopFlush: (() => void) | undefined
+  let workspaceWrite: Promise<boolean> | undefined
+  const workspace: WorkspacePublication = {}
   const release = (): void => {
+    workspace.closed = true
+    workspace.prepare = undefined
     deferred = false
     stopEvents?.()
     stopFlush?.()
@@ -180,10 +215,51 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
     while (deferred) {
       const events = snapshotLiveSessionEvents(session)
       const suffix = events.slice(storedCount)
-      if (suffix.length === 0) { release(); break }
-      await writer.append(suffix)
+      if (suffix.length === 0) {
+        // Let the provider route later events while flush/close still join the
+        // first workspace write. Neither can finish ahead of that registration.
+        deferred = false
+        failed = false
+        break
+      }
+      if (storedCount === 0) {
+        workspace.writing = true
+        workspace.lease = workspace.prepare?.()
+        try {
+          if (workspace.lease !== undefined) await workspace.lease.ready
+          await writer.append(suffix)
+        } catch (error) {
+          workspace.lease?.release()
+          workspace.lease = undefined
+          throw error
+        } finally { workspace.writing = false }
+        // The factory can supply its lease during append. Consume it only
+        // after the first suffix succeeds; a failure must allow a fresh retry.
+        const lease = workspace.lease
+        // A known registry may be between providers when the first suffix lands.
+        if (lease !== undefined) workspaceWrite = lease.attach()
+        else if (!workspace.expectRegistry) workspace.prepare = undefined
+        workspace.lease = undefined
+      } else {
+        await writer.append(suffix)
+      }
       storedCount = events.length
     }
+    if (workspace.closed) return
+    // JSONL routing now belongs to the provider. Retry only the registry on
+    // the next event or flush, with the provider that owns that attempt.
+    if (workspace.prepare !== undefined && storedCount > 0) {
+      if (workspaceWrite === undefined) {
+        const lease = workspace.prepare()
+        if (lease === undefined) return
+        workspaceWrite = lease.attach()
+      }
+      try {
+        if (!await workspaceWrite) return
+      } finally { workspaceWrite = undefined }
+    }
+    if (storedCount > 0) pendingWorkspace.delete(session)
+    release()
   })().finally(() => { draining = undefined })
 
   const guardedFlush = async (): Promise<void> => {
@@ -205,6 +281,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
 
   ctx.effect(() => {
     unstoredSessions.add(session)
+    pendingWorkspace.set(session, workspace)
     session[Context.filter] = filter
     writer.flush = guardedFlush
     writer.close = guardedClose
@@ -233,7 +310,9 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
 export async function createFreshAgent(ctx: Context, agents: AgentCreator, options: CreateAgentOptions): Promise<AgentHandle> {
   const service = ctx.get('sessionPersistence') as JsonlPersistence | undefined
   // Legacy id-addressed stores and custom providers retain their own routing.
-  if (service?.name !== 'session-persistence-jsonl' || typeof service.open !== 'function') return agents.create(options)
+  if (service?.name !== 'session-persistence-jsonl' || typeof service.open !== 'function') {
+    return outsideActivation(() => agents.create(options))
+  }
   const source = concreteService(service)
   let writer: SessionWriter | undefined
   let deferred = false
@@ -256,7 +335,10 @@ export async function createFreshAgent(ctx: Context, agents: AgentCreator, optio
     if (typeof sessions?.enter === 'function') {
       stopEntry = captureSessionEntry(concreteService(sessions), String(options.sessionId), defer)
     }
-    return await agents.create({ ...options, setup })
+    // The Host factory and its existing event observers are not the TUI row
+    // that requested this agent. Nested plugins establish their own activation
+    // tokens, so their root-capability and stale-generation guards stay active.
+    return await outsideActivation(() => agents.create({ ...options, setup }))
   } finally {
     try { stopEntry() } finally { stopCapture() }
   }

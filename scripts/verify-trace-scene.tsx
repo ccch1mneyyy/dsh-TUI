@@ -20,6 +20,7 @@
  *
  * Run: node --import tsx/esm scripts/verify-trace-scene.tsx
  */
+import './lib/fake-home.mjs' // must stay first: DATA_DIR resolves at import time
 process.env.FORCE_COLOR = '3'
 // Asserts Chinese UI copy, so it pins the language rather than inheriting the
 // ambient one — the same rule the English-asserting scripts follow since
@@ -747,6 +748,10 @@ function makeChannel(overrides: Record<string, unknown> = {}): Record<string, un
     const instance = await renderWithTip(
       React.createElement(Chat, {
         channel: makeChannel({
+          // Keep the whale beside the title at 100 columns even when a
+          // holiday replaces the bottom word. Its text column clips /tips.
+          brand: 'codex',
+          splashFont: 'classic',
           traceEvents: () => EVENTS,
           statusBar: {
             ...makeChannel().statusBar as Record<string, unknown>,

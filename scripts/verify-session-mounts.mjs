@@ -147,13 +147,14 @@ const MODULE_URL = new URL('../src/sessionMounts.ts', import.meta.url).href
 const peerSource = `const m = await import(${JSON.stringify(MODULE_URL)}); m.publishMounts(['child-held']); setInterval(() => {}, 60_000)`
 const holder = spawn(process.execPath, ['--import', 'tsx/esm', '-e', peerSource], { stdio: 'ignore' })
 const holderPid = holder.pid
-const peerPublished = await until(() => readSessionOwners().has('child-held'))
-if (!peerPublished) throw new Error('the peer process never published its claim')
+// The rename makes the peer visible before publishMounts releases its lock.
+// This peer writes only once, so the identity checks can start after release.
+const peerPublished = await until(() => readSessionOwners().has('child-held') && !existsSync(LOCK))
+if (!peerPublished) throw new Error('the peer process never finished publishing its claim')
 
 // ── 1. Identity: ours reads as mine, a live peer process is occupied ────────
 console.log('identity:')
-publishMounts(['sess-a', 'sess-b'])
-check('both ids published', ownMounts().length === 2)
+check('both ids published', publishMounts(['sess-a', 'sess-b']) && ownMounts().length === 2)
 check('our session reads as mine', occupancyOf('sess-a', readSessionOwners()).kind === 'mine')
 check('an unknown session reads as free', occupancyOf('nope', readSessionOwners()).kind === 'free')
 check('releaseMount drops one id', releaseMount('sess-b') && ownMounts().length === 1)

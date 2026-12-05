@@ -225,6 +225,13 @@ const SAMPLE_BUNDLES: PluginPanelBundle[] = [
   let failNextFetch = false
   let pendingResolve: ((list: readonly PluginPanelBundle[]) => void) | undefined
   let holdNextFetch = true
+  async function waitForHeldFetch(phase: string) {
+    await settled(() => pendingResolve !== undefined)
+    if (!pendingResolve) throw new Error(`${phase}: the held pluginPanelBundles request did not start`)
+    const resolve = pendingResolve
+    pendingResolve = undefined
+    return resolve
+  }
   const bundleSubscribers = new Set<() => void>()
   const channelListeners = new Set<() => void>()
   let channelVer = 0
@@ -330,7 +337,8 @@ const SAMPLE_BUNDLES: PluginPanelBundle[] = [
   check('A1: initial mount shows loading state',
     await settled(() => view().includes(t('plugins-panel-loading'))), view())
 
-  pendingResolve!(currentBundles)
+  const resolveInitial = await waitForHeldFetch('initial load')
+  resolveInitial(currentBundles)
   check('A2: renders grouped bundles after load',
     await settled(() => view().includes('My Plugin') && view().includes('Auto review') && view().includes('Base (2)')), view())
   check('A3: initial focus lands on first bundle (❯ My Plugin), not divider',
@@ -532,16 +540,15 @@ const SAMPLE_BUNDLES: PluginPanelBundle[] = [
   holdNextFetch = true
   const fetchesBeforeBg = bundleFetchCount
   for (const fn of bundleSubscribers) fn()
-  await settled(() => bundleFetchCount === fetchesBeforeBg + 1)
-  // The counter moves synchronously from the subscription callback; wait one
-  // frame so a stray setLoading(true) would have painted before the assertion.
+  const resolveBackground = await waitForHeldFetch('background refresh')
+  // The request has started. Let a stray setLoading(true) paint before checking.
   await sleep(30) // 固定窗:探针 确认后台刷新已提交后再断言没有加载态
   check('A21a: in-flight background refresh keeps existing list on screen without LoadingState',
-    !view().includes(t('plugins-panel-loading'))
+    bundleFetchCount === fetchesBeforeBg + 1 && !view().includes(t('plugins-panel-loading'))
     && view().includes('My Plugin')
     && view().split('\n').some(line => line.includes('❯') && line.includes('Base (2)')),
     view())
-  pendingResolve!(currentBundles)
+  resolveBackground(currentBundles)
   check('A21b: resolved background refresh updates list and preserves Base (2) focus',
     await settled(() => view().includes('Third Plugin') && view().split('\n').some(line => line.includes('❯') && line.includes('Base (2)'))),
     view())
@@ -619,11 +626,11 @@ const SAMPLE_BUNDLES: PluginPanelBundle[] = [
   holdNextFetch = true
   const fetchesBeforeRecovery = bundleFetchCount
   for (const fn of bundleSubscribers) fn()
-  await settled(() => bundleFetchCount === fetchesBeforeRecovery + 1)
+  const resolveRecovery = await waitForHeldFetch('error recovery')
   await sleep(30) // 固定窗:探针 确认恢复请求在飞时不会先恢复旧列表
   check('A24c1: the error view stays up until the recovery response lands',
-    panelText().includes('Failed to load'), view())
-  pendingResolve!(currentBundles)
+    bundleFetchCount === fetchesBeforeRecovery + 1 && panelText().includes('Failed to load'), view())
+  resolveRecovery(currentBundles)
   check('A24c: recovery renders the fresh list and restores the focused last row and detail',
     await settled(() => view().split('\n').some(line => line.includes('❯') && line.includes('Scroll Plugin 25')
       && line.includes('1.0.1'))

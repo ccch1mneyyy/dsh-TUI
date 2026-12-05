@@ -27,14 +27,15 @@ import xterm from '@xterm/headless'
 import fs from 'node:fs'
 import { mock } from 'node:test'
 import { syncBuiltinESMExports } from 'node:module'
-import { loadSharp } from '../src/dsh-adapter/sharp.js'
-import { stringWidth } from '../src/ink/stringWidth.js'
 import type { ChatRow } from '../src/dsh-adapter/channel.js'
 import type { PromptController } from '../src/components/PromptInput.js'
 import type { InjectController } from '../src/dsh-adapter/inject-channel.js'
 import type { TuiStatusViewProps } from '../src/dsh-adapter/status.js'
 import type { TranscriptImage } from '../src/dsh-adapter/transcript-images.js'
-import { settled, sleep, viewportLines } from './lib/term-test.mjs'
+
+const { loadSharp } = await import('../src/dsh-adapter/sharp.js')
+const { stringWidth } = await import('../src/ink/stringWidth.js')
+const { settled, sleep, viewportLines } = await import('./lib/term-test.mjs')
 
 const { Terminal: XTerm } = xterm
 const [
@@ -1240,8 +1241,29 @@ for (const columns of [32, 80]) {
     click(missing.col, missing.row)
     check('present: an unreadable image falls back to the file-action menu',
       await settled(() => screen.text().includes('File actions')), screen.text())
-    stdin.write('\x1b')
-    await settled(() => !screen.text().includes('File actions'))
+    const clipboardWrites: string[] = []
+    const listener = terminal.parser.registerOscHandler(52, data => {
+      clipboardWrites.push(data)
+      return true
+    })
+    const savedEnv = { SSH_CONNECTION: process.env.SSH_CONNECTION, TMUX: process.env.TMUX }
+    try {
+      // Copy through the terminal without touching the host clipboard or tmux buffer.
+      process.env.SSH_CONNECTION = 'fixture'
+      delete process.env.TMUX
+      const copy = screen.find('Copy absolute path')!
+      click(copy.col, copy.row)
+      check('file actions: copy closes the menu and writes the absolute path to the terminal clipboard once',
+        await settled(() => !screen.text().includes('File actions') && clipboardWrites.length > 0)
+          && clipboardWrites.length === 1 && clipboardWrites[0] === `c;${Buffer.from(missingPath).toString('base64')}`,
+        JSON.stringify(clipboardWrites))
+    } finally {
+      listener.dispose()
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
     channel.rows = originalRows
     channel.version++
     app.rerender(chatTree())

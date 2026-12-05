@@ -30,6 +30,8 @@ export const GUIDE_SKILL = 'dsh-tui-guide'
 export const GUIDE_DIR = `${GUIDE_ROOT}/${GUIDE_SKILL}`
 /** 手写索引：不参与同步，也不允许被当作残留删掉。 */
 export const GUIDE_INDEX = 'SKILL.md'
+/** 供读者从章节返回的双语目录，与技能索引一样由人工维护。 */
+export const GUIDE_README = 'README.md'
 /**
  * 面向用户的手册基名——`docs/<name>.md`（中文）与 `docs/<name>.en.md`（英文）。
  * 实现向/社区向文档（architecture、contributing、roadmap…）不进包：用户问不到，
@@ -82,7 +84,7 @@ export function guideDrift(root = repoRoot) {
   const dir = join(root, GUIDE_DIR)
   const extra = existsSync(dir)
     ? readdirSync(dir)
-      .filter(name => name.endsWith('.md') && name !== GUIDE_INDEX && !files.includes(name))
+      .filter(name => name.endsWith('.md') && name !== GUIDE_INDEX && name !== GUIDE_README && !files.includes(name))
       .sort()
     : []
   return { missingSource, missingCopy, differing, extra }

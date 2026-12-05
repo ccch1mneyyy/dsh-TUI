@@ -1057,6 +1057,9 @@ export interface ComposerImageRef {
 
 /** Text plus the image capabilities that belong to that exact draft. */
 export interface ComposerSubmission {
+  /** Only on a queued preview passed back through interruptAndDeliver: a
+   *  backend with targeted withdrawal must confirm this copy before resend. */
+  readonly pendingId?: string
   readonly text: string
   readonly images?: readonly ComposerImageRef[]
   /** "Send to Chat" snapshots the submission carried: a row that is parked
@@ -1120,12 +1123,12 @@ export interface PermissionPresetOption {
   readonly value: string
   readonly name: string
   readonly description?: string
+  /** A runtime stock id whose configured bundle could not be confirmed.
+   *  Preserve the registry's wording for the picker and current selection. */
+  readonly useRegistryText?: true
 }
 
-export interface PermissionPresetCurrent {
-  readonly value: string
-  readonly name: string
-  readonly description?: string
+export interface PermissionPresetCurrent extends PermissionPresetOption {
   readonly kind: 'preset' | 'custom'
 }
 

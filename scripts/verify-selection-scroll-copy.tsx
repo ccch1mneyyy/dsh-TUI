@@ -79,7 +79,7 @@ function makeRows(): any[] {
   return rows
 }
 
-function makeChannel(rows: any[]): any {
+function makeChannel(rows: any[], notify: () => void): any {
   return {
     whaleIdle: false,
     version: 0,
@@ -111,7 +111,7 @@ function makeChannel(rows: any[]): any {
     submit: () => {},
     cancel: () => {},
     clear: () => {},
-    notify: () => {},
+    notify,
     listModels: () => Promise.resolve([]),
     listSessions: () => Promise.resolve([]),
     deleteSession: () => Promise.resolve(true),
@@ -141,6 +141,7 @@ type ScrollNode = {
   scrollViewportHeight?: number
   scrollViewportTop?: number
   scrollPaintedTop?: number
+  pendingScrollDelta?: number
   scrollFollowPending?: boolean
   childNodes?: ScrollNode[]
 }
@@ -162,6 +163,8 @@ type Rig = {
   release: (col: number, row: number) => void
   wheel: (direction: 'up' | 'down', ticks: number) => Promise<void>
   page: (direction: 'up' | 'down') => Promise<void>
+  readonly clipboardWrites: number
+  readonly notices: number
   copyMarkers: () => number[]
   copyText: () => string
   state: () => SelectionSnapshot
@@ -186,19 +189,23 @@ function transcriptNode(root: ScrollNode | undefined): ScrollNode | undefined {
 
 async function mount(): Promise<Rig> {
   const term = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
+  let clipboardWrites = 0
+  let notices = 0
   class FakeStdout extends Writable {
     columns = COLS
     rows = ROWS
     isTTY = true
     _write(chunk: unknown, _e: BufferEncoding, cb: () => void): void {
+      clipboardWrites += String(chunk).match(/\x1b\]52;c;/g)?.length ?? 0
       term.write(String(chunk), cb)
     }
   }
   const stdout = new FakeStdout()
   const stdin = new FakeStdin()
+  const channel = makeChannel(makeRows(), () => { notices++ })
   const tree = (
     <AlternateScreen>
-      <Chat channel={makeChannel(makeRows())} questionStore={new QuestionStore()} fullscreen />
+      <Chat channel={channel} questionStore={new QuestionStore()} fullscreen />
     </AlternateScreen>
   )
   const instance = await render(tree, {
@@ -209,7 +216,6 @@ async function mount(): Promise<Rig> {
     patchConsole: false,
   })
   const ink = instances.get(stdout as never)
-  if (ink) instances.set(process.stdout, ink)
   // 固定窗:pacing 等首帧铺满与鼠标/选区 hook 挂接，无单一可轮询锚点。
   await sleep(900)
   const node = transcriptNode(ink?.rootNode as ScrollNode | undefined)
@@ -262,6 +268,19 @@ async function mount(): Promise<Rig> {
   }
   const scrollTo = async (marker: string): Promise<void> => {
     for (let i = 0; i < 600; i++) {
+      // The renderer can already have painted a newer row than xterm has
+      // parsed. Drain the wheel and its writes before reading click coordinates.
+      let queued = false
+      let parsed: boolean | Error = false
+      await ready('scroll and xterm output before marker lookup', () => {
+        if (parsed instanceof Error) throw parsed
+        if (node.pendingScrollDelta || node.scrollFollowPending || node.scrollTop !== node.scrollPaintedTop) return false
+        if (!queued) {
+          queued = true
+          stdout.write('', error => { parsed = error ?? true })
+        }
+        return parsed === true
+      })
       const at = find(marker)
       if (at && at.row <= 10) return
       stdin.write(`\x1b[<64;${Math.floor(COLS / 2)};${Math.floor(ROWS / 2)}M`)
@@ -285,13 +304,14 @@ async function mount(): Promise<Rig> {
     release: (col, row) => stdin.write(`\x1b[<0;${col + 1};${row + 1}m`),
     wheel,
     page,
+    get clipboardWrites() { return clipboardWrites },
+    get notices() { return notices },
     copyMarkers: () => [],
     copyText: () => '',
     state: () => ({ anchor: null, focus: null }),
     unmount: async () => {
       await instance.unmount()
       instances.delete(stdout as never)
-      if (ink) instances.delete(process.stdout)
       term.dispose()
     },
   }
@@ -307,6 +327,35 @@ async function mount(): Promise<Rig> {
     focus: rig.ink.selection?.focus ? { ...rig.ink.selection.focus } : null,
   })
   return rig
+}
+
+// Two independently rendered Chats can share a process. Each release must
+// settle on its own output, and closing a sibling must leave the first
+// highlight intact. Count OSC 52 messages without reading clipboard data.
+async function scenarioRootOwnership(): Promise<void> {
+  const first = await mount()
+  try {
+    const second = await mount()
+    try {
+      const before = [first.notices, second.notices]
+      for (const rig of [first, second]) {
+        const marker = rig.lines().join('\n').match(/LINE_\d{3}/)?.[0]
+        const point = marker === undefined ? null : rig.find(marker)
+        if (point === null) throw new Error('visible selection marker missing')
+        rig.press(point.col, point.row)
+        rig.drag(point.col + 3, point.row)
+        rig.release(point.col + 3, point.row)
+        check('root selection reaches its own output once', await settled(() => rig.clipboardWrites === 1))
+        if (rig === first) {
+          check('only the active root sent a notification', first.notices === before[0] + 1 && second.notices === before[1])
+          check('the idle sibling has no clipboard write', second.clipboardWrites === 0)
+        }
+      }
+      check('one notification per root after both gestures', first.notices === before[0] + 1 && second.notices === before[1] + 1)
+      check('one clipboard write per root after both gestures', first.clipboardWrites === 1 && second.clipboardWrites === 1)
+    } finally { await second.unmount() }
+    check('closing the sibling keeps the first root selection', first.ink.hasTextSelection())
+  } finally { await first.unmount() }
 }
 
 // The source marker under/before the settled pointer is the independent end
@@ -501,7 +550,7 @@ type ProbeInk = {
   clearTextSelection(): void
   setSelectionBgColor(color: string): void
 }
-type ProbeLayout = { top: number; height: number; prefix: number }
+type ProbeLayout = { top: number; height: number; prefix: number; count: number }
 const SOURCE = Array.from({ length: 100 }, (_, i) => `LINE_${String(i).padStart(2, '0')}_abcdefghij`)
 
 function sourceSelection(first: number, last: number, firstCol = 0, lastCol = SOURCE[last]!.length - 1): string {
@@ -533,7 +582,7 @@ async function mountProbe(pane = false, source: readonly string[] = SOURCE) {
   const scroll = React.createRef<ScrollBoxHandle>()
   const sourceNodes = source.map(() => React.createRef<DOMElement>())
   let inputReady = false
-  let layout: ProbeLayout = { top: 0, height: 10, prefix: 0 }
+  let layout: ProbeLayout = { top: 0, height: 10, prefix: 0, count: source.length }
   function Scene() {
     useInput((input, key) => {
       if (input === 'x') inputReady = true
@@ -548,7 +597,7 @@ async function mountProbe(pane = false, source: readonly string[] = SOURCE) {
         {layout.top > 0 && <Box height={layout.top} flexShrink={0}><Text>HEADER</Text></Box>}
         <ScrollBox ref={scroll} width={width} height={layout.height} flexDirection="column" flexShrink={0}>
           {Array.from({ length: layout.prefix }, (_, i) => <Box key={`prefix-${i}`} height={1} flexShrink={0}><Text>PREFIX</Text></Box>)}
-          {source.map((line, i) => <Box key={i} ref={sourceNodes[i]} height={1} flexShrink={0}><Text>{line}</Text></Box>)}
+          {source.slice(0, layout.count).map((line, i) => <Box key={i} ref={sourceNodes[i]} height={1} flexShrink={0}><Text>{line}</Text></Box>)}
         </ScrollBox>
         <Text>FOOTER</Text>
       </Box>
@@ -795,6 +844,30 @@ async function scenarioRetainedGeometry(): Promise<void> {
   }
 }
 
+async function scenarioNegativeAnchorShrink(): Promise<void> {
+  const rig = await mountProbe()
+  try {
+    rig.handle.scrollTo(0)
+    await rig.paint(0)
+    await rig.press(0, 5)
+    await rig.drag(8, 6)
+    await rig.release(8, 6)
+    const expected = sourceSelection(5, 6, 0, 8)
+    check('负锚点收缩前复制精确选中源行', rig.copy() === expected)
+    const before = rig.viewport()
+    rig.handle.scrollToElement(rig.sourceNodes[0]!.current!, -3)
+    rig.relayout({ count: 20 })
+    await ready('negative anchor shrink', () => rig.handle.getScrollHeight() === 20 && rig.handle.getScrollTop() === 0)
+    await rig.flush()
+    check('负锚点收缩保持顶部可见正文', JSON.stringify(rig.viewport()) === JSON.stringify(before))
+    check('负锚点归零不产生选区滚动位移', JSON.stringify(rig.state()) === JSON.stringify({
+      anchor: { col: 0, row: 5 }, focus: { col: 8, row: 6 },
+    }), JSON.stringify(rig.state()))
+    const copied = rig.copy()
+    check('负锚点收缩后仍复制原选中源行', copied === expected, JSON.stringify(copied))
+  } finally { await rig.unmount() }
+}
+
 async function scenarioJumpCancellation(): Promise<void> {
   for (const jump of ['scrollTo', 'scrollToElement', 'scrollToBottom'] as const) {
     for (const timing of ['none', 'same-batch', 'later'] as const) for (const heldClamp of [false, true]) {
@@ -840,12 +913,13 @@ async function scenarioJumpCancellation(): Promise<void> {
 }
 
 for (const [name, scenario] of [
-  ['Chat drag', scenarioA], ['Chat retained', scenarioB], ['Chat bottom', scenarioBottomEdge], ['footer', scenarioFooterGuard],
+  ['independent roots', scenarioRootOwnership], ['Chat drag', scenarioA], ['Chat retained', scenarioB], ['Chat bottom', scenarioBottomEdge], ['footer', scenarioFooterGuard],
   ['source hard newlines', scenarioHardLineEndings],
   ['middle focus', scenarioMiddleFocus], ['direction flip', scenarioDirectionFlip], ['press before motion', scenarioPressBeforeMotion],
   ['anchor correction', scenarioAnchorCorrection], ['pane resize', scenarioPaneResize],
   ['viewport capture', scenarioViewportCapture], ['retained geometry', scenarioRetainedGeometry],
   ['jump cancellation', scenarioJumpCancellation],
+  ['negative anchor shrink', scenarioNegativeAnchorShrink],
 ] as const) {
   try { await scenario() }
   catch (error) { check(name, false, error instanceof Error ? error.message : String(error)) }

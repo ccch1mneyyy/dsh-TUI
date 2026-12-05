@@ -5,12 +5,16 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
+import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import AgentRegistry, { type Agent, type AgentHandle } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -77,6 +81,7 @@ process.env.USERPROFILE = root
 process.env.DSH_HOME = join(root, 'home')
 process.env.DSH_TUI_LANG = 'en'
 const { createFreshAgent, isUnstoredFreshSession, INITIAL_POLICY_EVENTS } = await import('../src/dsh-adapter/fresh-agent.js')
+const { attachForkToWorkspace } = await import('../src/dsh-adapter/workspace.js')
 const { createChannel } = await import('../src/dsh-adapter/channel.js')
 const { createForkSessionAction } = await import('../src/dsh-adapter/channel/session-fork.js')
 const { createRewindToAction } = await import('../src/dsh-adapter/channel/session-rewind.js')
@@ -793,6 +798,39 @@ async function verifyCutPolicyReplay(): Promise<void> {
       await ctx.plugin(plugin)
     }
     await ctx.plugin(JsonlSessionPersistence, { root: policyRoot, compression: 'none' })
+    const storageRoot = join(policyRoot, 'registry')
+    await ctx.plugin(Storage)
+    await ctx.plugin(StorageJson, { root: storageRoot })
+    await ctx.plugin(StorageDomain, { backend: 'json' })
+    const initialRegistry = await ctx.plugin(WorkspaceRegistry)
+    let workspace = await ctx.workspaceRegistry.create(policyRoot)
+    const attachmentCalls = new Map<SessionId, number>()
+    const registrationEntered = Promise.withResolvers<void>()
+    const permitRegistration = Promise.withResolvers<void>()
+    const completionOrder: string[] = []
+    let pausedId: SessionId | undefined
+    const observeAttachments = (): void => {
+      const realAttach = workspace.attachSession.bind(workspace)
+      workspace.attachSession = async id => {
+        attachmentCalls.set(id, (attachmentCalls.get(id) ?? 0) + 1)
+        if (id === pausedId) {
+          registrationEntered.resolve()
+          await permitRegistration.promise
+        }
+        await realAttach(id)
+        if (id === pausedId) completionOrder.push('registered')
+      }
+    }
+    observeAttachments()
+    const onDisk = (session: Session): boolean => {
+      const document = JSON.parse(readFileSync(join(storageRoot, 'workspace.json'), 'utf8'))
+      return document.tables.workspaces[workspace.id].sessionIds.includes(session.id)
+    }
+    const checkOwnership = (session: Session, expected: boolean): void => {
+      assert.equal(workspace.sessionIds.includes(session.id), expected, 'workspace registry membership')
+      assert.equal(onDisk(session), expected, 'durable workspace membership')
+      assert.equal(attachmentCalls.get(session.id) ?? 0, expected ? 1 : 0, 'attach invocation count')
+    }
     await ctx.plugin(AgentLoop, { agents: [] })
     await ctx.plugin(SandboxPolicy, { mode: 'workspace-write' })
     await ctx.plugin(Approval)
@@ -807,6 +845,24 @@ async function verifyCutPolicyReplay(): Promise<void> {
       void ctx.sessions.flush(session)
     })
     const persistence = concreteService(ctx.sessionPersistence)
+    const pauseFirstAppend = (fail = false) => {
+      const entered = Promise.withResolvers<void>()
+      const permit = Promise.withResolvers<void>()
+      const createWriter = persistence.create
+      persistence.create = async function (header, config) {
+        const writer = await createWriter.call(this, header, config)
+        const append = writer.append.bind(writer)
+        writer.append = async events => {
+          writer.append = append
+          entered.resolve()
+          await permit.promise
+          if (fail) throw new Error('injected first append failure')
+          await append(events)
+        }
+        return writer
+      }
+      return { entered: entered.promise, resume: permit.resolve, restore: () => { persistence.create = createWriter } }
+    }
     const artifact = (session: Session): string => persistence.locate(session.header).path
     const fresh = async (id: string): Promise<AgentHandle> => {
       const handle = await createFreshAgent(ctx, ctx.agents, {
@@ -891,6 +947,27 @@ async function verifyCutPolicyReplay(): Promise<void> {
       return forks[0]!
     }
 
+    const waiting = (await driveFork(shell.agent.session)).agent.session
+    const idle = (await driveFork(shell.agent.session)).agent.session
+    await initialRegistry.dispose()
+    const bare = (await driveFork(shell.agent.session)).agent.session
+    for (const child of [waiting, bare]) {
+      title(child, 'first suffix during provider replacement')
+      await ctx.sessions.flush(child)
+      assert.deepEqual(await stored(child), child.snapshotEvents())
+      assert.equal(onDisk(child), false)
+    }
+    await ctx.plugin(WorkspaceRegistry)
+    workspace = await ctx.workspaceRegistry.create(policyRoot)
+    observeAttachments()
+    await Promise.all([waiting, idle, bare].map(child => ctx.sessions.flush(child)))
+    checkOwnership(waiting, true)
+    checkOwnership(idle, false)
+    checkOwnership(bare, false)
+    assert.equal(existsSync(artifact(idle)), false)
+    assert.deepEqual(await stored(waiting), waiting.snapshotEvents())
+    console.log('PASS a fork whose first suffix lands between registries retries without publishing bare or idle forks')
+
     const shellChild = await driveFork(shell.agent.session)
     assert.deepEqual(policyOf(ctx, shellChild.agent), RESTRICTED_POLICY, '(B) the unseeded /fork child keeps the shell policy')
     assert.equal(isUnstoredFreshSession(shellChild.agent.session), true, '(B) and it is still unpublished')
@@ -898,7 +975,9 @@ async function verifyCutPolicyReplay(): Promise<void> {
     assert.equal(existsSync(artifact(shellChild.agent.session)), false, '(B) and it leaves no log on disk')
     console.log('PASS CR-1 /fork: an unseeded child keeps the shell policy and stays unpublished')
 
+    checkOwnership(shellChild.agent.session, false)
     const seededChild = await driveFork(talker.agent.session)
+    checkOwnership(seededChild.agent.session, true)
     assert.deepEqual(policyOf(ctx, seededChild.agent), RESTRICTED_POLICY, '(C) a source with real content keeps its policy on the seeded branch')
     assert.equal(isUnstoredFreshSession(seededChild.agent.session), false, '(C) and still takes the seeded branch — the widening did not swallow it')
     assert.ok(await settled(() => existsSync(artifact(seededChild.agent.session))), '(C) which publishes the copied prefix')
@@ -908,6 +987,52 @@ async function verifyCutPolicyReplay(): Promise<void> {
       '(C) the copied prefix is byte for byte the source log',
     )
     console.log('PASS CR-1 /fork reverse: a source with real content is unchanged, policy included')
+
+    const storedUnregisteredFork = async (): Promise<Session> => {
+      const child = (await driveFork(shell.agent.session)).agent.session
+      const ledger = join(storageRoot, 'workspace.json')
+      // JSONL stays writable while the real registry's atomic replace fails.
+      renameSync(ledger, ledger + '.saved')
+      mkdirSync(ledger)
+      try {
+        child.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'keep once' }] }), { surfaceOp: 'append' })
+        await ctx.sessions.flush(child)
+        assert.ok((attachmentCalls.get(child.id) ?? 0) > 0)
+        assert.equal(workspace.sessionIds.includes(child.id), false)
+        assert.ok((await stored(child)).some(event => event.type === 'user/message'))
+      } finally {
+        rmSync(ledger, { recursive: true })
+        renameSync(ledger + '.saved', ledger)
+      }
+      assert.equal(onDisk(child), false)
+      return child
+    }
+    for (const retry of ['event', 'flush'] as const) {
+      const child = await storedUnregisteredFork()
+      const attempts = attachmentCalls.get(child.id)!
+      if (retry === 'event') title(child, 'registry recovered')
+      else await Promise.all([ctx.sessions.flush(child), ctx.sessions.flush(child)])
+      assert.ok(await settled(() => onDisk(child)), `the next ${retry} registers the stored fork`)
+      await ctx.sessions.flush(child)
+      assert.equal(attachmentCalls.get(child.id), attempts + 1)
+      assert.deepEqual(await stored(child), child.snapshotEvents())
+      console.log(`PASS a persisted fork retries a failed workspace write on the next ${retry} without replaying JSONL`)
+    }
+
+    if (negativeControls) {
+      const preFix = await fresh('cut-pre-fix')
+      assert.notDeepEqual(policyOf(ctx, preFix.agent), RESTRICTED_POLICY, 'negative control: without the replay an unseeded child loses the source policy')
+      assert.deepEqual(policyOf(ctx, preFix.agent), { plan: false, sandbox: 'workspace-write', approval: 'ask', preset: 'workspace-write' }, 'negative control: it falls back to the deployment defaults')
+      await sleep(250) // 固定窗:探针 — an absent artifact is already true, so the window is what makes the silence observable.
+      assert.equal(existsSync(artifact(preFix.agent.session)), false, 'negative control: and it publishes nothing, so only the policy assertion can see the loss')
+      console.log('PASS negative control: an unseeded child without the replay loses the source policy while publishing nothing')
+
+      const started = await fresh('cut-pre-fix-started')
+      title(started.agent.session, 'a replayed non-policy event')
+      assert.equal(isUnstoredFreshSession(started.agent.session), false, 'negative control: a non-policy append starts the deferral')
+      assert.ok(await settled(() => existsSync(artifact(started.agent.session))), 'negative control: and that replay publishes the shell')
+      console.log('PASS negative control: replaying a non-policy cut event starts the deferral and publishes the shell')
+    }
 
     const rewound = await fresh('cut-rewind-source')
     restrictPolicy(ctx, rewound.agent)
@@ -937,23 +1062,89 @@ async function verifyCutPolicyReplay(): Promise<void> {
       assert.equal(isUnstoredFreshSession(child.session), true, '(D) and it is still unpublished')
       await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
       assert.equal(existsSync(artifact(child.session)), false, '(D) and it leaves no log on disk')
+      checkOwnership(child.session, false)
+      const retryGate = pauseFirstAppend(true)
+      try {
+        assert.equal(await rewindChannel.rewindToNode(String(rewound.agent.session.id), rows[0]!.seq!, 'rewind'), 'first prompt')
+      } finally { retryGate.restore() }
+      const treeChild = ctx.agents.get(SessionId(rewindChannel.agentId))!.session
+      checkOwnership(child.session, false) // Abandoning the previous rewind did not publish it.
+      checkOwnership(treeChild, false)
+      assert.equal(existsSync(artifact(treeChild)), false)
+      treeChild.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'kept prompt' }] }), { surfaceOp: 'append' })
+      await retryGate.entered
+      const failedFlush = ctx.sessions.flush(treeChild)
+      try { checkOwnership(treeChild, false) } finally { retryGate.resume() }
+      await assert.rejects(failedFlush, /injected first append failure/)
+      checkOwnership(treeChild, false)
+      pausedId = treeChild.id
+      const observeFlush = (name: string): Promise<void> =>
+        ctx.sessions.flush(treeChild).then(() => { completionOrder.push(name) })
+      const flushes = [observeFlush('first retry'), observeFlush('second retry')]
+      await registrationEntered.promise
+      try {
+        assert.equal(onDisk(treeChild), false, 'the real registry has not been allowed to write yet')
+        title(treeChild, 'written while registration waits')
+        flushes.push(observeFlush('after title'))
+        await ctx.sessions.flush(seededChild.agent.session)
+        await setImmediate()
+        assert.deepEqual(completionOrder, [], 'every flush waits while workspace registration is blocked')
+      } finally {
+        permitRegistration.resolve()
+        await Promise.all(flushes)
+      }
+      assert.equal(completionOrder[0], 'registered')
+      assert.deepEqual(completionOrder.slice(1).sort(), ['after title', 'first retry', 'second retry'])
+
+      checkOwnership(treeChild, true)
+      const durable = await stored(treeChild)
+      assert.deepEqual(durable.map(event => event.seq), treeChild.snapshotEvents().map(event => event.seq))
+      assert.ok(durable.some(event => event.type === 'user/message'))
+      assert.ok(durable.some(event => event.type === 'session/title'))
+      await ctx.sessions.flush(treeChild)
+      checkOwnership(treeChild, true)
+      console.log('PASS fresh child ownership follows the first successful append once, including a flush retry')
       console.log('PASS CR-1 /rewind: an unseeded child keeps the cut policy and stays unpublished')
+      // A plugin can begin the first append before /tree finishes creating
+      // the child and asks for workspace ownership. Exercise both exits.
+      const cutDuringAppend = async () => {
+        const gate = pauseFirstAppend()
+        const stop = ctx.on('agent/created', ({ agent }) => title(agent.session, 'title during creation'))
+        try {
+          assert.equal(await rewindChannel.rewindToNode(String(rewound.agent.session.id), rows[0]!.seq!, 'rewind'), 'first prompt')
+          await gate.entered
+          return { gate, session: ctx.agents.get(SessionId(rewindChannel.agentId))!.session }
+        } catch (error) {
+          gate.resume()
+          throw error
+        } finally { stop(); gate.restore() }
+      }
+      const late = await cutDuringAppend()
+      try { checkOwnership(late.session, false) } finally { late.gate.resume() }
+      await ctx.sessions.flush(late.session)
+      checkOwnership(late.session, true)
+      assert.equal((await stored(late.session)).filter(event => event.type === 'session/title').length, 1)
+      console.log('PASS /tree adopts a first append started during agent creation exactly once')
+
+      const shutdownRetry = await storedUnregisteredFork()
+      const retryLog = artifact(shutdownRetry)
+      const { gate: exitGate, session: lastChild } = await cutDuringAppend()
+      const lastLog = artifact(lastChild)
+      try { checkOwnership(lastChild, false) } catch (error) { exitGate.resume(); throw error }
+      const disposed = ctx.root.fiber.dispose()
+      try {
+        await setImmediate()
+        assert.equal(ctx.get('workspaceRegistry'), undefined, 'root disposal has made new registry lookups inactive')
+        assert.equal(onDisk(lastChild), false)
+      } finally { exitGate.resume() }
+      await disposed
+      assert.ok(readFileSync(retryLog, 'utf8').includes('keep once'))
+      assert.ok(onDisk(shutdownRetry), 'provider disposal retries a failed registration before the registry closes')
+      assert.ok(readFileSync(lastLog, 'utf8').includes('title during creation'))
+      assert.equal(onDisk(lastChild), true, 'a first append completed during root disposal is accounted on disk')
+      assert.equal(attachmentCalls.get(lastChild.id), 1)
+      console.log('PASS root shutdown waits for a first fork append and its durable workspace registration')
     } finally { rewindChannel.releaseContributions() }
-
-    if (negativeControls) {
-      const preFix = await fresh('cut-pre-fix')
-      assert.notDeepEqual(policyOf(ctx, preFix.agent), RESTRICTED_POLICY, 'negative control: without the replay an unseeded child loses the source policy')
-      assert.deepEqual(policyOf(ctx, preFix.agent), { plan: false, sandbox: 'workspace-write', approval: 'ask', preset: 'workspace-write' }, 'negative control: it falls back to the deployment defaults')
-      await sleep(250) // 固定窗:探针 — an absent artifact is already true, so the window is what makes the silence observable.
-      assert.equal(existsSync(artifact(preFix.agent.session)), false, 'negative control: and it publishes nothing, so only the policy assertion can see the loss')
-      console.log('PASS negative control: an unseeded child without the replay loses the source policy while publishing nothing')
-
-      const started = await fresh('cut-pre-fix-started')
-      title(started.agent.session, 'a replayed non-policy event')
-      assert.equal(isUnstoredFreshSession(started.agent.session), false, 'negative control: a non-policy append starts the deferral')
-      assert.ok(await settled(() => existsSync(artifact(started.agent.session))), 'negative control: and that replay publishes the shell')
-      console.log('PASS negative control: replaying a non-policy cut event starts the deferral and publishes the shell')
-    }
   } finally {
     for (const handle of handles) await handle.dispose()
     await ctx.fiber.dispose()
@@ -961,10 +1152,57 @@ async function verifyCutPolicyReplay(): Promise<void> {
   }
 }
 
+async function verifyPermanentRegistryFailure(): Promise<void> {
+  const cwd = join(root, 'permanent-registry-failure')
+  const ctx = new Context()
+  try {
+    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+      await ctx.plugin(plugin)
+    }
+    await ctx.plugin(JsonlSessionPersistence, { root: join(cwd, 'sessions'), compression: 'none' })
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(Storage)
+    await ctx.plugin(StorageJson, { root: join(cwd, 'registry') })
+    await ctx.plugin(StorageDomain, { backend: 'json' })
+    await ctx.plugin(WorkspaceRegistry)
+    const workspace = await ctx.workspaceRegistry.create(cwd)
+    const workspaceId = workspace.id
+    const { agent } = await createFreshAgent(ctx, ctx.agents, { sessionId: SessionId('failed-registry-exit'), meta: { cwd } })
+    const session = agent.session
+    await attachForkToWorkspace(ctx, cwd, session)
+    const ledger = join(cwd, 'registry', 'workspace.json')
+    renameSync(ledger, ledger + '.saved')
+    mkdirSync(ledger)
+    let failures = 0
+    const attach = workspace.attachSession.bind(workspace)
+    workspace.attachSession = async id => {
+      try { await attach(id) } catch (error) { failures++; throw error }
+    }
+    title(session, 'keep this event once')
+    await ctx.sessions.flush(session)
+    assert.ok(failures > 0, 'the live registry write actually failed')
+    const failuresBeforeExit = failures
+    const log = concreteService(ctx.sessionPersistence).locate(session.header).path
+    const beforeExit = readFileSync(log, 'utf8')
+    assert.equal(beforeExit.split('keep this event once').length, 2)
+    await ctx.root.fiber.dispose()
+    assert.ok(failures > failuresBeforeExit, 'root shutdown attempted registration on the still-broken store')
+    assert.equal(statSync(ledger).isDirectory(), true)
+    assert.equal(readFileSync(log, 'utf8'), beforeExit)
+    const saved = JSON.parse(readFileSync(ledger + '.saved', 'utf8'))
+    assert.equal(saved.tables.workspaces[workspaceId].sessionIds.includes(session.id), false)
+    console.log('PASS root shutdown completes when the workspace write keeps failing and preserves the JSONL')
+  } finally { await ctx.fiber.dispose() }
+}
+
 try {
   const savedId = await verify('none')
   await verify('zstd')
   await verifyCutPolicyReplay()
+  const deadline = Promise.withResolvers<never>()
+  const timer = setTimeout(() => deadline.reject(new Error('root shutdown timed out with a failed workspace write')), 15_000)
+  try { await Promise.race([verifyPermanentRegistryFailure(), deadline.promise]) }
+  finally { clearTimeout(timer) }
   verifyHandoffs(savedId)
 } finally {
   rmSync(root, { recursive: true, force: true })

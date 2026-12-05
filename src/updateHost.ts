@@ -15,6 +15,7 @@
  */
 import { accessSync, constants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
+import { isActiveVitePlusPackage } from './dsh-adapter/vite-plus-install.js'
 import gt from 'semver/functions/gt.js'
 import prerelease from 'semver/functions/prerelease.js'
 import valid from 'semver/functions/valid.js'
@@ -22,7 +23,7 @@ import valid from 'semver/functions/valid.js'
 /** `DSH_TUI_DSH_PM=npm|pnpm` forces the package-manager classification. */
 export const DSH_PM_ENV = 'DSH_TUI_DSH_PM'
 
-export type HostInstaller = 'npm' | 'pnpm' | 'volta' | 'unknown'
+export type HostInstaller = 'npm' | 'pnpm' | 'volta' | 'vite-plus' | 'unknown'
 
 /** A detected global `dsh` install and the way this machine updates it. */
 export interface HostInstall {
@@ -422,6 +423,11 @@ export function detectHostInstall(
   if (isVoltaImage(dir, env)) {
     return { packageDir: dir, version, installer: 'volta', writable: false }
   }
+  // A Vite+ package lives in an npm-shaped private prefix. Only its owning
+  // dispatcher may update the active registration and package together.
+  if (isActiveVitePlusPackage(dir)) {
+    return { packageDir: dir, version, installer: 'vite-plus', writable: false }
+  }
   // Legacy globals put node_modules directly under the numbered slot; pnpm
   // 11/12 isolated groups insert an entity/hash directory before node_modules.
   // Capture that whole group, not its slot: its manifest proves membership.
@@ -586,6 +592,7 @@ export function hostManualCommands(
         : { ...PNPM_RELEASE_AGE_ENV, PNPM_HOME: install.pnpmHome }
       return [`${shellEnvPrefix(env, platform)}pnpm add -g ${spec}`]
     }
+    case 'vite-plus': return [`In the owning Vite+ environment, run: vp install -g ${spec}`]
     case 'volta': return [`volta install ${spec}`]
     case 'npm': {
       // A prefix with spaces must survive copy-paste as one argument.

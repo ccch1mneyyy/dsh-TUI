@@ -24,8 +24,12 @@
  * （外加 package.json 的版本号），旧全局安装里不存在新 lib 助手时同样
  * 可用。shellQuote 等小工具在此内联。
  *
- * 面向用户的消息走 MSG 双语表：与 TUI 的语言契约一致——
- * `DSH_TUI_LANG` 显式指定时从其值，否则默认中文（同 src/i18n.ts 的缺省）。
+ * 面向用户的消息走 MSG 双语表：判定顺序与 src/i18n.ts 的
+ * resolveStartupLang() 完全一致——`DSH_TUI_LANG` → 已持久化的 `/lang`
+ * 选择（~/.dsh-tui/lang.json）→ 系统 locale 猜测 → 中文。此前只认
+ * `DSH_TUI_LANG`，于是 `/lang en` 与非中文 locale 用户的 `--help` 仍是
+ * 整屏中文（TUI 本体两条都认，只有启动器漏了）。内联是因为本文件必须
+ * 零 lib/ 依赖；改 lang 判定时两边一起改。
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -77,6 +81,8 @@ const ownPackage = readJson(join(ownDir, 'package.json'))
 const ownVersion = ownPackage?.name === '@deepseek-harness-tui/dsh-tui' ? ownPackage.version : undefined
 const PACKAGE = '@deepseek-harness-tui/dsh-tui'
 const PROFILE = 'dsh-tui'
+// Consumer install contract (docs/getting-started), not the development pin.
+const MIN_INSTALL_PNPM_MAJOR = 10
 // Kept local so the launcher also works without compiled modules.
 /** 内置内核：只用于文案（"内置 dsh / claude / codex"）与 rescue/safe 提示。
  *  **不是校验来源**——插件后端由各自 profile 提供，启动器看不到，所以
@@ -133,7 +139,7 @@ const shellOpt = isWin ? { shell: true } : {}
 const cmd = (command, args) =>
   isWin ? [`${command} ${shellQuote(args).join(' ')}`, []] : [command, args]
 
-// dsh CLI 预检（`dsh --version`），异步起、不占关键路径：本包入口不需要 dsh CLI，
+// dsh CLI 按需预检（`dsh --version`）：本包入口不需要额外的 CLI 探测，
 // 只有 `dsh --profile` 出口（`requireDsh()`）与入口失败后的提示判定才消费结果。
 // **不能** unref：`requireDsh()` await 它时若这是唯一活跃句柄，Node 会把顶层 await
 // 判成永不结算、以 exit 13 终止启动器。
@@ -209,7 +215,29 @@ const supportsNode = (version, range) => {
 const nodeRange = ownPackage?.name === PACKAGE ? ownPackage.engines?.node : undefined
 const nodeSupported = supportsNode(process.versions.node, nodeRange)
 
-const lang = process.env.DSH_TUI_LANG === 'en' ? 'en' : 'zh'
+// 语言判定：与 src/i18n.ts resolveStartupLang() 同一套顺序（env → /lang
+// 持久化 → locale 猜测 → zh），两边改动同步。locale 猜测的语义照抄
+// detectLocaleLang()：空值 = 没选 locale（Windows 常态）→ 保持中文缺省；
+// zh* → 中文；其余任何已声明的 locale（en/fr/de/ja/…）→ 英文，德语用户
+// 不该拿到中文界面。
+const resolveLauncherLang = () => {
+  const envLang = process.env.DSH_TUI_LANG
+  if (envLang === 'en' || envLang === 'zh') return envLang
+  try {
+    // 与 src/utils/paths.ts homeDir() 同源：homedir() 为空时用
+    // USERPROFILE/HOME 兜底，否则读不到已存的偏好。
+    const home = homedir() || process.env.USERPROFILE || process.env.HOME || ''
+    const saved = JSON.parse(readFileSync(join(home, '.dsh-tui', 'lang.json'), 'utf8'))?.lang
+    if (saved === 'en' || saved === 'zh') return saved
+  } catch {
+    // 没有已存选择（文件缺失、非法 JSON、只读 home）：继续往下猜。
+  }
+  const raw = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || ''
+  const locale = raw.split('.')[0]?.toLowerCase() ?? ''
+  if (locale === '') return 'zh'
+  return locale.startsWith('zh') ? 'zh' : 'en'
+}
+const lang = resolveLauncherLang()
 const MSG = {
   nodeUnsupported: {
     en: `[dsh-tui] Node ${process.version} is unsupported (required: ${nodeRange}). Install a supported Node release from https://nodejs.org/en/download and reopen this terminal.`,
@@ -222,10 +250,6 @@ const MSG = {
   noDsh: {
     en: '[dsh-tui] dsh CLI not found. Install the official client first:\n  npm install -g @deepseek-ai/dsh',
     zh: '[dsh-tui] 未检测到 dsh CLI。请先安装官方客户端：\n  npm install -g @deepseek-ai/dsh',
-  },
-  noPnpm: {
-    en: '[dsh-tui] The first-time setup needs pnpm (dsh plugin delegates installs to it):\n  npm install -g pnpm   (or via corepack: corepack enable pnpm)',
-    zh: '[dsh-tui] 首次安装需要 pnpm（dsh plugin 会把安装转发给它）：\n  npm install -g pnpm   （或启用 corepack：corepack enable pnpm）',
   },
   bootstrapStart: {
     en: `[dsh-tui] First run — initializing the ${PROFILE} profile (${PACKAGE}@${installVersion})…`,
@@ -491,6 +515,8 @@ const MSG = {
     en: {
       dshMissing: 'not found — install it first:  npm install -g @deepseek-ai/dsh',
       pnpmMissing: 'not found — needed for install/update:  npm install -g pnpm',
+      pnpmUnsupported: v => `${v} is unsupported for installation; pnpm ${MIN_INSTALL_PNPM_MAJOR}+ is required:  npm install -g pnpm`,
+      pnpmUnknown: `cannot determine the pnpm version — installation needs pnpm ${MIN_INSTALL_PNPM_MAJOR}+:  npm install -g pnpm`,
       profileMissing: 'not installed — run `dsh-tui` once to bootstrap it',
       aligned: 'aligned',
       profileNewer: v => `profile is newer — align the launcher:  npm install -g ${PACKAGE}@${v}`,
@@ -504,6 +530,8 @@ const MSG = {
     zh: {
       dshMissing: '未找到——请先安装：  npm install -g @deepseek-ai/dsh',
       pnpmMissing: '未找到——安装/升级需要它：  npm install -g pnpm',
+      pnpmUnsupported: v => `${v} 不支持安装；需要 pnpm ${MIN_INSTALL_PNPM_MAJOR}+：  npm install -g pnpm`,
+      pnpmUnknown: `无法判断 pnpm 版本——安装需要 pnpm ${MIN_INSTALL_PNPM_MAJOR}+：  npm install -g pnpm`,
       profileMissing: '未安装——运行一次 `dsh-tui` 即可自举',
       aligned: '已对齐',
       profileNewer: v => `profile 较新——对齐启动器：  npm install -g ${PACKAGE}@${v}`,
@@ -709,11 +737,30 @@ const credentialRefDeclared = (home, name) => {
   return false
 }
 
+const probeVersion = command => {
+  const probe = spawnSync(...cmd(command, ['--version']), { stdio: 'pipe', encoding: 'utf8', ...shellOpt })
+  if (probe.error || probe.status !== 0) return undefined
+  // Only a version-shaped first line may be echoed; wrappers can print secrets.
+  const output = String(probe.stdout ?? '')
+  // The standalone POSIX installer accepts the same ASCII whitespace.
+  const line = command === 'pnpm'
+    ? output.replace(/^[\t-\r ]+|[\t-\r ]+$/g, '').split(/[\r\n]/, 1)[0]
+    : output.trim().split('\n', 1)[0]
+  return /^v?\d[\w.+-]*$/.test(line) ? line : '(version unreadable)'
+}
+const readPnpmStatus = () => {
+  const version = probeVersion('pnpm')
+  const parsed = /^v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version ?? '')
+  const supported = parsed !== null && Number(parsed[1]) >= MIN_INSTALL_PNPM_MAJOR
+  const L = msg('doctorLabels')
+  const detail = supported ? version : version === undefined ? L.pnpmMissing
+    : parsed === null ? L.pnpmUnknown : L.pnpmUnsupported(version)
+  return { supported, detail }
+}
+
 // ─── doctor 检查逻辑（doctor 子命令与 safe 会话共用）──────────────────────────
-// 输出与退出语义与单命令时代逐字一致：版本探针白名单回显、密钥只报
-// truthiness（env 或凭据库 ref 任一命中即视为已设置）、仅 dsh 缺失为硬
-// 失败。safe 复用同一函数——两个入口的 diagnostics 不许分叉（对齐 doctor
-// 与 TUI 内 /doctor 的既有契约）。
+// 版本探针白名单回显、密钥只报状态；Node/dsh 的硬失败语义保持。
+// pnpm 行报告安装能力，不能阻止已安装的会话运行。safe 复用同一检查。
 const runDoctorChecks = () => {
   const L = msg('doctorLabels')
   const lines = []
@@ -724,15 +771,6 @@ const runDoctorChecks = () => {
     ? `${process.version} · ${process.platform} ${process.arch}`
     : msg(nodeSupported === false ? 'nodeUnsupported' : 'nodeUnknown'))
   if (nodeSupported !== true) hardFailure = true
-  const probeVersion = command => {
-    const probe = spawnSync(...cmd(command, ['--version']), { stdio: 'pipe', encoding: 'utf8', ...shellOpt })
-    if (probe.error || probe.status !== 0) return undefined
-    // 白名单校验：只回显版本号形状的首行。诊断输出的红线是绝不泄露密钥，
-    // 而 PATH 上的 wrapper 理论上可以把任意环境变量 echo 进 --version——
-    // 不匹配版本形状的输出一律不转印。
-    const line = String(probe.stdout ?? '').trim().split('\n')[0] ?? ''
-    return /^v?\d[\w.+-]*$/.test(line) ? line : '(version unreadable)'
-  }
   const dshVersion = probeVersion('dsh')
   if (dshVersion === undefined) {
     hardFailure = true
@@ -740,8 +778,8 @@ const runDoctorChecks = () => {
   } else {
     report(true, 'dsh', dshVersion)
   }
-  const pnpmVersion = probeVersion('pnpm')
-  report(pnpmVersion !== undefined, 'pnpm', pnpmVersion ?? L.pnpmMissing)
+  const pnpm = readPnpmStatus()
+  report(pnpm.supported, 'pnpm', pnpm.detail)
   const profileVersion = readJson(installedPkgPath)?.version
   if (profileVersion === undefined) {
     report(false, 'profile', `${L.profileMissing}  (${profileDir})`)
@@ -1039,9 +1077,9 @@ const isInteractive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY)
 
 // 子进程异常退出后终端可能停在脏状态（alt-screen/鼠标/隐藏光标——清理
 // 责任在 TUI 的 ink 退出路径，不保证完成）。进入询问/菜单前做最小恢复，
-// Reset the screen and mouse modes before prompting after a child exit.
+// Reset the screen, mouse, focus reporting and bracketed paste before readline.
 const restoreTerminalMinimal = () => {
-  process.stdout.write('\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h')
+  process.stdout.write('\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?25h')
 }
 
 const askSafeEntry = async pendingExitCode => {
@@ -1390,9 +1428,9 @@ const bootstrapProfile = () => {
     console.error(msg('noDsh'))
     process.exit(1)
   }
-  const pnpmProbe = spawnSync(...cmd('pnpm', ['--version']), { stdio: 'pipe', ...shellOpt })
-  if (pnpmProbe.error || pnpmProbe.status !== 0) {
-    console.error(msg('noPnpm'))
+  const pnpm = readPnpmStatus()
+  if (!pnpm.supported) {
+    console.error(`[dsh-tui] ${pnpm.detail}`)
     process.exit(1)
   }
   console.log(msg('bootstrapStart'))
@@ -1541,15 +1579,15 @@ if (subcommand === 'update') {
     console.error(msg('updateUnavailable'))
     process.exit(1)
   }
-  process.exit(await cliUpdate(PROFILE))
-}
-
-// ─── 子命令：migrate ─────────────────────────────────────────────────────────
-// 跨代理会话迁移（claude-code / codex / omp → DSH sessions）。与 update 同
-// 一条委托路径：动态 import **profile 的**编译产物（瘦壳零 lib 依赖不变），
-// 落盘走上游官方 JsonlSessionPersistence（见 src/dsh-adapter/migrate/）。
-// profile 未初始化时先自举；产物缺失或旧版无 cliMigrate 导出给升级指引。
-if (subcommand === 'migrate') {
+  // Let registry I/O drain on Windows. An older profile updater may leave a
+  // response open, so give it one registry timeout without keeping Node alive.
+  process.exitCode = await cliUpdate(PROFILE)
+  setTimeout(() => process.exit(), 4_000).unref()
+} else if (subcommand === 'migrate') {
+  // 跨代理会话迁移（claude-code / codex / omp → DSH sessions）。与 update 同
+  // 一条委托路径：动态 import **profile 的**编译产物（瘦壳零 lib 依赖不变），
+  // 落盘走上游官方 JsonlSessionPersistence（见 src/dsh-adapter/migrate/）。
+  // profile 未初始化时先自举；产物缺失或旧版无 cliMigrate 导出给升级指引。
   if (!profileReady()) bootstrapProfile()
   const migrateDir = join(profilePkgDir, 'lib', 'types', 'dsh-adapter', 'migrate')
   const cli = join(migrateDir, 'cli.js')
@@ -1576,12 +1614,9 @@ if (subcommand === 'migrate') {
     console.error(msg('migrateFailed')(reason))
     process.exit(1)
   }
-}
-
-// ─── 全局副本：瘦壳角色 ───────────────────────────────────────────────────────
-// DSH_TUI_NO_DELEGATE=1 是测试/调试逃生口：强制走完整逻辑（verify-launcher
-// 的沙箱用它直接驱动全量路径；现场排查委托链时同样可用）。
-if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
+} else if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
+  // 全局副本：瘦壳角色。DSH_TUI_NO_DELEGATE=1 是测试/调试逃生口：
+  // 强制走完整逻辑（verify-launcher 的沙箱用它直接驱动全量路径；现场排查委托链时同样可用）。
   if (!profileReady()) bootstrapProfile()
   // Refuse to delegate into a profile from an older release line: the profile
   // copy would launch `dsh --profile dsh-tui` against a composition built from
@@ -1609,9 +1644,6 @@ if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_
   forwardExit(child)
 } else {
   // ─── profile 副本（或源码运行）：完整启动逻辑 ─────────────────────────────
-  // dsh CLI 预检：异步起，结果在要起 dsh 的出口才消费（见 probeDsh）。
-  void probeDsh()
-
   let installedVersion
   try {
     installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version

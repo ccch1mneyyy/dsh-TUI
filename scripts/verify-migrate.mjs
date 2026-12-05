@@ -27,11 +27,23 @@
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
 const { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } = await import('@deepseek-ai/dsh-session')
+// Chat imports the migration adapter list before its first frame. Only an
+// actual import operation needs the JSONL writer.
+const persistenceUrl = import.meta.resolve('@deepseek-ai/dsh-session-persistence-jsonl')
+let persistenceLoaded = false
+const loadProbe = registerHooks({
+  load(url, context, nextLoad) {
+    const result = nextLoad(url, context)
+    if (url === persistenceUrl) persistenceLoaded = true
+    return result
+  },
+})
 const { importSessions, migrationSessionId } = await import('../src/dsh-adapter/migrate/index.js')
 const { sessionize } = await import('../src/dsh-adapter/migrate/sessionize.js')
 const { migrationUuid } = await import('../src/dsh-adapter/migrate/uuid.js')
@@ -131,7 +143,10 @@ const fakeAdapter = { id: 'fixture', label: 'Fixture', roots: () => [], discover
 const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
 {
   const sessions = fixtureSessions()
+  check('discovery and session preparation leave JSONL unloaded', !persistenceLoaded)
   const run = await importSessions(fakeAdapter, root, sessions)
+  check('the first import loads JSONL', persistenceLoaded)
+  loadProbe.deregister()
   check('2a. 三条会话全部导入', run.imported === 3 && run.failed === 0, JSON.stringify(run))
 
   const JsonlSessionPersistenceModule = await import('@deepseek-ai/dsh-session-persistence-jsonl')

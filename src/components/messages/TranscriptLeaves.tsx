@@ -150,6 +150,7 @@ export function ToolLeafRow({
   smoothReveal,
   fresh,
   revealVersion,
+  revealOwner,
   foldTerminalCommand,
   onClick,
   onOpenFile,
@@ -171,6 +172,7 @@ export function ToolLeafRow({
   smoothReveal?: boolean
   fresh?: boolean
   revealVersion?: number
+  revealOwner?: object
   foldTerminalCommand?: boolean
   onClick?(event: ClickEvent): void
   onOpenFile?: (path: string) => void
@@ -198,6 +200,7 @@ export function ToolLeafRow({
         smoothReveal={smoothReveal}
         fresh={fresh}
         revealVersion={revealVersion}
+        revealOwner={revealOwner}
         foldTerminalCommand={foldTerminalCommand}
         onClick={onClick}
         onOpenFile={onOpenFile}

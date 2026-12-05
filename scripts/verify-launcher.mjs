@@ -63,7 +63,7 @@ mkdirSync(stubDir, { recursive: true })
 // macOS 没有 /proc，输入重定向失败的错误由 shell 写到 stderr，会经继承的
 // stderr 污染后面的 silent 断言。
 writeFileSync(join(stubDir, 'dsh'), '#!/bin/sh\nprintf \'%s\\n\' "$(ps -o comm= -p $PPID 2>/dev/null)" >> "$DSH_STUB_LOG.comm"\nif [ -r /proc/$PPID/cmdline ]; then printf \'%s\\n\' "$(tr \'\\000\' \' \' < /proc/$PPID/cmdline 2>/dev/null)" >> "$DSH_STUB_LOG.cmdline"; fi\nfor a in "$@"; do printf \'<%s>\' "$a"; done >> "$DSH_STUB_LOG"\nprintf \'\\n\' >> "$DSH_STUB_LOG"\nprintf \'%s\\n\' "${DSH_BUNDLED_SKILL_DIR-<unset>}" >> "$DSH_STUB_LOG.env"\nprintf \'%s\\n\' "${DSH_TUI_LAUNCHER_PATH-<unset>}" >> "$DSH_STUB_LOG.launcher"\nif [ "$1" = "plugin" ]; then\n  c="$DSH_STUB_LOG.count"\n  n=$(cat "$c" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$c"\n  if [ "$n" -le "${DSH_STUB_ADD_FAILS:-0}" ]; then\n    [ -n "$DSH_STUB_ADD_SIG" ] && printf \'%s\\n\' "$DSH_STUB_ADD_SIG"\n    exit "${DSH_STUB_ADD_EXIT_CODE:-1}"\n  fi\n  if [ -z "$DSH_STUB_ADD_NOCREATE" ]; then\n    d="$DSH_HOME/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui"\n    mkdir -p "$d" && printf \'{"version":"%s"}\' "${DSH_STUB_PKG_VERSION:-0.0.0-stub}" > "$d/package.json"\n  fi\n  exit 0\nfi\nif [ "$1" = "--profile" ]; then exit "${DSH_STUB_EXIT:-0}"; fi\nexit 0\n')
-writeFileSync(join(stubDir, 'pnpm'), '#!/bin/sh\nexit 0\n')
+writeFileSync(join(stubDir, 'pnpm'), '#!/bin/sh\nprintf "%s\\n" "${PNPM_STUB_VERSION-11.21.0}"\nexit "${PNPM_STUB_FAIL:-0}"\n')
 chmodSync(join(stubDir, 'dsh'), 0o755)
 chmodSync(join(stubDir, 'pnpm'), 0o755)
 // Windows：启动器经 shell:true 走 cmd，只认 .cmd/.bat，扩展名无关的 sh 脚本
@@ -75,7 +75,7 @@ if (isWin) {
     '@echo off\r\nnode -e "const fs=require(\'fs\');const a=process.argv.slice(1);fs.appendFileSync(process.env.DSH_STUB_LOG,a.map(v=>\'<\'+v+\'>\').join(\'\')+\'\\n\');fs.appendFileSync(process.env.DSH_STUB_LOG+\'.env\',(process.env.DSH_BUNDLED_SKILL_DIR||\'<unset>\')+\'\\n\');fs.appendFileSync(process.env.DSH_STUB_LOG+\'.launcher\',(process.env.DSH_TUI_LAUNCHER_PATH||\'<unset>\')+\'\\n\');if(a[0]===\'plugin\'){const c=process.env.DSH_STUB_LOG+\'.count\';let n=0;try{n=Number(fs.readFileSync(c,\'utf8\'))||0}catch(e){}n++;fs.writeFileSync(c,String(n));if(n<=Number(process.env.DSH_STUB_ADD_FAILS||0)){if(process.env.DSH_STUB_ADD_SIG)console.log(process.env.DSH_STUB_ADD_SIG);process.exit(Number(process.env.DSH_STUB_ADD_EXIT_CODE||1));}if(!process.env.DSH_STUB_ADD_NOCREATE){const d=process.env.DSH_HOME+\'/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui\';fs.mkdirSync(d,{recursive:true});fs.writeFileSync(d+\'/package.json\',JSON.stringify({version:process.env.DSH_STUB_PKG_VERSION||\'0.0.0-stub\'}));}process.exit(0);}process.exit(a[0]===\'--profile\'?Number(process.env.DSH_STUB_EXIT||0):0)" -- %*\r\n@exit /b %errorlevel%\r\n',
     'ascii',
   )
-  writeFileSync(join(stubDir, 'pnpm.cmd'), '@echo off\r\n@exit /b 0\r\n', 'ascii')
+  writeFileSync(join(stubDir, 'pnpm.cmd'), '@echo off\r\n@if defined PNPM_STUB_FAIL exit /b 1\r\n@node -e "console.log(process.env.PNPM_STUB_VERSION ?? \'11.21.0\')"\r\n', 'ascii')
 }
 // cmd.exe 需要 PATH 里的 node（stub 依赖）与 System32（shell 解释器）；
 // PATH 分隔符平台不同。
@@ -132,11 +132,12 @@ function stubLauncherPaths() {
   }
 }
 
-function runBin(args, extraEnv = {}, { delegating = false } = {}) {
+function runBin(args, extraEnv = {}, { delegating = false, ...spawnOptions } = {}) {
   return spawnSync(process.execPath, [bin, ...args], {
     env: {
       PATH: stubPath,
       HOME: tmp,
+      USERPROFILE: tmp,
       DSH_HOME: home,
       DSH_STUB_LOG: stubLog,
       // stub 安装创建的判定文件版本默认与启动器对齐——否则自举后的版本
@@ -154,9 +155,80 @@ function runBin(args, extraEnv = {}, { delegating = false } = {}) {
       ...extraEnv,
     },
     encoding: 'utf8',
+    ...spawnOptions,
   })
 }
 const runEntry = (args, extraEnv = {}) => runBin(args, { DSH_TUI_HOST_ENTRY: undefined, ...extraEnv })
+
+const runInstall = extraEnv => spawnSync('/bin/sh', [join(root, 'install.sh')], {
+  env: {
+    PATH: stubPath,
+    HOME: tmp,
+    USERPROFILE: tmp,
+    DSH_HOME: home,
+    DSH_STUB_LOG: stubLog,
+    DSH_STUB_PKG_VERSION: ownVersion,
+    ...extraEnv,
+  },
+  encoding: 'utf8',
+  timeout: 5000,
+})
+
+// The consumer floor is major 10, including its prereleases. All three entry
+// points read the same version-shaped first line; later wrapper output is private.
+for (const [version, supported] of [
+  ['9.0.0', false], ['10.0.0', true], ['11.21.0', true], ['v12.14.0', true],
+  ['10.0.0-rc.1', true], ['10.0.0+build.7', true], ['10.0.0-rc.1+build.7', true],
+  ['10.0.0-', false], ['10.0.0+', false], ['10.0.0-rc..1', false],
+  ['10.0.0+build..1', false], ['10.0.0+build+other', false], ['10.0.0-alpha_beta', false],
+  ['secret probe output', false], ['11.21.0\nwrapper-secret-marker', true],
+  ['wrapper-secret-marker\n11.21.0', false], ['  11.21.0\r\n', true],
+  ['11.21.0\r\nwrapper-secret-marker', true],
+  ['11.21.0\rwrapper-secret-marker', true], ['wrapper-secret-marker\r11.21.0', false], ['00010.0.0', true],
+  ['\u00a011.21.0\u00a0', false], ['\ufeff11.21.0', false],
+  ['\u300011.21.0\u3000', false], ['00009.0.0', false], ['9'.repeat(80) + '.0.0', true],
+]) {
+  const label = JSON.stringify(version)
+  const env = { PNPM_STUB_VERSION: version, DSH_TUI_LANG: 'en' }
+  const diagnostic = runBin(['doctor'], env)
+  check(`pnpm ${label}: doctor reports actual install support`, diagnostic.stdout.includes(`${supported ? '✓' : '✗'} pnpm:`))
+  check(`pnpm ${label}: diagnostics do not echo arbitrary output`,
+    !['secret probe output', 'wrapper-secret-marker'].some(marker => (diagnostic.stdout + diagnostic.stderr).includes(marker)))
+  setProfileVersion(undefined)
+  resetStubLog()
+  const start = runBin([], env)
+  const installed = stubCalls().some(call => call.includes('<plugin>') && call.includes('<add>'))
+  check(`pnpm ${label}: bootstrap only installs with a supported version`, installed === supported && start.status === (supported ? 0 : 1))
+  if (!supported) check(`pnpm ${label}: actionable upgrade hint`, /npm install -g pnpm/u.test(start.stderr) && !start.stderr.includes('secret probe output'))
+  if (!isWin) {
+    resetStubLog()
+    const install = runInstall(env)
+    const shellInstalled = stubCalls().some(call => call.includes('<plugin>') && call.includes('<add>'))
+    check(`pnpm ${label}: POSIX installer agrees with the launcher`, shellInstalled === supported && install.status === (supported ? 0 : 1))
+    check(`pnpm ${label}: POSIX installer does not echo wrapper output`,
+      !['secret probe output', 'wrapper-secret-marker'].some(marker => (install.stdout + install.stderr).includes(marker)))
+  }
+}
+if (isWin) console.log('SKIP: POSIX installer version parity (requires /bin/sh)')
+resetStubLog()
+setProfileVersion(undefined)
+const missingPnpm = runBin([], { PNPM_STUB_FAIL: '1', DSH_TUI_LANG: 'en' })
+check('pnpm missing: bootstrap refuses before installation', missingPnpm.status === 1 && !stubCalls().some(call => call.includes('<plugin>')))
+if (!isWin) {
+  resetStubLog()
+  const failedPnpm = runInstall({ PNPM_STUB_FAIL: '1', PNPM_STUB_VERSION: '11.21.0' })
+  check('pnpm probe fails: POSIX installer refuses even a version-shaped stdout',
+    failedPnpm.status === 1 && !stubCalls().some(call => call.includes('<plugin>')))
+}
+// An installed profile can run without the package manager; help/version are
+// likewise usable without an installer. The preflight belongs to bootstrap.
+setProfileVersion(ownVersion)
+resetStubLog()
+const oldPnpmInstalled = runBin([], { PNPM_STUB_VERSION: '9.0.0' })
+check('pnpm9: installed profile still launches', oldPnpmInstalled.status === 0 && stubCalls().some(call => call.startsWith('<--profile>')))
+for (const command of ['help', 'version']) {
+  check(`pnpm9: ${command} remains readable`, runBin([command], { PNPM_STUB_VERSION: '9.0.0' }).status === 0)
+}
 
 // --- 1. 残骸 profile 触发重新自举，版本号与本包对齐 ----------------------------
 setProfileVersion(undefined) // 目录在、package.json 不可读
@@ -399,7 +471,7 @@ check('shim: no bin fails loud with the reinstall hint', r.status === 1 && r.std
 check('shim: reinstall hint names the npm command', r.stderr.includes(`npm install -g --legacy-peer-deps ${PACKAGE}`))
 
 
-// --- 5. 消息双语：缺 dsh 时的报错（契约同 TUI：DSH_TUI_LANG 指定才生效，否则默认中文）
+// --- 5. 消息双语：显式语言 → 已存选择 → locale → 中文缺省 ------------------
 const envNoDsh = { PATH: noDshPath }
 r = runBin([], { ...envNoDsh, DSH_TUI_LANG: 'en' })
 check('i18n: DSH_TUI_LANG=en prints English', r.stderr.includes('dsh CLI not found'))
@@ -407,6 +479,40 @@ r = runBin([], { ...envNoDsh, DSH_TUI_LANG: 'zh' })
 check('i18n: DSH_TUI_LANG=zh prints Chinese', r.stderr.includes('未检测到 dsh CLI'))
 r = runBin([], envNoDsh)
 check('i18n: default (unset) prints Chinese', r.stderr.includes('未检测到 dsh CLI'))
+
+// The launcher has no profile config yet: match the runtime's env -> saved
+// /lang -> stated OS locale -> zh order, without importing compiled modules.
+const savedLangFile = join(tmp, '.dsh-tui', 'lang.json')
+mkdirSync(dirname(savedLangFile), { recursive: true })
+const localeHelp = env => runBin(['--help'], { DSH_TUI_LANG: undefined, ...env })
+for (const locale of ['en_US.UTF-8', 'de_DE.UTF-8', 'C.UTF-8']) {
+  r = localeHelp({ LANG: locale })
+  check(`i18n: locale ${locale} gives English help`, r.status === 0 && r.stdout.startsWith('Usage:'))
+}
+r = localeHelp({ LC_ALL: '', LC_MESSAGES: 'zh_CN.UTF-8', LANG: 'en_US.UTF-8' })
+check('i18n: empty LC_ALL falls through to LC_MESSAGES', r.stdout.startsWith('用法：'))
+r = localeHelp({ LC_ALL: 'en_US.UTF-8', LC_MESSAGES: 'zh_CN.UTF-8' })
+check('i18n: LC_ALL precedes LC_MESSAGES', r.stdout.startsWith('Usage:'))
+r = localeHelp({ LANG: '.UTF-8' })
+check('i18n: an empty locale stem keeps the runtime Chinese fallback', r.stdout.startsWith('用法：'))
+writeFileSync(savedLangFile, JSON.stringify({ lang: 'en' }))
+r = localeHelp({ LANG: 'zh_CN.UTF-8' })
+check('i18n: persisted English precedes OS locale', r.stdout.startsWith('Usage:'))
+r = localeHelp({ DSH_TUI_LANG: 'zh', LANG: 'en_US.UTF-8' })
+check('i18n: explicit Chinese precedes persisted English', r.stdout.startsWith('用法：'))
+r = runBin([], { ...envNoDsh, LANG: 'zh_CN.UTF-8' })
+check('i18n: persisted English applies to missing-dsh guidance too', r.status === 1 && r.stderr.includes('dsh CLI not found'))
+writeFileSync(savedLangFile, JSON.stringify({ lang: 'zh' }))
+r = localeHelp({ LANG: 'en_US.UTF-8' })
+check('i18n: persisted Chinese precedes OS locale', r.stdout.startsWith('用法：'))
+r = localeHelp({ DSH_TUI_LANG: 'en', LANG: 'zh_CN.UTF-8' })
+check('i18n: explicit English precedes persisted Chinese', r.stdout.startsWith('Usage:'))
+for (const badPref of ['{bad json', 'null', '[]', '{"lang":"xx"}']) {
+  writeFileSync(savedLangFile, badPref)
+  r = localeHelp({ DSH_TUI_LANG: 'xx', LANG: 'en_US.UTF-8' })
+  check(`i18n: invalid preference ${badPref} falls through to locale`, r.status === 0 && r.stdout.startsWith('Usage:'))
+}
+rmSync(savedLangFile)
 
 // --- 5.1 默认路由：入口回退到 dsh --profile，缺 dsh 时仍须给出安装指引。
 // 默认 env 把 DSH_TUI_HOST_ENTRY 钉在 '0'，这里显式取默认值。
@@ -456,6 +562,32 @@ check('host entry: DSH goes to the entry by default; an unusable dsh falls back 
 resetStubLog()
 r = runEntry([], { DSH_TUI_HOST_ENTRY: '0' })
 check('host entry: DSH_TUI_HOST_ENTRY=0 keeps DSH on dsh --profile too', launchCalls().length === 1 && !hostFallback(r))
+
+// An update may still have pending I/O when it returns its exit code (#1115).
+const updateLib = join(home, PKG_DIR, 'lib', 'types')
+const updateBin = join(home, PKG_DIR, 'bin')
+mkdirSync(updateLib, { recursive: true })
+mkdirSync(updateBin, { recursive: true })
+writeFileSync(join(updateBin, 'dsh-tui.js'), "console.error('unexpected update delegation'); process.exitCode = 86\n")
+writeFileSync(join(updateLib, 'update.js'), `
+exports.cliUpdate = async () => {
+  process.once('beforeExit', () => console.log('update drained'))
+  setImmediate(() => console.log('update callback ran'))
+  if (process.env.DSH_STUB_KEEP_OPEN) setInterval(() => {}, 60_000)
+  return Number(process.env.DSH_STUB_UPDATE_EXIT)
+}
+`)
+for (const [code, keepOpen] of [[0, false], [1, false], [42, true]]) {
+  resetStubLog()
+  const result = runBin(['update'], {
+    DSH_STUB_UPDATE_EXIT: String(code), DSH_STUB_KEEP_OPEN: keepOpen ? '1' : '',
+  }, { delegating: true, timeout: 12_000, killSignal: 'SIGKILL' })
+  const marker = keepOpen ? 'update callback ran' : 'update drained'
+  check(`update: preserves exit code ${code} after ${keepOpen ? 'a lingering handle' : 'draining'}`,
+    !result.error && result.status === code && result.stdout.includes(marker))
+  check(`update: exit code ${code} does not delegate or start a session`,
+    !result.stderr.includes('unexpected update delegation') && launchCalls().length === 0)
+}
 
 // --- 6. shellQuote 单元（win32 shell:true 路径的转义规则）---------------------
 check('shellQuote: plain tokens pass through', shellQuote(['plugin', '--profile', 'dsh-tui']).join(' ') === 'plugin --profile dsh-tui')

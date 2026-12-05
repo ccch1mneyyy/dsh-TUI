@@ -36,40 +36,48 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
     outputs:
-      code: ${{ steps.filter.outputs.code }}
+      code: ${{ steps.filter.outputs.code || 'true' }}
     steps:
-      - uses: actions/github-script@v9
-        id: filter
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
         with:
-          script: |
-            if (context.eventName !== 'pull_request') {
-              core.setOutput('code', 'true')
-              core.notice('非 pull_request 事件，按代码改动处理')
-              return
-            }
-            const files = await github.paginate(github.rest.pulls.listFiles, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
-              per_page: 100,
-            })
-            const DOCS_ONLY = [
-              /^docs\//,
-              /^README(_ZH)?\.md$/,
-              /^ADAPTER\.md$/,
-              /^CHANGELOG\.md$/,
-              /^\.github\/ISSUE_TEMPLATE\//,
-              /^\.github\/PULL_REQUEST_TEMPLATE(\.md)?$/,
-              /^LICENSE$/,
-            ]
-            const paths = files.map(f => f.filename)
-            // 空改动集按代码处理：宁可多跑一轮，不要漏跑。
-            const code = paths.length === 0
-              || paths.some(p => !DOCS_ONLY.some(re => re.test(p)))
-            core.setOutput('code', String(code))
-            core.notice(`${paths.length} 个文件改动，code=${code}`)
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changes in the tested merge
+        id: filter
+        if: github.event_name == 'pull_request'
+        run: |
+          # HEAD^1 is the base parent of GitHub's test merge. List both sides
+          # of a rename and keep arbitrary filenames delimited by NUL.
+          git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/guide-ci-paths"
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const paths = readFileSync(join(process.env.RUNNER_TEMP, 'guide-ci-paths'), 'utf8')
+            .split('\0').filter(Boolean)
+          const docsOnly = [
+            /^docs\//,
+            /^README(_ZH)?\.md$/,
+            /^ADAPTER\.md$/,
+            /^CHANGELOG\.md$/,
+            /^\.github\/ISSUE_TEMPLATE\//,
+            /^\.github\/PULL_REQUEST_TEMPLATE(\.md)?$/,
+            /^LICENSE$/,
+          ]
+          const otherPaths = paths.filter(path => !docsOnly.some(re => re.test(path)))
+          let code = paths.length === 0 || otherPaths.some(path => !path.startsWith('guide/'))
+          if (!code && otherPaths.length > 0) {
+            const { GUIDE_DIR, guideFiles } = await import('./scripts/guide-sources.mjs')
+            const copies = new Set(guideFiles().map(name => `${GUIDE_DIR}/${name}`))
+            code = otherPaths.some(path => !copies.has(path))
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `code=${code}\n`)
+          console.log(`${paths.length} 个路径变动，code=${code}`)
+          NODE
+      - name: Verify bundled guide copies
+        if: steps.filter.outputs.code == 'false'
+        run: node scripts/verify-guide.mjs
 
   # 代码 PR 必须关联 issue——docs/contributing.md「如何贡献」的 CI 落地：
   # bug 走 bug 表单开 issue，功能建议经 Discussions 认可后由维护者开跟踪
@@ -706,6 +714,11 @@ jobs:
       - name: Smoke-import compiled entry
         run: node -e "import('./lib/types/index.js').then(() => console.log('entry import ok')).catch(e => { console.error(e); process.exit(1) })"
 
+      - name: Vite+ host discovery (cross-platform)
+        run: |
+          node --import tsx/esm scripts/verify-vite-plus-host.ts --compiled
+          node --import tsx/esm scripts/verify-vite-plus-trampoline.ts --compiled
+
       # Regression for the macOS Unix-domain socket path limit.
       # Force an intentionally long TMPDIR: before the Darwin-specific
       # short-temp-root fix, verify-inject-channel would derive its fake HOME
@@ -718,6 +731,13 @@ jobs:
           TMPDIR="$LONG_TMPDIR" \
             node --import tsx/esm scripts/verify-inject-channel.mjs
 
+      # #1757 was reported on macOS; Linux already runs this in input-terminal.
+      # Exercise real process-group/pipe cleanup on Darwin too, including the
+      # forced timeout AFTER fake dsh readiness and the throwing callback.
+      - name: Entry delegate process cleanup (macOS)
+        if: runner.os == 'macOS'
+        run: node --import tsx/esm scripts/verify-entry-process-exit.ts
+
       # 安全模式的启动器门禁在观察档里也跑一遍：脚本自带 POSIX/Windows 两套
       # dsh 替身，本就不依赖 lib/ 产物。放进这里的理由是 required 的
       # input-terminal 组只在 ubuntu 跑，而 bin/dsh-tui.js 有 Windows 专属
@@ -725,8 +745,16 @@ jobs:
       - name: Independent CLI contract (cross-platform)
         run: pnpm verify:cli
 
+      - name: Offline no-op launcher repair (cross-platform)
+        run: node scripts/verify-cli-launcher-repair.mjs
+
       - name: Safe-mode launcher gate (cross-platform)
         run: node scripts/verify-safe-mode.mjs
+
+      # Uses an isolated named NSPasteboard; never overwrites the real clipboard.
+      - name: macOS clipboard native JXA regression
+        if: runner.os == 'macOS'
+        run: node scripts/verify-clipboard-darwin.mjs
 
       # /update 的引擎对齐同样有 Windows 专属分支（.cmd 替身、dsh --version 走
       # shell），required 的 input-terminal 组只在 ubuntu 跑。
@@ -735,6 +763,10 @@ jobs:
 
       - name: Engine group rotation and restart entry (cross-platform)
         run: node --import tsx/esm scripts/verify-update-restart-entry.ts
+
+      - name: Entry signal exit (Windows)
+        if: runner.os == 'Windows'
+        run: node --import tsx/esm scripts/verify-entry-process-exit.ts
 
       # The jump-back helper is C# compiled by the in-box .NET Framework csc, so
       # its regression only has real assertions on Windows (the POSIX branch

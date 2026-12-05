@@ -27,12 +27,16 @@
  *   rebind in one root neither clears nor inherits the other's, and a scoped
  *   reset drops only its own prefix.
  *
+ * Group H — live backend reset and public facade clear both recycle a row
+ *   number within the same binding. Its next occupant still paints gradually.
+ *
  * Run: node --import tsx/esm scripts/verify-smooth-reveal.tsx
  */
 // 注意：静态 import 会提升执行，下面这行 env pin 对本脚本的 i18n 解析
 // 其实无效（i18n.js 在赋值前就已按启动链解析 activeLang；本脚本断言的
 // en 文案此前全靠「折叠提示硬编码英文」蒙混过关，issue #980 修复后暴露）。
 // 权威 pin 是 body 首句的 setLang('en')；此行保留给动态 import 的消费方。
+import fakeHome from './lib/fake-home.mjs'
 process.env.DSH_TUI_LANG = 'en'
 process.env.FORCE_COLOR = '3'
 
@@ -46,14 +50,22 @@ import { MessageList } from '../src/components/MessageList.js'
 import { RevealScopeContext } from '../src/components/revealScope.js'
 import { AssistantThinkingMessage } from '../src/components/messages/AssistantThinkingMessage.js'
 import { AssistantToolUseMessage } from '../src/components/messages/AssistantToolUseMessage.js'
+import type { AgentSession } from '../src/agent/session.js'
+import { foldRows } from '../src/dsh-adapter/channel/transcript.js'
+import { createChannel } from '../src/dsh-adapter/channel.js'
+import { createHostFacade } from '../src/adapter/kernel/host-facade.js'
+import { createChannelActions } from '../src/adapter/channel/actions.js'
+import { CHANNEL_SPLIT_TOKEN } from '../src/adapter/channel/internal-token.js'
 import type { ChatRow, ToolRow } from '../src/dsh-adapter/channel.js'
 import { createDshTranslator } from '../src/dsh-adapter/backend/translate.js'
-import { createChannelReadView } from '../src/adapter/channel/read-view.js'
+import { createChannelReadView, markChannelReadDirty, transcriptRowIdentity } from '../src/adapter/channel/read-view.js'
 import { settled } from './lib/term-test.mjs'
 import { createProjectorHarness } from './lib/projector-harness.js'
 import {
   REVEAL_MIN_STEP,
+  findRevealKey,
   getRevealVersion,
+  hasRevealHistoryForTest,
   isRevealTimerRunning,
   revealLengthOf,
   revealLinesOf,
@@ -70,6 +82,16 @@ setLang('en')
 
 const { Terminal: XTerm } = (await import('@xterm/headless')) as unknown as {
   Terminal: typeof import('@xterm/headless').Terminal
+}
+
+const testRows = new Map<string, object>()
+function rowKey(label: string, scope?: string) {
+  let row = testRows.get(label)
+  if (row === undefined) {
+    row = {}
+    testRows.set(label, row)
+  }
+  return scopeRevealKey(scope, row)
 }
 
 let failures = 0
@@ -95,38 +117,38 @@ check(revealStep(25) === 4, 'A1 revealStep(25) = 4')
 
 {
   const text = 'a'.repeat(1000)
-  check(revealLengthOf('a1', text, { enabled: true, active: true }) === 0, 'A2 active first read starts at zero')
+  check(revealLengthOf(rowKey('a1'), text, { enabled: true, active: true }) === 0, 'A2 active first read starts at zero')
   const grown = text + 'b'.repeat(200)
   check(
-    revealLengthOf('a1', grown, { enabled: true, active: true }) === 0,
+    revealLengthOf(rowKey('a1'), grown, { enabled: true, active: true }) === 0,
     'A2 monotonic append keeps the cursor',
   )
   // 固定窗:墙钟 采样 reveal 动画中途（每帧消化 ~1/8 backlog）：轮询会一路
   // 推进游标直到揭完，测不到 mid-flight
   await sleep(120)
-  const mid = revealLengthOf('a1', grown, { enabled: true, active: true })
+  const mid = revealLengthOf(rowKey('a1'), grown, { enabled: true, active: true })
   check(mid > 0 && mid < grown.length, 'A2 partial reveal mid-flight', `len=${mid}/${grown.length}`)
   // 固定窗:墙钟 exponential decay over the backlog (~1/8 per frame) +
   // MIN_STEP tail: a 1200-char target needs ~1.3s to fully land.
   await sleep(2200)
   check(
-    revealLengthOf('a1', grown, { enabled: true, active: true }) === grown.length,
+    revealLengthOf(rowKey('a1'), grown, { enabled: true, active: true }) === grown.length,
     'A2 catch-up completes (exponential decay + MIN_STEP tail)',
   )
   check(
-    revealLengthOf('a1', 'completely different', { enabled: true, active: true }) === 'completely different'.length,
+    revealLengthOf(rowKey('a1'), 'completely different', { enabled: true, active: true }) === 'completely different'.length,
     'A2 non-prefix replacement snaps',
   )
   check(
-    revealLengthOf('a2', text, { enabled: true, active: false }) === text.length,
+    revealLengthOf(rowKey('a2'), text, { enabled: true, active: false }) === text.length,
     'A2 inactive first read paints full and records a caught-up cursor',
   )
   check(
-    revealLengthOf('a2', text, { enabled: true, active: true }) === text.length,
+    revealLengthOf(rowKey('a2'), text, { enabled: true, active: true }) === text.length,
     'A2 the caught-up cursor keeps a later live read from restarting at zero',
   )
   check(
-    revealLengthOf('a3', text, { enabled: false, active: true }) === text.length,
+    revealLengthOf(rowKey('a3'), text, { enabled: false, active: true }) === text.length,
     'A2 disabled switch returns full text',
   )
 }
@@ -135,7 +157,7 @@ check(revealStep(25) === 4, 'A1 revealStep(25) = 4')
   resetRevealForTest()
   const text = 'z'.repeat(2000)
   const before = getRevealVersion()
-  revealLengthOf('a4', text, { enabled: true, active: true })
+  revealLengthOf(rowKey('a4'), text, { enabled: true, active: true })
   check(isRevealTimerRunning(), 'A3 cursor creation starts the shared timer')
   check(await settled(() => getRevealVersion() > before), 'A3 ticks bump the version store')
   check(await settled(() => !isRevealTimerRunning(), { timeoutMs: 6000 }),
@@ -144,10 +166,10 @@ check(revealStep(25) === 4, 'A1 revealStep(25) = 4')
 
 {
   resetRevealForTest()
-  check(revealLinesOf('c1', 2, { enabled: true, active: true }) === 2, 'A4 tiny totals skip animation')
-  check(revealLinesOf('c2', 30, { enabled: true, active: true }) === 0, 'A4 line cursor starts at zero')
-  check(revealLinesOf('c2', 42, { enabled: true, active: true }) === 0, 'A4 growing totals keep the cursor')
-  check(revealLinesOf('c2', 10, { enabled: true, active: true }) === 10, 'A4 shrinking totals snap')
+  check(revealLinesOf(rowKey('c1'), 2, { enabled: true, active: true }) === 2, 'A4 tiny totals skip animation')
+  check(revealLinesOf(rowKey('c2'), 30, { enabled: true, active: true }) === 0, 'A4 line cursor starts at zero')
+  check(revealLinesOf(rowKey('c2'), 42, { enabled: true, active: true }) === 0, 'A4 growing totals keep the cursor')
+  check(revealLinesOf(rowKey('c2'), 10, { enabled: true, active: true }) === 10, 'A4 shrinking totals snap')
 }
 
 // ---------------------------------------------------------------------------
@@ -159,9 +181,12 @@ class FakeStdout extends Writable {
   columns = COLS
   rows = ROWS
   isTTY = true
-  constructor(private term: XTerm.Terminal) { super() }
+  constructor(private term: XTerm.Terminal, private onFrame?: () => void) { super() }
   _write(chunk: unknown, _encoding: BufferEncoding, callback: () => void): void {
-    this.term.write(String(chunk), callback)
+    this.term.write(String(chunk), () => {
+      this.onFrame?.()
+      callback()
+    })
   }
 }
 class Input extends PassThrough {
@@ -173,17 +198,19 @@ class Input extends PassThrough {
 async function withTerminal(
   make: () => React.ReactNode,
   run: (screen: () => string, rerender: (node: React.ReactNode) => void) => Promise<void>,
+  observe?: (frame: string) => void,
 ): Promise<void> {
   const term = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
-  const stdout = new FakeStdout(term) as unknown as NodeJS.WriteStream
+  const screen = (): string =>
+    Array.from({ length: ROWS }, (_, y) => term.buffer.active.getLine(y)?.translateToString(true) ?? '').join('\n')
+  const stdout = new FakeStdout(term, observe && (() => observe(screen()))) as unknown as NodeJS.WriteStream
   const instance = await render(make(), {
     stdout,
     stdin: new Input() as unknown as NodeJS.ReadStream,
     exitOnCtrlC: false,
     patchConsole: false,
   })
-  const screen = (): string =>
-    Array.from({ length: ROWS }, (_, y) => term.buffer.active.getLine(y)?.translateToString(true) ?? '').join('\n')
+
   try {
     await run(screen, node => instance.rerender(node))
   } finally {
@@ -281,6 +308,8 @@ console.log('--- B: MessageList integration ---')
       // 遮蔽 bug；只能给一个短窗后断言已经完整
       await sleep(80)
       check(screen().includes('omega-end'), 'B4 smoothStreaming=false: full text paints immediately')
+      check(findRevealKey(undefined, transcriptRowIdentity(rows[0]!)) === undefined,
+        'B4 a never-enabled text reveal has no cursor key')
     },
   )
 }
@@ -409,13 +438,20 @@ console.log('--- D: long-session reveal subscriber fanout ---')
       startedAt: Date.now(),
     },
   }
+  const mounted = new Set<number>()
   await withTerminal(
-    () => <MessageList rows={[...historyTools, activeTool]} smoothStreaming {...listProps} />,
+    () => <MessageList rows={[...historyTools, activeTool]} smoothStreaming {...listProps}
+      registerRowRef={(id, node) => { if (node !== null) mounted.add(id) }} />,
     async screen => {
       await sleep(120) // 固定窗:墙钟 采样揭示动画早期（活动卡头部已出现）
       check(screen().includes('old line 0'), 'D1 active tool remains visible with many history cards')
       await sleep(2200) // 固定窗:墙钟 等揭示动画把活动卡追平
       check(screen().includes('lines (ctrl+o to expand)'), 'D1 active tool reveal completes without nested store updates')
+      const mountedHistory = historyTools.filter(row => mounted.has(row.id))
+      check(mountedHistory.length > 0 && mountedHistory.every(row => findRevealKey(undefined, transcriptRowIdentity(row)) === undefined),
+        'D1 settled result cards allocate no reveal keys', String(mountedHistory.length))
+      check(findRevealKey(undefined, transcriptRowIdentity(activeTool)) !== undefined,
+        'D1 the completed live card keeps its key')
     },
   )
 }
@@ -431,17 +467,17 @@ console.log('--- E: completed reveals survive remounts ---')
 {
   resetRevealForTest()
   const text = 'history row text'
-  check(revealLengthOf('a1', text, { enabled: true, active: true }) === 0, 'E1 first live read starts at zero')
+  check(revealLengthOf(rowKey('a1'), text, { enabled: true, active: true }) === 0, 'E1 first live read starts at zero')
   await sleep(600) // 固定窗:墙钟 16 字符、步长 3 → 六帧内追平（600ms ≈ 18 帧）
   check(
-    revealLengthOf('a1', text, { enabled: true, active: true }) === text.length,
+    revealLengthOf(rowKey('a1'), text, { enabled: true, active: true }) === text.length,
     'E1 row catches up',
   )
   // A long session blows far past the old 2048-key cap; every one of these
   // settles on the next tick, which used to evict the oldest half.
-  for (let i = 0; i < 2600; i++) revealLengthOf(`long${i}`, 'q', { enabled: true, active: true })
+  for (let i = 0; i < 2600; i++) revealLengthOf(rowKey(`long${i}`), 'q', { enabled: true, active: true })
   await sleep(500) // 固定窗:墙钟 单字符游标一拍追平
-  const afterChurn = revealLengthOf('a1', text, { enabled: true, active: true })
+  const afterChurn = revealLengthOf(rowKey('a1'), text, { enabled: true, active: true })
   check(
     afterChurn === text.length,
     'E1 completed row stays complete after thousands of later reveals (no replay on remount)',
@@ -451,7 +487,7 @@ console.log('--- E: completed reveals survive remounts ---')
   // Go through the scoped reset the production path calls, not the test seam:
   // the seam clears everything unconditionally, so a broken prefix would stay
   // green here and only G4/G4b would notice.
-  const boundaryKey = scopeRevealKey('root-a', 'a1')
+  const boundaryKey = rowKey('a1', 'root-a')
   revealLengthOf(boundaryKey, text, { enabled: true, active: true })
   snapReveal(boundaryKey)
   resetRevealSession('root-a')
@@ -555,9 +591,9 @@ console.log('--- E: completed reveals survive remounts ---')
 console.log('--- G: per-root reveal scopes ---')
 {
   resetRevealForTest()
-  const keyA = scopeRevealKey('root-a', 'a1')
-  const keyB = scopeRevealKey('root-b', 'a1')
-  const toolKey = scopeRevealKey('root-b', 'tool:c1')
+  const keyA = rowKey('a1', 'root-a')
+  const keyB = rowKey('a1', 'root-b')
+  const toolKey = rowKey('tool:c1', 'root-b')
   check(
     revealLengthOf(keyA, 'finished', { enabled: true, active: false }) === 'finished'.length,
     'G1 a history read in root A paints full',
@@ -712,6 +748,24 @@ console.log('--- F: replayed history is never marked fresh ---')
   check(afterFresh === 0, 'F6 a snapshot taken after the replay no longer claims fresh', `fresh=${afterFresh}`)
 }
 
+// Real read projections freeze each changed version of a row. A new row may
+// receive the very same ordinal. Neither case changes an older frozen value.
+{
+  const read = createChannelReadView(() => {})
+  const raw = { id: 7, kind: 'assistant', text: 'first' }
+  const first = read(raw, 1)
+  raw.text = 'first append'
+  markChannelReadDirty(raw)
+  const second = read(raw, 2)
+  const replacement = read({ ...raw }, 3)
+  check(first !== second && first.text === 'first' && second.text === 'first append'
+    && transcriptRowIdentity(raw) === transcriptRowIdentity(first)
+    && transcriptRowIdentity(first) === transcriptRowIdentity(second),
+    'F7 changed immutable snapshots keep one reveal identity for the live row')
+  check(replacement.id === first.id && transcriptRowIdentity(replacement) !== transcriptRowIdentity(first),
+    'F7 a replacement row at the same ordinal owns a different reveal')
+}
+
 // F5: a replayed row that a live turn continues must resume where the
 // painted text ended. History paints full through the inactive branch, which
 // used to leave no cursor behind; the live continuation then created one at
@@ -720,17 +774,98 @@ resetRevealForTest()
 {
   const painted = 'replayed answer already on screen'
   check(
-    revealLengthOf('a9', painted, { enabled: true, active: false }) === painted.length,
+    revealLengthOf(rowKey('a9'), painted, { enabled: true, active: false }) === painted.length,
     'F5 a replayed row paints full',
   )
   const grown = `${painted} and a live tail`
-  const resumed = revealLengthOf('a9', grown, { enabled: true, active: true })
+  const resumed = revealLengthOf(rowKey('a9'), grown, { enabled: true, active: true })
   check(
     resumed >= painted.length,
     'F5 a live continuation never restarts at zero after the history read (it may paint whole if a tick already settled the cursor)',
     `len=${resumed}/${grown.length}`,
   )
   resetRevealForTest()
+}
+
+// A history row may stay in the transcript while Ctrl+E hides it from future
+// layout reads. Folding the row must release the reveal's copy on the next tick.
+{
+  const row: ChatRow = { id: 1, kind: 'assistant', text: 'saved message  '.repeat(100) }
+  const rows: ChatRow[] = [row, { id: 2, kind: 'user', text: 'continue' }]
+  const key = scopeRevealKey('hidden-history', transcriptRowIdentity(row))
+  revealLengthOf(key, row.text, { enabled: true, active: false })
+  check(hasRevealHistoryForTest(key), 'F8 a newly painted historical prefix is available for a live append')
+  check(foldRows(rows, 1) === 1 && row.folded === true && row.text.length <= 201,
+    'F8 folding preserves the row object with only a short preview')
+  const version = getRevealVersion()
+  revealLengthOf(rowKey('tick', 'other-root'), 'another root is streaming', { enabled: true, active: true })
+  check(await settled(() => getRevealVersion() > version), 'F8 a real tick advances in another root')
+  check(!hasRevealHistoryForTest(key), 'F8 an unread folded row releases its full reveal prefix on that tick')
+  check(revealLengthOf(key, row.text, { enabled: true, active: true }) === row.text.length,
+    'F8 returning to the folded row still paints its preview in full')
+  resetRevealForTest()
+}
+
+// H: feed production channel resets while the same renderer and root stay mounted.
+console.log('--- H: live rows after a reset within one binding ---')
+{
+  resetRevealForTest()
+  let deliver: Parameters<AgentSession['subscribe']>[0]
+  const session: AgentSession = {
+    ref: { backendId: 'fake', sessionId: 'same-binding' }, cwd: fakeHome, status: 'idle',
+    capabilities: { native: {} }, history: async () => [],
+    subscribe(listener) { deliver = listener; return () => {} },
+    submit: async () => ({ accepted: true }), cancel: async () => ({ stillQueued: [] }),
+    dispose: async () => {},
+  }
+  const ctx = { on: () => () => {}, get: () => undefined, logger: { info() {}, warn() {}, debug() {} } }
+  const channel = createChannel(ctx as never, session, { cwd: fakeHome, provider: '', model: 'test', activity: false })
+  const facade = createHostFacade({
+    descriptor: {} as never,
+    channel: { actions: createChannelActions(channel, CHANNEL_SPLIT_TOKEN) } as never,
+  })
+  const live = { replay: false, wake: 'sync' } as const
+  let label = ''
+  let firstPaint: 'partial' | 'full' | undefined
+  const view = () => <MessageList rows={channel.rows} smoothStreaming {...listProps} />
+  try {
+    await withTerminal(view, async (screen, rerender) => {
+      const generation = channel.agentBindingGeneration
+      deliver([{ type: 'notice', level: 'info', text: 'prior' }], live)
+      for (const [index, source] of ['initial', 'backend', 'facade'].entries()) {
+        if (source === 'backend') deliver([{ type: 'session.reset', trigger: 'conversation_reset' }], live)
+        if (source === 'facade') facade.channel!.actions.clear()
+        if (index > 0) {
+          const previousTail = label + 'TAIL'
+          rerender(view())
+          check(await settled(() => !screen().includes(previousTail)), 'H ' + source + ' removes the previous answer')
+        }
+        label = source
+        firstPaint = undefined
+        const seq = index + 1
+        const text = label + 'HEAD ' + 'word '.repeat(48) + label + 'TAIL'
+        deliver([
+          { type: 'assistant.attempt.start', attemptId: label, turn: seq, step: 1 },
+          { type: 'assistant.message', seq, anchor: label, turn: seq, step: 1, attemptId: label, time: seq,
+            canonical: true, blocks: [{ type: 'text', text }] },
+        ], live)
+        const row = channel.rows.findLast(row => row.kind === 'assistant')
+        check(row?.id === 1 && row.fresh === true && channel.agentBindingGeneration === generation,
+          'H ' + source + ' projects a fresh row 1 in the same binding')
+        rerender(view())
+        check(await settled(() => screen().includes(label + 'TAIL') && !isRevealTimerRunning()),
+          'H ' + source + ' finishes painting the answer')
+        check(firstPaint === 'partial', 'H ' + source + ' paints a partial answer before the tail', String(firstPaint))
+      }
+    }, frame => {
+      if (label && firstPaint === undefined && frame.includes(label + 'HEAD')) {
+        firstPaint = frame.includes(label + 'TAIL') ? 'full' : 'partial'
+      }
+    })
+  } finally {
+    channel.releaseContributions()
+    resetRevealForTest()
+  }
 }
 
 console.log('')

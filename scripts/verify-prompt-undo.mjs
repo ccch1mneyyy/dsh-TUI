@@ -33,11 +33,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
-import { settled, sleep } from './lib/term-test.mjs'
 
 const home = mkdtempSync(join(tmpdir(), 'dsh-tui-prompt-undo-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
+
+const { settled, sleep } = await import('./lib/term-test.mjs')
 
 const [
   { default: React },

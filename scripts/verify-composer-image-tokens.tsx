@@ -30,10 +30,11 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { PassThrough, Writable } from 'node:stream'
 import React from 'react'
 import xterm from '@xterm/headless'
-import { loadSharp } from '../src/dsh-adapter/sharp.js'
 import type { ChatRow, ComposerImageRef } from '../src/dsh-adapter/channel.js'
 import type { TranscriptImage } from '../src/dsh-adapter/transcript-images.js'
-import { settled, sleep } from './lib/term-test.mjs'
+
+const { loadSharp } = await import('../src/dsh-adapter/sharp.js')
+const { settled, sleep } = await import('./lib/term-test.mjs')
 
 mkdirSync(process.env.HOME, { recursive: true })
 

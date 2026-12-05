@@ -47,12 +47,11 @@ side panel (`Ctrl+B`/`Alt+Z`), subagent dashboard, show-all, and todo fold are r
 - Combos that clash with the fixed editing keys or another action are rejected.
 - Deployments can also pin them via `shortcuts.<action>` in cordis.yml.
 
-**macOS modifier keys**:
+**macOS modifier keys**
 
-- The `Ctrl+<key>` bindings above also work with `⌘<key>` on macOS (e.g. `⌘V` paste, `⌘O` expand details, `⌘Enter` send immediately).
-- Only `Ctrl+C` / `Ctrl+D` (interrupt/exit) stay on Ctrl, to avoid clashing with muscle memory for macOS system-level `⌘C` copy and similar.
-- `⌘` requires terminal support for the extended keyboard protocol (iTerm2 / kitty / WezTerm / ghostty / rio / Orca / tmux). A terminal outside that list can opt in with `DSH_TUI_FORCE_EXTENDED_KEYS=1`; rio 0.5.x enables the protocol by default.
-- macOS's built-in Terminal.app consumes `⌘` shortcuts itself, so keep using `Ctrl`.
+- In a terminal that forwards `⌘`, the default shortcuts include `⌘V` to paste and `⌘O` to toggle transcript details. In both the input box and the expanded draft editor, `⌘Enter` performs the `Ctrl+Enter` action listed above for that editor.
+- Use `Ctrl+C` or `Ctrl+D` to interrupt or exit. The default shortcut for word-level draft undo is `Ctrl+Z`. You can remap it in `/settings`.
+- If your terminal supports extended keyboard reporting and dsh-tui hasn't enabled it automatically, set `DSH_TUI_FORCE_EXTENDED_KEYS=1`. In Terminal.app, use `Ctrl` for shortcuts that the terminal handles itself.
 
 `/` has two meanings:
 
@@ -308,6 +307,8 @@ Click a staged `[Image #N]` token or a transcript thumbnail to open one shared, 
 
 - The **dsh-tui → Language** select in `/settings` switches it too: applies immediately and saves `dsh-tui.lang` in the active profile config (`~/.dsh/settings.yaml` on older hosts).
 - The `DSH_TUI_LANG` env var always wins.
+- Before a profile is loaded, the launcher resolves `DSH_TUI_LANG` → the saved `/lang` choice (`~/.dsh-tui/lang.json`) → OS locale → Chinese. It cannot read profile configuration at that stage. Any stated non-Chinese locale uses English; invalid saved choices fall through to the locale.
+- Built-in companion skin and animation names, including the labels sent to chat with `s`, follow the UI language. Unknown custom animation titles retain their supplied text.
 
 ## Message delivery semantics
 
@@ -424,6 +425,7 @@ A session row's live state comes from the channel's own agent-view projection �
 source as the status bar's "needs input" hint: working / needs input / idle / completed /
 failed / stopped, and the session this terminal is attached to is marked `current`.
 
+- A row reads completed only after its own turn and every **direct** child have settled. A child still running, or parked on a question or approval, keeps the parent working; a grandchild belongs to its own parent row. Only direct children in the local roster are counted; external executions without a local Session require authoritative host activity and are not inferred.
 - Clicking a row enters that session (same as `Enter`).
 - Clicking the in-row `★`/`☆` toggles the pin only (persisted in `~/.dsh-tui/session-pins.json`) and never enters the session.
 
@@ -526,7 +528,7 @@ A full-screen scene (no scrollback pollution) over the whole session timeline:
 | `/` | Query line: `tool:` `kind:` `turn:` `err:` `run:` `>10s` `tok>1k` prefixes, ANDed together; hits highlight in place |
 | `m` | Cycle projection modes (equal / wall-clock / collapsed idle) |
 | `g` / `G` | Jump to top / bottom |
-| `Enter` | Expand details; `j`/`k` page inside the details |
+| `Enter` | Expand details; `j`/`k` or the wheel page within the content bounds; resizing or shorter content keeps the page in range |
 | `t` (hotspot view) | Cycle sorting (time / count / tokens) |
 | `q` / `Esc` | Exit; Esc is layered: fold details → clear query → close |
 
@@ -699,7 +701,7 @@ In inline mode, the terminal emulator owns native scrollback and selection.
   messages / expand all.
 - **Single-click the sticky header / "↓ N new messages"** — Jump back to the pinned message /
   scroll to bottom.
-- **Single-click a hyperlink** — Open it in the browser.
+- **Single-click a link** — When the TUI handles the click, web links open in the browser and file paths open the file actions menu.
 - **Single-click a picker / menu row** — Select and apply immediately (model / skills /
   activity frames / preset / permissions / plan / language / theme / effort / command & file
   completion / history / session rows / thinking mode / workspace targets, submenu & flow
@@ -733,6 +735,12 @@ native scrollback and selection stay in charge.
 - Copy prefers OSC 52.
 - Local fallbacks include `wl-copy`, `xclip`, and `xsel`; tmux uses `load-buffer -w`.
 - Set `DSH_TUI_DISABLE_MOUSE=1` to temporarily disable fullscreen mouse handling.
+
+### Remote file links
+
+In a VS Code Remote terminal, VS Code handles `dsh-file:` links on file paths in replies. Opening one requires a handler for that scheme on the client. In the same remote workspace, focus the editor, press `Ctrl+P` (`Cmd+P` on macOS) and enter the workspace-relative path. If several files match, check the folder shown beside each filename and select the intended one before pressing Enter.
+
+Over SSH, if clicking a path brings up the TUI's file actions menu, **Open file** runs on the machine hosting the TUI. A headless Linux server or container may lack `xdg-open`. Open another terminal in the same remote environment, change to the TUI session's current working directory and open the displayed path in a terminal editor, for example `vi src/main.ts`.
 
 ## `ask_user_question` questionnaires
 
