@@ -531,8 +531,13 @@ function createSessionSubagentProjection(
         tokenBackfill.set(key, 'unavailable')
         return
       }
+      if (!apply(value)) {
+        // The value lost to a newer reading or to a run that started mid-read:
+        // drop the dedupe entry so a later view can ask again.
+        tokenBackfill.delete(key)
+        return
+      }
       tokenBackfill.set(key, 'ready')
-      if (!apply(value)) return
       syncNow()
       getState().emit()
     }, () => {
@@ -545,15 +550,12 @@ function createSessionSubagentProjection(
     if (read === undefined) return
     const state = store.get(agentId)
     if (state === undefined || state.cumulativeTokens !== undefined) return
-    const run = state.runId
     backfillTokens(agentId, 'cumulative', read, totals => {
       // The read is async: a live feed delivery may have filled the field
       // meanwhile, and the older history must not overwrite the newer reading.
-      const current = store.get(agentId)
-      if (current?.cumulativeTokens !== undefined) return false
-      // A new run starts with an empty sample; history from the previous run
-      // must not become this run's reading.
-      if (current?.runId !== run) return false
+      // The cumulative spans runs by design, so a run that started mid-read
+      // does not reject it.
+      if (store.get(agentId)?.cumulativeTokens !== undefined) return false
       store.setCumulativeTokens(agentId, totals)
       return true
     })
