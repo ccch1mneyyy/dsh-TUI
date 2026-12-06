@@ -52,8 +52,12 @@ import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels
 import { TerminalWriteProvider } from './useTerminalNotification.js';
 import { TerminalImagesContext } from './hooks/use-terminal-images.js';
 import { DEFAULT_TERMINAL_CELL_SIZE, resolveTerminalCellSize, type TerminalImagePlacement } from './terminal-image.js';
-import { detachHandoffStdin } from './stdin-handoff.js';
+import { detachHandoffStdin, suspendEditorRead } from './stdin-handoff.js';
 import { claimShutdownInput, type ShutdownInput } from './shutdown-input.js'
+
+// A replacement can use this output with a different stdin. Retire a waiting
+// editor's renderer before the replacement chooses its main/alternate buffer.
+const editorOwners = new WeakMap<NodeJS.WriteStream, Ink>()
 
 // Alt-screen: renderer.ts sets cursor.visible = !isTTY || screen.height===0,
 // which is always false in alt-screen (TTY + content fills screen).
@@ -217,6 +221,8 @@ export default class Ink {
   // LF-induced scroll when screen.height === terminalRows) and gates
   // alt-screen-aware SIGCONT/resize/unmount handling.
   private altScreenActive = false;
+  // An inline editor borrows the alternate screen without mounting <AlternateScreen>.
+  private editorBorrowedAltScreen = false;
   // ConPTY can report DEC2026 unsupported without forwarding the query to
   // Windows Terminal. Keep the existing inline best-effort frame markers on
   // local Windows TTYs too; this does not promote the DECSTBM capability gate.
@@ -279,6 +285,7 @@ export default class Ink {
     throw error;
   }
   constructor(private readonly options: Options) {
+    editorOwners.get(options.stdout)?.unmount()
     this.shutdownInput = claimShutdownInput(options.stdin, options.stdout, () => {
       drainStdin(options.stdin)
       try { options.drainStdin?.() } catch { /* a revoked device must not abort cleanup */ }
@@ -567,8 +574,14 @@ export default class Ink {
    * in fullscreen mode we're already in alt so we just clear it.
    * Call `exitAlternateScreen()` when done to restore Ink.
    */
-  enterAlternateScreen(): void {
+  enterAlternateScreen(): boolean {
+    // Preparing the draft file yields; this renderer may already be replaced.
+    if (this.isUnmounted || instances.get(this.options.stdout) !== this) return false
+    editorOwners.set(this.options.stdout, this)
     this.pause();
+    // pause() flushes React and calls the public onFrame callback. It may
+    // synchronously unmount this root or give its terminal to another one.
+    if (this.isUnmounted || instances.get(this.options.stdout) !== this) return false
     this.sixelCursorHeal.reset()
     this.app?.querier.suspend();
     if (this.terminalQueryResumeTimer !== null) {
@@ -587,6 +600,7 @@ export default class Ink {
     // background cells. deleteAll() also forgets the ids so the restore pass
     // uploads fresh data after resetFramesForAltScreen().
     const deleteImages = this.kittyGraphicsManager.deleteAll() + this.sixelGraphicsManager.clear();
+    this.editorBorrowedAltScreen = !this.altScreenActive;
     this.options.stdout.write(
     deleteImages +
     // Disable extended key reporting first — editors that don't speak
@@ -596,7 +610,7 @@ export default class Ink {
     // editor — it would turn every key into INPUT_RECORD sequences.
     DISABLE_WIN32_INPUT_MODE + DISABLE_KITTY_KEYBOARD + DISABLE_MODIFY_OTHER_KEYS + (this.altScreenMouseTracking ? DISABLE_MOUSE_TRACKING : '') + (
     // disable mouse (no-op if off)
-    this.altScreenActive ? '' : '\x1b[?1049h') +
+    this.editorBorrowedAltScreen ? ENTER_ALT_SCREEN : '') +
     // enter alt (already in alt if fullscreen)
     '\x1b[?1004l' +
     // disable focus reporting
@@ -611,6 +625,7 @@ export default class Ink {
     '\x1b[H' // cursor home
     );
     this.cursorStyleHandedOff = this.cursorStyleReset !== '';
+    return true
   }
 
   /**
@@ -626,6 +641,8 @@ export default class Ink {
    * returns, fullscreen scroll is dead.
    */
   exitAlternateScreen(): void {
+    if (this.isUnmounted || editorOwners.get(this.options.stdout) !== this) return
+    editorOwners.delete(this.options.stdout)
     // The child owned the tty and may have driven DECSCUSR itself, so the
     // style we handed it is no longer guaranteed: re-assert the terminal's
     // default before the repaint where this safely restores its configuration.
@@ -669,6 +686,7 @@ export default class Ink {
       // BCE-safe clear from home, cursor parked top-left for the redraw
       '\x1b[?25l' // hide cursor (Ink manages)
       );
+      this.editorBorrowedAltScreen = false;
       this.resumeStdin();
       suppressInputFor(TERMINAL_REPLY_QUARANTINE_MS);
       this.repaint();
@@ -1656,6 +1674,8 @@ export default class Ink {
    */
   detachForShutdown(): void | Promise<void> {
     if (this.isUnmounted) return this.shutdownCleanup;
+    if (editorOwners.get(this.options.stdout) === this) editorOwners.delete(this.options.stdout)
+    this.releaseEditorReadHold()
     this.sixelCursorHeal.dispose()
     this.isDetachedForShutdown = true;
     this.isUnmounted = true;
@@ -1676,8 +1696,11 @@ export default class Ink {
     // the renderer's own ordered stream, matching the rest of this shutdown
     // path and leaving unmount's synchronous cleanup safely idempotent.
     const deleteImages = this.kittyGraphicsManager.deleteAll() + this.sixelGraphicsManager.dispose();
-    if (deleteImages !== '' && this.options.stdout.isTTY && this.shutdownInput.ownsInput()) {
-      this.options.stdout.write(deleteImages);
+    // finishExit handles fullscreen mode. Its inline cleanup must run on main,
+    // even if the waiting editor did not change terminal buffers itself.
+    const exitBorrowedScreen = this.editorBorrowedAltScreen ? EXIT_ALT_SCREEN : '';
+    if ((deleteImages !== '' || exitBorrowedScreen !== '') && this.options.stdout.isTTY && this.shutdownInput.ownsInput()) {
+      this.options.stdout.write(deleteImages + exitBorrowedScreen);
     }
     this.app?.detachForShutdown();
     // Shutdown bypasses the normal unmount path, so release the process and
@@ -2742,6 +2765,12 @@ export default class Ink {
     listener: (...args: unknown[]) => void;
   }> = [];
   private wasRawMode = false;
+  private releaseEditorRead: (() => void) | undefined
+  private releaseEditorReadHold(): void {
+    this.releaseEditorRead?.()
+    this.releaseEditorRead = undefined
+  }
+
   suspendStdin(): void {
     const stdin = this.options.stdin;
     if (!stdin.isTTY) {
@@ -2761,6 +2790,10 @@ export default class Ink {
       });
       stdin.removeListener('readable', listener as (...args: unknown[]) => void);
     });
+
+    // On Windows changing console mode restarts any outstanding libuv read.
+    // Stop it first, while it is still raw, so the editor owns the next byte.
+    this.releaseEditorRead ??= suspendEditorRead(stdin)
 
     // If raw mode is enabled, disable it temporarily
     const stdinWithRaw = stdin as NodeJS.ReadStream & {
@@ -2797,6 +2830,8 @@ export default class Ink {
       }
       this.wasRawMode = false;
     }
+
+    this.releaseEditorReadHold()
 
     // Drain every already-buffered byte BEFORE the listeners come back:
     // line-buffer leftovers, editor exit-sequence replies (CPR/DECRPM),
@@ -2878,6 +2913,8 @@ export default class Ink {
     if (this.isUnmounted) {
       return;
     }
+    if (editorOwners.get(this.options.stdout) === this) editorOwners.delete(this.options.stdout)
+    this.releaseEditorReadHold()
     if (!this.shutdownInput.ownsInput()) {
       // Release this tree without resetting terminal modes now owned elsewhere.
       const cleanup = this.detachForShutdown()
@@ -2946,7 +2983,7 @@ export default class Ink {
       if (deleteImages !== '') {
         writeSync(stdoutFd, deleteImages);
       }
-      if (this.altScreenActive) {
+      if (this.altScreenActive || this.editorBorrowedAltScreen) {
         // <AlternateScreen>'s unmount effect won't run during signal-exit.
         // Exit alt screen FIRST so other cleanup sequences go to the main screen.
         writeSync(stdoutFd, EXIT_ALT_SCREEN);

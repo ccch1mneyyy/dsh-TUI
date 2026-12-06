@@ -228,7 +228,10 @@ export async function editInExternalEditor(draft: string): Promise<EditorOutcome
     // Mark the handover as attempted BEFORE entering: if enter fails after
     // suspending stdin, the finally must still run the restore pass.
     handed = ink !== undefined
-    ink?.enterAlternateScreen()
+    if (ink?.enterAlternateScreen() === false) {
+      handed = false
+      return { kind: 'unchanged' }
+    }
     const code = await runEditor(argv, file)
     // Read back BEFORE the finally resumes stdin — keystrokes typed the
     // moment the editor exits must not race the prompt adopting the result.
