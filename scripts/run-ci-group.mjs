@@ -190,6 +190,12 @@ const GROUPS = {
 // 残留终态不得误报 done）；终态取自真实 turn.end.reason 的投影，用量摘要
 // 缺失的回合也照报。
     ["verify-osc7501", ['node', '--import', 'tsx/esm', 'scripts/verify-osc7501.tsx']],
+// OSC 7577 程序恢复协议回归：官方三个测试向量逐字节一致、argv/路径/控制字符/
+// 64 元素与 2048 字节上限、启动命令（launcher / standalone / dsh --profile /
+// 非 DSH 的 --backend）、token 领取后从环境剥离且只交给替代进程、报告去重与
+// SIGCONT 重报、不可恢复会话与编码失败时 clear、用户退出清理；hook 经真实 Ink
+// 挂载验证会话切换、关闭报告与「卸载不清理（信号退出必须保留记录）」。
+    ["verify-osc7577", ['node', '--import', 'tsx/esm', 'scripts/verify-osc7577.tsx']],
 // OSC 7501 取证解码器（scripts/decode-osc7501.mjs）回归：不可信日志里的
 // 控制字符一律转义展示、解码后含控制字符的报告整条拒绝（清屏/换行/OSC 52
 // 一类 payload 不得从「看一眼日志」变成执行），且 stdin 与文件两个入口的

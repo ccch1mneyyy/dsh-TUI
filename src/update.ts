@@ -13,6 +13,7 @@ import validRange from 'semver/ranges/valid.js'
 import { shellQuote } from './utils/shellQuote.js'
 import { DATA_DIR } from './utils/paths.js'
 import { stripResumeArgs } from './sessionHistory.js'
+import { restoreProgramResumeToken } from './programResume.js'
 import { flushUsageStats } from './usageStats.js'
 import { HOST_ENTRY_DELEGATED_ENV, HOST_ENTRY_PATH_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, hostEntryDisabled, parseBackendId, type KernelBackendId } from './kernelPrefs.js'
 import { classifyReplacementOutcome, formatHandoffNotice, handoffEventTag, writeHandoffStage } from './handoffEvents.js'
@@ -4532,6 +4533,12 @@ export function restartChildEnv(
     // config.sessionId='', not to "absent").
     delete childEnv.DSH_TUI_RESUME_SESSION
   }
+  // OSC 7577: the replacement TUI reports for the same pane, so it needs the
+  // token this process claimed and removed from its own environment. This is
+  // the one child that may receive it; no other spawn path restores it. A
+  // stale token inherited from the parent never survives instead.
+  delete childEnv.OSC7577_TOKEN
+  restoreProgramResumeToken(childEnv)
   return childEnv
 }
 
