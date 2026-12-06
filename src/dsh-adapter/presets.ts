@@ -113,12 +113,12 @@ export async function composePreset(ctx: Context, requested?: string): Promise<P
     agentPreset: resolvedId,
     setup: async (agentCtx: Context) => {
       await presets.mount(agentCtx, resolvedId)
+      // 0.21 deprecation: record the hit only once mount actually succeeds.
+      // Queuing before create/resume/mount would leak a stale notice onto a
+      // later unrelated session when a writer lock or broken preset fails.
+      queuePresetDeprecationNotice(requested, resolvedId)
     },
   }
-  // 0.21 deprecation: the TUI announces this once per process. The hit is
-  // recorded on `requested` and, as a backstop, on the resolved id when a
-  // profile makes a deprecated preset the roster default.
-  queuePresetDeprecationNotice(requested, resolvedId)
   return composition
 }
 

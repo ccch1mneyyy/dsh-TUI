@@ -268,9 +268,12 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 > ⚠️ **弃用通知**：梁神模式（`liangshen`）自 0.21.0 起弃用，将在 **0.22.0 移除**。
 > 新会话请改用 `standard`（完整能力）或 `minimal`（省上下文）；名册不再提供它时，
 > 旧偏好、`DSH_TUI_PRESET` 与旧会话日志都会回落到 `standard`，日志本身不改写。
-> 想继续使用：在 0.22.0 前把 `presets/liangshen/` 复制到
-> `~/.dsh/.agent-presets/<自己的名字>/`（目录名即 preset id，marker 可删），或由 profile
-> 自行声明同 id；托管副本在 0.22.0 升级时会备份到 `~/.dsh/.dsh-tui-retired-presets/`。
+> 想继续使用：在 0.22.0 前先把 `presets/liangshen/` 复制到包外目录——在 0.1.7+
+> 宿主上通过 profile 声明 `@deepseek-ai/dsh-agent-preset`（指向复制出的
+> `agent.cordis.yml`，见下文「自定义 preset」；建议使用新 id，0.21 期间沿用
+> `liangshen` id 仍会显示弃用提示），在旧版目录宿主（`< 0.1.7`）上放到
+> `~/.dsh/.agent-presets/<自己的名字>/`（目录名即 preset id，marker 可删；旧版
+> 托管副本计划在 0.22.0 升级时备份到 `~/.dsh/.dsh-tui-retired-presets/`）。
 > 移除条件可判定：`package.json` 达到 0.22.0 且包内仍注册 `liangshen` 时
 > `pnpm verify:preset-deprecation` 直接失败。
 

@@ -312,13 +312,17 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 > 0.21.0 and will be **removed in 0.22.0**. Use `standard` (full catalog) or
 > `minimal` (less context) for new sessions; once the roster no longer supplies
 > it, a stored preference, `DSH_TUI_PRESET` and old session logs all resolve to
-> `standard` without rewriting the logs. To keep using it, before 0.22.0 copy
-> `presets/liangshen/` to `~/.dsh/.agent-presets/<your-name>/` (the directory
-> name is the preset id; the marker file can be removed), or declare the same
-> id in your profile. A managed copy is backed up under
-> `~/.dsh/.dsh-tui-retired-presets/` during the 0.22.0 upgrade. The removal is
-> verifiable: with `package.json` at 0.22.0 and `liangshen` still registered in
-> the package, `pnpm verify:preset-deprecation` fails.
+> `standard` without rewriting the logs. To keep using it, copy
+> `presets/liangshen/` outside the package before 0.22.0: on 0.1.7+ hosts,
+> declare `@deepseek-ai/dsh-agent-preset` in your profile pointing to the copied
+> `agent.cordis.yml` (see "Custom presets" below; a new id is recommended since
+> reusing `liangshen` still shows the 0.21 deprecation notice); on legacy
+> directory-discovery hosts (`< 0.1.7`), place it under
+> `~/.dsh/.agent-presets/<your-name>/` (the directory name is the preset id; the
+> marker file can be removed, and legacy managed copies are planned to back up
+> under `~/.dsh/.dsh-tui-retired-presets/` during the 0.22.0 upgrade). The
+> removal is verifiable: with `package.json` at 0.22.0 and `liangshen` still
+> registered in the package, `pnpm verify:preset-deprecation` fails.
 
 - Liangshen mode ships with dsh-tui. On 0.1.7 it registers with the official
   registry; an existing profile declaration with the same id takes precedence.

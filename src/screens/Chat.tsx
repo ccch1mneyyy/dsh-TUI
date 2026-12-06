@@ -713,18 +713,6 @@ export function Chat({
       channel.notify(t('ext-shortcut-failed', { combo }), { color: 'error', timeoutMs: 4000 })
     })
   }, [extensionShortcuts, channel])
-  // Deprecated presets announce themselves once per process. composePreset
-  // records the hit from the adapter layer (startup, resume, /new, fork,
-  // rewind and agent-view all funnel through it); draining here keeps the
-  // message out of stderr, which is invisible once the TUI owns the screen.
-  // Re-running on session/preset changes covers a resume that swaps the
-  // composition after mount.
-  React.useEffect(() => {
-    for (const presetId of takePresetDeprecationNotices()) {
-      const message = presetDeprecationMessage(presetId)
-      if (message !== undefined) channel.notify(message, { color: 'warning', timeoutMs: 10000 })
-    }
-  }, [channel, channel.agentPreset, channel.sessionId])
   const [expanded, setExpanded] = React.useState(false)
   const [helpOpen, setHelpOpen] = React.useState(false)
   const [handle, setHandle] = React.useState<ScrollBoxHandle | null>(null)
@@ -2008,6 +1996,24 @@ export function Chat({
   React.useEffect(() => {
     if (!launchpadCoverScreenUp) launchpadCoverRef.current = false
   }, [launchpadCoverScreenUp])
+  // Deprecated presets announce themselves once per process. `composePreset`
+  // records the hit once `presets.mount` succeeds (startup, resume, /new,
+  // fork, rewind, /bg and detached background dispatch all funnel through it);
+  // draining here keeps the message out of stderr (invisible once the TUI owns
+  // the screen) and waits until a surface that renders `channel.notifications`
+  // (main chat or Launchpad) is visible, so Onboarding and full-screen views
+  // cannot swallow the one-time notice unseen.
+  const deprecationToastVisible =
+    !onboardingOpen
+    && channel.pluginScene === undefined
+    && !(launchpadCoverScreenUp && launchpadGate())
+  React.useEffect(() => {
+    if (!deprecationToastVisible) return
+    for (const hit of takePresetDeprecationNotices()) {
+      const message = presetDeprecationMessage(hit.id, hit.resolved)
+      if (message !== undefined) channel.notify(message, { color: 'warning', timeoutMs: 10000 })
+    }
+  }, [channel, channel.agentPreset, channel.sessionId, agentViewRows.length, deprecationToastVisible])
   /**
    * 从落地页出发的交互要开整屏前先授权（配合 `launchpadGate`）：调用点只在
    * 落地页自己的回调里（onAction / onSubmit / onCommandPick / onEscape）。

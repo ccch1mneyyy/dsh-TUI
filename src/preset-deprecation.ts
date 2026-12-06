@@ -42,19 +42,34 @@ export function presetDeprecation(id: string | undefined): PresetDeprecation | u
   return id !== undefined && Object.hasOwn(DEPRECATED_PRESETS, id) ? DEPRECATED_PRESETS[id] : undefined
 }
 
-/** The one-time migration message for a deprecated preset id. */
-export function presetDeprecationMessage(id: string | undefined): string | undefined {
-  const deprecation = presetDeprecation(id)
-  return deprecation === undefined
-    ? undefined
-    : t('preset-deprecated-notice', {
-      removeIn: deprecation.removeIn,
-      replacement: deprecation.replacement,
-    })
+/** One deprecated preset hit, paired with what the roster actually resolved. */
+export interface PresetDeprecationHit {
+  readonly id: string
+  readonly resolved: string | undefined
 }
 
-/** Ids waiting to be announced in the TUI, oldest first. */
-const pending: string[] = []
+/**
+ * The one-time migration message for a deprecated preset hit. When `resolved`
+ * names a different concrete preset (read-side fallback on a roster that no
+ * longer supplies `id`), report that fallback instead of claiming `id` ran.
+ */
+export function presetDeprecationMessage(id: string | undefined, resolved?: string): string | undefined {
+  const deprecation = presetDeprecation(id)
+  if (deprecation === undefined) return undefined
+  if (resolved !== undefined && resolved !== id) {
+    return t('preset-deprecated-fallback-notice', {
+      removeIn: deprecation.removeIn,
+      resolved,
+    })
+  }
+  return t('preset-deprecated-notice', {
+    removeIn: deprecation.removeIn,
+    replacement: deprecation.replacement,
+  })
+}
+
+/** Hits waiting to be announced in the TUI, oldest first. */
+const pending: PresetDeprecationHit[] = []
 
 /** Deprecated ids already announced (or claimed by an explicit switch). */
 const shown = new Set<string>()
@@ -77,17 +92,17 @@ function deprecatedPresetId(requested: string | undefined, resolved: string | un
  */
 export function queuePresetDeprecationNotice(requested: string | undefined, resolved: string | undefined): void {
   const id = deprecatedPresetId(requested, resolved)
-  if (id === undefined || shown.has(id) || pending.includes(id)) return
-  pending.push(id)
+  if (id === undefined || shown.has(id) || pending.some(entry => entry.id === id)) return
+  pending.push({ id, resolved })
 }
 
 /**
  * Take every queued notice and mark it announced, so a later compose/resume
  * in the same process does not repeat it.
  */
-export function takePresetDeprecationNotices(): readonly string[] {
+export function takePresetDeprecationNotices(): readonly PresetDeprecationHit[] {
   const notices = pending.splice(0, pending.length)
-  for (const id of notices) shown.add(id)
+  for (const hit of notices) shown.add(hit.id)
   return notices
 }
 
@@ -96,12 +111,21 @@ export function takePresetDeprecationNotices(): readonly string[] {
  * switch). A notice already waiting in the queue is consumed rather than
  * shown twice; undefined means it was announced earlier in this process.
  */
-export function noticePresetDeprecationNow(requested: string | undefined, resolved: string | undefined): string | undefined {
+export function noticePresetDeprecationNow(
+  requested: string | undefined,
+  resolved: string | undefined,
+): PresetDeprecationHit | undefined {
   const id = deprecatedPresetId(requested, resolved)
   if (id === undefined) return undefined
-  const index = pending.indexOf(id)
+  const index = pending.findIndex(entry => entry.id === id)
   if (index !== -1) pending.splice(index, 1)
   if (shown.has(id)) return undefined
   shown.add(id)
-  return id
+  return { id, resolved }
+}
+
+/** Clear process-wide queue state (for isolated verification scripts). */
+export function resetPresetDeprecationNotices(): void {
+  pending.splice(0, pending.length)
+  shown.clear()
 }

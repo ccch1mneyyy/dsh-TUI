@@ -138,10 +138,12 @@ const dict = {
   'preset-name-liangshen': { zh: '梁神模式', en: 'Liangshen mode' },
   'preset-desc-liangshen': { zh: '主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定。', en: 'Root and delegated agents keep the Minimal preset\'s minimal tool surface on the first turn; the full catalog opens after the first tool call and re-anchors after compaction.' },
   // 0.21 deprecation surface. The prefix heads the description (completion
-  // truncates from the tail); the notice is the one-time toast and the
-  // `/preset status` addendum. 0.22 removes both keys with DEPRECATED_PRESETS.
+  // truncates from the tail); the notices cover the one-time toast (exact vs
+  // read-side fallback) and the `/preset status` addendum. 0.22 removes the
+  // 0.21-only prefix/notice with DEPRECATED_PRESETS.
   'preset-deprecated-prefix': { zh: '【即将弃用，{{removeIn}} 移除；完整能力用 standard，省上下文用 minimal】', en: '[deprecated, removed in {{removeIn}}; use standard for the full catalog, minimal for less context] ' },
-  'preset-deprecated-notice': { zh: '「梁神模式」已弃用，将在 {{removeIn}} 移除；完整能力请用 {{replacement}}，省上下文请用 minimal。本次仍按 liangshen 运行。', en: 'Liangshen mode is deprecated and will be removed in {{removeIn}}; use {{replacement}} for the full catalog or minimal for less context. This run still uses liangshen.' },
+  'preset-deprecated-notice': { zh: '「梁神模式」已弃用，将在 {{removeIn}} 移除；完整能力请用 {{replacement}}，省上下文请用 minimal', en: 'Liangshen mode is deprecated and will be removed in {{removeIn}}; use {{replacement}} for the full catalog or minimal for less context' },
+  'preset-deprecated-fallback-notice': { zh: '「梁神模式」已弃用（将在 {{removeIn}} 移除），当前名册未提供，本次已回退为 {{resolved}}；省上下文可用 minimal', en: 'Liangshen mode is deprecated (removed in {{removeIn}}) and absent from the active roster; this run fell back to {{resolved}} (or use minimal for less context)' },
   // The preset picker's header names the AGENT PRESET explicitly, so it can
   // never be read as the /settings 「极简界面」 (Minimal UI) display switch.
   'preset-picker-title': { zh: '内核 Agent 预设', en: 'Kernel agent preset' },

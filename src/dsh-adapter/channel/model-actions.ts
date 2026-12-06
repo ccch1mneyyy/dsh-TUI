@@ -365,20 +365,32 @@ export function createModelActions(
     if (target.broken !== undefined) { notify(t('preset-load-failed', { id: target.id, broken: target.broken }), { color: 'error', timeoutMs: 8000 }); return false }
     // 0.21 deprecation: an explicit selection (including the locked branch,
     // which only saves the future default) announces the migration once per
-    // process. The toast goes last so the switch confirmation does not
-    // immediately overwrite it.
-    const announceDeprecation = (): void => {
-      const message = presetDeprecationMessage(noticePresetDeprecationNow(presetId, target.id))
-      if (message !== undefined) notify(message, { color: 'warning', timeoutMs: 10000 })
+    // process. Fold it into the primary toast rather than posting a second
+    // notification: the toast UI renders only `notifications.at(-1)`, so a
+    // second 10s toast would hide pref-write failures and lock warnings.
+    const notifyResult = (
+      primary: string,
+      options: { color?: 'error' | 'warning' | 'success'; timeoutMs?: number },
+    ): void => {
+      const hit = noticePresetDeprecationNow(presetId, target.id)
+      const deprecation = presetDeprecationMessage(hit?.id, hit?.resolved)
+      if (deprecation === undefined) {
+        notify(primary, options)
+        return
+      }
+      notify(`${primary} · ${deprecation}`, {
+        color: options.color === 'error' ? 'error' : 'warning',
+        timeoutMs: Math.max(options.timeoutMs ?? 4000, 10000),
+      })
     }
     if (target.id === state.agentPreset) {
-      if (!migratePresetPref(presetId, target.id)) { notify(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); announceDeprecation(); return true }
-      notify(t('preset-already-current', { id: target.id }), { color: 'success' }); announceDeprecation(); return true
+      if (!migratePresetPref(presetId, target.id)) { notifyResult(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); return true }
+      notifyResult(t('preset-already-current', { id: target.id }), { color: 'success' }); return true
     }
     if (snapshotLiveSessionEvents(targetSession).some(event => event.type === 'turn/start')) {
       if (!current()) return false
       if (!writePresetPref(target.id)) { notify(t('preset-pref-write-failed'), { color: 'error' }); return false }
-      notify(t('preset-locked-saved-default', { current: state.agentPreset ?? 'host', id: target.id }), { color: 'warning', timeoutMs: 8000 }); announceDeprecation(); return true
+      notifyResult(t('preset-locked-saved-default', { current: state.agentPreset ?? 'host', id: target.id }), { color: 'warning', timeoutMs: 8000 }); return true
     }
     let preset: AgentPresetInfo
     try { preset = await presets.recompose(targetAgent.ctx, target.id) } catch (error) { if (current()) notify(t('preset-switch-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error', timeoutMs: 8000 }); return false }
@@ -389,8 +401,8 @@ export function createModelActions(
     state.emit()
     deps.onPresetChanged?.(targetAgent)
     if (!current()) return false
-    if (!writePresetPref(target.id)) { notify(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); announceDeprecation(); return true }
-    notify(t('preset-switched-saved', { id: target.id }), { color: 'success' }); announceDeprecation(); return true
+    if (!writePresetPref(target.id)) { notifyResult(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); return true }
+    notifyResult(t('preset-switched-saved', { id: target.id }), { color: 'success' }); return true
   }
   return { selection, applyPreferredEffort, refreshEffortLevels, listEfforts, setEffort, setDefaultEffort, warmEffortLevels, listModels, listProviders, dropModelNodeCache, warmModelNodes, modelNodes: () => modelNodeCache.nodes ?? [], warmPresetOptions, presetOptions: () => presetOptionCache.list ?? [], listPresets, switchPreset }
 }
