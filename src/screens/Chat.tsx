@@ -2003,8 +2003,12 @@ export function Chat({
   // the screen) and waits until a surface that renders `channel.notifications`
   // (main chat or Launchpad) is visible, so Onboarding and full-screen views
   // cannot swallow the one-time notice unseen.
+  const heldBootScreenPending =
+    heldBootScreensRef.current !== undefined
+    && (heldBootScreensRef.current.onboarding || heldBootScreensRef.current.home)
   const deprecationToastVisible =
     !onboardingOpen
+    && !heldBootScreenPending
     && channel.pluginScene === undefined
     && !(launchpadCoverScreenUp && launchpadGate())
   React.useEffect(() => {

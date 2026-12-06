@@ -236,6 +236,19 @@ try {
   assert.ok(!locked.toasts[1]!.text.includes('0.22.0'), 'later locked switch does not repeat deprecation')
   pass('locked switch keeps lock warning visible and folds one-time deprecation without false running claim')
 
+  // 5a-fallback. Locked started session on `minimal` when roster lacks `liangshen`:
+  // only saves `standard` as the future default, so must not claim "this run fell back to standard".
+  resetPresetDeprecationNotices()
+  setLang('en')
+  const lockedFallback = makeActions(roster(['standard', 'minimal']), { currentPreset: 'minimal', started: true })
+  assert.equal(await lockedFallback.actions.switchPreset('liangshen'), true)
+  assert.equal(lockedFallback.state.agentPreset, 'minimal')
+  assert.equal(lockedFallback.toasts.length, 1)
+  assert.ok(lockedFallback.toasts[0]!.text.includes('preset locked (current: minimal)') && lockedFallback.toasts[0]!.text.includes('Saved as default: standard'))
+  assert.ok(lockedFallback.toasts[0]!.text.includes('0.22.0'))
+  assert.ok(!lockedFallback.toasts[0]!.text.includes('this run fell back to standard'), 'locked fallback does not claim the live run fell back')
+  pass('locked switch with roster fallback uses generic deprecation notice instead of claiming current run fell back')
+
   // 5b. Pref-write failure: single toast preserves write-failure warning + deprecation.
   rmSync(PREF_FILE, { recursive: true, force: true })
   mkdirSync(PREF_FILE, { recursive: true }) // directory at file path -> EISDIR on writeFileSync across OSes

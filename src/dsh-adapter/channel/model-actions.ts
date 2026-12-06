@@ -371,9 +371,13 @@ export function createModelActions(
     const notifyResult = (
       primary: string,
       options: { color?: 'error' | 'warning' | 'success'; timeoutMs?: number },
+      appliedToCurrentRun = true,
     ): void => {
       const hit = noticePresetDeprecationNow(presetId, target.id)
-      const deprecation = presetDeprecationMessage(hit?.id, hit?.resolved)
+      // On the locked branch only the future default was saved: passing
+      // `hit.resolved` when the roster fell back to `standard` would claim
+      // "this run fell back to standard" while the live session stays locked.
+      const deprecation = presetDeprecationMessage(hit?.id, appliedToCurrentRun ? hit?.resolved : undefined)
       if (deprecation === undefined) {
         notify(primary, options)
         return
@@ -390,7 +394,7 @@ export function createModelActions(
     if (snapshotLiveSessionEvents(targetSession).some(event => event.type === 'turn/start')) {
       if (!current()) return false
       if (!writePresetPref(target.id)) { notify(t('preset-pref-write-failed'), { color: 'error' }); return false }
-      notifyResult(t('preset-locked-saved-default', { current: state.agentPreset ?? 'host', id: target.id }), { color: 'warning', timeoutMs: 8000 }); return true
+      notifyResult(t('preset-locked-saved-default', { current: state.agentPreset ?? 'host', id: target.id }), { color: 'warning', timeoutMs: 8000 }, false); return true
     }
     let preset: AgentPresetInfo
     try { preset = await presets.recompose(targetAgent.ctx, target.id) } catch (error) { if (current()) notify(t('preset-switch-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error', timeoutMs: 8000 }); return false }
