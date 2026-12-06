@@ -58,6 +58,19 @@ dsh-tui   # 或短别名 dst
   </picture>
 </p>
 
+<br>
+
+<h3 align="center">两族六套主题：雾蓝与樱</h3>
+
+<p align="center"><code>/theme</code> 打开带实时预览的选择器。两族各有浅色、深色和 16 色 ANSI 回退，<code>auto</code> 跟随终端背景；在 <code>~/.dsh-tui/themes/</code> 放 JSON 文件即可自定义。</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/f-themes-zh-dark.webp">
+    <img src="docs/assets/readme/f-themes-zh-light.webp" alt="dsh-TUI 樱族主题示意：后面是 pink-day，前面是 pink-night" width="100%">
+  </picture>
+</p>
+
 <p align="center">
   <sub>详见：<a href="docs/claude-backend.md">Claude 后端</a> · <a href="docs/codex-backend.md">Codex 原生后端</a> · <a href="docs/migrate.md">会话迁移</a> · <a href="docs/agent-teams-design.md">Agent Teams</a> · <a href="docs/themes.md">主题系统</a></sub>
 </p>
