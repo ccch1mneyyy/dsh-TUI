@@ -311,6 +311,7 @@ export const OSC = {
   SEMANTIC_PROMPT: 133,
   GHOSTTY: 777, // Ghostty notification protocol
   PROGRAM_STATUS: 7501, // Program Status Protocol (see osc7501.ts)
+  PROGRAM_RESUME: 7577, // Program Resume Protocol (see osc7577.ts)
   TAB_STATUS: 21337, // Tab status extension
 } as const
 
