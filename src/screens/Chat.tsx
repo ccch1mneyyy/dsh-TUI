@@ -29,6 +29,7 @@ import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-vie
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
+import { presetDeprecationMessage, takePresetDeprecationNotices } from '../preset-deprecation.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import { sessionCwdMatches, type ChatRow, type ComposerImageRef, type EffortOption, type ExternalCommandOutcome, type PermissionPresetSnapshot, type PresetOption, type SkillInfo } from '../dsh-adapter/channel.js'
 import type { QuestionStore } from '../channel/questions.js'
@@ -1995,6 +1996,28 @@ export function Chat({
   React.useEffect(() => {
     if (!launchpadCoverScreenUp) launchpadCoverRef.current = false
   }, [launchpadCoverScreenUp])
+  // Deprecated presets announce themselves once per process. `composePreset`
+  // records the hit once `presets.mount` succeeds (startup, resume, /new,
+  // fork, rewind, /bg and detached background dispatch all funnel through it);
+  // draining here keeps the message out of stderr (invisible once the TUI owns
+  // the screen) and waits until a surface that renders `channel.notifications`
+  // (main chat or Launchpad) is visible, so Onboarding and full-screen views
+  // cannot swallow the one-time notice unseen.
+  const heldBootScreenPending =
+    heldBootScreensRef.current !== undefined
+    && (heldBootScreensRef.current.onboarding || heldBootScreensRef.current.home)
+  const deprecationToastVisible =
+    !onboardingOpen
+    && !heldBootScreenPending
+    && channel.pluginScene === undefined
+    && !(launchpadCoverScreenUp && launchpadGate())
+  React.useEffect(() => {
+    if (!deprecationToastVisible) return
+    for (const hit of takePresetDeprecationNotices()) {
+      const message = presetDeprecationMessage(hit.id, hit.resolved)
+      if (message !== undefined) channel.notify(message, { color: 'warning', timeoutMs: 10000 })
+    }
+  }, [channel, channel.agentPreset, channel.sessionId, agentViewRows.length, deprecationToastVisible])
   /**
    * 从落地页出发的交互要开整屏前先授权（配合 `launchpadGate`）：调用点只在
    * 落地页自己的回调里（onAction / onSubmit / onCommandPick / onEscape）。
@@ -3264,8 +3287,10 @@ export function Chat({
         const parts = rawInput.trim().split(/\s+/).filter(Boolean)
         if (parts[0] === 'status') {
           setHelpOpen(false)
+          const deprecationNotice = presetDeprecationMessage(channel.agentPreset)
           channel.pushLocal('/preset', [
             t('preset-current', { name: channel.agentPreset ?? t('preset-roster-missing') }),
+            ...(deprecationNotice === undefined ? [] : [deprecationNotice]),
             t('preset-switch-hint'),
             t('preset-persist-hint'),
             t('preset-lock-hint'),

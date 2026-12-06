@@ -7,6 +7,7 @@ import { nearestLowerEffort, readEffortPref, resolveEffortDefault, writeEffortPr
 import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
 import { getLang, t, tOr, type I18nKey, type Lang } from '../../i18n.js'
 import { migratePresetPref, writePresetPref } from '../../presetPrefs.js'
+import { noticePresetDeprecationNow, presetDeprecation, presetDeprecationMessage } from '../../preset-deprecation.js'
 import { presetDisplayId, resolveCompatiblePreset, rosterOf, type AgentPresetInfo } from '../preset-resolution.js'
 import { installedMeetsVersion } from '../contract.js'
 import type { DshChannelBinding } from './binding.js'
@@ -328,7 +329,25 @@ export function createModelActions(
     if (presets === undefined) return []
     const localized = getLang() === 'en'
     try {
-      return (await presets.list()).map(preset => ({ id: preset.id, ...(preset.name === undefined ? {} : { name: localized ? tOr(`preset-name-${presetDisplayId(preset.id)}`, preset.name) : preset.name }), ...(preset.description === undefined ? {} : { description: localized ? tOr(`preset-desc-${presetDisplayId(preset.id)}`, preset.description) : preset.description }), ...(preset.broken === undefined ? {} : { broken: preset.broken }), isDefault: preset.id === presets.defaultId }))
+      return (await presets.list()).map(preset => {
+        // The deprecation prefix leads the description: CommandSuggestions
+        // truncates from the tail, so a suffix would vanish in a narrow
+        // terminal. Adding it here covers completion and picker alike, in
+        // both languages, without touching preset.yml or the managed copy.
+        const deprecation = presetDeprecation(preset.id)
+        const prefix = deprecation === undefined ? '' : t('preset-deprecated-prefix', { removeIn: deprecation.removeIn })
+        const base = preset.description === undefined
+          ? undefined
+          : localized ? tOr(`preset-desc-${presetDisplayId(preset.id)}`, preset.description) : preset.description
+        const description = base === undefined ? undefined : prefix + base
+        return {
+          id: preset.id,
+          ...(preset.name === undefined ? {} : { name: localized ? tOr(`preset-name-${presetDisplayId(preset.id)}`, preset.name) : preset.name }),
+          ...(description === undefined ? {} : { description }),
+          ...(preset.broken === undefined ? {} : { broken: preset.broken }),
+          isDefault: preset.id === presets.defaultId,
+        }
+      })
     } catch { return [] }
   }
   const switchPreset = async (presetId: string): Promise<boolean> => {
@@ -344,14 +363,38 @@ export function createModelActions(
     try { target = await resolveCompatiblePreset(presets, presetId) } catch (error) { if (current()) notify(t('preset-not-found', { id: presetId, err: error instanceof Error ? error.message : String(error) }), { color: 'error', timeoutMs: 8000 }); return false }
     if (!current()) return false
     if (target.broken !== undefined) { notify(t('preset-load-failed', { id: target.id, broken: target.broken }), { color: 'error', timeoutMs: 8000 }); return false }
+    // 0.21 deprecation: an explicit selection (including the locked branch,
+    // which only saves the future default) announces the migration once per
+    // process. Fold it into the primary toast rather than posting a second
+    // notification: the toast UI renders only `notifications.at(-1)`, so a
+    // second 10s toast would hide pref-write failures and lock warnings.
+    const notifyResult = (
+      primary: string,
+      options: { color?: 'error' | 'warning' | 'success'; timeoutMs?: number },
+      appliedToCurrentRun = true,
+    ): void => {
+      const hit = noticePresetDeprecationNow(presetId, target.id)
+      // On the locked branch only the future default was saved: passing
+      // `hit.resolved` when the roster fell back to `standard` would claim
+      // "this run fell back to standard" while the live session stays locked.
+      const deprecation = presetDeprecationMessage(hit?.id, appliedToCurrentRun ? hit?.resolved : undefined)
+      if (deprecation === undefined) {
+        notify(primary, options)
+        return
+      }
+      notify(`${primary} · ${deprecation}`, {
+        color: options.color === 'error' ? 'error' : 'warning',
+        timeoutMs: Math.max(options.timeoutMs ?? 4000, 10000),
+      })
+    }
     if (target.id === state.agentPreset) {
-      if (!migratePresetPref(presetId, target.id)) { notify(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); return true }
-      notify(t('preset-already-current', { id: target.id }), { color: 'success' }); return true
+      if (!migratePresetPref(presetId, target.id)) { notifyResult(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); return true }
+      notifyResult(t('preset-already-current', { id: target.id }), { color: 'success' }); return true
     }
     if (snapshotLiveSessionEvents(targetSession).some(event => event.type === 'turn/start')) {
       if (!current()) return false
       if (!writePresetPref(target.id)) { notify(t('preset-pref-write-failed'), { color: 'error' }); return false }
-      notify(t('preset-locked-saved-default', { current: state.agentPreset ?? 'host', id: target.id }), { color: 'warning', timeoutMs: 8000 }); return true
+      notifyResult(t('preset-locked-saved-default', { current: state.agentPreset ?? 'host', id: target.id }), { color: 'warning', timeoutMs: 8000 }, false); return true
     }
     let preset: AgentPresetInfo
     try { preset = await presets.recompose(targetAgent.ctx, target.id) } catch (error) { if (current()) notify(t('preset-switch-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error', timeoutMs: 8000 }); return false }
@@ -362,8 +405,8 @@ export function createModelActions(
     state.emit()
     deps.onPresetChanged?.(targetAgent)
     if (!current()) return false
-    if (!writePresetPref(target.id)) { notify(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); return true }
-    notify(t('preset-switched-saved', { id: target.id }), { color: 'success' }); return true
+    if (!writePresetPref(target.id)) { notifyResult(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); return true }
+    notifyResult(t('preset-switched-saved', { id: target.id }), { color: 'success' }); return true
   }
   return { selection, applyPreferredEffort, refreshEffortLevels, listEfforts, setEffort, setDefaultEffort, warmEffortLevels, listModels, listProviders, dropModelNodeCache, warmModelNodes, modelNodes: () => modelNodeCache.nodes ?? [], warmPresetOptions, presetOptions: () => presetOptionCache.list ?? [], listPresets, switchPreset }
 }

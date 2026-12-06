@@ -244,6 +244,7 @@
     "verify:semantic-copy": "node --import tsx/esm scripts/verify-semantic-copy.tsx",
     "verify:btw": "node --import tsx/esm scripts/verify-btw.tsx",
     "verify:preset-patch": "node --import tsx/esm scripts/verify-preset-patch.ts",
+    "verify:preset-deprecation": "node --import tsx/esm scripts/verify-preset-deprecation.ts",
     "verify:adapter-skeleton": "node --import tsx/esm scripts/verify-adapter-skeleton.ts",
     "verify:adapter-ports": "node --import tsx/esm scripts/verify-adapter-ports.ts",
     "verify:adapter-effect-class": "node --import tsx/esm scripts/verify-adapter-effect-class.ts",
