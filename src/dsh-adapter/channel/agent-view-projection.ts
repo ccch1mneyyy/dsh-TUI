@@ -94,6 +94,9 @@ export function createAgentViewProjection(
   let rowsCache: readonly AgentViewRow[] | undefined
   let refreshTimer: NodeJS.Timeout | undefined
   let persistedRows: readonly SessionSummary[] = []
+  let nextRead = 0
+  let publishedRead = 0
+  const stopping = new Set<string>()
   const folds = new Map<string, { events: readonly SessionEvent[]; fold: AgentViewFold }>()
   let disposed = false
 
@@ -109,12 +112,25 @@ export function createAgentViewProjection(
       notify()
     }, 300)
   }
-  const refreshPersisted = (): void => {
-    void deps.listPersisted().then(rows => {
-      if (disposed || !deps.owner.current()) return
+  // The session browser and the independent roster read may settle in either
+  // order. A failed newer request still leaves the last successful read usable.
+  const beginPersistedRead = () => {
+    const version = ++nextRead
+    return (rows: readonly SessionSummary[]): void => {
+      if (disposed || !deps.owner.current() || version < publishedRead) return
+      publishedRead = version
       persistedRows = rows
       notify()
-    }).catch(() => undefined)
+    }
+  }
+  const refreshPersisted = async (): Promise<boolean> => {
+    const publish = beginPersistedRead()
+    try {
+      publish(await deps.listPersisted())
+      return true
+    } catch {
+      return false
+    }
   }
   const foldOf = (agent: Agent): AgentViewFold => {
     const events = snapshotLiveSessionEvents(agent.session)
@@ -137,6 +153,8 @@ export function createAgentViewProjection(
     ctx.get('agents') as ReturnType<typeof agents>
 
   let started = false
+  let deferredStartupRead = false
+  let recovering = false
   let disposeStatus: (() => void) | undefined
   let disposeCreated: (() => void) | undefined
   let disposeDisposed: (() => void) | undefined
@@ -148,11 +166,26 @@ export function createAgentViewProjection(
     disposeStatus = ctx.on('agent/status', () => schedule())
     disposeCreated = ctx.on('agent/created', () => { notify() })
     disposeDisposed = ctx.on('agent/disposed', ({ agent }: { agent: { id?: unknown } }) => {
-      folds.delete(String(agent.id ?? ''))
-      backgroundHandles.delete(String(agent.id ?? ''))
+      const id = String(agent.id ?? '')
+      folds.delete(id)
+      backgroundHandles.delete(id)
+      // A rebind can discard the browser's startup listing. Once a newly
+      // recorded Agent stops, its row must survive removal from the live roster.
+      // An explicit stop already owns its refresh after the handle closes.
+      if (deferredStartupRead && !recovering && !stopping.has(id)
+        && !persistedRows.some(row => row.id === id) && readAgentViewSessions()[id] !== undefined) {
+        recovering = true
+        void refreshPersisted().then(ok => {
+          recovering = false
+          if (ok) deferredStartupRead = false
+        })
+      }
       notify()
     })
-    refreshPersisted()
+    // Stopped rows are limited to sessions recorded in the agent-view ledger.
+    // The session browser already preloads its own full listing.
+    deferredStartupRead = Object.keys(readAgentViewSessions()).length === 0
+    if (!deferredStartupRead) void refreshPersisted()
   }
 
   const rows = (): readonly AgentViewRow[] => {
@@ -264,14 +297,17 @@ export function createAgentViewProjection(
     const handle = backgroundHandles.get(sessionId)
     if (handle === undefined) return false
     backgroundHandles.delete(sessionId)
+    stopping.add(sessionId)
     try {
       handle.agent.cancel({ kind: 'user' })
       await handle.dispose()
     } catch (error) {
       logForDebugging(`agent view: stop of "${sessionId}" failed: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      stopping.delete(sessionId)
     }
     folds.delete(sessionId)
-    refreshPersisted()
+    void refreshPersisted()
     notify()
     return true
   }
@@ -355,7 +391,7 @@ export function createAgentViewProjection(
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener) },
     dispatch, stop, attach, peek, reply,
     backgroundCurrent: () => deps.backgroundCurrent?.() ?? Promise.resolve({ ok: false }),
-    setPersisted(rows: readonly SessionSummary[]) { persistedRows = rows; notify() },
+    beginPersistedRead,
     // Forgetting persisted metadata must not discard an in-process handle:
     // stop and owner teardown continue to own the live background session.
     forget(sessionId: string) { folds.delete(sessionId); forgetAgentViewSession(sessionId); notify() },

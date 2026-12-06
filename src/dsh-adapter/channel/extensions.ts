@@ -521,7 +521,7 @@ export function attachDshExtensions(
     setSessionTitle: title => { state.sessionTitle = title },
     setSessionColor: color => { state.sessionColor = color },
     forgetAgentView: sessionId => agentView.forget(sessionId),
-    setPersistedSessions: rows => agentView.setPersisted(rows),
+    beginPersistedRead: agentView.beginPersistedRead,
     skillRegistryFor,
     skillViewOptions,
   })
