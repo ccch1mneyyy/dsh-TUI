@@ -137,6 +137,11 @@ const dict = {
   'preset-desc-cordis': { zh: '用于创建自定义 Agent preset：具备标准模式的全部能力，并提供运行时检查、插件实验和 preset 创作指导。', en: 'For authoring custom agent presets: everything standard mode offers plus runtime inspection, plugin experiments and preset-authoring guidance.' },
   'preset-name-liangshen': { zh: '梁神模式', en: 'Liangshen mode' },
   'preset-desc-liangshen': { zh: '主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定。', en: 'Root and delegated agents keep the Minimal preset\'s minimal tool surface on the first turn; the full catalog opens after the first tool call and re-anchors after compaction.' },
+  // 0.21 deprecation surface. The prefix heads the description (completion
+  // truncates from the tail); the notice is the one-time toast and the
+  // `/preset status` addendum. 0.22 removes both keys with DEPRECATED_PRESETS.
+  'preset-deprecated-prefix': { zh: '【即将弃用，{{removeIn}} 移除；完整能力用 standard，省上下文用 minimal】', en: '[deprecated, removed in {{removeIn}}; use standard for the full catalog, minimal for less context] ' },
+  'preset-deprecated-notice': { zh: '「梁神模式」已弃用，将在 {{removeIn}} 移除；完整能力请用 {{replacement}}，省上下文请用 minimal。本次仍按 liangshen 运行。', en: 'Liangshen mode is deprecated and will be removed in {{removeIn}}; use {{replacement}} for the full catalog or minimal for less context. This run still uses liangshen.' },
   // The preset picker's header names the AGENT PRESET explicitly, so it can
   // never be read as the /settings 「极简界面」 (Minimal UI) display switch.
   'preset-picker-title': { zh: '内核 Agent 预设', en: 'Kernel agent preset' },
@@ -2686,7 +2691,7 @@ const dict = {
   'panel-unavailable-hint': { zh: '侧栏需要全屏且内容区 ≥93 列；该面板没有整屏形态', en: 'Sidebar needs fullscreen and ≥93 content columns; this panel has no fullscreen form' },
   // Model / display
   'cmd-desc-activity': { zh: '切换工作状态指示器预设' },
-  'cmd-desc-preset': { zh: '切换 Agent 预设（含梁神模式）' },
+  'cmd-desc-preset': { zh: '切换 Agent 预设' },
   'cmd-desc-theme': { zh: '切换配色主题（auto 跟随系统，或内置/静态 JSON/插件主题）' },
   'cmd-desc-color': { zh: '设置当前会话强调色（输入框边框与会话标签）' },
   'cmd-desc-lang': { zh: '切换界面语言（en / zh）' },

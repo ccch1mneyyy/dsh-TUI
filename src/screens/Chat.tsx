@@ -29,6 +29,7 @@ import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-vie
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
+import { presetDeprecationMessage, takePresetDeprecationNotices } from '../preset-deprecation.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import { sessionCwdMatches, type ChatRow, type ComposerImageRef, type EffortOption, type ExternalCommandOutcome, type PermissionPresetSnapshot, type PresetOption, type SkillInfo } from '../dsh-adapter/channel.js'
 import type { QuestionStore } from '../channel/questions.js'
@@ -712,6 +713,18 @@ export function Chat({
       channel.notify(t('ext-shortcut-failed', { combo }), { color: 'error', timeoutMs: 4000 })
     })
   }, [extensionShortcuts, channel])
+  // Deprecated presets announce themselves once per process. composePreset
+  // records the hit from the adapter layer (startup, resume, /new, fork,
+  // rewind and agent-view all funnel through it); draining here keeps the
+  // message out of stderr, which is invisible once the TUI owns the screen.
+  // Re-running on session/preset changes covers a resume that swaps the
+  // composition after mount.
+  React.useEffect(() => {
+    for (const presetId of takePresetDeprecationNotices()) {
+      const message = presetDeprecationMessage(presetId)
+      if (message !== undefined) channel.notify(message, { color: 'warning', timeoutMs: 10000 })
+    }
+  }, [channel, channel.agentPreset, channel.sessionId])
   const [expanded, setExpanded] = React.useState(false)
   const [helpOpen, setHelpOpen] = React.useState(false)
   const [handle, setHandle] = React.useState<ScrollBoxHandle | null>(null)
@@ -3264,8 +3277,10 @@ export function Chat({
         const parts = rawInput.trim().split(/\s+/).filter(Boolean)
         if (parts[0] === 'status') {
           setHelpOpen(false)
+          const deprecationNotice = presetDeprecationMessage(channel.agentPreset)
           channel.pushLocal('/preset', [
             t('preset-current', { name: channel.agentPreset ?? t('preset-roster-missing') }),
+            ...(deprecationNotice === undefined ? [] : [deprecationNotice]),
             t('preset-switch-hint'),
             t('preset-persist-hint'),
             t('preset-lock-hint'),

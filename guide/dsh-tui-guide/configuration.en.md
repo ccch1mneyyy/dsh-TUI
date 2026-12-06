@@ -268,7 +268,7 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 | `ptc` (0.1.2) / `code` (legacy 0.1.1) | PTC | Standard plus the PTC SDK presentation for composing operations in TypeScript; both names resolve compatibly across versions |
 | `minimal` | Minimal | Kernel agent preset: a single persistent-shell tool (bash on POSIX, pwsh on Windows), with no compaction, no plan mode and no runtime context. `str_replace_editor` has been opt-in since 0.1.3-alpha.2, so this preset does not include it. The cost is stated up front: no compaction and no tool-result pruning (a long session can hit the context limit, oversized tool output stays in full), and `/compact` plus the questionnaire are unavailable — Help and `/` completion mark the entry, and entering/resuming the preset says so once |
 | `cordis` | Creation | Standard plus runtime inspection and plugin-experimentation tools |
-| `liangshen` | Liangshen mode | Minimal's minimal tool surface first for root and delegated agents, the full catalog after the first tool call, and a fresh anchor after compaction |
+| `liangshen` | Liangshen mode (deprecated, removed in 0.22.0) | Minimal's minimal tool surface first for root and delegated agents, the full catalog after the first tool call, and a fresh anchor after compaction |
 
 > ⚠️ Do not confuse the 「极简模式」 (Minimal) preset here with `/settings → Appearance → 极简界面`
 > (Minimal UI, config key `dsh-tui.minimal`): the preset is a **kernel agent preset** and changes
@@ -283,8 +283,13 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
   `preset.yml` on older hosts).
 - Under the `en` UI language (`/lang en`), the built-in presets show localized
   English names and descriptions.
-- Built-in presets: `standard` / `minimal` / `ptc` (legacy `code`) / `cordis` / `liangshen`;
-  custom presets are shown as-is.
+- Built-in presets: `standard` / `minimal` / `ptc` (legacy `code`) / `cordis`;
+  `liangshen` still ships but is deprecated and will be removed in 0.22.0.
+  Custom presets are shown as-is.
+- Once the roster no longer supplies `liangshen`, a stored preference,
+  `DSH_TUI_PRESET` and old session logs all resolve to `standard` (an exact
+  roster hit still wins, so 0.21 behavior is unchanged); session logs are
+  never rewritten.
 - A blank session can switch in place. Once a conversation has started, the
   official blank-only rule stores the choice as the new default for `/new` or
   the next launch.
@@ -302,6 +307,18 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
   does not overwrite it with the current default.
 
 ### Liangshen mode
+
+> ⚠️ **Deprecation notice**: Liangshen mode (`liangshen`) is deprecated as of
+> 0.21.0 and will be **removed in 0.22.0**. Use `standard` (full catalog) or
+> `minimal` (less context) for new sessions; once the roster no longer supplies
+> it, a stored preference, `DSH_TUI_PRESET` and old session logs all resolve to
+> `standard` without rewriting the logs. To keep using it, before 0.22.0 copy
+> `presets/liangshen/` to `~/.dsh/.agent-presets/<your-name>/` (the directory
+> name is the preset id; the marker file can be removed), or declare the same
+> id in your profile. A managed copy is backed up under
+> `~/.dsh/.dsh-tui-retired-presets/` during the 0.22.0 upgrade. The removal is
+> verifiable: with `package.json` at 0.22.0 and `liangshen` still registered in
+> the package, `pnpm verify:preset-deprecation` fails.
 
 - Liangshen mode ships with dsh-tui. On 0.1.7 it registers with the official
   registry; an existing profile declaration with the same id takes precedence.

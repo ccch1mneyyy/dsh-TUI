@@ -22,6 +22,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { recordedModelRoute, type ModelRoute } from '../modelRoute.js'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
 import { readPersistedSession, type SessionReader } from './compat/persistence.js'
+import { queuePresetDeprecationNotice } from '../preset-deprecation.js'
 import {
   resolveCompatiblePreset,
   resolveRecordedPreset,
@@ -108,12 +109,17 @@ export async function composePreset(ctx: Context, requested?: string): Promise<P
     )
     return {}
   }
-  return {
+  const composition: PresetComposition = {
     agentPreset: resolvedId,
     setup: async (agentCtx: Context) => {
       await presets.mount(agentCtx, resolvedId)
     },
   }
+  // 0.21 deprecation: the TUI announces this once per process. The hit is
+  // recorded on `requested` and, as a backstop, on the resolved id when a
+  // profile makes a deprecated preset the roster default.
+  queuePresetDeprecationNotice(requested, resolvedId)
+  return composition
 }
 
 /**

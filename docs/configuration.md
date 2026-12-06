@@ -234,7 +234,7 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 | `ptc`（0.1.2）/ `code`（旧 0.1.1） | PTC 模式 | 标准能力，加 PTC SDK 呈现工具，可用 TypeScript 组合多步操作；两个名字可跨版本兼容解析 |
 | `minimal` | 极简模式 | 内核 Agent 预设：只暴露一个持久 shell 工具（POSIX 为 bash，Windows 为 pwsh），不带 compaction、计划模式与运行时上下文。`str_replace_editor` 自 0.1.3-alpha.2 起是 opt-in，该预设不含它。代价也如实说：没有压缩、也不剪枝工具结果（长会话可能撞上下文上限，超长工具输出整段留在上下文里），`/compact` 与问卷在该预设下不可用——Help 与 `/` 补全标注「不可用」，进入/恢复该预设时提示一次 |
 | `cordis` | 创造模式 | 标准能力，加运行时检查与插件实验工具 |
-| `liangshen` | 梁神模式 | 主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定 |
+| `liangshen` | 梁神模式（已弃用，0.22.0 移除） | 主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定 |
 
 > ⚠️ 别把这里的「极简模式」和 `/settings → 外观与布局 → 极简界面`（Minimal UI，配置键 `dsh-tui.minimal`）搞混：
 > 本节的 preset 是**内核 Agent 预设**，改变的是模型能看到、能调用的工具；
@@ -247,8 +247,10 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - `/preset <id>` 直接选择；`/preset status` 查看当前状态。
 - 选择器显示的名称与描述取自 registry 声明（旧版取自 `preset.yml`）。
 - 界面语言为 `en`（`/lang en`）时，内置 preset 显示本地化的英文名称与描述。
-- 内置 preset：`standard` / `minimal` / `ptc`（旧版 `code`）/ `cordis` / `liangshen`；
-  自定义 preset 原样显示。
+- 内置 preset：`standard` / `minimal` / `ptc`（旧版 `code`）/ `cordis`；`liangshen`
+  仍随包提供但已弃用，将在 0.22.0 移除。自定义 preset 原样显示。
+- 名册不再提供 `liangshen` 时，旧偏好、`DSH_TUI_PRESET` 与旧会话日志都回落到
+  `standard`（名册仍有该 id 时精确命中，行为不变）；会话日志本身不改写。
 - 空白会话可以原地切换。已产生对话的会话遵循官方 blank-only 规则：选择只
   保存为新默认值，在 `/new` 或下一次启动时生效。
 
@@ -262,6 +264,15 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - 恢复旧会话时，以该会话日志记录的 preset 为准，不读取当前默认值覆盖它。
 
 ### 梁神模式
+
+> ⚠️ **弃用通知**：梁神模式（`liangshen`）自 0.21.0 起弃用，将在 **0.22.0 移除**。
+> 新会话请改用 `standard`（完整能力）或 `minimal`（省上下文）；名册不再提供它时，
+> 旧偏好、`DSH_TUI_PRESET` 与旧会话日志都会回落到 `standard`，日志本身不改写。
+> 想继续使用：在 0.22.0 前把 `presets/liangshen/` 复制到
+> `~/.dsh/.agent-presets/<自己的名字>/`（目录名即 preset id，marker 可删），或由 profile
+> 自行声明同 id；托管副本在 0.22.0 升级时会备份到 `~/.dsh/.dsh-tui-retired-presets/`。
+> 移除条件可判定：`package.json` 达到 0.22.0 且包内仍注册 `liangshen` 时
+> `pnpm verify:preset-deprecation` 直接失败。
 
 - 梁神模式随 dsh-tui 包发布，0.1.7 启动时注册到官方 registry，已有同名 profile 声明优先。
 - 旧版安装到用户 preset 根目录；已有非托管目录不会被覆盖。
