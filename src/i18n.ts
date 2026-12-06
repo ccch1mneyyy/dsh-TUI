@@ -1984,6 +1984,10 @@ const dict = {
   // ── components/Subagent*.tsx ────────────────────────────────────────
   'subagent-model': { zh: '模型', en: 'Model' },
   'subagent-duration': { zh: '时长', en: 'Duration' },
+  'subagent-token-cumulative': { zh: '累计', en: 'Cumulative' },
+  'subagent-token-cumulative-breakdown': { zh: '{{total}}（未缓存输入 {{input}} · 输出 {{output}} · 缓存读 {{cacheRead}} · 缓存写 {{cacheWrite}}）', en: '{{total}} (uncached input {{input}} · output {{output}} · cache read {{cacheRead}} · cache write {{cacheWrite}})' },
+  'subagent-token-last-request': { zh: '最近一次请求', en: 'Last request' },
+  'subagent-token-last-breakdown': { zh: '{{total}}（未缓存输入 {{input}} · 输出 {{output}}）', en: '{{total}} (uncached input {{input}} · output {{output}})' },
   'subagent-status-label': { zh: '状态', en: 'Status' },
   'subagent-status-cancelled': { zh: '已取消', en: 'Cancelled' },
   'subagent-count-running': { zh: '运行中', en: 'running' },
