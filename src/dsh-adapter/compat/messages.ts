@@ -1,4 +1,22 @@
-import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, MessageId, ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
+
+/**
+ * Compile-time nominal brands matching `@deepseek-ai/dsh-llm/brand`
+ * (`brandString(id)` returns `id` unchanged at runtime). Avoiding static value
+ * imports keeps the plugin loadable on 0.1.x hosts whose `@deepseek-ai/dsh-llm`
+ * does not export these branded constructors (#2181).
+ */
+export function asToolCallId(id: string): ToolCallId {
+  return id as ToolCallId
+}
+
+export function asMessageId(id: string): MessageId {
+  return id as MessageId
+}
+
+export function asReasoningEffortId(id: string): ReasoningEffortId {
+  return id as ReasoningEffortId
+}
 
 /** 0.1.7 puts tool output on the message; older logs wrap it in one block. */
 export function toolResultPayload(message: {

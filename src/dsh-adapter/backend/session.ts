@@ -11,7 +11,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, MessageId, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { AgentEvent, AgentEventMeta, PendingItem } from '../../agent/events.js'
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, SubmitPlacement } from '../../agent/session.js'
@@ -19,6 +19,7 @@ import { t } from '../../i18n.js'
 import { isTokenDelta, tokenDeltaChars } from '../channel/usage.js'
 import type { ToolsRegistryLike } from '../channel/types.js'
 import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
+import { asMessageId } from '../compat/messages.js'
 import { createDshTranslator, type DshTranslator } from './translate.js'
 
 declare module '../../agent/capabilities.js' {
@@ -110,7 +111,7 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
   const removePending = (id: string): boolean => {
     retracting.add(id)
     try {
-      const removed = agent.inbox.remove(MessageId(id))
+      const removed = agent.inbox.remove(asMessageId(id))
       if (removed) pending.delete(id)
       return removed
     } finally {
@@ -261,7 +262,7 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
           // unloads with `ctx` holds nothing: a surviving agent keeps them.
           if (options.screenOutlivesContext === true) {
             for (const id of [...pending.keys()]) {
-              try { if (agent.inbox.remove(MessageId(id))) pending.delete(id) } catch {}
+              try { if (agent.inbox.remove(asMessageId(id))) pending.delete(id) } catch {}
             }
           }
           disposed = true

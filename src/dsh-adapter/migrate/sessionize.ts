@@ -49,7 +49,6 @@
  * @module @deepseek-harness-tui/dsh-tui/migrate/sessionize
  */
 import {
-  ToolCallId,
   createAssistantMessage,
   createSystemMessage,
   createToolResultMessage,
@@ -64,6 +63,7 @@ import {
   type SessionEvent,
   type SessionHeader,
 } from '@deepseek-ai/dsh-session'
+import { asToolCallId } from '../compat/messages.js'
 import { userTitleData } from '../compat/sessionLog.js'
 import { estimateTokens } from '../channel/usage.js'
 import { normalizeTitle } from './parse/title.js'
@@ -89,7 +89,7 @@ export interface SessionizedLog {
 function assistantBlocks(step: ImportStep): (TextBlock | ReasoningBlock | ToolCallBlock)[] {
   const blocks: (TextBlock | ReasoningBlock | ToolCallBlock)[] = step.blocks.map(block =>
     block.type === 'tool-call'
-      ? { type: 'tool-call', id: ToolCallId(block.id), name: block.name, arguments: block.arguments }
+      ? { type: 'tool-call', id: asToolCallId(block.id), name: block.name, arguments: block.arguments }
       : { type: block.type, text: block.text })
   if (blocks.length === 0) blocks.push({ type: 'text', text: '' })
   return blocks
@@ -170,7 +170,7 @@ export function sessionize(id: SessionId, agentId: string, session: MigrationSes
     const callSeqs = new Map<string, SessionSeq>()
     for (const block of imported.blocks) {
       if (block.type !== 'tool-call') continue
-      const call = model.append('tool/call', { turn, step, callId: ToolCallId(block.id), name: block.name, arguments: block.arguments })
+      const call = model.append('tool/call', { turn, step, callId: asToolCallId(block.id), name: block.name, arguments: block.arguments })
       events.push(call)
       callSeqs.set(block.id, call.seq)
     }
@@ -181,7 +181,7 @@ export function sessionize(id: SessionId, agentId: string, session: MigrationSes
         turn,
         step,
         message: createToolResultMessage({
-          callId: ToolCallId(result.callId),
+          callId: asToolCallId(result.callId),
           content: result.text === '' ? [] : [{ type: 'text', text: result.text }],
           isError: result.isError,
         }),
