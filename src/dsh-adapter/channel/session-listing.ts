@@ -28,35 +28,49 @@ export function createSessionListing(deps: {
   deps.owner.own(invalidate)
 
   const listSessions: ListSessions = async (onEnriched, onPartial) => {
+    let isNew = false
     if (active === undefined || !active.current()) {
       invalidate()
+      isNew = true
       const version = generation
       const fence = deps.capture()
-      const flight: Flight = {
+      active = {
         current: () => generation === version && fence(),
         listeners: new Set(),
-        // Defer the read so the first subscriber is installed before even a
-        // synchronous provider publishes progress.
-        promise: Promise.resolve().then(() => flight.current() ? deps.read(flight.current, enriched => {
-          if (!flight.current()) return
-          flight.rows = flight.rows?.map(row => row.id === enriched.id ? enriched : row)
-          for (const listener of flight.listeners) listener.enriched?.(enriched)
-        }, rows => {
-          if (!flight.current()) return
-          flight.rows = rows
-          for (const listener of flight.listeners) listener.partial?.(rows)
-        }) : []).finally(() => {
-          // DSH title recovery may still enrich this generation after the
-          // read resolves. Let its callbacks live with that work, without
-          // retaining the browser through the channel's pending-read slot.
-          if (active === flight) active = undefined
-        }),
+        promise: Promise.resolve([]),
       }
-      active = flight
     }
     const flight = active
+    // Install the caller's listener before starting `deps.read` so even a
+    // synchronous provider publishes progress to the first subscriber, while
+    // kicking off the underlying enumeration synchronously on the same turn.
     flight.listeners.add({ enriched: onEnriched, partial: onPartial })
-    if (flight.rows !== undefined) onPartial?.(flight.rows)
+    if (isNew) {
+      let pending: ReturnType<ListSessions>
+      try {
+        pending = flight.current()
+          ? deps.read(flight.current, enriched => {
+              if (!flight.current()) return
+              flight.rows = flight.rows?.map(row => row.id === enriched.id ? enriched : row)
+              for (const listener of flight.listeners) listener.enriched?.(enriched)
+            }, rows => {
+              if (!flight.current()) return
+              flight.rows = rows
+              for (const listener of flight.listeners) listener.partial?.(rows)
+            })
+          : Promise.resolve([])
+      } catch (error) {
+        pending = Promise.reject(error)
+      }
+      flight.promise = pending.finally(() => {
+        // DSH title recovery may still enrich this generation after the
+        // read resolves. Let its callbacks live with that work, without
+        // retaining the browser through the channel's pending-read slot.
+        if (active === flight) active = undefined
+      })
+    } else if (flight.rows !== undefined) {
+      onPartial?.(flight.rows)
+    }
     return flight.promise
   }
   return { listSessions, invalidate }

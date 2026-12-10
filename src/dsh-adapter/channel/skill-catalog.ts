@@ -45,7 +45,9 @@ export function createSkillCatalog(
   let retryAttempts = 0
   let released = false
   type SnapshotResult = { skills: readonly SkillSummary[]; complete: boolean }
-  let inflightSnapshot: { registryKey: unknown; agent: Agent; cwd: string; promise: Promise<SnapshotResult> } | undefined
+  type SnapshotConsumer = 'commands' | 'skillCommands' | 'shared'
+  let snapshotSeq = 0
+  let inflightSnapshot: { registryKey: unknown; agent: Agent; cwd: string; consumers: Set<SnapshotConsumer>; promise: Promise<SnapshotResult> } | undefined
   let lastCompleteSnapshot: { registryKey: unknown; agent: Agent; cwd: string; observation: SnapshotResult } | undefined
 
   const resetRetry = (): void => {
@@ -61,7 +63,7 @@ export function createSkillCatalog(
       ? concreteService(registry as object)
       : registry
 
-  const readSnapshot = (target: Agent): Promise<SnapshotResult> | undefined => {
+  const readSnapshot = (target: Agent, consumer: SnapshotConsumer): Promise<SnapshotResult> | undefined => {
     const registry = registryFor(target)
     if (registry === undefined) return undefined
     const options = viewOptions(target)
@@ -71,20 +73,24 @@ export function createSkillCatalog(
       && inflightSnapshot.registryKey === registryKey
       && inflightSnapshot.agent === target
       && inflightSnapshot.cwd === options.cwd
+      && !inflightSnapshot.consumers.has(consumer)
     ) {
+      inflightSnapshot.consumers.add(consumer)
       return inflightSnapshot.promise
     }
+    const seq = ++snapshotSeq
     const promise = registry.snapshot(options).then(observation => {
-      if (observation.complete && !released && deps.owner.current()) {
+      if (observation.complete && !released && deps.owner.current() && seq === snapshotSeq) {
         lastCompleteSnapshot = { registryKey, agent: target, cwd: options.cwd, observation }
       }
       return observation
     })
-    const entry = { registryKey, agent: target, cwd: options.cwd, promise }
+    const entry = { registryKey, agent: target, cwd: options.cwd, consumers: new Set<SnapshotConsumer>([consumer]), promise }
     inflightSnapshot = entry
-    void promise.finally(() => {
+    const clearInflight = (): void => {
       if (inflightSnapshot === entry) inflightSnapshot = undefined
-    })
+    }
+    promise.then(clearInflight, clearInflight)
     return promise
   }
 
@@ -103,6 +109,7 @@ export function createSkillCatalog(
           && inflightSnapshot.agent === scope
           && inflightSnapshot.cwd === cwd
         ) {
+          inflightSnapshot.consumers.add('shared')
           return inflightSnapshot.promise
         }
         if (
@@ -114,7 +121,7 @@ export function createSkillCatalog(
           return Promise.resolve(lastCompleteSnapshot.observation)
         }
         return scope === target && cwd === deps.cwd()
-          ? (readSnapshot(target) ?? registry.snapshot(options))
+          ? (readSnapshot(target, 'shared') ?? registry.snapshot(options))
           : registry.snapshot(options)
       },
       get: (name, options) => registry.get(name, options),
@@ -140,7 +147,7 @@ export function createSkillCatalog(
     if (!deps.owner.current() || target !== deps.agent()) return
     deps.setCommands(merged)
     if (!deps.owner.current() || target !== deps.agent()) return
-    const snapshot = readSnapshot(target)
+    const snapshot = readSnapshot(target, 'commands')
     if (snapshot === undefined) return
     const restore = (): void => {
       if (!deps.owner.current() || target !== deps.agent()) return
@@ -181,7 +188,7 @@ export function createSkillCatalog(
     if (!fromRetry) resetRetry()
     const token = ++skillCommandSeq
     const target = deps.agent()
-    const snapshot = readSnapshot(target)
+    const snapshot = readSnapshot(target, 'skillCommands')
     if (snapshot === undefined) return
     let observation
     try { observation = await snapshot } catch (error) {

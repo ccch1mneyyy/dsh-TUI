@@ -58,6 +58,7 @@ import { PermissionStore, type PermissionPanelSource } from '../channel/permissi
 import { goalStatusLines, parseGoalCommand } from '../channel/goal-command.js'
 import { AskUserQuestionPanel } from '../components/questions/AskUserQuestionPanel.js'
 import { ApprovalPanel } from '../components/approvals/ApprovalPanel.js'
+import { ChannelPicker } from '../components/ChannelPicker.js'
 import { ExtensionDialog } from '../components/ExtensionDialog.js'
 import { consumeBoundaryRecoveryRemount } from '../ink/update-overflow-guard.js'
 import { InputEvent } from '../ink/events/input-event.js'
@@ -295,7 +296,6 @@ const PresetPicker = createLazyView(() => import('../components/PresetPicker.js'
 const PermissionsPicker = createLazyView(() => import('../components/PermissionsPicker.js').then(m => m.PermissionsPicker))
 const ModePicker = createLazyView(() => import('../components/ModePicker.js').then(m => m.ModePicker))
 const KernelPicker = createLazyView(() => import('../components/KernelPicker.js').then(m => m.KernelPicker))
-const ChannelPicker = createLazyView(() => import('../components/ChannelPicker.js').then(m => m.ChannelPicker))
 const PlanPicker = createLazyView(() => import('../components/PlanPicker.js').then(m => m.PlanPicker))
 const LangPicker = createLazyView(() => import('../components/LangPicker.js').then(m => m.LangPicker))
 const ThinkingToggle = createLazyView(() => import('../components/ThinkingToggle.js').then(m => m.ThinkingToggle))

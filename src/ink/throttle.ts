@@ -35,8 +35,18 @@ export function createLeadingTrailingThrottle(fn: () => void, waitMs: number): T
   }
 
   const throttled = (): void => {
-    if (timer === null) {
-      lastInvokeTime = Date.now()
+    const now = Date.now()
+    const ready =
+      lastInvokeTime === undefined ||
+      now - lastInvokeTime >= waitMs ||
+      now < lastInvokeTime
+    if (timer === null || ready) {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      trailingPending = false
+      lastInvokeTime = now
       timer = setTimeout(onTimer, waitMs)
       fn()
       return

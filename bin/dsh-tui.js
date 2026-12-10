@@ -918,11 +918,12 @@ const forwardExit = child => {
 // 或 safe 菜单）。Windows 经 cmd()/shell:true 启动（见 cmd 注释），壳层
 // 观察到的 signal 不保证等同内部 dsh 的中断语义：判定一律只看数值 code，
 // Do not infer a signal from the numeric exit code.
-const startDshSession = (dshArgs, profile = PROFILE, env = process.env, pkgDir = ownDir) =>
+const startDshSession = (dshArgs, profile = PROFILE, baseEnv = process.env, pkgDir = ownDir) =>
   new Promise(resolve => {
+    const env = withCompileCache(pkgDir === ownDir ? baseEnv : withGuideSkillDir(baseEnv, pkgDir))
     const child = spawn(...cmd('dsh', ['--profile', profile, ...dshArgs]), {
       stdio: 'inherit',
-      env: withCompileCache(withGuideSkillDir(env, pkgDir)),
+      env: withGuideSkillDir(env),
       ...shellOpt,
     })
     child.on('error', err => resolve({ kind: 'error', error: err }))
