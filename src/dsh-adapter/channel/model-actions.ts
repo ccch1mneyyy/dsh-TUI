@@ -1,10 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { ReasoningEffortId, type LlmModelInfo } from '@deepseek-ai/dsh-llm'
+import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { WORKING_GATE_NOTICES, type CommandCompletionNode } from '../../commands.js'
 import type { ModelSelectionRef } from './model-selection.js'
 import { nearestLowerEffort, readEffortPref, resolveEffortDefault, writeEffortPref, STANDARD_EFFORT_LADDER } from '../../effortPrefs.js'
 import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
+import { asReasoningEffortId } from '../compat/messages.js'
 import { getLang, t, tOr, type I18nKey, type Lang } from '../../i18n.js'
 import { migratePresetPref, writePresetPref } from '../../presetPrefs.js'
 import { noticePresetDeprecationNow, presetDeprecation, presetDeprecationMessage } from '../../preset-deprecation.js'
@@ -203,7 +204,7 @@ export function createModelActions(
     }
     if (applied === preferredEffort) lastEffortFallbackNotice = undefined
     state.reasoningEffort = applied
-    selection.current = { provider: capture.provider, model: capture.model, reasoningEffort: ReasoningEffortId(applied) }
+    selection.current = { provider: capture.provider, model: capture.model, reasoningEffort: asReasoningEffortId(applied) }
     state.emit()
   }
   const refreshEffortLevels = (): void => {
@@ -220,7 +221,7 @@ export function createModelActions(
   }
   const applyEffort = (effort: { id: string; name: string }, capture: EffortCapture): boolean => {
     if (!effortCurrent(capture)) return false
-    const selected = { provider: capture.provider, model: capture.model, reasoningEffort: ReasoningEffortId(effort.id) }
+    const selected = { provider: capture.provider, model: capture.model, reasoningEffort: asReasoningEffortId(effort.id) }
     selection.current = selected
     preferredEffort = effort.id
     state.reasoningEffort = effort.id
