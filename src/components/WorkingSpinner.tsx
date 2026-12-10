@@ -5,7 +5,8 @@ import type { SpinnerMode } from './Spinner/spinnerMode.js'
 import { SpinnerAnimationRow } from './Spinner/SpinnerAnimationRow.js'
 import { tOr } from '../i18n.js'
 
-function pickVerb(pool: readonly string[]): string {
+function pickVerb(pool: readonly string[] | undefined): string {
+  if (pool === undefined || pool.length === 0) return 'Working'
   return pool[Math.floor(Math.random() * pool.length)] ?? 'Working'
 }
 

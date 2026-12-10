@@ -888,7 +888,6 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   })
   let profileContext: AppBoot.ProfileContext | undefined
   let kernelSelected = false
-  let proxyInstalled = false
   try {
     // 6. The resolution hijack (both kernels), before any TUI module loads.
     await ctx.plugin(appBoot.PluginPackages as never, { resolution } as never)
@@ -907,6 +906,8 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
         if (typeof profileBoot.userAgentProfile === 'function') {
           process.env.DSH_USER_AGENT_SUFFIX = `dsh-profile/${profileBoot.userAgentProfile(options.profile)}`
         }
+        const disposeProxy = await host.httpProxy.installProxyFromEnvironment(environment, message => { process.stderr.write(`${BIN_NAME}: ${message}\n`) })
+        if (disposeProxy !== undefined) ctx.effect(() => () => { void Promise.resolve(disposeProxy()).catch(() => undefined) }, 'dsh-tui host proxy')
         // 5. runProfile: fail-loud (removable here, unlike runProfile's).
         uninstallFailLoud = appBoot.installFailLoud(BIN_NAME, process, async () => { await ctx.fiber.dispose() })
         profileContext = profileContextFor(profile.layers.map(layer => layer.packageName))
@@ -986,15 +987,6 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
     async compose(warn, stopping = () => false) {
       if (!kernelSelected) throw new Error('dsh-tui: select the host kernel before composing its profile')
       if (profileContext !== undefined) {
-        if (!proxyInstalled) {
-          proxyInstalled = true
-          // Deferred out of selectKernel(true) so proxy users do not pay
-          // `import('undici')` before the first frame renders; still installed
-          // before mountRootInclude so every DSH plugin sees the dispatcher.
-          const disposeProxy = await host.httpProxy.installProxyFromEnvironment(environment, message => { warn(`${BIN_NAME}: ${message}\n`) })
-          if (disposeProxy !== undefined) ctx.effect(() => () => { void Promise.resolve(disposeProxy()).catch(() => undefined) }, 'dsh-tui host proxy')
-          if (stopping()) return
-        }
         const watchedPaths = [
           join(profile.dir, 'package.json'),
           profile.patchPath,

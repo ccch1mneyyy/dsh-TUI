@@ -881,6 +881,8 @@ export function attachDshExtensions(
     listSubagents: dshLocal.listSubagents,
   } satisfies Omit<ChannelActionDelegates, CoreServedAction>
 
+  let initialPersistedStarted = false
+
   core.extend({
     completions: { workspaceCommands: () => workspaceService.commands(), model: modelActions, plugin: pluginCompletions },
     bind: {
@@ -891,6 +893,15 @@ export function attachDshExtensions(
       afterBind: () => {
         jobProjection.reanchor()
         manualCompaction.restore()
+        // Trigger the single shared persisted-session scan right after the
+        // first bind (so `generation` is already settled and `listedFrom` is
+        // recorded before `scheduleSessionPreload()` runs, keeping 2 -> 1
+        // startup dedup while preserving synchronous initiation during
+        // `createChannel()` for callers like `buildSessionTree()`).
+        if (!initialPersistedStarted) {
+          initialPersistedStarted = true
+          agentView.refreshPersisted()
+        }
       },
       ownsCompactionProgress: manualCompaction.ownsProgress,
       resetTranslation: () => { binding.session.capabilities.native.dsh?.resetTranslation() },
