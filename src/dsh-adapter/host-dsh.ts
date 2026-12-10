@@ -137,9 +137,9 @@ const LAUNCHER_SCRIPT_MAX = 64 * 1024
  */
 function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): HostDshLocation {
   if (/^volta-shim(?:\.exe)?$/iu.test(basename(real))) {
-    const { image, packageDir } = voltaImagePackage(env, '@deepseek-ai/dsh')
+    const { image, packageDir } = voltaImagePackage(env, HOST_PACKAGE)
     if (packageDir !== undefined) return { packageDir, via: 'volta' }
-    return { reason: `${candidate} is a volta shim and volta's image has no @deepseek-ai/dsh under ${image}` }
+    return { reason: `${candidate} is a volta shim and volta's image has no ${HOST_PACKAGE} under ${image}` }
   }
   const vitePlus = followVitePlus(candidate, real, env, platform)
   if (vitePlus !== undefined) return { packageDir: vitePlus, via: 'vite-plus' }
@@ -147,15 +147,16 @@ function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv,
   try {
     text = readLauncherText(real)
     if (text === undefined) {
-      return { reason: `${candidate} is neither a link into @deepseek-ai/dsh nor a launcher script` }
+      return { reason: `${candidate} is neither a link into ${HOST_PACKAGE} nor a launcher script` }
     }
   } catch (error) {
     return { reason: `${candidate} cannot be read (${error instanceof Error ? error.message : String(error)})` }
   }
+  let volta2Image: string | undefined
   if (isVolta2SelfShim(text, candidate, platform)) {
-    const { image, packageDir } = voltaImagePackage(env, '@deepseek-ai/dsh')
-    if (packageDir !== undefined) return { packageDir, via: 'volta' }
-    return { reason: `${candidate} is a Volta 2 shim and Volta's image has no @deepseek-ai/dsh under ${image}` }
+    const volta2 = voltaImagePackage(env, HOST_PACKAGE)
+    if (volta2.packageDir !== undefined) return { packageDir: volta2.packageDir, via: 'volta' }
+    volta2Image = volta2.image
   }
   const base = dirname(real)
   for (const script of launcherScriptPaths(text)) {
@@ -170,7 +171,10 @@ function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv,
     const packageDir = hostPackageAbove(target)
     if (packageDir !== undefined) return { packageDir, via: 'shim' }
   }
-  return { reason: `${candidate} is a launcher script that starts no @deepseek-ai/dsh script found on disk` }
+  if (volta2Image !== undefined) {
+    return { reason: `${candidate} is a Volta 2 shim and Volta's image has no ${HOST_PACKAGE} under ${volta2Image}; the launcher starts no ${HOST_PACKAGE} script found on disk` }
+  }
+  return { reason: `${candidate} is a launcher script that starts no ${HOST_PACKAGE} script found on disk` }
 }
 
 function isVolta2SelfShim(text: string, candidate: string, platform: NodeJS.Platform): boolean {
