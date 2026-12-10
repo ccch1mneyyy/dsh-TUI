@@ -1,7 +1,9 @@
 import React from 'react'
 import { Image, useTerminalImageCellSize } from '../ui.js'
 import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findPackageRoot } from '../utils/packageRoot.js'
 import type { TerminalImageSource } from '../ink/terminal-image.js'
 import { DEFAULT_TERMINAL_CELL_SIZE } from '../ink/terminal-image.js'
 import { loadSharp } from '../dsh-adapter/sharp.js'
@@ -62,10 +64,16 @@ export interface MaidPortraits {
   readonly happy: TerminalImageSource
 }
 
-const assetPath = (dir: string, file: string): string | undefined =>
-  [`../../../assets/${dir}/${file}`, `../../assets/${dir}/${file}`]
+const assetPath = (dir: string, file: string): string | undefined => {
+  const root = findPackageRoot(import.meta.url)
+  if (root !== undefined) {
+    const packaged = join(root, 'assets', dir, file)
+    if (existsSync(packaged)) return packaged
+  }
+  return [`../../../assets/${dir}/${file}`, `../../assets/${dir}/${file}`]
     .map(relative => fileURLToPath(new URL(relative, import.meta.url)))
     .find(candidate => existsSync(candidate))
+}
 
 // 每套资产一份进程内缓存（键 = 资产目录）；失败缓存成 `undefined`，坏安装
 // 不会每次渲染都重试。

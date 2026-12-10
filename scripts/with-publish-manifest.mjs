@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,7 +27,23 @@ const bundledVendorPackages = [
 const [command, ...args] = process.argv.slice(2)
 if (command === undefined) throw new Error('usage: node with-publish-manifest.mjs <command> [args...]')
 
+// Legacy direct `lib/types/*.js` entry paths that older global launchers or
+// standalone cache manifests may still resolve directly. In the working tree
+// these hold tsc output for local CI scripts; during npm pack/publish we
+// temporarily replace them with self-contained 1-line shims into `lib/bundle/`
+// so the packed tarball omits scattered `lib/types/**/*.js` without leaving
+// dangling relative imports.
+const LEGACY_TYPE_SHIMS = [
+  ['lib/types/index.js', "export * from '../bundle/index.js'\n"],
+  ['lib/types/update.js', "export * from '../bundle/update.js'\n"],
+  ['lib/types/dsh-adapter/host-entry.js', "import '../../bundle/dsh-adapter/host-entry.js'\n"],
+  ['lib/types/dsh-adapter/invariant.js', "export * from '../../bundle/dsh-adapter/invariant.js'\n"],
+  ['lib/types/dsh-adapter/migrate/entry.js', "export * from '../../../bundle/dsh-adapter/migrate/entry.js'\n"],
+  ['lib/types/dsh-adapter/migrate/cli.js', "export * from '../../../bundle/dsh-adapter/migrate/cli.js'\n"],
+]
+
 let originalManifest
+let originalLegacyShims = []
 let restoreBundles
 let child
 let childSignal
@@ -87,6 +104,15 @@ try {
   }
   wroteManifest = true
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  if (existsSync(join(projectRoot, 'lib', 'bundle'))) {
+    for (const [relPath, shimContent] of LEGACY_TYPE_SHIMS) {
+      const fullPath = join(projectRoot, relPath)
+      if (!existsSync(fullPath)) continue
+      const originalBytes = await readFile(fullPath)
+      originalLegacyShims.push([fullPath, originalBytes])
+      await writeFile(fullPath, shimContent)
+    }
+  }
   // The rewritten manifest is, by design, out of sync with pnpm-lock.yaml
   // (workspace:* dependencies become exact optionalDependencies). npm runs
   // prepare -> compile against the rewritten manifest inside this window,
@@ -120,6 +146,9 @@ try {
   try {
     if (terminationError) throw terminationError
     restoring = true
+    for (const [fullPath, originalBytes] of originalLegacyShims) {
+      await writeFile(fullPath, originalBytes)
+    }
     if (wroteManifest) await writeFile(manifestPath, originalManifest)
     restoreBundles?.()
   } finally {

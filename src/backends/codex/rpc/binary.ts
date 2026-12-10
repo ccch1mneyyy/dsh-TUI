@@ -14,7 +14,7 @@
  *   certificates, `OPENAI_*`) pass through untouched.
  */
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 import { parseCodexVersion } from '../contract.js'
 
@@ -127,15 +127,35 @@ export function resolveNpmShim(shim: string, io: {
   return undefined
 }
 
+const SHIM_READ_LIMIT = 64 * 1024
+
+/** Read at most the leading 64 KiB of a candidate shim so native binaries are never loaded whole. */
+function readShimHead(file: string): string | undefined {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const buffer = Buffer.allocUnsafe(SHIM_READ_LIMIT)
+    const bytesRead = readSync(fd, buffer, 0, SHIM_READ_LIMIT, 0)
+    return buffer.toString('utf8', 0, bytesRead)
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch {}
+    }
+  }
+}
+
 /** The binary to spawn for a resolved path: an npm shim's native binary
  *  when one is found, else the path itself. */
 export function spawnablePath(path: string): string {
+  if (/\.exe$/iu.test(path)) return path
   if (process.platform !== 'win32' && !/\.(?:cmd|bat|ps1)$/iu.test(path)) return path
   const native = resolveNpmShim(path, {
     platform: process.platform,
     arch: process.arch,
     exists: existsSync,
-    read: file => { try { return readFileSync(file, 'utf8').slice(0, 64 * 1024) } catch { return undefined } },
+    read: readShimHead,
   })
   return native ?? path
 }

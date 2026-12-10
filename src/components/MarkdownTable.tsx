@@ -1,8 +1,12 @@
 import React from 'react'
+import chalk from 'chalk'
 import type { Token, Tokens } from 'marked'
 import wrapAnsi from 'wrap-ansi'
 import { useTerminalSize } from '../ink/hooks/use-terminal-size.js'
 import Text from './design-system/ThemedText.js'
+import { useTheme } from './design-system/ThemeProvider.js'
+import { getActiveTheme, getTheme } from '../theme.js'
+import { getMathRendering, subscribeMathRendering } from '../tuiDisplayPrefs.js'
 import { stringWidth } from '../ink/stringWidth.js'
 import { wrapTextLines } from '../ink/wrap-text.js'
 import stripAnsi from 'strip-ansi'
@@ -157,51 +161,69 @@ function renderVertical(
 /** Render a markdown table with ANSI-aware cells and a narrow-terminal fallback. */
 export function MarkdownTable({ token, highlight, forceWidth }: Props): React.ReactNode {
   const { columns: actualWidth } = useTerminalSize()
+  const [themeName] = useTheme()
+  const palette = getTheme(themeName)
+  const activeTheme = getActiveTheme()
+  const mathRendering = React.useSyncExternalStore(subscribeMathRendering, getMathRendering)
+  const chalkLevel = chalk.level
   const terminalWidth = Math.max(0, forceWidth ?? actualWidth)
-  const columnCount = Math.max(token.header.length, ...token.rows.map(row => row.length), 0)
-  if (columnCount === 0) return <Text>{''}</Text>
 
-  const emptyCell = (): Cell => makeCell(undefined, highlight)
-  const headerCells = Array.from({ length: columnCount }, (_, index) =>
-    index < token.header.length ? makeCell(token.header[index]!.tokens, highlight) : emptyCell(),
-  )
-  const rowCells = token.rows.map(row =>
-    Array.from({ length: columnCount }, (_, index) => row[index] ? makeCell(row[index]!.tokens, highlight) : emptyCell()),
-  )
-  const allColumns = [headerCells, ...rowCells]
-  const minWidths = Array.from({ length: columnCount }, (_, index) => Math.max(...allColumns.map(row => row[index]!.minWidth)))
-  const idealWidths = Array.from({ length: columnCount }, (_, index) => Math.max(...allColumns.map(row => row[index]!.idealWidth)))
-  const borderOverhead = 1 + columnCount * 3
-  const budget = Math.max(0, terminalWidth - borderOverhead - SAFETY_MARGIN)
-  const allocation = allocateWidths(minWidths, idealWidths, budget)
-  const wrap = (cell: Cell, width: number): WrappedCell => ({
-    ...cell,
-    lines: wrapText(cell.formatted, width, allocation.hardWrap),
-  })
-  const wrappedHeader = headerCells.map((cell, index) => wrap(cell, allocation.widths[index]!))
-  const wrappedRows = rowCells.map(row => row.map((cell, index) => wrap(cell, allocation.widths[index]!)))
-  const maxRowLines = Math.max(
-    ...wrappedHeader.map(cell => cell.lines.length),
-    ...wrappedRows.flat().map(cell => cell.lines.length),
-    1,
-  )
+  // Cell formatting and intrinsic widths depend only on content, highlight,
+  // theme, math mode, and chalk level — never on terminalWidth, so terminal
+  // resizes reuse the parsed cells instead of re-running formatToken/stripAnsi.
+  const parsed = React.useMemo(() => {
+    const columnCount = Math.max(token.header.length, ...token.rows.map(row => row.length), 0)
+    if (columnCount === 0) return null
+    const emptyCell = (): Cell => makeCell(undefined, highlight)
+    const headerCells = Array.from({ length: columnCount }, (_, index) =>
+      index < token.header.length ? makeCell(token.header[index]!.tokens, highlight) : emptyCell(),
+    )
+    const rowCells = token.rows.map(row =>
+      Array.from({ length: columnCount }, (_, index) => row[index] ? makeCell(row[index]!.tokens, highlight) : emptyCell()),
+    )
+    const allColumns = [headerCells, ...rowCells]
+    const minWidths = Array.from({ length: columnCount }, (_, index) => Math.max(...allColumns.map(row => row[index]!.minWidth)))
+    const idealWidths = Array.from({ length: columnCount }, (_, index) => Math.max(...allColumns.map(row => row[index]!.idealWidth)))
+    return { columnCount, headerCells, rowCells, minWidths, idealWidths }
+  }, [token, highlight, palette, activeTheme, mathRendering, chalkLevel])
 
-  if (maxRowLines > MAX_ROW_LINES) {
-    return <Text>{renderVertical(rowCells, headerCells, terminalWidth)}</Text>
-  }
+  const rendered = React.useMemo(() => {
+    if (parsed === null) return ''
+    const { columnCount, headerCells, rowCells, minWidths, idealWidths } = parsed
+    const borderOverhead = 1 + columnCount * 3
+    const budget = Math.max(0, terminalWidth - borderOverhead - SAFETY_MARGIN)
+    const allocation = allocateWidths(minWidths, idealWidths, budget)
+    const wrap = (cell: Cell, width: number): WrappedCell => ({
+      ...cell,
+      lines: wrapText(cell.formatted, width, allocation.hardWrap),
+    })
+    const wrappedHeader = headerCells.map((cell, index) => wrap(cell, allocation.widths[index]!))
+    const wrappedRows = rowCells.map(row => row.map((cell, index) => wrap(cell, allocation.widths[index]!)))
+    const maxRowLines = Math.max(
+      ...wrappedHeader.map(cell => cell.lines.length),
+      ...wrappedRows.flat().map(cell => cell.lines.length),
+      1,
+    )
 
-  const tableLines = [renderBorder(allocation.widths, 'top')]
-  tableLines.push(...renderRow(wrappedHeader, allocation.widths, token.align, true))
-  tableLines.push(renderBorder(allocation.widths, 'middle'))
-  wrappedRows.forEach((row, rowIndex) => {
-    tableLines.push(...renderRow(row, allocation.widths, token.align, false))
-    if (rowIndex < wrappedRows.length - 1) tableLines.push(renderBorder(allocation.widths, 'middle'))
-  })
-  tableLines.push(renderBorder(allocation.widths, 'bottom'))
+    if (maxRowLines > MAX_ROW_LINES) {
+      return renderVertical(rowCells, headerCells, terminalWidth)
+    }
 
-  const maxLineWidth = Math.max(...tableLines.map(line => stringWidth(stripAnsi(line))))
-  if (maxLineWidth > terminalWidth - SAFETY_MARGIN) {
-    return <Text>{renderVertical(rowCells, headerCells, terminalWidth)}</Text>
-  }
-  return <Text>{tableLines.join('\n')}</Text>
+    const tableLines = [renderBorder(allocation.widths, 'top')]
+    tableLines.push(...renderRow(wrappedHeader, allocation.widths, token.align, true))
+    tableLines.push(renderBorder(allocation.widths, 'middle'))
+    wrappedRows.forEach((row, rowIndex) => {
+      tableLines.push(...renderRow(row, allocation.widths, token.align, false))
+      if (rowIndex < wrappedRows.length - 1) tableLines.push(renderBorder(allocation.widths, 'middle'))
+    })
+    tableLines.push(renderBorder(allocation.widths, 'bottom'))
+
+    const maxLineWidth = Math.max(...tableLines.map(line => stringWidth(stripAnsi(line))))
+    if (maxLineWidth > terminalWidth - SAFETY_MARGIN) {
+      return renderVertical(rowCells, headerCells, terminalWidth)
+    }
+    return tableLines.join('\n')
+  }, [parsed, terminalWidth, token.align])
+
+  return <Text>{rendered}</Text>
 }

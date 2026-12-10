@@ -83,6 +83,63 @@ export type ColorType = 'foreground' | 'background'
 const RGB_REGEX = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/
 const ANSI_REGEX = /^ansi256\(\s*(\d+)\s*\)$/
 
+type StyleFn = (text: string) => string
+
+// Bounded cache of parsed chalk stylers (#hex, ansi256(), rgb()), split by
+// foreground/background so lookups never allocate a composite key string.
+// Invalidated immediately whenever `chalk.level` changes.
+const COLOR_CACHE_MAX_ENTRIES = 512
+const fgColorCache = new Map<string, StyleFn>()
+const bgColorCache = new Map<string, StyleFn>()
+let cachedChalkLevel = chalk.level
+
+function syncChalkCacheLevel(): void {
+  if (chalk.level !== cachedChalkLevel) {
+    fgColorCache.clear()
+    bgColorCache.clear()
+    cachedChalkLevel = chalk.level
+  }
+}
+
+function setCachedStyle(cache: Map<string, StyleFn>, color: string, fn: StyleFn): void {
+  if (fgColorCache.size + bgColorCache.size >= COLOR_CACHE_MAX_ENTRIES) {
+    const target = cache.size > 0 ? cache : (cache === fgColorCache ? bgColorCache : fgColorCache)
+    const oldest = target.keys().next().value
+    if (oldest !== undefined) target.delete(oldest)
+  }
+  cache.set(color, fn)
+}
+
+function getDynamicStyle(color: string, type: ColorType): StyleFn | undefined {
+  syncChalkCacheLevel()
+  const cache = type === 'foreground' ? fgColorCache : bgColorCache
+  const cached = cache.get(color)
+  if (cached !== undefined) return cached
+
+  let fn: StyleFn | undefined
+  if (color.startsWith('#')) {
+    fn = type === 'foreground' ? chalk.hex(color) : chalk.bgHex(color)
+  } else if (color.startsWith('ansi256')) {
+    const matches = ANSI_REGEX.exec(color)
+    if (!matches) return undefined
+    const value = Number(matches[1])
+    fn = type === 'foreground' ? chalk.ansi256(value) : chalk.bgAnsi256(value)
+  } else if (color.startsWith('rgb')) {
+    const matches = RGB_REGEX.exec(color)
+    if (!matches) return undefined
+    const firstValue = Number(matches[1])
+    const secondValue = Number(matches[2])
+    const thirdValue = Number(matches[3])
+    fn = type === 'foreground'
+      ? chalk.rgb(firstValue, secondValue, thirdValue)
+      : chalk.bgRgb(firstValue, secondValue, thirdValue)
+  }
+  if (fn !== undefined) {
+    setCachedStyle(cache, color, fn)
+  }
+  return fn
+}
+
 /**
  * Apply a raw color value to a string using chalk.
  * @param str - the text to color.
@@ -153,40 +210,9 @@ export const colorize = (
     }
   }
 
-  if (color.startsWith('#')) {
-    return type === 'foreground'
-      ? chalk.hex(color)(str)
-      : chalk.bgHex(color)(str)
-  }
-
-  if (color.startsWith('ansi256')) {
-    const matches = ANSI_REGEX.exec(color)
-
-    if (!matches) {
-      return str
-    }
-
-    const value = Number(matches[1])
-
-    return type === 'foreground'
-      ? chalk.ansi256(value)(str)
-      : chalk.bgAnsi256(value)(str)
-  }
-
-  if (color.startsWith('rgb')) {
-    const matches = RGB_REGEX.exec(color)
-
-    if (!matches) {
-      return str
-    }
-
-    const firstValue = Number(matches[1])
-    const secondValue = Number(matches[2])
-    const thirdValue = Number(matches[3])
-
-    return type === 'foreground'
-      ? chalk.rgb(firstValue, secondValue, thirdValue)(str)
-      : chalk.bgRgb(firstValue, secondValue, thirdValue)(str)
+  if (color.startsWith('#') || color.startsWith('ansi256') || color.startsWith('rgb')) {
+    const fn = getDynamicStyle(color, type)
+    return fn !== undefined ? fn(str) : str
   }
 
   return str

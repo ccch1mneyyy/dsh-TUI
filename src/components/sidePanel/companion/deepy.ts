@@ -15,6 +15,8 @@
  * 同 schema：22 动画，构建脚本 scripts/build-whale-girl-kit.mjs）。
  */
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { findPackageRoot } from '../../../utils/packageRoot.js'
 import { renderSpriteRows } from '../../Whale.js'
 import type { CompanionMood } from './mood.js'
 
@@ -53,14 +55,16 @@ export const DEEPY_CELLS = Object.freeze({ columns: 42, rows: 15 })
  *   falls back to the whale skin and the pet simply never shows the kit.
  */
 const DEEPY_ASSET_CANDIDATES = [
+  'assets/deepy/frames.json',
   '../../../../assets/deepy/frames.json',
   '../../../assets/deepy/frames.json',
   '../../../../../assets/deepy/frames.json',
 ]
 
 /** 鲸娘素材包（用户提供，见 assets/whaleGirl/README.md）：同一套层级
- *  教训——源码层 4 层 + 编译层 5 层。 */
+ *  教训——源码层 4 层 + 编译层 5 层 + 打包 chunk 层。 */
 const WHALE_GIRL_ASSET_CANDIDATES = [
+  'assets/whaleGirl/frames.json',
   '../../../../assets/whaleGirl/frames.json',
   '../../../../../assets/whaleGirl/frames.json',
 ]
@@ -126,10 +130,14 @@ export const whaleGirlKitCache: SpriteKitCache = { kit: null }
  *  deepy 与鲸娘共用。 */
 export function loadSpriteKit(candidates: readonly string[], cache: SpriteKitCache, id: string): DeepyKit | undefined {
   if (cache.kit !== null) return cache.kit
+  const pkgRoot = findPackageRoot(import.meta.url)
   for (const candidate of candidates) {
     try {
-      const url = new URL(candidate, import.meta.url)
-      cache.kit = parseKit(JSON.parse(readFileSync(url, 'utf8')), id)
+      const target = candidate.startsWith('.')
+        ? new URL(candidate, import.meta.url)
+        : pkgRoot === undefined ? undefined : join(pkgRoot, candidate)
+      if (target === undefined) continue
+      cache.kit = parseKit(JSON.parse(readFileSync(target, 'utf8')), id)
       if (cache.kit !== undefined) return cache.kit
     } catch {
       // 下一个候选路径

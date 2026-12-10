@@ -618,48 +618,55 @@ function renderText(token: Tokens.Text, state: RenderState): string {
   return linkifyText(token.text)
 }
 
+type RenderedTableCell = {
+  readonly content: string
+  readonly width: number
+}
+
+function renderTableCell(cell: Tokens.TableCell | undefined, state: RenderState): RenderedTableCell {
+  if (cell === undefined) return { content: '', width: 0 }
+  const content = cell.tokens.map(child => dispatch(child, fresh(state))).join('')
+  return { content, width: stringWidth(stripAnsi(content)) }
+}
+
 function renderTable(token: Tokens.Table, state: RenderState): string {
-  const rows = [token.header, ...token.rows]
+  // Dispatch and measure every cell once instead of re-dispatching per width
+  // pass, content pass, and alignment pass (3x -> 1x dispatch, 2x -> 1x strip/width).
+  const renderedHeader = token.header.map(cell => renderTableCell(cell, state))
+  const renderedRows = token.rows.map(row => row.map(cell => renderTableCell(cell, state)))
+  const allRows = [renderedHeader, ...renderedRows]
 
   // Column widths derive from the visible (ANSI-stripped) cell text; 3 is
   // the minimum so a separator row always reads as a table divider.
-  const columnWidths = token.header.map((_, colIndex) => {
+  const columnWidths = renderedHeader.map((_, colIndex) => {
     let widest = 3
-    for (const row of rows) {
-      widest = Math.max(widest, stringWidth(cellDisplayText(row[colIndex], state)))
+    for (const row of allRows) {
+      const cell = row[colIndex]
+      if (cell !== undefined && cell.width > widest) widest = cell.width
     }
     return widest
   })
 
-  const headerLine = renderTableRow(token.header, columnWidths, token.align, state)
+  const headerLine = renderTableRow(renderedHeader, columnWidths, token.align)
   // Dashes only — alignment colons are not echoed into the output.
   const divider = `|${columnWidths.map(width => `${'-'.repeat(width + 2)}|`).join('')}${EOL}`
-  const bodyLines = token.rows
-    .map(row => renderTableRow(row, columnWidths, token.align, state))
+  const bodyLines = renderedRows
+    .map(row => renderTableRow(row, columnWidths, token.align))
     .join('')
   return headerLine + divider + bodyLines + EOL
 }
 
-/** Rendered cell content, stripped of ANSI codes, for width measurement. */
-function cellDisplayText(cell: Tokens.TableCell, state: RenderState): string {
-  return stripAnsi(
-    cell.tokens.map(child => dispatch(child, fresh(state))).join(''),
-  )
-}
-
 function renderTableRow(
-  cells: Tokens.TableCell[],
+  cells: readonly RenderedTableCell[],
   columnWidths: number[],
   aligns: Tokens.Table['align'],
-  state: RenderState,
 ): string {
   let line = '| '
   cells.forEach((cell, index) => {
-    const content = cell.tokens.map(child => dispatch(child, fresh(state))).join('')
     line +=
       padAligned(
-        content,
-        stringWidth(cellDisplayText(cell, state)),
+        cell.content,
+        cell.width,
         columnWidths[index],
         aligns[index],
       ) + ' | '

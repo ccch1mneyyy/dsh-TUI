@@ -1,5 +1,6 @@
-import noop from 'lodash-es/noop.js'
 import type { ReactElement } from 'react'
+
+const noop = (): void => {}
 import { LegacyRoot } from 'react-reconciler/constants.js'
 import { logForDebugging } from '../utils/debug.js'
 import { createNode, type DOMElement } from './dom.js'

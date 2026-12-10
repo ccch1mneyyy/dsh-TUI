@@ -21,7 +21,9 @@
     (() => {
       const persona = process.env.DSH_TUI_PERSONA ?? 'You are a coding agent.'
       try {
-        const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+        const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+        let require = reqs.get(ctx.baseUrl)
+        if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
         const fs = process.getBuiltinModule('node:fs')
         const manifest = require.resolve('@deepseek-ai/dsh-system-prompt/package.json')
         const version = String(JSON.parse(fs.readFileSync(manifest, 'utf8')).version ?? '')
@@ -103,7 +105,9 @@
   # another optional Loader row.
   disabled: !!js >-
     (() => {
-      const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+      const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+      let require = reqs.get(ctx.baseUrl)
+      if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
       const fs = process.getBuiltinModule('node:fs')
       const path = process.getBuiltinModule('node:path')
       try {
@@ -217,17 +221,17 @@
     # it sees the web-app rows regardless of their activation state.
     - id: dsh-tui-storage
       name: '@deepseek-ai/dsh-storage'
-      disabled: !!js "[...ctx.loader.entries()].some(entry => entry.options.id === 'storage' && entry.options.name === '@deepseek-ai/dsh-storage' && !entry.disabled)"
+      disabled: !!js "(() => { for (const entry of ctx.loader.entries()) if (entry.options.id === 'storage' && entry.options.name === '@deepseek-ai/dsh-storage' && !entry.disabled) return true; return false })()"
 
     - id: dsh-tui-storage-json
       name: '@deepseek-ai/dsh-storage-json'
-      disabled: !!js "[...ctx.loader.entries()].some(entry => entry.options.id === 'storage-json' && entry.options.name === '@deepseek-ai/dsh-storage-json' && !entry.disabled)"
+      disabled: !!js "(() => { for (const entry of ctx.loader.entries()) if (entry.options.id === 'storage-json' && entry.options.name === '@deepseek-ai/dsh-storage-json' && !entry.disabled) return true; return false })()"
       config:
         root: !!js dshHomePath('storages')
 
     - id: dsh-tui-storage-domain
       name: '@deepseek-ai/dsh-storage-domain'
-      disabled: !!js "[...ctx.loader.entries()].some(entry => entry.options.id === 'storage-domain' && entry.options.name === '@deepseek-ai/dsh-storage-domain' && !entry.disabled)"
+      disabled: !!js "(() => { for (const entry of ctx.loader.entries()) if (entry.options.id === 'storage-domain' && entry.options.name === '@deepseek-ai/dsh-storage-domain' && !entry.disabled) return true; return false })()"
       config:
         backend: json
 
@@ -237,7 +241,7 @@
 
     - id: dsh-tui-workspace
       name: '@deepseek-ai/dsh-workspace'
-      disabled: !!js "[...ctx.loader.entries()].some(entry => entry.options.id === 'workspace' && entry.options.name === '@deepseek-ai/dsh-workspace' && !entry.disabled)"
+      disabled: !!js "(() => { for (const entry of ctx.loader.entries()) if (entry.options.id === 'workspace' && entry.options.name === '@deepseek-ai/dsh-workspace' && !entry.disabled) return true; return false })()"
 
     # PTC presentation waits on this Host service. The scoped row supports a
     # TUI-only profile and yields to the official web-app row in mixed profiles.
@@ -245,9 +249,12 @@
       name: '@deepseek-ai/dsh-code-runtime-worker-thread'
       disabled: !!js >-
         (() => {
-          const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+          const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+          let require = reqs.get(ctx.baseUrl)
+          if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
           try { require.resolve('@deepseek-ai/dsh-ptc-runtime-node/package.json'); return true } catch {}
-          return [...ctx.loader.entries()].some(entry => entry.options.id === 'code-runtime' && entry.options.name === '@deepseek-ai/dsh-code-runtime-worker-thread' && !entry.disabled)
+          for (const entry of ctx.loader.entries()) if (entry.options.id === 'code-runtime' && entry.options.name === '@deepseek-ai/dsh-code-runtime-worker-thread' && !entry.disabled) return true
+          return false
         })()
 
     # 0.1.2 presets opt their delegation tool into Host-owned model-selection
@@ -262,7 +269,9 @@
           name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
           disabled: !!js >-
             (() => {
-              const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+              const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+              let require = reqs.get(ctx.baseUrl)
+              if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
               try {
                 require.resolve('@deepseek-ai/dsh-tool-subagent/model-selection-settings')
                 return false
@@ -325,13 +334,18 @@
       name: '@deepseek-ai/dsh-agent-presets'
       disabled: !!js >-
         (() => {
-          const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+          const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+          let require = reqs.get(ctx.baseUrl)
+          if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
           try { require.resolve('@deepseek-ai/dsh-agent-preset-registry/package.json'); return true } catch {}
-          return [...ctx.loader.entries()].some(entry => entry.options.id === 'agent-presets' && entry.options.name === '@deepseek-ai/dsh-agent-presets' && !entry.disabled)
+          for (const entry of ctx.loader.entries()) if (entry.options.id === 'agent-presets' && entry.options.name === '@deepseek-ai/dsh-agent-presets' && !entry.disabled) return true
+          return false
         })()
       config: !!js >-
         (() => {
-          const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+          const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+          let require = reqs.get(ctx.baseUrl)
+          if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
           const fs = process.getBuiltinModule('node:fs')
           const path = process.getBuiltinModule('node:path')
           try {
@@ -358,9 +372,12 @@
       name: '@deepseek-ai/dsh-agent-preset-registry'
       disabled: !!js >-
         (() => {
-          const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+          const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+          let require = reqs.get(ctx.baseUrl)
+          if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
           try { require.resolve('@deepseek-ai/dsh-agent-preset-registry/package.json') } catch { return true }
-          return [...ctx.loader.entries()].some(entry => entry.options.id === 'agent-preset-registry' && entry.options.name === '@deepseek-ai/dsh-agent-preset-registry' && !entry.disabled)
+          for (const entry of ctx.loader.entries()) if (entry.options.id === 'agent-preset-registry' && entry.options.name === '@deepseek-ai/dsh-agent-preset-registry' && !entry.disabled) return true
+          return false
         })()
       config:
         default: standard
@@ -371,7 +388,7 @@
     # to it when it is already present.
     - id: dsh-tui-cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
-      disabled: !!js "[...ctx.loader.entries()].some(entry => entry.options.id === 'cordis-host-runner' && entry.options.name === '@deepseek-ai/dsh-cordis-host-runner' && !entry.disabled)"
+      disabled: !!js "(() => { for (const entry of ctx.loader.entries()) if (entry.options.id === 'cordis-host-runner' && entry.options.name === '@deepseek-ai/dsh-cordis-host-runner' && !entry.disabled) return true; return false })()"
 
     # DeepSeek account sign-in uses the Host-owned /oauth/callback route. A
     # TUI-only profile needs a loopback listener; a mixed Web+TUI profile
@@ -381,12 +398,19 @@
       name: '@deepseek-ai/dsh-host-webserver'
       disabled: !!js >-
         (() => {
-          const require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl)
+          const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+          let require = reqs.get(ctx.baseUrl)
+          if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
           try { require.resolve('@deepseek-ai/dsh-host-webserver/package.json') } catch { return true }
-          const entries = [...ctx.loader.entries()]
-          return !entries.some(entry => (entry.options.name === '@deepseek-ai/dsh-deepseek-account'
-            || entry.options.name === '@deepseek-ai/dsh-deepseek-account-platform') && !entry.disabled)
-            || entries.some(entry => entry.options.id === 'webserver' && entry.options.name === '@deepseek-ai/dsh-host-webserver' && !entry.disabled)
+          let hasAccount = false
+          for (const entry of ctx.loader.entries()) {
+            if (entry.options.id === 'webserver' && entry.options.name === '@deepseek-ai/dsh-host-webserver') {
+              if (!entry.disabled) return true
+            } else if ((entry.options.name === '@deepseek-ai/dsh-deepseek-account' || entry.options.name === '@deepseek-ai/dsh-deepseek-account-platform') && !entry.disabled) {
+              hasAccount = true
+            }
+          }
+          return !hasAccount
         })()
       config:
         host: 127.0.0.1

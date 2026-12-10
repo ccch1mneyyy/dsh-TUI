@@ -32,7 +32,7 @@
  * 零 lib/ 依赖；改 lang 判定时两边一起改。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -97,10 +97,19 @@ const isBackendIdSyntax = value => typeof value === 'string' && BACKEND_ID_PATTE
 // dsh-skill-filesystem 的随包技能根（rank 600 的 bundledSkillDir 默认取这个
 // 环境变量）。会话里模型常驻只多一行技能目录，用户真问到 dsh-tui 时才按需
 // 读手册。用户自己设过就不覆盖；包里没有 guide/（旧安装/裁剪包）时保持原样。
-const withGuideSkillDir = env => {
+const withGuideSkillDir = (env, pkgDir = ownDir) => {
   if (env.DSH_BUNDLED_SKILL_DIR !== undefined) return env
-  const guideDir = join(ownDir, 'guide')
-  return existsSync(guideDir) ? { ...env, DSH_BUNDLED_SKILL_DIR: guideDir } : env
+  const guideDir = join(pkgDir, 'guide')
+  if (existsSync(guideDir)) return { ...env, DSH_BUNDLED_SKILL_DIR: guideDir }
+  if (pkgDir !== ownDir) {
+    const fallbackGuideDir = join(ownDir, 'guide')
+    if (existsSync(fallbackGuideDir)) return { ...env, DSH_BUNDLED_SKILL_DIR: fallbackGuideDir }
+  }
+  return env
+}
+const resolvePkgEntry = (pkgDir, relPath) => {
+  const bundled = join(pkgDir, 'lib', 'bundle', relPath)
+  return existsSync(bundled) ? bundled : join(pkgDir, 'lib', 'types', relPath)
 }
 // 救援 profile（最小可用）：同 home 下的空白 profile（仅 base+TUI，无第三方
 // 插件），是主 profile 装炸时的干净启动通道——创建走官方 dsh plugin add
@@ -909,11 +918,11 @@ const forwardExit = child => {
 // 或 safe 菜单）。Windows 经 cmd()/shell:true 启动（见 cmd 注释），壳层
 // 观察到的 signal 不保证等同内部 dsh 的中断语义：判定一律只看数值 code，
 // Do not infer a signal from the numeric exit code.
-const startDshSession = (dshArgs, profile = PROFILE, env = process.env) =>
+const startDshSession = (dshArgs, profile = PROFILE, env = process.env, pkgDir = ownDir) =>
   new Promise(resolve => {
     const child = spawn(...cmd('dsh', ['--profile', profile, ...dshArgs]), {
       stdio: 'inherit',
-      env: withGuideSkillDir(env),
+      env: withCompileCache(withGuideSkillDir(env, pkgDir)),
       ...shellOpt,
     })
     child.on('error', err => resolve({ kind: 'error', error: err }))
@@ -1571,7 +1580,7 @@ if (subcommand === 'update') {
   }
   let cliUpdate
   try {
-    ;({ cliUpdate } = await import(pathToFileURL(join(profilePkgDir, 'lib', 'types', 'update.js')).href))
+    ;({ cliUpdate } = await import(pathToFileURL(resolvePkgEntry(profilePkgDir, 'update.js')).href))
   } catch {
     cliUpdate = undefined
   }
@@ -1589,17 +1598,16 @@ if (subcommand === 'update') {
   // 落盘走上游官方 JsonlSessionPersistence（见 src/dsh-adapter/migrate/）。
   // profile 未初始化时先自举；产物缺失或旧版无 cliMigrate 导出给升级指引。
   if (!profileReady()) bootstrapProfile()
-  const migrateDir = join(profilePkgDir, 'lib', 'types', 'dsh-adapter', 'migrate')
-  const cli = join(migrateDir, 'cli.js')
-  if (!existsSync(cli)) {
-    console.error(msg('migrateUnavailable'))
-    process.exit(1)
-  }
   // entry.js installs the host resolver for cold profiles; profiles built before
   // it existed only have cli.js and always ran it directly. Upgrading the
   // launcher must not make those profiles demand an update first.
-  const entry = join(migrateDir, 'entry.js')
-  const target = existsSync(entry) ? entry : cli
+  const migrateEntry = resolvePkgEntry(profilePkgDir, join('dsh-adapter', 'migrate', 'entry.js'))
+  const migrateCli = resolvePkgEntry(profilePkgDir, join('dsh-adapter', 'migrate', 'cli.js'))
+  const target = existsSync(migrateEntry) ? migrateEntry : existsSync(migrateCli) ? migrateCli : undefined
+  if (target === undefined) {
+    console.error(msg('migrateUnavailable'))
+    process.exit(1)
+  }
   try {
     const { cliMigrate } = await import(pathToFileURL(target).href)
     if (typeof cliMigrate !== 'function') {
@@ -1614,57 +1622,72 @@ if (subcommand === 'update') {
     console.error(msg('migrateFailed')(reason))
     process.exit(1)
   }
-} else if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
-  // 全局副本：瘦壳角色。DSH_TUI_NO_DELEGATE=1 是测试/调试逃生口：
-  // 强制走完整逻辑（verify-launcher 的沙箱用它直接驱动全量路径；现场排查委托链时同样可用）。
-  if (!profileReady()) bootstrapProfile()
-  // Refuse to delegate into a profile from an older release line: the profile
-  // copy would launch `dsh --profile dsh-tui` against a composition built from
-  // this launcher's patch surface and fail inside the loader.
-  checkProfileAlignment(profileVersion())
-  // 委托 profile 内副本执行全部启动逻辑。外层代际通过
-  // DSH_TUI_LAUNCHER_VERSION 交代（/update 的对齐诊断沿用该契约）。
-  try {
-    readFileSync(profileBin, 'utf8')
-  } catch {
-    console.error(msg('delegateFailed')(profileBin))
-    process.exit(1)
-  }
-  process.env.DSH_TUI_LAUNCHER_VERSION = ownVersion
-  // 启动器自己的 bin 路径：TUI 进程里的 argv[1] 是 profile 副本，/update
-  // 只能靠这个标记找到要覆写的全局安装（#1844）。与 VERSION 同一处交代。
-  const launcherSelf = process.argv[1]
-  if (launcherSelf !== undefined && launcherSelf !== '') {
-    process.env.DSH_TUI_LAUNCHER_PATH = resolve(launcherSelf)
-  }
-  const child = spawn(process.execPath, [profileBin, ...process.argv.slice(2)], {
-    stdio: 'inherit',
-    env: process.env,
-  })
-  forwardExit(child)
 } else {
-  // ─── profile 副本（或源码运行）：完整启动逻辑 ─────────────────────────────
-  let installedVersion
-  try {
-    installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
-  } catch {
-    installedVersion = undefined
-  }
-  // 残骸/未初始化 profile：与旧启动器一致地就地自举（add 固定到本包版
-  // 本，成功后版本天然对齐），而不是拒绝启动。
-  if (installedVersion === undefined) {
-    bootstrapProfile()
+  // 全局副本默认扮演瘦壳角色；当 global 与 profile 版本对齐且未显式要求委托
+  // （DSH_TUI_FORCE_DELEGATE=1）时，直接在本进程内沿用 profile 包的入口，跳过
+  // 中间一层 Node 进程（启动更快且少常驻一层进程）；版本错位时仍委托 profile
+  // 副本的 bin/dsh-tui.js，保持升级后的新启动器接管语义。
+  let runtimePkgDir = ownDir
+  let delegateToProfileBin = false
+  let alignedFastPath = false
+  if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
+    if (!profileReady()) bootstrapProfile()
+    const installed = profileVersion()
+    // Refuse to delegate into a profile from an older release line: the profile
+    // copy would launch `dsh --profile dsh-tui` against a composition built from
+    // this launcher's patch surface and fail inside the loader.
+    checkProfileAlignment(installed)
+    // 保持既有契约：profile 的 bin 不可读时（半损坏安装）必须显式给出重装指引。
     try {
-      installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
+      accessSync(profileBin, constants.R_OK)
     } catch {
-      installedVersion = undefined
+      console.error(msg('delegateFailed')(profileBin))
+      process.exit(1)
+    }
+    process.env.DSH_TUI_LAUNCHER_VERSION = ownVersion
+    // 启动器自己的 bin 路径：TUI 进程里的 argv[1] 是 profile 副本或入口，/update
+    // 只能靠这个标记找到要覆写的全局安装（#1844）。与 VERSION 同一处交代。
+    const launcherSelf = process.argv[1]
+    if (launcherSelf !== undefined && launcherSelf !== '') {
+      process.env.DSH_TUI_LAUNCHER_PATH = resolve(launcherSelf)
+    }
+    if (installed !== ownVersion || process.env.DSH_TUI_FORCE_DELEGATE === '1') {
+      delegateToProfileBin = true
+      const child = spawn(process.execPath, [profileBin, ...process.argv.slice(2)], {
+        stdio: 'inherit',
+        env: process.env,
+      })
+      forwardExit(child)
+    } else {
+      runtimePkgDir = profilePkgDir
+      alignedFastPath = true
     }
   }
-  // 版本错位诊断与瘦壳委托路径共用同一实现（见 checkProfileAlignment）。
-  // `!runningInsideProfile` 只在 DSH_TUI_NO_DELEGATE=1 的调试口下成立，因此
-  // 该判定不能只留在这里——委派出去的子进程就是 profile 副本，看不到外层
-  // 启动器版本。
-  if (!runningInsideProfile) checkProfileAlignment(installedVersion)
+  if (!delegateToProfileBin) {
+    // ─── profile 副本（或版本对齐直达快路径 / 源码运行）：完整启动逻辑 ───────
+    if (!alignedFastPath) {
+      let installedVersion
+      try {
+        installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
+      } catch {
+        installedVersion = undefined
+      }
+      // 残骸/未初始化 profile：与旧启动器一致地就地自举（add 固定到本包版
+      // 本，成功后版本天然对齐），而不是拒绝启动。
+      if (installedVersion === undefined) {
+        bootstrapProfile()
+        try {
+          installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
+        } catch {
+          installedVersion = undefined
+        }
+      }
+      // 版本错位诊断与瘦壳委托路径共用同一实现（见 checkProfileAlignment）。
+      // `!runningInsideProfile` 只在 DSH_TUI_NO_DELEGATE=1 的调试口下成立，因此
+      // 该判定不能只留在这里——委派出去的子进程就是 profile 副本，看不到外层
+      // 启动器版本。
+      if (!runningInsideProfile) checkProfileAlignment(installedVersion)
+    }
 
   // --resume / 工作区目标拦截（launcher 契约，见 src/sessionHistory.ts）。
   // sourceBackend 只在**派生**目标时给出（读的是那个内核的上次会话）；显式敲的
@@ -1809,7 +1832,7 @@ if (subcommand === 'update') {
   // 内核分流（docs/standalone-host-design.md）：默认所有内核都走本包入口，由入口
   // 判定内核（src/hostEntryRoute.ts）。DSH_TUI_HOST_ENTRY=0 让所有内核回到
   // `dsh --profile`；dsh 自己的 hostArgs（--version、--dump-config* 等）始终交给 dsh。
-  const hostEntry = join(ownDir, 'lib', 'types', 'dsh-adapter', 'host-entry.js')
+  const hostEntry = resolvePkgEntry(runtimePkgDir, join('dsh-adapter', 'host-entry.js'))
   const hostEntryEnabled = process.env.DSH_TUI_HOST_ENTRY !== '0' && existsSync(hostEntry)
   // 必须在首次 spawn 之前：本次启动的 TUI 写的记录都晚于这个时刻。
   noteLaunchChain()
@@ -1819,7 +1842,7 @@ if (subcommand === 'update') {
     process.env.DSH_TUI_HOST_ENTRY_PATH = hostEntry
     process.env.DSH_TUI_PROFILE ??= PROFILE
     // The in-process DSH kernel reads the bundled guide skills like `dsh` does.
-    const result = await startEntrySession(hostEntry, args, withGuideSkillDir(process.env))
+    const result = await startEntrySession(hostEntry, args, withGuideSkillDir(process.env, runtimePkgDir))
     // 没有 dsh CLI：安全模式与排查提示都指向不存在的 `dsh --profile`（DSH 内核下
     // 入口已打印 noDsh），原样退出。
     if (result.kind === 'exit' && result.code !== 0 && !(await probeDsh())) process.exit(result.code)
@@ -1827,6 +1850,7 @@ if (subcommand === 'update') {
   } else {
     // `dsh --profile` 出口：hostArgs，或入口被关闭的非默认路径。
     await requireDsh()
-    settleFirstResult(await startDshSession(firstArgs), firstArgs)
+    settleFirstResult(await startDshSession(firstArgs, PROFILE, process.env, runtimePkgDir), firstArgs)
+  }
   }
 }

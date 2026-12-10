@@ -3,8 +3,8 @@ import { getLang, t as tr, tOr } from '../i18n.js'
 import { pickRandomTip, type Tip } from '../tips.js'
 import { upstreamDriftSummary, UPSTREAM_VALIDATED_VERSION, type UpstreamDriftSummary } from '../dsh-adapter/contract.js'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { findPackageRoot } from '../utils/packageRoot.js'
 import { Box, Text, useAnimationFrame, useTerminalImages, useTerminalSize } from '../ui.js'
 import { getTheme, isLightThemeActive } from '../theme.js'
 import { BRAND_SPLASH_WORDS, BRAND_TAGLINE, type Brand } from '../branding.js'
@@ -44,8 +44,9 @@ const INTRO_HEART_PASS: readonly number[] = [
  */
 const VERSION = (() => {
   try {
-    const pkgPath = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json')
-    return (JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string }).version ?? '0.1.0'
+    const root = findPackageRoot(import.meta.url)
+    if (root === undefined) return '0.1.0'
+    return (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: string }).version ?? '0.1.0'
   } catch {
     return '0.1.0'
   }

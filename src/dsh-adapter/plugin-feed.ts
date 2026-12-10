@@ -32,6 +32,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findPackageRoot } from '../utils/packageRoot.js'
 
 /** The shipped feed, relative to the package root. */
 export const FIRST_PARTY_FEED_FILE = 'tui-profile/feed/first-party.json'
@@ -108,7 +109,13 @@ export type FirstPartyFeedLoad =
  */
 export function firstPartyFeedCandidates(moduleUrl: string = import.meta.url): string[] {
   const directory = dirname(fileURLToPath(moduleUrl))
-  return [join(directory, '../../', FIRST_PARTY_FEED_FILE), join(directory, '../../../', FIRST_PARTY_FEED_FILE)]
+  const root = findPackageRoot(moduleUrl)
+  const candidates = [
+    ...(root === undefined ? [] : [join(root, FIRST_PARTY_FEED_FILE)]),
+    join(directory, '../../', FIRST_PARTY_FEED_FILE),
+    join(directory, '../../../', FIRST_PARTY_FEED_FILE),
+  ]
+  return [...new Set(candidates)]
 }
 
 /** One entry, structurally. `undefined` for anything the feed must not carry. */

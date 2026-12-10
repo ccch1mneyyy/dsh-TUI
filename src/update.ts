@@ -1,20 +1,31 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { accessSync, appendFileSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
 // Per-function imports: this file loads before the first frame.
 import gt from 'semver/functions/gt.js'
 import gte from 'semver/functions/gte.js'
 import lt from 'semver/functions/lt.js'
 import valid from 'semver/functions/valid.js'
 import validRange from 'semver/ranges/valid.js'
+import { findPackageRoot } from './utils/packageRoot.js'
 import { shellQuote } from './utils/shellQuote.js'
 import { DATA_DIR } from './utils/paths.js'
 import { stripResumeArgs } from './sessionHistory.js'
 import { flushUsageStats } from './usageStats.js'
-import { HOST_ENTRY_DELEGATED_ENV, HOST_ENTRY_PATH_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, hostEntryDisabled, parseBackendId, type KernelBackendId } from './kernelPrefs.js'
+import { HOST_ENTRY_DELEGATED_ENV, HOST_ENTRY_PATH_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, hostEntryDisabled, type KernelBackendId } from './kernelPrefs.js'
+import {
+  LAUNCH_PROMPT_SENT_ENV,
+  beginRestartAttempt,
+  isStandaloneRuntime,
+  logRestartEvent,
+  profileWorkspaceYamlPath,
+  readLastRunRecord,
+  resolveDshProfileName,
+  writeLastRunRecord,
+  type LastRunRecord,
+} from './updateMeta.js'
 import { classifyReplacementOutcome, formatHandoffNotice, handoffEventTag, writeHandoffStage } from './handoffEvents.js'
 import { HANDOFF_ACK_FD_ENV, HANDOFF_ATTEMPT_ENV, HANDOFF_SCREEN_ENV, parseHandoffAckLine } from './handoffAck.js'
 import { DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, DISABLE_WIN32_INPUT_MODE } from './ink/termio/csi.js'
@@ -87,159 +98,16 @@ export const UPDATE_LAUNCHER_ENV = 'DSH_TUI_UPDATE_LAUNCHER'
  */
 const RESTART_CHILD_ENV = 'DSH_TUI_RESTART_CHILD'
 
-/**
- * env marker on every replacement (/restart, /update, kernel switch): it is
- * started with the original app arguments, so a command-line prompt in them
- * was already sent by the first process and must not be sent again.
- */
-export const LAUNCH_PROMPT_SENT_ENV = 'DSH_TUI_LAUNCH_PROMPT_SENT'
-
-/**
- * Field-diagnosis log for the /restart terminal handoff, appended by BOTH
- * processes: the exiting TUI logs the funnel path, the spawned replacement
- * logs its boot progress, and every line carries pid + timestamp — so a
- * handoff that dies at any stage (loader entry, TTY gate, session resume,
- * even after the parent's survival window) leaves breadcrumbs on disk even
- * when nothing reaches the already-confused terminal. Diagnosis only: every
- * write is best effort and must never break the handoff itself.
- */
-const RESTART_LOG = join(DATA_DIR, 'restart.log')
-/** Cap so a long debugging streak cannot grow the log unbounded. */
-const RESTART_LOG_MAX_BYTES = 256 * 1024
-
-function writeRestartLine(line: string): void {
-  try {
-    mkdirSync(DATA_DIR, { recursive: true })
-    appendFileSync(RESTART_LOG, `${new Date().toISOString()} pid=${process.pid} ${line}\n`)
-  } catch {
-    // Diagnosis only.
-  }
-}
-
-/**
- * Append a /restart handoff event to ~/.dsh-tui/restart.log.
- * @param event - Short stable event name.
- * @param data - Small JSON-safe detail (never credentials or session text).
- */
-export function logRestartEvent(event: string, data?: Record<string, unknown>): void {
-  writeRestartLine(`${event}${data === undefined ? '' : ` ${JSON.stringify(data)}`}`)
-}
-
-/**
- * `~/.dsh-tui/last-run.json`: which kernel and session the most recent TUI
- * instance ran, written at boot (plugin.ts) and refreshed by the exit funnel.
- * The launcher's safe-mode retry reads it. After a kernel switch the
- * launcher's own env still names the original backend, so retrying from that
- * env would reopen the old kernel, or hand a DSH session id to a Claude boot.
- * kernel.json has the backend but not the session or when it was written.
- */
-export interface LastRunRecord {
-  /** The kernel THIS instance ran on (Config domain: KernelBackendId). */
-  readonly backendId: KernelBackendId
-  /** The resumable session id on that backend; '' = nothing resumable (the
-   *  retry cold-starts the backend instead of resuming across domains). */
-  readonly sessionId: string
-  /** The session's working directory (diagnostics; the retry keeps the
-   *  launch cwd, it does not chdir from this field). */
-  readonly cwd: string
-  /** Which boot wrote this record (pid+clock id; diagnostics and
-   *  generation comparisons). */
-  readonly attemptId: string
-  /** epoch-ms stamp (added by writeLastRunRecord): the launcher compares it
-   *  against its own start to tell this-chain records from a previous
-   *  launch's leftovers. */
-  readonly updatedAt: number
-  /** Writer pid (diagnostics). */
-  readonly pid?: number
-}
-
-const LAST_RUN_FILE = join(DATA_DIR, 'last-run.json')
-
-/** Windows rename retry cell (kernelPrefs writeKernelPrefs precedent). */
-const lastRunWaitCell = new Int32Array(new SharedArrayBuffer(4))
-
-/**
- * Stamp the last-run record atomically (tmp + rename, so the launcher's read
- * never sees half a file). Best effort, never throws: a failed stamp only
- * degrades the launcher's retry to its legacy sniffing path.
- * @param record - Identity without updatedAt (stamped here, one clock).
- * @param file - Path override (verify scripts point at a temp dir).
- */
-export function writeLastRunRecord(
-  record: Omit<LastRunRecord, 'updatedAt'>,
-  file: string = LAST_RUN_FILE,
-): void {
-  const temporary = join(dirname(file), `.last-run.${process.pid}.${Date.now()}.tmp`)
-  try {
-    mkdirSync(dirname(file), { recursive: true })
-    const updatedAt = Date.now()
-    writeFileSync(temporary, `${JSON.stringify({ ...record, updatedAt }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    for (let attempt = 0; ; attempt++) {
-      try {
-        renameSync(temporary, file)
-        return
-      } catch (error) {
-        const code = typeof error === 'object' && error !== null ? String((error as NodeJS.ErrnoException).code) : ''
-        if (process.platform !== 'win32' || attempt >= 7 || (code !== 'EPERM' && code !== 'EBUSY')) throw error
-        Atomics.wait(lastRunWaitCell, 0, 0, 2 ** attempt)
-      }
-    }
-  } catch (error) {
-    try {
-      rmSync(temporary, { force: true })
-    } catch {
-      // The previous record stays; no safe remedy.
-    }
-    writeRestartLine(`last-run record write failed (${error instanceof Error ? error.message : String(error)})`)
-  }
-}
-
-/**
- * Read the last-run record; unreadable/invalid/missing yields undefined (the
- * caller falls back to its legacy behavior). Never throws.
- * @param file - Path override (verify scripts point at a temp dir).
- */
-export function readLastRunRecord(file: string = LAST_RUN_FILE): LastRunRecord | undefined {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    const record = parsed as Record<string, unknown>
-    // The syntax gate only: this module is also loaded by the launcher's retry
-    // path, which must not pull the registry (and cannot, without compiled
-    // modules). A record naming an uninstalled plugin reads back fine — the boot
-    // then falls back to dsh with a warning, like any unknown value (P0 D1).
-    const backendId = parseBackendId(record.backendId)
-    if (backendId === undefined) return undefined
-    if (typeof record.sessionId !== 'string' || typeof record.cwd !== 'string' || typeof record.attemptId !== 'string') return undefined
-    if (typeof record.updatedAt !== 'number' || !Number.isFinite(record.updatedAt)) return undefined
-    return {
-      backendId,
-      sessionId: record.sessionId,
-      cwd: record.cwd,
-      attemptId: record.attemptId,
-      updatedAt: record.updatedAt,
-      ...(typeof record.pid === 'number' ? { pid: record.pid } : {}),
-    }
-  } catch {
-    return undefined
-  }
-}
-
-/** Start a fresh, clearly delimited /restart attempt block in the log. */
-export function beginRestartAttempt(sessionId: string): void {
-  try {
-    mkdirSync(DATA_DIR, { recursive: true })
-    let size = 0
-    try {
-      size = statSync(RESTART_LOG).size
-    } catch {
-      size = 0
-    }
-    if (size > RESTART_LOG_MAX_BYTES) writeFileSync(RESTART_LOG, '')
-  } catch {
-    // Diagnosis only.
-  }
-  writeRestartLine(`--- /restart attempt session=${sessionId} ---`)
+export {
+  LAUNCH_PROMPT_SENT_ENV,
+  beginRestartAttempt,
+  isStandaloneRuntime,
+  logRestartEvent,
+  profileWorkspaceYamlPath,
+  readLastRunRecord,
+  resolveDshProfileName,
+  writeLastRunRecord,
+  type LastRunRecord,
 }
 
 /**
@@ -303,45 +171,17 @@ export interface TuiUpdateResult {
   restartCode: number
 }
 
-/** Read the version from either the compiled package or the source checkout. */
+/** Read the version from either the compiled/bundled package or the source checkout. */
 export function installedTuiVersion(): string | undefined {
-  const here = dirname(fileURLToPath(import.meta.url))
-  for (const relativePath of ['../../package.json', '../package.json']) {
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(join(here, relativePath), 'utf8'))
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const packageJson = parsed as Record<string, unknown>
-        const version = packageJson.version
-        if (packageJson.name === PACKAGE_NAME && typeof version === 'string' && valid(version) !== null) {
-          return version
-        }
-      }
-    } catch {
-      // Try the source-layout fallback after the compiled-layout path.
+  const root = findPackageRoot(import.meta.url)
+  if (root === undefined) return undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    if (isRecord(parsed) && parsed.name === PACKAGE_NAME && typeof parsed.version === 'string' && valid(parsed.version) !== null) {
+      return parsed.version
     }
-  }
-  return undefined
-}
-
-/**
- * The profile this TUI was booted with (`dsh --profile <name>`), read from
- * the launcher argv the process inherited. dsh sets no profile env var, and
- * its launcher parses its own flags first, so the first `--profile` token in
- * argv is the launcher's. Undefined for non-profile launches (source
- * checkouts, `--config` overlays) — there is no profile installation for
- * `/update` to act on, so the command must stay disabled there.
- */
-export function resolveDshProfileName(argv: readonly string[] = process.argv): string | undefined {
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]
-    if (arg === '--profile') {
-      const value = argv[i + 1]
-      return value !== undefined && value !== '' && !value.startsWith('-') ? value : undefined
-    }
-    if (arg.startsWith('--profile=')) {
-      const value = arg.slice('--profile='.length)
-      return value !== '' ? value : undefined
-    }
+  } catch {
+    // Unreadable manifest.
   }
   return undefined
 }
@@ -411,19 +251,6 @@ async function fetchLatestVersion(registryBase: string, signal?: AbortSignal): P
   } finally {
     clearTimeout(timeout)
   }
-}
-
-/**
- * Detect whether the current process is running in standalone / portable package mode.
- *
- * @returns `true` when running inside a standalone binary distribution, `false` otherwise.
- */
-export function isStandaloneRuntime(): boolean {
-  return (
-    process.env.DSH_TUI_STANDALONE === '1' ||
-    process.env.DSH_TUI_STANDALONE_BINARY !== undefined ||
-    (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.includes('dsh-tui-standalone'))
-  )
 }
 
 /**
@@ -1054,24 +881,44 @@ export async function resolveTuiUpdateTarget(signal?: AbortSignal): Promise<TuiU
 }
 
 /**
+ * Coalesce concurrent / back-to-back startup update probes (plugin.ts and
+ * Chat.tsx both query during mount) into a single registry request.
+ */
+let inflightTuiUpdateCheck: { readonly key: string; readonly at: number; readonly promise: Promise<TuiUpdateInfo | undefined> } | undefined
+const TUI_UPDATE_CHECK_COALESCE_MS = 30_000
+
+/**
  * Check npm for a newer published TUI version. Network and registry errors
  * are intentionally treated as "no result" so an offline launch never delays
  * or blocks the interactive TUI.
  */
-export async function checkForTuiUpdate(): Promise<TuiUpdateInfo | undefined> {
-  // Callers start this during the first render; the first `fetch()` loads
-  // undici synchronously, so yield first and let that cost land after the frame.
-  await new Promise<void>(resolve => setImmediate(resolve))
-  const target = await resolveTuiUpdateTarget()
-  return target.kind === 'update'
-    ? {
-        current: target.current,
-        latest: target.latest,
-        isStandalone: target.isStandalone,
-        downloadUrl: target.downloadUrl,
-        checksumUrl: target.checksumUrl,
-      }
-    : undefined
+export function checkForTuiUpdate(): Promise<TuiUpdateInfo | undefined> {
+  const key = isStandaloneRuntime() ? 'standalone' : resolveRegistryBase()
+  const now = Date.now()
+  if (
+    inflightTuiUpdateCheck !== undefined
+    && inflightTuiUpdateCheck.key === key
+    && now - inflightTuiUpdateCheck.at < TUI_UPDATE_CHECK_COALESCE_MS
+  ) {
+    return inflightTuiUpdateCheck.promise
+  }
+  const promise = (async (): Promise<TuiUpdateInfo | undefined> => {
+    // Callers start this during the first render; the first `fetch()` loads
+    // undici synchronously, so yield first and let that cost land after the frame.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const target = await resolveTuiUpdateTarget()
+    return target.kind === 'update'
+      ? {
+          current: target.current,
+          latest: target.latest,
+          isStandalone: target.isStandalone,
+          downloadUrl: target.downloadUrl,
+          checksumUrl: target.checksumUrl,
+        }
+      : undefined
+  })()
+  inflightTuiUpdateCheck = { key, at: now, promise }
+  return promise
 }
 
 interface ProcessOptions {
@@ -1158,12 +1005,6 @@ const PROFILE_ALLOW_BUILDS: Readonly<Record<string, false>> = {
   esbuild: false,
   koffi: false,
   protobufjs: false,
-}
-
-/** The profile's pnpm-workspace.yaml (`$DSH_HOME ?? ~/.dsh` layout). */
-export function profileWorkspaceYamlPath(profile: string): string {
-  const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
-  return join(dshHome, 'profiles', profile, 'pnpm-workspace.yaml')
 }
 
 /** What ensureProfileAllowBuilds did to the profile workspace file. */
@@ -2027,14 +1868,12 @@ export function resolveGlobalLauncherTarget(
 
 /** The launcher package this process was loaded from (undefined in source layouts). */
 function ownLauncherPackageDir(): string | undefined {
-  const here = dirname(fileURLToPath(import.meta.url))
-  for (const relativePath of ['../..', '..']) {
-    try {
-      const candidate = resolve(here, relativePath)
-      if (launcherManifest(candidate) !== undefined) return realpathSync(candidate)
-    } catch {
-      // The compiled-package layout may be missing in a source checkout.
-    }
+  const candidate = findPackageRoot(import.meta.url)
+  if (candidate === undefined) return undefined
+  try {
+    if (launcherManifest(candidate) !== undefined) return realpathSync(candidate)
+  } catch {
+    // Unreadable or removed.
   }
   return undefined
 }
@@ -2092,25 +1931,23 @@ export function migrateGlobalLauncher(target?: string): boolean {
   // Reuse the one layout classifier instead of a second copy of its patterns:
   // a layout added to `launcherLayout` must not leave this write guard behind.
   if (launcherLayout(destination, launcherBin).layout !== 'npm') return false
-  const here = dirname(fileURLToPath(import.meta.url))
+  const candidate = findPackageRoot(import.meta.url)
   let own: { dir: string; bin: Buffer; manifest: Buffer; version: string } | undefined
-  // These are the same two layouts accepted by installedTuiVersion(). Read
-  // both source files before replacing either destination file.
-  for (const relativePath of ['../..', '..']) {
+  // Read both source files before replacing either destination file.
+  if (candidate !== undefined) {
     try {
-      const candidate = resolve(here, relativePath)
       const manifest = readFileSync(join(candidate, 'package.json'))
       const parsed: unknown = JSON.parse(manifest.toString('utf8'))
-      if (!isRecord(parsed) || parsed.name !== PACKAGE_NAME) continue
-      const version = typeof parsed.version === 'string' ? valid(parsed.version) : null
-      // Without a comparable version the downgrade rule cannot be honoured.
-      if (version === null) continue
-      const bin = readFileSync(join(candidate, 'bin', 'dsh-tui.js'))
-      if (bin.length === 0) continue
-      own = { dir: realpathSync(candidate), bin, manifest, version }
-      break
+      if (isRecord(parsed) && parsed.name === PACKAGE_NAME) {
+        const version = typeof parsed.version === 'string' ? valid(parsed.version) : null
+        // Without a comparable version the downgrade rule cannot be honoured.
+        if (version !== null) {
+          const bin = readFileSync(join(candidate, 'bin', 'dsh-tui.js'))
+          if (bin.length > 0) own = { dir: realpathSync(candidate), bin, manifest, version }
+        }
+      }
     } catch {
-      // A missing or invalid compiled root may still be a source checkout.
+      // Missing or invalid package files prevent launcher migration.
     }
   }
   if (!own) return false
@@ -2561,19 +2398,9 @@ async function ownedPnpmPackageDir(install: HostInstall, env: NodeJS.ProcessEnv)
   return sameHostInstall(install, candidate) ? candidate.packageDir : undefined
 }
 
-/** This package's installed directory (compiled package or source checkout). */
+/** This package's installed directory (compiled/bundled package or source checkout). */
 function installedTuiPackageDir(): string | undefined {
-  const here = dirname(fileURLToPath(import.meta.url))
-  for (const relativePath of ['../..', '..']) {
-    const candidate = resolve(here, relativePath)
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(join(candidate, 'package.json'), 'utf8'))
-      if (isRecord(parsed) && parsed.name === PACKAGE_NAME) return candidate
-    } catch {
-      // Try the next layout.
-    }
-  }
-  return undefined
+  return findPackageRoot(import.meta.url)
 }
 
 /** Explicit profile dependencies are not the shared compatibility fallback. */

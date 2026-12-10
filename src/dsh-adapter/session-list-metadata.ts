@@ -6,7 +6,6 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import { z } from 'zod'
 
 export const SESSION_LIST_METADATA_KEY = 'sessionListMetadata'
 export const SESSION_LIST_METADATA_STATE_VERSION = 1
@@ -16,10 +15,22 @@ export interface SessionListMetadataState {
   readonly lastPromptAt: number | null
 }
 
-const sessionListMetadataSchema = z.object({
-  blank: z.boolean(),
-  lastPromptAt: z.number().nullable(),
-})
+const sessionListMetadataSchema = {
+  parse(value: unknown): SessionListMetadataState {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new TypeError('sessionListMetadata: expected an object')
+    }
+    const record = value as Record<string, unknown>
+    if (typeof record.blank !== 'boolean') {
+      throw new TypeError('sessionListMetadata: expected boolean blank')
+    }
+    const lastPromptAt = record.lastPromptAt
+    if (lastPromptAt !== null && (typeof lastPromptAt !== 'number' || !Number.isFinite(lastPromptAt))) {
+      throw new TypeError('sessionListMetadata: expected finite number or null lastPromptAt')
+    }
+    return { blank: record.blank, lastPromptAt }
+  },
+}
 
 export function initSessionListMetadata(): SessionListMetadataState {
   return { blank: true, lastPromptAt: null }

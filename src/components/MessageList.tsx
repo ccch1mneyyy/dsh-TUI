@@ -115,6 +115,58 @@ function assistantDisplayText(row: ChatRow): string {
     : stripped
 }
 
+/**
+ * Empty settled assistant rows (PR #383's duplicate-dot bug): when the model
+ * calls a tool without producing text, the assistant/message event carries
+ * empty text — rendered as a lone `●` bullet dangling above the tool card.
+ * Filter them BEFORE virtualization (not by rendering null in TranscriptRow):
+ * a null row never mounts, never enters paintedOnce, and would stall the
+ * main-screen history-paint batch loop forever. A row that is STILL STREAMING
+ * keeps its place even with empty text. Image-only rows retain their content.
+ */
+function rendersEmptyAssistant(row: ChatRow): boolean {
+  return (
+    row.kind === 'assistant' &&
+    row.streaming !== true &&
+    (row.images?.length ?? 0) === 0 &&
+    assistantDisplayText(row).trim() === ''
+  )
+}
+
+/** Lightweight integer counters for cache-hit regression tests and benchmarks. */
+export interface MessageListCacheStats {
+  readonly visibleRowsExactHits: number
+  readonly visibleRowsFastPathHits: number
+  readonly visibleRowsRebuilds: number
+  readonly timelineMemoHits: number
+  readonly timelineMemoRebuilds: number
+}
+
+const cacheStats = {
+  visibleRowsExactHits: 0,
+  visibleRowsFastPathHits: 0,
+  visibleRowsRebuilds: 0,
+  timelineMemoHits: 0,
+  timelineMemoRebuilds: 0,
+}
+
+export function getMessageListCacheStats(): MessageListCacheStats {
+  return { ...cacheStats }
+}
+
+export function resetMessageListCacheStats(): void {
+  cacheStats.visibleRowsExactHits = 0
+  cacheStats.visibleRowsFastPathHits = 0
+  cacheStats.visibleRowsRebuilds = 0
+  cacheStats.timelineMemoHits = 0
+  cacheStats.timelineMemoRebuilds = 0
+}
+
+/** Scratch buffers for the frozen-array visibleRows fast path; always cleared
+ *  immediately after use so module scope never retains row objects. */
+const fastPathOutIndices: number[] = []
+const fastPathOutRows: ChatRow[] = []
+
 /** Display length only (layout signature; no slice allocation). */
 function revealDisplayLen(row: ChatRow, enabled: boolean, scope: string | undefined): number {
   if (row.kind !== 'assistant' && row.kind !== 'reasoning') return row.text.length
@@ -318,7 +370,7 @@ function signatureParts(
       // Immutable payload, single truncate-end line: the kind switch alone
       // covers the height semantics (content never changes after creation).
       break
-    case 'user':
+    case 'user': {
       // T06: the selection indicator line above the bubble adds one rendered
       // row whose text wraps with width — its presence and content length
       // are height inputs. Missing this would leave offscreen spacer heights
@@ -330,10 +382,11 @@ function signatureParts(
       // differ from JS length), not the JS string length — two paths with
       // equal length but different terminal widths must not share a cached
       // height (coderabbit review, repo width convention).
+      const sel = row.selectionAttached
       signatureScratch.push(
-        row.selectionAttached === undefined ? 0 : 1,
-        stringWidth(displaySelectionPath(row.selectionAttached?.path ?? '', sessionCwd)),
-        String(row.selectionAttached?.lines ?? ''),
+        sel === undefined ? 0 : 1,
+        sel === undefined ? 0 : stringWidth(displaySelectionPath(sel.path, sessionCwd)),
+        sel === undefined ? '' : String(sel.lines ?? ''),
         // A team message adds its sender line above the body.
         teamSenderOf(row) ?? '',
       )
@@ -342,6 +395,7 @@ function signatureParts(
       // height inputs on user rows too — same rationale as the default arm.
       signatureScratch.push(expanded, expandedRows.has(row.id))
       break
+    }
     default:
       // notice / interrupt / local / local-output: height follows
       // text + columns alone (selection/background never change height) —
@@ -538,7 +592,7 @@ export function MessageList({
     rowsLength: number
     showAll: boolean
     thinkingVisible: boolean
-    out: readonly ChatRow[]
+    out: ChatRow[]
     margins: ReadonlyMap<number, boolean>
     /** Per-row `streaming === true` bits. The settle flip (streaming cleared
      * in place, rows identity/length unchanged) changes empty-assistant
@@ -550,64 +604,175 @@ export function MessageList({
     /** Turn-usage row toggle: flipping it adds/removes turn-summary rows
      *  from the visible window without touching the row array. */
     turnRowOn: boolean
+    /** Start index of the active window inside `rows`. */
+    sliceStart: number
+    /** Window boundary ids for O(1) fast-path screening. */
+    firstId: number | undefined
+    lastId: number | undefined
+    /** Maps slice-relative index `s` → index in `out` (or -1 if filtered out),
+     *  so frozen-array streaming updates refresh changed row references in
+     *  place without rebuilding margins/streamBits or bumping visGenRef. */
+    outIndexBySliceIndex: Int32Array | null
   } | null>(null)
   /** Generation counter for the visibleRows cache (timeline memo key). */
   const visGenRef = React.useRef(0)
   const visibleCache = visibleRowsCacheRef.current
-  // Streaming-bit fingerprint: in-place `streaming = false` writes (turn
-  // settle) are invisible to the rows-identity/length key above, but an
-  // assistant row that settles with EMPTY text crosses the empty-assistant
-  // filter boundary (visible-while-streaming → filtered-when-settled).
-  // Allocation-free scan; rebuild only when a bit actually flipped.
+  // Single allocation-free pass over `rows` computing three per-frame facts:
+  //   1. Streaming-bit fingerprint: in-place `streaming = false` writes (turn
+  //      settle) cross the empty-assistant filter boundary.
+  //   2. Job-group fingerprint: job statuses land in place (`row.job` is
+  //      re-assigned by the projection) and expand toggles live in a Set.
+  //   3. Folded-row presence for the load-earlier divider (skipped when
+  //      `olderHistory === true`, eliminating a separate `rows.some` pass).
   let streamBitsSame = visibleCache !== null && visibleCache.streamBits.length === rows.length
-  if (streamBitsSame) {
-    const bits = visibleCache!.streamBits
-    for (let i = 0; i < rows.length; i++) {
-      if (bits[i] !== (rows[i]!.streaming === true ? 1 : 0)) { streamBitsSame = false; break }
-    }
-  }
-  // Job-group fingerprint: job statuses land IN PLACE (`row.job` is
-  // re-assigned by the projection, the row array never moves) and the expand
-  // toggles live in a Set — none of that shows up in the rows identity or
-  // length key above, yet both decide whether a consecutive-job run folds,
-  // and a folded run REMOVES its members from the visible window. One
-  // allocation-free pass over the row list (only job rows feed the hash).
+  const cachedStreamBits = streamBitsSame ? visibleCache!.streamBits : null
   let jobsSig = (expanded ? 1 : 0) * 7 + (jobGroupFold === 'always' ? 1 : jobGroupFold === 'never' ? 2 : 3)
+  let hasOlderOrFolded = olderHistory === true
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!
-    if (row.kind !== 'job' || row.job === undefined) continue
-    jobsSig = (jobsSig * 33 + row.id + jobStatusCode(row.job.status) + (expandedRows.has(row.id) ? 7 : 0)) | 0
+    if (streamBitsSame && cachedStreamBits![i] !== (row.streaming === true ? 1 : 0)) {
+      streamBitsSame = false
+    }
+    if (row.kind === 'job' && row.job !== undefined) {
+      jobsSig = (jobsSig * 33 + row.id + jobStatusCode(row.job.status) + (expandedRows.has(row.id) ? 7 : 0)) | 0
+    }
+    if (!hasOlderOrFolded && row.folded) {
+      hasOlderOrFolded = true
+    }
   }
-  if (
-    visibleCache === null ||
-    visibleCache.rows !== rows ||
-    visibleCache.rowsLength !== rows.length ||
-    visibleCache.showAll !== (showAll || hiddenCount <= 0) ||
-    visibleCache.thinkingVisible !== thinkingVisible ||
-    visibleCache.jobsSig !== jobsSig ||
-    visibleCache.turnRowOn !== turnUsageRow ||
-    !streamBitsSame
-  ) {
-    const sliced = showAll || hiddenCount <= 0
+  const showAllEffective = showAll || hiddenCount <= 0
+  const sliceStart = showAllEffective ? 0 : hiddenCount
+  const headerMatches =
+    visibleCache !== null &&
+    visibleCache.rowsLength === rows.length &&
+    visibleCache.showAll === showAllEffective &&
+    visibleCache.thinkingVisible === thinkingVisible &&
+    visibleCache.jobsSig === jobsSig &&
+    visibleCache.turnRowOn === turnUsageRow &&
+    streamBitsSame
+  let needsFullRebuild = !headerMatches
+  if (headerMatches) {
+    if (visibleCache!.rows === rows) {
+      cacheStats.visibleRowsExactHits++
+    } else {
+      // Production `read-view` returns a fresh frozen `rows` container on every
+      // 16ms streaming frame while structurally sharing unchanged historical
+      // rows. Refresh only the changed row slots in `out` when membership,
+      // kinds, empty-assistant filter states, user-turn previews, and job-group
+      // metadata are all invariant — avoiding full slice/margins/streamBits
+      // churn and preserving `visGenRef` so `timelineMemoRef` stays warm.
+      const prevRows = visibleCache!.rows
+      const indexMap = visibleCache!.outIndexBySliceIndex
+      let canFastPath =
+        indexMap !== null &&
+        visibleCache!.sliceStart === sliceStart &&
+        (rows.length === 0 || (
+          rows[sliceStart]!.id === visibleCache!.firstId &&
+          rows[rows.length - 1]!.id === visibleCache!.lastId
+        ))
+      if (canFastPath) {
+        // Hidden prefix (above `sliceStart`): only user turn rows feed
+        // `timelineMemoRef`, so bail if any prefix user row changed.
+        for (let i = 0; i < sliceStart; i++) {
+          const prevRow = prevRows[i]!
+          const nextRow = rows[i]!
+          if (nextRow !== prevRow && (isTurnRow(prevRow) || isTurnRow(nextRow))) {
+            canFastPath = false
+            break
+          }
+        }
+      }
+      if (canFastPath) {
+        const out = visibleCache!.out
+        const sliceLen = rows.length - sliceStart
+        fastPathOutIndices.length = 0
+        fastPathOutRows.length = 0
+        for (let s = 0; s < sliceLen; s++) {
+          const srcIdx = sliceStart + s
+          const prevRow = prevRows[srcIdx]!
+          const nextRow = rows[srcIdx]!
+          const outIdx = indexMap![s]!
+          if (nextRow === prevRow) {
+            // Production rows are frozen (`Object.isFrozen` is O(1)); for
+            // mutable test fixtures, guard against in-place text edits that
+            // cross the settled empty-assistant filter boundary.
+            if (
+              nextRow.kind === 'assistant' &&
+              nextRow.streaming !== true &&
+              !Object.isFrozen(nextRow) &&
+              (outIdx === -1) !== rendersEmptyAssistant(nextRow)
+            ) {
+              canFastPath = false
+              break
+            }
+            continue
+          }
+          if (nextRow.id !== prevRow.id || nextRow.kind !== prevRow.kind) {
+            canFastPath = false
+            break
+          }
+          if (
+            nextRow.kind === 'assistant' &&
+            nextRow.streaming !== true &&
+            (outIdx === -1) !== rendersEmptyAssistant(nextRow)
+          ) {
+            canFastPath = false
+            break
+          }
+          if (
+            isTurnRow(nextRow) &&
+            (nextRow.text !== prevRow.text || (nextRow.images?.length ?? 0) !== (prevRow.images?.length ?? 0))
+          ) {
+            canFastPath = false
+            break
+          }
+          if (nextRow.kind === 'job') {
+            if ((nextRow.job !== undefined) !== (prevRow.job !== undefined)) {
+              canFastPath = false
+              break
+            }
+            if (outIdx !== -1) {
+              const existingGroup = out[outIdx]!.jobGroup
+              if (existingGroup !== undefined) {
+                if (
+                  nextRow.job?.startedAt !== prevRow.job?.startedAt ||
+                  nextRow.job?.finishedAt !== prevRow.job?.finishedAt
+                ) {
+                  canFastPath = false
+                  break
+                }
+                fastPathOutIndices.push(outIdx)
+                fastPathOutRows.push({ ...nextRow, jobGroup: existingGroup })
+              } else {
+                fastPathOutIndices.push(outIdx)
+                fastPathOutRows.push(nextRow)
+              }
+            }
+          } else if (outIdx !== -1) {
+            fastPathOutIndices.push(outIdx)
+            fastPathOutRows.push(nextRow)
+          }
+        }
+        if (canFastPath) {
+          for (let u = 0; u < fastPathOutIndices.length; u++) {
+            out[fastPathOutIndices[u]!] = fastPathOutRows[u]!
+          }
+          visibleCache!.rows = rows
+          cacheStats.visibleRowsFastPathHits++
+        } else {
+          needsFullRebuild = true
+        }
+        fastPathOutIndices.length = 0
+        fastPathOutRows.length = 0
+      } else {
+        needsFullRebuild = true
+      }
+    }
+  }
+  if (needsFullRebuild) {
+    const sliced = showAllEffective
       ? rows
       : rows.slice(hiddenCount)
-    // Empty settled assistant rows (PR #383's duplicate-dot bug): when the
-    // model calls a tool without producing text, the assistant/message event
-    // carries empty text — rendered as a lone `●` bullet dangling above the
-    // tool card. Filter them BEFORE virtualization (not by rendering null in
-    // TranscriptRow): a null row never mounts, never enters paintedOnce, and
-    // would stall the main-screen history-paint batch loop forever. A row
-    // that is STILL STREAMING keeps its place even with empty text — the
-    // live dot is the "model is answering" affordance and content may yet
-    // arrive.
-    // Filtering, measurement and rendering share the same display text.
-    // A settled narration-only reply has real content; only truly empty
-    // text-only rows disappear. Image-only rows retain their own content.
-    const rendersEmptyAssistant = (row: ChatRow): boolean =>
-      row.kind === 'assistant' &&
-      row.streaming !== true &&
-      assistantDisplayText(row).trim() === '' &&
-      (row.images?.length ?? 0) === 0
     let hasEmptyAssistant = false
     for (const row of sliced) {
       if (rendersEmptyAssistant(row)) {
@@ -748,18 +913,34 @@ export function MessageList({
     }
     const streamBits = new Uint8Array(rows.length)
     for (let i = 0; i < rows.length; i++) streamBits[i] = rows[i]!.streaming === true ? 1 : 0
+    const sliceLen = rows.length - sliceStart
+    const outIndexBySliceIndex = new Int32Array(sliceLen)
+    let outCursor = 0
+    for (let s = 0; s < sliceLen; s++) {
+      const row = rows[sliceStart + s]!
+      if (outCursor < visibleOut.length && visibleOut[outCursor]!.id === row.id) {
+        outIndexBySliceIndex[s] = outCursor++
+      } else {
+        outIndexBySliceIndex[s] = -1
+      }
+    }
     visibleRowsCacheRef.current = {
       rows,
       rowsLength: rows.length,
-      showAll: showAll || hiddenCount <= 0,
+      showAll: showAllEffective,
       thinkingVisible,
       out: visibleOut,
       margins,
       streamBits,
       jobsSig,
       turnRowOn: turnUsageRow,
+      sliceStart,
+      firstId: rows.length > 0 ? rows[sliceStart]!.id : undefined,
+      lastId: rows.length > 0 ? rows[rows.length - 1]!.id : undefined,
+      outIndexBySliceIndex: outCursor === visibleOut.length ? outIndexBySliceIndex : null,
     }
     visGenRef.current++
+    cacheStats.visibleRowsRebuilds++
   }
   const visibleRows = visibleRowsCacheRef.current!.out
   const margins = visibleRowsCacheRef.current!.margins
@@ -929,9 +1110,22 @@ export function MessageList({
     // here could eject still-visible rows from this render's mount window.
     // An unmounted row really paints the fallback spacer until it remounts.
     // Retaining an estimate must never skip the next fresh measurement.
-    if (localRefs.current.has(row.id)) growingStreamNeedsMeasure = true
-    else if (!growingStream) cached.height = 0
-    heightsVersionRef.current++
+    // Only bump heightsVersionRef when `cached.height` actually changed (or a
+    // user turn row's preview changed); a mounted streaming tail row whose
+    // height estimate stayed put will bump heightsVersionRef in useLayoutEffect
+    // if Yoga actually measures a new height, keeping timelineMemoRef warm on
+    // same-line streaming frames.
+    if (localRefs.current.has(row.id)) {
+      growingStreamNeedsMeasure = true
+      if (isTurnRow(row)) heightsVersionRef.current++
+    } else if (!growingStream) {
+      if (cached.height !== 0) {
+        cached.height = 0
+        heightsVersionRef.current++
+      } else if (isTurnRow(row)) {
+        heightsVersionRef.current++
+      }
+    }
   }
 
   // Scrolling bypasses React (imperative DOM scrollTop): subscribe so the
@@ -1236,6 +1430,7 @@ export function MessageList({
     const memo = timelineMemoRef.current
     const memoKey = `${visGenRef.current}:${heightsVersionRef.current}:${base}:${rows.length}:${columns}:${lang}`
     if (memo === null || memo.key !== memoKey) {
+      cacheStats.timelineMemoRebuilds++
       const previewCache = previewCacheRef.current
       if (previewCache.size > 2000) previewCache.clear()
       // Measured tops for turns INSIDE the fold window (user rows are never
@@ -1278,6 +1473,8 @@ export function MessageList({
         }
       }
       timelineMemoRef.current = { key: memoKey, turns }
+    } else {
+      cacheStats.timelineMemoHits++
     }
     timelineTurns = timelineMemoRef.current!.turns
     // (b) per-frame target scan — pure integer comparisons over the
@@ -1494,7 +1691,7 @@ export function MessageList({
 
   return (
     <>
-      {(olderHistory === true || rows.some(row => row.folded)) && (
+      {hasOlderOrFolded && (
         <ClickableDivider title={t('load-earlier')} onClick={onLoadOlder} />
       )}
       {!showAll && hiddenCount > 0 && (

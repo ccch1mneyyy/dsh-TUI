@@ -61,6 +61,13 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
   }
   const read = createChannelReadView(mutation => check(mutation ? 'mutate' : 'read-only'))
   const project = <T>(value: T): T => read(value, channel.version)
+  // `agentViewRows()` backs React's useSyncExternalStore and returns a stable
+  // array reference whenever the agent roster is unchanged. Caching the
+  // projected snapshot by result identity avoids re-copying & re-freezing the
+  // roster on every 16ms streaming frame when only `channel.version` ticked.
+  const AGENT_VIEW_UNSET = Symbol('agentViewUnset')
+  let agentViewRaw: unknown = AGENT_VIEW_UNSET
+  let agentViewProjected: unknown
   const query = <T>(value: T): T => createChannelReadView(mutation => check(mutation ? 'mutate' : 'read-only'))(value, 0)
   const settle = <T>(value: T): T => {
     if (value instanceof Promise) return value.then(result => { check('read-only'); return query(result) }) as T
@@ -191,7 +198,13 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
       // hand it back as-is; the lease/shadow `check()` above still gates the
       // call itself (same contract as before the Channel UI split).
       if (key === 'traceEvents' || key === 'trajectoryLaneEvents') return result
-      if (key === 'agentViewRows' || key === 'settingsSections') return project(result)
+      if (key === 'agentViewRows') {
+        if (result === agentViewRaw) return agentViewProjected
+        agentViewRaw = result
+        agentViewProjected = project(result)
+        return agentViewProjected
+      }
+      if (key === 'settingsSections') return project(result)
       return settle(result)
     }
   }

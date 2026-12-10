@@ -104,12 +104,15 @@ const runtime = new Context()
 let mounted = 0
 try {
   const modules = join(relocatedRoot, 'src', 'dsh-adapter')
+  const utils = join(relocatedRoot, 'src', 'utils')
   const assets = join(relocatedRoot, 'presets', 'liangshen')
   mkdirSync(modules, { recursive: true })
+  mkdirSync(utils, { recursive: true })
   mkdirSync(assets, { recursive: true })
   for (const name of ['bundled-presets.js', 'packaged-presets.js']) {
     copyFileSync(new URL(`../lib/types/dsh-adapter/${name}`, import.meta.url), join(modules, name))
   }
+  copyFileSync(new URL('../lib/types/utils/packageRoot.js', import.meta.url), join(utils, 'packageRoot.js'))
   copyFileSync(new URL('../lib/types/preset-patch.js', import.meta.url), join(relocatedRoot, 'src', 'preset-patch.js'))
   // Different metadata makes a hard-coded copy fail, including name and order.
   const relocatedMetadata = { name: 'Relocated 梁神', description: 'Metadata from preset.yml', order: 17 }
