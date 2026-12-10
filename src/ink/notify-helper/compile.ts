@@ -25,14 +25,26 @@ import { fileURLToPath } from 'node:url'
 import { hashContent } from '../../terminal-utils/hash.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { execFileNoThrow } from '../../utils/execFileNoThrow.js'
+import { findPackageRoot } from '../../utils/packageRoot.js'
 import { DATA_DIR } from '../../utils/paths.js'
 
 /**
- * The helper source beside this module. tsc keeps the directory layout, and
- * the build's copy step puts `activate.cs` next to the emitted JavaScript in
- * `lib/types/ink/notify-helper/`, so the same URL resolves in both trees.
+ * The helper source beside this module (tsc / src layout) or under the
+ * package root (`lib/types/ink/notify-helper/activate.cs` when running from
+ * bundled chunks).
  */
-const HELPER_SOURCE = fileURLToPath(new URL('./activate.cs', import.meta.url))
+const HELPER_SOURCE = (() => {
+  const sibling = fileURLToPath(new URL('./activate.cs', import.meta.url))
+  if (existsSync(sibling)) return sibling
+  const root = findPackageRoot(import.meta.url)
+  if (root !== undefined) {
+    const packaged = join(root, 'lib', 'types', 'ink', 'notify-helper', 'activate.cs')
+    if (existsSync(packaged)) return packaged
+    const source = join(root, 'src', 'ink', 'notify-helper', 'activate.cs')
+    if (existsSync(source)) return source
+  }
+  return sibling
+})()
 
 const HELPER_DIR = join(DATA_DIR, 'notify', 'helper')
 const HELPER_EXE = join(HELPER_DIR, 'activate.exe')

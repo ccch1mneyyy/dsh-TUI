@@ -47,10 +47,7 @@ async function scenario(label, stages, legacy = false, watchConfig) {
     await mkdir(bundle, { recursive: true })
     await copyFile(join(root, 'package.json'), join(bundle, 'package.json'))
     if (group) {
-      const adapter = fileURLToPath(import.meta.resolve(group.name))
-      const destination = join(bundle, 'lib', 'types', 'dsh-adapter', 'model-selection-settings.js')
-      await mkdir(dirname(destination), { recursive: true })
-      await copyFile(adapter, destination)
+      await symlink(join(root, 'lib'), join(bundle, 'lib'), 'junction')
     }
     if (legacy) {
       const previous = join(modules, '@deepseek-ai', 'dsh-tool-subagent')

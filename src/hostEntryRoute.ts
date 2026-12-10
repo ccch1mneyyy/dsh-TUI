@@ -4,9 +4,30 @@
  * with the profile patch's Config row, which only it can afford to read.
  */
 import { existsSync, readFileSync } from 'node:fs'
-import { KERNEL_SWITCH_HANDOFF_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, type KernelBackendId } from './kernelPrefs.js'
-import { isRegisteredBackend, parseBackendChoice } from './dsh-adapter/backend-registry.js'
+import { BUILTIN_BACKEND_IDS, KERNEL_SWITCH_HANDOFF_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, type KernelBackendId } from './kernelPrefs.js'
 import { profilePatchPath, readProfileTuiSettings } from './tuiSettingsFile.js'
+
+type BackendMembershipCheck = (value: unknown) => value is KernelBackendId
+
+const isBuiltinBackend: BackendMembershipCheck = (value: unknown): value is KernelBackendId =>
+  typeof value === 'string' && (BUILTIN_BACKEND_IDS as readonly string[]).includes(value)
+
+let registeredBackendCheck: BackendMembershipCheck = isBuiltinBackend
+
+/**
+ * Installed by `src/dsh-adapter/backend-registry.ts` once loaded so post-assembly
+ * routing observes registered plugin backends without statically pulling the
+ * full backend registry into pre-hijack Stage 1 boot.
+ */
+export function setBackendMembershipCheck(check: BackendMembershipCheck): void {
+  registeredBackendCheck = check
+}
+
+function parseRegisteredBackendChoice(value: unknown): KernelBackendId | undefined {
+  if (typeof value !== 'string') return undefined
+  const id = value.trim().toLowerCase()
+  return registeredBackendCheck(id) ? id : undefined
+}
 
 /** The profile the launcher would have started (`dsh --profile <name>`). */
 const HOST_PROFILE_ENV = 'DSH_TUI_PROFILE'
@@ -35,7 +56,7 @@ export function configuredBackend(profile: string, patchFile: string = profilePa
   const backend = readProfileTuiSettings(patchFile, ['backend'], expressions)?.backend
   const expression = expressions.get('backend')
   if (expression !== undefined) return ENV_BACKEND_EXPRESSION.test(expression) ? undefined : 'dynamic'
-  return parseBackendChoice(backend)
+  return parseRegisteredBackendChoice(backend)
 }
 
 /** Whether the entry hands this launch to `dsh --profile`: a dynamic Config
@@ -57,7 +78,7 @@ export function entryKernel(env: NodeJS.ProcessEnv = process.env, input: {
     ...(handoff === undefined ? {} : { handoff }),
     ...(input.configured === undefined || input.configured === 'dynamic' ? {} : { configured: input.configured }),
     envRaw: env.DSH_TUI_BACKEND,
-    envKnown: isRegisteredBackend,
-    memory: isRegisteredBackend(memory) ? memory : undefined,
+    envKnown: registeredBackendCheck,
+    memory: registeredBackendCheck(memory) ? memory : undefined,
   })
 }

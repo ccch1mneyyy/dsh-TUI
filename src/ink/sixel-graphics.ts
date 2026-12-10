@@ -1,4 +1,8 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
+import { findPackageRoot } from '../utils/packageRoot.js'
 import type { DOMElement } from './dom.js'
 import type { SixelEncodeRequest, SixelRaster, SixelWorkerRequest, SixelWorkerResponse } from './sixel-codec.js'
 import {
@@ -12,6 +16,19 @@ import type { Diff } from './frame.js'
 import { stringWidth } from './stringWidth.js'
 import { backgroundOpenCode } from './colorize.js'
 import type { Color } from './styles.js'
+
+function resolveSixelWorkerUrl(): URL {
+  const sibling = new URL('./sixel-worker.js', import.meta.url)
+  if (existsSync(fileURLToPath(sibling))) return sibling
+  const root = findPackageRoot(import.meta.url)
+  if (root !== undefined) {
+    for (const rel of ['lib/bundle/ink/sixel-worker.js', 'lib/types/ink/sixel-worker.js']) {
+      const candidate = join(root, rel)
+      if (existsSync(candidate)) return pathToFileURL(candidate)
+    }
+  }
+  return sibling
+}
 
 type Rect = { x: number; y: number; columns: number; rows: number }
 type Variant = {
@@ -432,7 +449,7 @@ export class SixelGraphicsManager {
     return new Promise((resolve, reject) => {
       if (!this.worker) {
         this.workerKeys.clear()
-        this.worker = new Worker(new URL('./sixel-worker.js', import.meta.url), {
+        this.worker = new Worker(resolveSixelWorkerUrl(), {
           stdout: true, stderr: true, resourceLimits: { maxOldGenerationSizeMb: 256 },
         })
         const worker = this.worker

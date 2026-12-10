@@ -7,19 +7,32 @@
  */
 import '../force-production-react.js'
 import { spawn } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import { enableCompileCache } from 'node:module'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { markBoot } from '../utils/bootTrace.js'
 import { configuredBackend, delegatesToProfile, entryKernel, hostProfile } from '../hostEntryRoute.js'
 import { HANDOFF_ACK_FD_ENV } from '../handoffAck.js'
 import { HOST_ENTRY_DELEGATED_ENV, HOST_NOTICE_ENV, type KernelBackendId } from '../kernelPrefs.js'
 import { logForDebugging } from '../utils/debug.js'
 import { setProcessName } from '../utils/processName.js'
-import { cmdEscapeArgument } from '../utils/shellQuote.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config as TuiConfig } from './index.js'
 import { ENTRY_ROW_DEFAULTS } from './lite-profile.js'
 import { HostComposeError, loadHostDsh, NO_DSH_ON_PATH, prepareHostRoot, type HostRoot } from './host-dsh.js'
 import { installEntrySignals, type ProcessExitSeam } from './process-exit.js'
 import { disposeRootSettled, trackComposition } from './root-dispose.js'
+
+if (process.env.NODE_COMPILE_CACHE === undefined && typeof enableCompileCache === 'function') {
+  try {
+    const cacheDir = join(homedir(), '.dsh-tui', 'compile-cache')
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
+    enableCompileCache(cacheDir)
+  } catch {
+    // Best effort: never block boot when the cache directory is not writable.
+  }
+}
 
 markBoot('entry-start')
 // #1831: process listings show the inherited main-thread name ("MainThread");
@@ -34,7 +47,7 @@ const profile = hostProfile()
 const configured = configuredBackend(profile)
 // A `!!js` backend is evaluated only by the profile's Loader: that launch
 // keeps the full `dsh --profile` path, which honours the evaluated row.
-if (delegatesToProfile(configured)) delegateToDsh()
+if (delegatesToProfile(configured)) await delegateToDsh()
 else await runInEntry(entryKernel(process.env, { configured }))
 
 /** bin/dsh-tui.js `MSG.noDsh`, newline-terminated. */
@@ -44,7 +57,7 @@ function noDshGuidance(): string {
     : '[dsh-tui] 未检测到 dsh CLI。请先安装官方客户端：\n  npm install -g @deepseek-ai/dsh\n'
 }
 
-function delegateToDsh(): void {
+async function delegateToDsh(): Promise<void> {
   const appArgs = process.argv.slice(2)
   const args = ['--profile', profile, ...(appArgs.length > 0 ? ['--', ...appArgs] : [])]
   // A kernel-switch replacement's ACK pipe (fd 3) goes to dsh, which adopts the screen.
@@ -53,7 +66,10 @@ function delegateToDsh(): void {
   // cmd.exe joins the arguments unescaped, and `dsh` is an npm `.cmd` shim that
   // parses the line again: quote, then caret-escape metacharacters twice, so a
   // prompt with `&`, `|`, `<` or `>` stays one argument.
-  const child = spawn('dsh', windows ? args.map(arg => cmdEscapeArgument(arg, true)) : args, {
+  const spawnArgs = windows
+    ? await import('../utils/shellQuote.js').then(({ cmdEscapeArgument }) => args.map(arg => cmdEscapeArgument(arg, true)))
+    : args
+  const child = spawn('dsh', spawnArgs, {
     stdio: ack ? ['inherit', 'inherit', 'inherit', 3] : 'inherit',
     env: { ...process.env, [HOST_ENTRY_DELEGATED_ENV]: '1' },
     ...(windows ? { shell: true } : {}),
@@ -122,6 +138,11 @@ async function runInEntry(kernelBeforeHost: KernelBackendId): Promise<void> {
   // run on this package's own cordis. This pre-mount answer is only for the two
   // failure paths below. The root starts neutral: its final composition mode is
   // selected only after the Loader can assemble third-party backends.
+  // Pre-warm strictly peer-free modules (no react / @deepseek-ai/* imports) in
+  // parallel with host hijacking so they are ready right after entry-hijacked.
+  const prewarmEntrySlot = import('./entry-slot.js')
+  const prewarmOverflowGuard = import('../ink/update-overflow-guard.js')
+  const prewarmUpdateMeta = import('../updateMeta.js')
   let root: HostRoot | undefined
   const exitSeam: ProcessExitSeam = {}
   try {
@@ -137,7 +158,7 @@ async function runInEntry(kernelBeforeHost: KernelBackendId): Promise<void> {
     }
     noteHostUnavailable(kernelBeforeHost, error)
     if (kernelBeforeHost === 'dsh') {
-      delegateToDsh()
+      await delegateToDsh()
       return
     }
   }
@@ -145,10 +166,10 @@ async function runInEntry(kernelBeforeHost: KernelBackendId): Promise<void> {
     import('./index.js'),
     import('./plugin.js'),
     import('./backend-assembly.js'),
-    import('./entry-slot.js'),
+    prewarmEntrySlot,
     import('./host-access.js'),
-    import('../ink/update-overflow-guard.js'),
-    import('../update.js'),
+    prewarmOverflowGuard,
+    prewarmUpdateMeta,
   ])
   markBoot('entry-modules')
   const ctx: Context = root?.ctx ?? new (await import('@deepseek-ai/cordis')).Context()
@@ -172,7 +193,7 @@ async function runInEntry(kernelBeforeHost: KernelBackendId): Promise<void> {
   } catch (error) {
     if (kernel === 'dsh') {
       noteHostUnavailable(kernel, error)
-      delegateToDsh()
+      await delegateToDsh()
       return
     }
     handleStartupError(ctx, error)

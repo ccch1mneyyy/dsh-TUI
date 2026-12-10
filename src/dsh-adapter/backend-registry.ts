@@ -29,12 +29,13 @@ import { BACKEND_CAPABILITY_NAMES } from '../adapter/spec/backend-capabilities.j
 import { EXPECTED_PERMISSIONS } from '../adapter/spec/protocol-constants.js'
 import { assertBackendHandler, validateBackendSpec } from '../adapter/spec/tui-contributions.js'
 import { cleanRenderText } from '../channel/sanitize.js'
+import { setBackendMembershipCheck } from '../hostEntryRoute.js'
 import { BUILTIN_BACKEND_IDS, type KernelBackendId } from '../kernelPrefs.js'
 import { logForDebugging } from '../utils/debug.js'
 import { backendAdmission, type BackendAdmission } from './backend-admission.js'
 import { backendContributionOf } from './backend-contribution.js'
 import { GENERATED_BACKENDS } from './backends.generated.js'
-import { installExecutor } from './install/executors.js'
+import { KNOWN_INSTALL_EXECUTOR_NAMES } from './install/executor-names.js'
 
 export { isBackendIdSyntax }
 
@@ -79,7 +80,7 @@ const DSH_MANIFEST: BackendManifest = {
  * work — until then a plugin may name only a value of this closed table.
  */
 const installableOf = (manifest: BackendManifest): boolean =>
-  manifest.install !== undefined && installExecutor(manifest.install.executor) !== undefined
+  manifest.install !== undefined && KNOWN_INSTALL_EXECUTOR_NAMES.has(manifest.install.executor)
 
 /**
  * One registered backend: the manifest, its id as a validated {@link KernelBackendId}
@@ -229,6 +230,7 @@ export function registerBackend(entry: BackendEntry): void {
 // order (claude, codex, …).
 registerBackend({ manifest: DSH_MANIFEST })
 for (const entry of GENERATED_BACKENDS) registerBackend(entry)
+setBackendMembershipCheck(isRegisteredBackend)
 
 /** Every registered backend, in declaration order (= picker order). */
 export function listBackends(): readonly RegisteredBackend[] {

@@ -10,7 +10,12 @@ import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import Schema from '@deepseek-ai/schemastery'
 import { Config } from './index.js'
 import { configValues, createSettingsScope, resolveSettingsNamespace, type RuntimeConfig } from './compat/settings.js'
-import { createChannel } from './channel.js'
+import { cordisChannelHost } from './channel/cordis-host.js'
+import { createCoreChannel, type CoreChannel } from './channel/core/compose.js'
+import { attachSessionWorkingActivity } from './channel/session-activity.js'
+import { createChannelOwner } from './channel/owner.js'
+import type { ChannelLaunchOptions } from './channel/state.js'
+import type { ChannelState } from './channel/types.js'
 import { channelOwnerCurrent } from './channel/owner.js'
 import { createDshSession } from './backend/session.js'
 import { createTuiSettingsService, type DelegateSettings } from './tui-settings.js'
@@ -19,9 +24,10 @@ import { kernelEntriesOf } from '../components/kernelCatalog.js'
 import { openBackendStartup, prepareBackendStartup, probeKernels, installSurfaceFor } from './backends.js'
 import { backendLabel, isBackendIdSyntax, isRegisteredBackend, listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends } from './backend-registry.js'
 import { installedKernelVersion } from './contract.js'
-import { createPluginInstallEntry } from './plugin-install.js'
-import { createPluginManageEntry } from './plugin-manage.js'
+import type { PluginInstallFlow, PluginInstallSink, PluginInstallStep } from './plugin-install.js'
+import type { PluginManageFlow, PluginManageSink, PluginManageStep } from './plugin-manage.js'
 import { formatSessionRef } from '../agent/refs.js'
+import type { DshNative } from '../agent/capabilities.js'
 import type { AgentEvent, PermissionRequestView } from '../agent/events.js'
 import type { AgentSession } from '../agent/session.js'
 import { createStartingSession } from '../agent/starting-session.js'
@@ -34,7 +40,7 @@ import { createChildStderrReporter, installChildStderrGuard } from './childStder
 import { describeMissingHostService } from './host-service-diagnostics.js'
 import { removeClipboardImageDir } from '../utils/clipboard.js'
 import { appendCrashLog, serializeCrashDetail, unserializableCrashDetail, type CrashDetail } from '../utils/crashDetail.js'
-import { pluginManagerOf, type PluginManagerView } from './plugin-manager.js'
+import { newInstallRequestId, pluginManagerOf, type PluginManagerView } from './plugin-manager.js'
 import { logForDebugging } from '../utils/debug.js'
 import { clipToWidthGraphemes, createTerminalNotifier, notificationText, type NotificationMethod, type TaskNotifications } from '../ink/terminal-notification.js'
 import type { WindowsToastInput, WindowsToastResult } from '../ink/terminal-notification-windows.js'
@@ -58,7 +64,7 @@ import { explicitModelRoute, recordedModelRoute, resolveModelRoute, validateMode
 import type { ModelRoute } from '../modelRoute.js'
 import { migratePresetPref, presetOverrideFromEnv, readPresetPref } from '../presetPrefs.js'
 import { readEffortPref } from '../effortPrefs.js'
-import { composePreset, filterMinimalPresetTools, resolvePersistedPreset, resolvePersistedRoute, runningPresetOf } from './presets.js'
+import { composePreset, filterMinimalPresetTools, resolvePersistedSessionMetadata, runningPresetOf } from './presets.js'
 import { createFreshAgent, isUnstoredFreshSession } from './fresh-agent.js'
 import { ensurePackagedPresets } from './packaged-presets.js'
 import { registerBundledPresets } from './bundled-presets.js'
@@ -1135,11 +1141,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // needs DSH's services runs later, in `attachDsh`.
   const entrySlot = runtimeOptions.entrySlot
   const dshInEntry = entrySlot?.dsh === true
+  let startupRowPreset: string | undefined
 
   // Modern hosts own a declarative registry; old hosts discover directories.
   // A modern bundle failure must not silently fall back to obsolete files.
   const installPresets = async (presetCtx: Context): Promise<void> => {
-    if (!await registerBundledPresets(presetCtx)) try {
+    const priorityId = presetOverrideFromEnv() ?? readPresetPref() ?? startupRowPreset ?? config.preset
+    if (!await registerBundledPresets(presetCtx, { priorityId, deferRest: true })) try {
       for (const result of ensurePackagedPresets()) {
         if (result.status === 'conflict') {
           presetCtx.logger.warn(
@@ -1808,6 +1816,61 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    *  waits for it, so a failed composition (the root cause) is reported. */
   let settleComposition: (ok: boolean) => void = () => undefined
   const compositionSettled = new Promise<boolean>(resolve => { settleComposition = resolve })
+  // Defer importing `./channel/extensions.js` (51 modules) off the first-frame
+  // path: standalone placeholder sessions load it in parallel during `attachDsh`,
+  // and non-DSH kernels (Claude/Codex) never load it at all.
+  type AttachDshExtensionsFn = (core: CoreChannel, dshCtx: Context, native: DshNative, launchOptions: ChannelLaunchOptions) => void
+  let dshExtensionsPromise: Promise<{ readonly attachDshExtensions: AttachDshExtensionsFn }> | undefined
+  const loadDshExtensions = (): Promise<{ readonly attachDshExtensions: AttachDshExtensionsFn }> => {
+    if (dshExtensionsPromise === undefined) {
+      dshExtensionsPromise = import('./channel/extensions.js').catch(error => {
+        dshExtensionsPromise = undefined
+        throw error
+      })
+    }
+    return dshExtensionsPromise
+  }
+  let loadedAttachDsh: AttachDshExtensionsFn | undefined = startupSession.capabilities.native.dsh === undefined
+    ? undefined
+    : (await loadDshExtensions()).attachDshExtensions
+  const createChannel = (
+    channelCtx: Context,
+    initial: AgentSession,
+    launchOptions: ChannelLaunchOptions,
+  ): ChannelState => {
+    const owner = createChannelOwner()
+    try {
+      const core = createCoreChannel(
+        cordisChannelHost(channelCtx, launchOptions.settingsService === undefined ? {} : { settings: launchOptions.settingsService }),
+        initial,
+        launchOptions,
+        owner,
+      )
+      const native = initial.capabilities.native.dsh
+      if (native !== undefined) {
+        loadedAttachDsh!(core, channelCtx, native, launchOptions)
+      } else if (launchOptions.startup !== undefined) {
+        core.extendOnAdopt(
+          adopted => {
+            const dsh = adopted.capabilities.native.dsh
+            if (dsh !== undefined) loadedAttachDsh!(core, channelCtx, dsh, launchOptions)
+          },
+          async adopted => {
+            if (adopted.capabilities.native.dsh !== undefined && loadedAttachDsh === undefined) {
+              loadedAttachDsh = (await loadDshExtensions()).attachDshExtensions
+            }
+          },
+        )
+      }
+      if (initial.capabilities.workingActivity !== undefined || launchOptions.startup !== undefined) {
+        attachSessionWorkingActivity(core, launchOptions)
+      }
+      return core.start()
+    } catch (error) {
+      try { owner.dispose() } catch { /* primary setup error remains authoritative */ }
+      throw error
+    }
+  }
   const rawChannel = createChannel(ctx, startupSession, {
     // The namespace this boot actually registered the settings section under
     // (the Config owner's Loader id; custom ids are supported). Chat and the
@@ -2037,20 +2100,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   let rendererSettingsFrozen = false
   const terminalImagesDisabledByEnv = isEnvTruthy(process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES)
   // The settings service may come up AFTER this plugin's apply: the cordis
-  // inject callback defers until the service registers, so the first
-  // `apply(scope.get())` below can land after the mount (field report: the
-  // /settings fullscreen toggle never took effect — the frozen latch below
-  // swallowed the late callback and bootedFullscreen stayed false). The
-  // mount must therefore WAIT for the first settings application (bounded —
-  // a bare embedder without a settings service must not deadlock).
-  let resolveSettingsReady: (() => void) | undefined
-  const settingsReady = new Promise<void>(resolve => {
-    resolveSettingsReady = () => resolve()
-    setTimeout(resolve, 300)
-  })
-  // This namespace uses the TUI's own settings.json service on every host.
-  // Its registered scope is a sparse user layer: clearing a key inherits
-  // the deployment config. File-backed settings apply before the first mount.
+  // This namespace uses the TUI's own synchronous settings.json service on
+  // every host. Its registered scope is a sparse user layer: clearing a key
+  // inherits the deployment config. File-backed settings apply synchronously
+  // below before the first mount.
   ;((settingsCtx: { settings: typeof tuiSettings; effect: Context['effect'] }) => {
     const scope = createSettingsScope<SettingsValue>(configOwner, settingsCtx.settings,
       tuiSettingsNs,
@@ -2483,7 +2536,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       }
       lastLaunchpad = launchpad
     }))
-    resolveSettingsReady?.()
   })({ settings: tuiSettings, effect: ctx.effect.bind(ctx) })
   // The /settings screen's own section: the dsh-tui namespace comes from
   // the settings registration above, and the declared selects write `lang`
@@ -3363,11 +3415,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // full-screen surfaces inside Chat (session browser, settings, trajectory,
   // subagent pages) would nest a SECOND <AlternateScreen> — whose unmount
   // writes DEC 1049 exit and drops the whole app back to the main screen
-  // (the stable /resume→Esc "exited fullscreen" repro). The prop is captured
-  // when the element is created, so wait for the settings first-application
-  // BEFORE creating Chat: the element must see the same bootedFullscreen the
-  // root tree resolves after settingsReady below.
-  await settingsReady
+  // (the stable /resume→Esc "exited fullscreen" repro). File-backed settings
+  // already applied synchronously above, so bootedFullscreen matches.
   /**
    * One-shot workspace-home landing.
    *
@@ -3474,21 +3523,16 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // whichever row the user picked, looked up by id — the manifest says what to
     // install and with which executor, this host holds the actions.
     onResolveSdkInstall: installSurfaceFor,
-    // `/plugin install <spec>` (C-4): the write path. The wiring lives beside
-    // the flow (`createPluginInstallEntry`) so a regression can drive the real
-    // feed load, declaration read and profile-relative path resolution with a
-    // fixture context. `undefined` ⇒ not an install form, or no service to
-    // install through; the screen then runs the read-only report instead.
-    onPluginInstall: createPluginInstallEntry(ctx, {
+    // `/plugin install <spec>` (C-4): lazy-load `./plugin-install.js` on first
+    // actual install invocation so startup does not parse the 825-line write
+    // flow or its feed/declaration helpers when the user never runs `/plugin install`.
+    onPluginInstall: createLazyPluginInstallEntry(ctx, {
       ownVersion: installedTuiVersion(),
       profileName: profile ?? resolveDshProfileName(),
     }),
-    // `/plugin remove|enable|disable` (C-5): the lifecycle write path. Wired the
-    // same way and for the same reason — the entry is where the real profile, the
-    // declaration read and the data directory meet, so a regression can drive
-    // them with a fixture context. `undefined` ⇒ not one of those forms, or no
-    // service to act through; the screen then runs the read-only report.
-    onPluginManage: createPluginManageEntry(ctx, {
+    // `/plugin remove|enable|disable` (C-5): lazy-load `./plugin-manage.js` on
+    // first actual lifecycle invocation, keeping synchronous form/service checks.
+    onPluginManage: createLazyPluginManageEntry(ctx, {
       profileName: profile ?? resolveDshProfileName(),
     }),
     // `/team [status|on|off]`: the live team report and, on hosts with a
@@ -3689,24 +3733,36 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     return ref.backendId === 'dsh' ? [] : [formatSessionRef(ref)]
   }))
 
-  // Check in the background so registry latency never delays the first frame.
-  // A failed/offline check is intentionally silent; the manual `/update`
-  // command remains available regardless of network access.
-  void checkForTuiUpdate().then((update) => {
-    if (update === undefined || exited || updateRequested) return
-    const key = update.isStandalone ? 'update-standalone-available' : 'update-available'
-    // A standalone release without a SHA256SUMS asset (published before the
-    // checksum workflow landed) still updates, but the notice must say the
-    // package's integrity cannot be verified — silent degradation is exactly
-    // how the unverified-download window went unnoticed.
-    const suffix = update.isStandalone && update.checksumUrl === undefined
-      ? ` ${t('update-standalone-no-checksum')}`
-      : ''
-    notifyChannel(
-      `${t(key, { current: update.current, latest: update.latest })}${suffix}`,
-      { color: 'warning', timeoutMs: 12000 },
-    )
-  })
+  // Check in the background after startup settles + short idle delay so neither
+  // registry latency nor built-in undici initialization competes with compose.
+  // A failed/offline check is intentionally silent; `/update` remains manual.
+  let updateCheckTimer: ReturnType<typeof setTimeout> | undefined
+  const scheduleUpdateCheck = (): void => {
+    if (exited || updateRequested || updateCheckTimer !== undefined) return
+    updateCheckTimer = setTimeout(() => {
+      updateCheckTimer = undefined
+      if (exited || updateRequested) return
+      void checkForTuiUpdate().then((update) => {
+        if (update === undefined || exited || updateRequested) return
+        const key = update.isStandalone ? 'update-standalone-available' : 'update-available'
+        // A standalone release without a SHA256SUMS asset (published before the
+        // checksum workflow landed) still updates, but the notice must say the
+        // package's integrity cannot be verified — silent degradation is exactly
+        // how the unverified-download window went unnoticed.
+        const suffix = update.isStandalone && update.checksumUrl === undefined
+          ? ` ${t('update-standalone-no-checksum')}`
+          : ''
+        notifyChannel(
+          `${t(key, { current: update.current, latest: update.latest })}${suffix}`,
+          { color: 'warning', timeoutMs: 12000 },
+        )
+      })
+    }, 1500)
+    updateCheckTimer.unref?.()
+  }
+  const pendingStartup = dshStartup ?? backendStartup
+  if (pendingStartup !== undefined) void pendingStartup.then(scheduleUpdateCheck, scheduleUpdateCheck)
+  else scheduleUpdateCheck()
 
   // If the surrounding tree goes down (reload, teardown), unmount the UI —
   // but flag it as teardown first so the settling waitUntilExit does not
@@ -3718,6 +3774,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // re-mounted channel would find the names taken, freezing its menu.
   ctx.effect(() => () => {
     logMouseDebug('apply teardown')
+    if (updateCheckTimer !== undefined) {
+      clearTimeout(updateCheckTimer)
+      updateCheckTimer = undefined
+    }
     funnel.markTeardown()
     // Drop the crash backstop with this mount: a torn-down funnel cannot own
     // the process, so a later fatal error falls back to Node's default crash
@@ -3806,8 +3866,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       // leaving (the root dispose waited for the Loader, which started this row).
       if (compositionFailed || exited) return
       try {
+        const extensionsPreload = loadDshExtensions()
         const rowConfig = configValues<Config>(rowRuntimeConfig as RuntimeConfig<Config>)
         rowFacts.config = rowConfig
+        startupRowPreset = rowConfig.preset
         await rowAttachment.mount(dshCtx)
         const rowRoute = { provider: rowConfig.provider, model: rowConfig.model }
         // The same startup/deployment split the plugin's own boot makes (issue #67).
@@ -3855,6 +3917,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           return
         }
         const route = await takeOpened(opened)
+        loadedAttachDsh ??= (await extensionsPreload).attachDshExtensions
         settleDshStartup?.resolve({
           session,
           history: [],
@@ -3881,6 +3944,120 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
 
 function unsupportedWorkspaceTarget(target: string): string {
   return `dsh-tui: unsupported or unavailable workspace target: ${target}`
+}
+
+function createLazyPluginInstallEntry(
+  ctx: Context,
+  options: { readonly profileName?: string | undefined; readonly ownVersion?: string | undefined },
+): (args: string, sink: PluginInstallSink) => PluginInstallFlow | undefined {
+  return (args, sink) => {
+    const trimmed = args.trim()
+    const [sub, ...rest] = trimmed.split(/\s+/)
+    if (sub !== 'install' || rest.join(' ') === '') return undefined
+    if (pluginManagerOf(ctx) === undefined) return undefined
+    const fallbackRequestId = newInstallRequestId()
+    let realFlow: PluginInstallFlow | undefined
+    let flowPromise: Promise<PluginInstallFlow | undefined> | undefined
+    let disposed = false
+    const loadFlow = (): Promise<PluginInstallFlow | undefined> => {
+      if (flowPromise === undefined) {
+        flowPromise = import('./plugin-install.js')
+          .then(({ createPluginInstallEntry }) => {
+            const flow = createPluginInstallEntry(ctx, options)(args, sink)
+            if (flow !== undefined) {
+              realFlow = flow
+              if (disposed) flow.dispose()
+            }
+            return flow
+          })
+          .catch(error => {
+            flowPromise = undefined
+            throw error
+          })
+      }
+      return flowPromise
+    }
+    const doneStep: PluginInstallStep = { kind: 'done' }
+    return {
+      get requestId() { return realFlow?.requestId ?? fallbackRequestId },
+      async begin() {
+        const flow = await loadFlow()
+        return flow === undefined || disposed ? doneStep : await flow.begin()
+      },
+      async confirm() {
+        const flow = await loadFlow()
+        return flow === undefined || disposed ? doneStep : await flow.confirm()
+      },
+      async grant() {
+        const flow = await loadFlow()
+        return flow === undefined || disposed ? doneStep : await flow.grant()
+      },
+      async approve(builds) {
+        const flow = await loadFlow()
+        return flow === undefined || disposed ? doneStep : await flow.approve(builds)
+      },
+      async acceptRisk() {
+        const flow = await loadFlow()
+        return flow === undefined || disposed ? doneStep : await flow.acceptRisk()
+      },
+      async cancel() {
+        const flow = await loadFlow()
+        return flow === undefined ? doneStep : await flow.cancel()
+      },
+      dispose() {
+        disposed = true
+        realFlow?.dispose()
+      },
+    }
+  }
+}
+
+function createLazyPluginManageEntry(
+  ctx: Context,
+  options: { readonly profileName?: string | undefined },
+): (args: string, sink: PluginManageSink) => PluginManageFlow | undefined {
+  return (args, sink) => {
+    const trimmed = args.trim()
+    const [sub, ...rest] = trimmed.split(/\s+/)
+    if ((sub !== 'remove' && sub !== 'enable' && sub !== 'disable') || rest.join(' ') === '') return undefined
+    if (pluginManagerOf(ctx) === undefined) return undefined
+    let realFlow: PluginManageFlow | undefined
+    let flowPromise: Promise<PluginManageFlow | undefined> | undefined
+    let disposed = false
+    const loadFlow = (): Promise<PluginManageFlow | undefined> => {
+      if (flowPromise === undefined) {
+        flowPromise = import('./plugin-manage.js')
+          .then(({ createPluginManageEntry }) => {
+            const flow = createPluginManageEntry(ctx, options)(args, sink)
+            if (flow !== undefined) {
+              realFlow = flow
+              if (disposed) flow.dispose()
+            }
+            return flow
+          })
+          .catch(error => {
+            flowPromise = undefined
+            throw error
+          })
+      }
+      return flowPromise
+    }
+    const doneStep: PluginManageStep = { kind: 'done' }
+    return {
+      async begin() {
+        const flow = await loadFlow()
+        return flow === undefined || disposed ? doneStep : await flow.begin()
+      },
+      async confirm() {
+        const flow = await loadFlow()
+        return flow === undefined || disposed ? doneStep : await flow.confirm()
+      },
+      dispose() {
+        disposed = true
+        realFlow?.dispose()
+      },
+    }
+  }
 }
 
 /**
@@ -3995,10 +4172,9 @@ async function resolveAgent(
       ensureLegacySessionEventTypes()
       // The resumed session keeps the preset its log records (last
       // `agent-preset/selected` wins over the creation header), never the
-      // caller's current preference.
-      const persisted = await resolvePersistedPreset(ctx, resumeId)
+      // caller's current preference. Read preset and route in a single log pass.
+      const { preset: persisted, route: recorded } = await resolvePersistedSessionMetadata(ctx, resumeId)
       const composed = await composePreset(ctx, persisted)
-      const recorded = await resolvePersistedRoute(ctx, resumeId)
       const resumeOptions = {
         provider: recorded?.provider ?? resumeRoute?.provider,
         model: recorded?.model ?? resumeRoute?.model,
@@ -4064,12 +4240,6 @@ async function resolveAgent(
   // source — an override must not rewrite the remembered id.
   const presetOverride = presetOverrideFromEnv()
   const presetPref = readPresetPref()
-  const composed = await composePreset(ctx, presetOverride ?? presetPref ?? configuredPreset)
-  if (presetOverride === undefined && !migratePresetPref(presetPref, composed.agentPreset)) {
-    ctx.logger.warn(
-      `dsh-tui: resolved preset preference "${presetPref}" as "${composed.agentPreset}" but could not persist the migrated id`,
-    )
-  }
   // Fresh-session route precedence (issues #14/#30/#67): resolved atomically
   // by the caller (the persisted `/model` choice > a complete cordis.yml route
   // > the harness default), then validated against the adapter catalog — a
@@ -4078,19 +4248,25 @@ async function resolveAgent(
   const llm = ctx.get('llm') as
     | { listModels(provider: string): Promise<readonly { id: string }[]> }
     | undefined
-  const { route, rejected } = await validateModelRoute(llm, startupRoute, deploymentRoute)
+  // Reserve the fresh id before the factory, exactly like the in-session
+  // creates: from the moment `agents.create` returns this process holds the
+  // only write handle on a log the publisher has not named yet. Preset
+  // composition, route validation and mount reservation are independent.
+  const [composed, { route, rejected }, bootReserved] = await Promise.all([
+    composePreset(ctx, presetOverride ?? presetPref ?? configuredPreset),
+    validateModelRoute(llm, startupRoute, deploymentRoute),
+    reserveMount(String(sessionId)),
+  ])
+  if (presetOverride === undefined && !migratePresetPref(presetPref, composed.agentPreset)) {
+    ctx.logger.warn(
+      `dsh-tui: resolved preset preference "${presetPref}" as "${composed.agentPreset}" but could not persist the migrated id`,
+    )
+  }
   if (rejected !== undefined) {
     ctx.logger.warn(
       `dsh-tui: model route ${rejected.provider}/${rejected.model} is not advertised by provider "${rejected.provider}"; falling back to ${route.provider}/${route.model}`,
     )
   }
-  // Reserve the fresh id before the factory, exactly like the in-session
-  // creates: from the moment `agents.create` returns this process holds the
-  // only write handle on a log the publisher has not named yet. A brand-new id
-  // cannot conflict, so a refusal is only warned about — it costs
-  // announcement, not correctness — but the reservation is what keeps the gap
-  // between the create and the next beat from being open.
-  const bootReserved = await reserveMount(String(sessionId))
   if (!bootReserved.ok && bootReserved.reason !== 'occupied') {
     ctx.logger.warn(`dsh-tui: could not announce the new session in the mount ledger: ${bootReserved.reason}`)
   }

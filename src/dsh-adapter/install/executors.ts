@@ -16,11 +16,10 @@
  * a non-breaking act once the contribution family freezes (§6 item 5).
  */
 import type { SdkInstallTarget, SdkInstaller } from '../../agent/backend.js'
+import { PNPM_PROFILE_ADD } from './executor-names.js'
 import { pnpmProfileAdd } from './pnpm-profile-add.js'
 
-/** The one executor value this host implements: one `pnpm add` in the DSH
- *  profile root. Named as a verb, not as a backend — a backend *declares* it. */
-export const PNPM_PROFILE_ADD = 'pnpm-profile-add'
+export { PNPM_PROFILE_ADD }
 
 /**
  * What one executor value means: the parameterized *how* of an install, with

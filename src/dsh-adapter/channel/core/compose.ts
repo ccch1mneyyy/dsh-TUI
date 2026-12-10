@@ -149,6 +149,7 @@ export function createCoreChannel(
   let started = false
   /** One hook may extend the core during the first adoption; extend throws otherwise. */
   let adoptHook: ((session: AgentSession) => void) | undefined
+  let adoptPrepareHook: ((session: AgentSession) => Promise<void>) | undefined
   let adoptWindow = false
 
   const emitter = createChannelEmitter(() => state, () => extension.flushDeferred?.() ?? false, {
@@ -972,6 +973,11 @@ export function createCoreChannel(
       return opened.session
     }).then(async candidate => {
       try {
+        if (adoptPrepareHook !== undefined) {
+          const prepare = adoptPrepareHook
+          adoptPrepareHook = undefined
+          await prepare(candidate)
+        }
         binding.adopt(candidate, adoption, (_previous, disposePrevious) => {
           feed.resetProjection()
           if (activityOwned()) {
@@ -1001,7 +1007,9 @@ export function createCoreChannel(
         })
         // The placeholder's cwd is provisional, even when it happens to match.
         resetIdeSelection()
-        refreshGitBranch()
+        // Deferred startup runs `refreshGitBranch()` right after adoption; probing
+      // the placeholder session before the real host shell mounts only wastes I/O.
+      if (options.startup === undefined) refreshGitBranch()
         scheduleSessionPreload()
         markBoot('startup-adopted')
       } catch (error) {
@@ -1148,10 +1156,14 @@ export function createCoreChannel(
       }
     },
     /** Register (before `start`) the adoption-window hook (see `adoptHook`). */
-    extendOnAdopt(hook: (session: AgentSession) => void): void {
+    extendOnAdopt(
+      hook: (session: AgentSession) => void,
+      prepare?: (session: AgentSession) => Promise<void>,
+    ): void {
       if (started) throw new Error('dsh-tui: Channel adoption extensions must register before the channel starts')
       if (adoptHook !== undefined) throw new Error('dsh-tui: Channel adoption extension already registered')
       adoptHook = hook
+      adoptPrepareHook = prepare
     },
     /** Install the actions, start the runtime, bind the session. */
     start(): ChannelState {
@@ -1176,7 +1188,9 @@ export function createCoreChannel(
         // IDE-link teardown in the same finally funnel.
         state.releaseContributions()
       }, 'dsh-tui channel lifecycle')
-      refreshGitBranch()
+      // Deferred startup runs `refreshGitBranch()` right after adoption; probing
+      // the placeholder session before the real host shell mounts only wastes I/O.
+      if (options.startup === undefined) refreshGitBranch()
       if (extension.bind?.ownsSessionFacts !== true) state.emit()
       if (options.startup !== undefined) adoptStartup(options.startup)
       else void ideChannel.start(process.env, ideLockDir(), state.cwd).catch(() => {})

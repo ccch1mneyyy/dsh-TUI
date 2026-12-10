@@ -7,7 +7,7 @@ import { HIDDEN_COMMAND_NAMES, isLocalCommandName, parseCommandName, LOCAL_COMMA
 import { t } from '../../i18n.js'
 import { serviceForAgent } from '../presets.js'
 import { hasCommandErrorCode, mapCommandError } from '../command-errors.js'
-import { outsideActivation } from '../host-access.js'
+import { concreteService, outsideActivation } from '../host-access.js'
 import type { ChannelOwner } from './owner.js'
 import type { SkillRegistry } from './loaded-context.js'
 
@@ -44,6 +44,9 @@ export function createSkillCatalog(
   let retry: ReturnType<typeof setTimeout> | undefined
   let retryAttempts = 0
   let released = false
+  type SnapshotResult = { skills: readonly SkillSummary[]; complete: boolean }
+  let inflightSnapshot: { registryKey: unknown; agent: Agent; cwd: string; promise: Promise<SnapshotResult> } | undefined
+  let lastCompleteSnapshot: { registryKey: unknown; agent: Agent; cwd: string; observation: SnapshotResult } | undefined
 
   const resetRetry = (): void => {
     if (retry !== undefined) clearTimeout(retry)
@@ -53,6 +56,70 @@ export function createSkillCatalog(
 
   const viewOptions = (agent: Agent): { scope: Agent; cwd: string } => ({ scope: agent, cwd: deps.cwd() })
   const registryFor = (agent: Agent): SkillRegistry | undefined => serviceForAgent<SkillRegistry>(ctx, agent, 'skills')
+  const keyOf = (registry: SkillRegistry): unknown =>
+    registry !== null && (typeof registry === 'object' || typeof registry === 'function')
+      ? concreteService(registry as object)
+      : registry
+
+  const readSnapshot = (target: Agent): Promise<SnapshotResult> | undefined => {
+    const registry = registryFor(target)
+    if (registry === undefined) return undefined
+    const options = viewOptions(target)
+    const registryKey = keyOf(registry)
+    if (
+      inflightSnapshot !== undefined
+      && inflightSnapshot.registryKey === registryKey
+      && inflightSnapshot.agent === target
+      && inflightSnapshot.cwd === options.cwd
+    ) {
+      return inflightSnapshot.promise
+    }
+    const promise = registry.snapshot(options).then(observation => {
+      if (observation.complete && !released && deps.owner.current()) {
+        lastCompleteSnapshot = { registryKey, agent: target, cwd: options.cwd, observation }
+      }
+      return observation
+    })
+    const entry = { registryKey, agent: target, cwd: options.cwd, promise }
+    inflightSnapshot = entry
+    void promise.finally(() => {
+      if (inflightSnapshot === entry) inflightSnapshot = undefined
+    })
+    return promise
+  }
+
+  /** Skill registry view for read-only consumers (`/context`) that reuses the catalog's in-flight or latest complete snapshot. */
+  const sharedRegistryFor = (target: Agent): SkillRegistry | undefined => {
+    const registry = registryFor(target)
+    if (registry === undefined) return undefined
+    const registryKey = keyOf(registry)
+    return {
+      snapshot(options) {
+        const cwd = options?.cwd ?? deps.cwd()
+        const scope = (options?.scope as Agent | undefined) ?? target
+        if (
+          inflightSnapshot !== undefined
+          && inflightSnapshot.registryKey === registryKey
+          && inflightSnapshot.agent === scope
+          && inflightSnapshot.cwd === cwd
+        ) {
+          return inflightSnapshot.promise
+        }
+        if (
+          lastCompleteSnapshot !== undefined
+          && lastCompleteSnapshot.registryKey === registryKey
+          && lastCompleteSnapshot.agent === scope
+          && lastCompleteSnapshot.cwd === cwd
+        ) {
+          return Promise.resolve(lastCompleteSnapshot.observation)
+        }
+        return scope === target && cwd === deps.cwd()
+          ? (readSnapshot(target) ?? registry.snapshot(options))
+          : registry.snapshot(options)
+      },
+      get: (name, options) => registry.get(name, options),
+    }
+  }
 
   const refreshCommands = (): void => {
     if (!deps.owner.current()) return
@@ -73,15 +140,15 @@ export function createSkillCatalog(
     if (!deps.owner.current() || target !== deps.agent()) return
     deps.setCommands(merged)
     if (!deps.owner.current() || target !== deps.agent()) return
-    const registry = registryFor(target)
-    if (registry === undefined) return
+    const snapshot = readSnapshot(target)
+    if (snapshot === undefined) return
     const restore = (): void => {
       if (!deps.owner.current() || target !== deps.agent()) return
       const fallback = lastGoodSkills?.agent === target ? lastGoodSkills.commands : []
       const entries = fallback.filter(entry => !merged.some(command => command.name === entry.name))
       if (entries.length > 0) deps.setCommands([...merged, ...entries])
     }
-    void registry.snapshot(viewOptions(target)).then(observation => {
+    void snapshot.then(observation => {
       if (!deps.owner.current() || token !== commandListSeq || target !== deps.agent()) return
       if (!observation.complete) {
         ctx.logger.warn('skill command merge: incomplete catalog observation, keeping last-good skills')
@@ -114,10 +181,10 @@ export function createSkillCatalog(
     if (!fromRetry) resetRetry()
     const token = ++skillCommandSeq
     const target = deps.agent()
-    const registry = registryFor(target)
-    if (registry === undefined) return
+    const snapshot = readSnapshot(target)
+    if (snapshot === undefined) return
     let observation
-    try { observation = await registry.snapshot(viewOptions(target)) } catch (error) {
+    try { observation = await snapshot } catch (error) {
       if (deps.owner.current() && token === skillCommandSeq && target === deps.agent()) ctx.logger.warn('skill commands: catalog read failed: %o', error)
       return
     }
@@ -190,6 +257,8 @@ export function createSkillCatalog(
     if (released) return
     released = true
     skillCommandSeq += 1
+    inflightSnapshot = undefined
+    lastCompleteSnapshot = undefined
     resetRetry()
     for (const entry of registrations.values()) entry.dispose()
     registrations.clear()
@@ -201,7 +270,12 @@ export function createSkillCatalog(
     const owned: Array<() => void> = [deps.owner.own(release)]
     try {
       owned.push(deps.owner.own(ctx.on('commands/change', refreshCommands)))
-      owned.push(deps.owner.own(ctx.on('skills/change', () => { refreshCommands(); void refreshSkillCommands() })))
+      owned.push(deps.owner.own(ctx.on('skills/change', () => {
+        inflightSnapshot = undefined
+        lastCompleteSnapshot = undefined
+        refreshCommands()
+        void refreshSkillCommands()
+      })))
       if (!deps.owner.current()) {
         for (const dispose of owned.reverse()) dispose()
         return
@@ -213,5 +287,5 @@ export function createSkillCatalog(
       throw error
     }
   }
-  return { start, release, refreshCommands, refreshSkillCommands, registryFor, viewOptions }
+  return { start, release, refreshCommands, refreshSkillCommands, registryFor, sharedRegistryFor, viewOptions }
 }

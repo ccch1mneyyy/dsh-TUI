@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findPackageRoot } from './utils/packageRoot.js'
 import { cmdEscapeArgument, cmdEscapeCommand } from './utils/shellQuote.js'
 import type { InstallerEvent, InstallerOptions } from './updateProcess.js'
 
@@ -60,9 +61,13 @@ export function runWindowsInstaller(command: string, args: readonly string[], op
       writeFileSync(join(directory, 'config.json'), JSON.stringify({
         ...descriptor, parentPid: process.pid, parentNotAfterMs: Date.now(),
       }), { encoding: 'utf8', mode: 0o600 })
-      // Source-mode tools and installed npm packages use different asset paths.
+      // Source-mode tools, compiled tsc, and bundled ESM packages use different asset depths.
+      const pkgRoot = findPackageRoot(import.meta.url)
+      const packagedAsset = pkgRoot === undefined ? undefined : join(pkgRoot, 'assets', 'windows-installer.ps1')
       const sourceAsset = new URL('../assets/windows-installer.ps1', import.meta.url)
-      const script = fileURLToPath(existsSync(sourceAsset) ? sourceAsset : new URL('../../assets/windows-installer.ps1', import.meta.url))
+      const script = packagedAsset !== undefined && existsSync(packagedAsset)
+        ? packagedAsset
+        : fileURLToPath(existsSync(sourceAsset) ? sourceAsset : new URL('../../assets/windows-installer.ps1', import.meta.url))
       const env = options.env ?? process.env
       const powershell = join(environmentValue(env, 'SystemRoot') || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
       // A restrictive outer Windows job can make spawn throw synchronously.

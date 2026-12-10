@@ -155,6 +155,7 @@ function copyUpdateModule(dstDir) {
   mkdirSync(join(dstDir, 'backends', 'shared'), { recursive: true })
   mkdirSync(join(dstDir, 'dsh-adapter'), { recursive: true })
   cpSync(compiledModulePath, join(dstDir, 'update.js'))
+  cpSync(new URL('../lib/types/updateMeta.js', import.meta.url), join(dstDir, 'updateMeta.js'))
   cpSync(new URL('../lib/types/updateProcess.js', import.meta.url), join(dstDir, 'updateProcess.js'))
   cpSync(new URL('../lib/types/windowsInstaller.js', import.meta.url), join(dstDir, 'windowsInstaller.js'))
   // #1844: update.js now imports the neutral engine planner and the host
@@ -169,6 +170,7 @@ function copyUpdateModule(dstDir) {
     cpSync(new URL('../assets/' + name, import.meta.url), join(packageRoot, 'assets', name))
   }
   cpSync(compiledShellQuotePath, join(dstDir, 'utils', 'shellQuote.js'))
+  cpSync(new URL('../lib/types/utils/packageRoot.js', import.meta.url), join(dstDir, 'utils', 'packageRoot.js'))
   cpSync(compiledPathsPath, join(dstDir, 'utils', 'paths.js'))
   cpSync(compiledSessionHistoryPath, join(dstDir, 'sessionHistory.js'))
   // /restart flushes the usage ledger before execve; the mirror must carry it.
