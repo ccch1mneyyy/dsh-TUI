@@ -492,7 +492,7 @@
     "figures": "^6.1.0",
     "get-east-asian-width": "^1.0.0",
     "highlight.js": "^11.11.1",
-    "indent-string": "^5.0.0",
+    "indent-string": "^6.0.0",
     "lovely-mermaid": "0.3.3",
     "marked": "^18.0.7",
     "react": "^19.2.0",
