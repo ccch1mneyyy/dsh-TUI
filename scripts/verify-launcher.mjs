@@ -25,7 +25,7 @@
  * 运行：pnpm build && node scripts/verify-launcher.mjs
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -587,6 +587,24 @@ for (const [code, keepOpen] of [[0, false], [1, false], [42, true]]) {
     !result.error && result.status === code && result.stdout.includes(marker))
   check(`update: exit code ${code} does not delegate or start a session`,
     !result.stderr.includes('unexpected update delegation') && launchCalls().length === 0)
+}
+
+// A command-local help request must stop before bootstrap or updater I/O.
+for (const flag of ['--help', '-h']) {
+  resetStubLog()
+  const helpHome = join(tmp, `update-help-${flag.slice(1)}`)
+  mkdirSync(helpHome, { recursive: true })
+  const standaloneBinary = join(tmp, 'update-help-standalone')
+  const staleBinary = `${standaloneBinary}.old`
+  writeFileSync(staleBinary, 'keep')
+  const result = runBin(['update', flag], {
+    DSH_HOME: helpHome, DSH_TUI_LANG: 'en', DSH_TUI_STANDALONE_BINARY: standaloneBinary,
+  }, { delegating: true })
+  check(`update: ${flag} prints usage without bootstrap or system changes`,
+    result.status === 0 && /Usage: dsh-tui update\b/u.test(result.stdout)
+    && !result.stdout.includes('update callback ran') && !result.stdout.includes('update drained')
+    && stubCalls().length === 0 && launchCalls().length === 0 && existsSync(staleBinary))
+  rmSync(staleBinary, { force: true })
 }
 
 // --- 6. shellQuote 单元（win32 shell:true 路径的转义规则）---------------------

@@ -37,6 +37,9 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+const subcommand = process.argv[2]
+const isUpdateHelp = subcommand === 'update' && process.argv.slice(3).some(arg => arg === '--help' || arg === '-h')
+
 // 进程名（issue #1831）：Linux 的 ps/top/桌面进程监视器显示的是主线程名
 // （/proc/<pid>/stat 的 comm 字段），Node 启动时把它设成 "MainThread"，启动器
 // 这两层进程同样认不出来。写 /proc/self/comm 只改线程名、不动 argv——cmdline
@@ -44,7 +47,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // 的环境里静默保持原名。本文件必须零 lib/ 依赖，所以这十行内联，语义与
 // src/utils/processName.ts 一致（两边改动同步）。不带换行：内核原样存字节，
 // comm 里混入换行会让 ps 显示成 dsh-tui? 并弄坏 /proc/<pid>/stat 的字段。
-if (process.platform === 'linux') {
+if (process.platform === 'linux' && !isUpdateHelp) {
   try {
     writeFileSync('/proc/self/comm', 'dsh-tui')
   } catch {
@@ -52,7 +55,7 @@ if (process.platform === 'linux') {
   }
 }
 
-if (process.platform === 'win32' && process.env.DSH_TUI_STANDALONE_BINARY && process.argv[2] !== 'safe') {
+if (process.platform === 'win32' && process.env.DSH_TUI_STANDALONE_BINARY && process.argv[2] !== 'safe' && !isUpdateHelp) {
   try {
     const oldBinary = `${process.env.DSH_TUI_STANDALONE_BINARY}.old`
     if (existsSync(oldBinary)) rmSync(oldBinary, { force: true })
@@ -560,6 +563,18 @@ const MSG = {
       `[dsh-tui] \`update\` 需要 profile 的编译产物，但它缺失或版本过旧、不含 CLI 入口。\n` +
       `请改用手工升级：\n  dsh plugin --profile ${PROFILE} add ${PACKAGE}@latest`,
   },
+  updateHelp: {
+    en:
+      `Usage: dsh-tui update [options]\n\n` +
+      `Align the installed TUI, dsh engine, and global launcher.\n\n` +
+      `Options:\n` +
+      `  -h, --help  Show this help without changing the installation`,
+    zh:
+      `用法：dsh-tui update [选项]\n\n` +
+      `对齐已安装的 TUI、dsh 引擎与全局启动器。\n\n` +
+      `选项：\n` +
+      `  -h, --help  显示此帮助，不修改当前安装`,
+  },
   migrateUnavailable: {
     en:
       `[dsh-tui] \`migrate\` needs the profile's compiled copy, but it is missing or too old to carry the CLI entry.\n` +
@@ -621,6 +636,11 @@ const MSG = {
 }
 const msg = key => MSG[key][lang]
 
+if (isUpdateHelp) {
+  console.log(msg('updateHelp'))
+  process.exit(0)
+}
+
 // 与包入口的 force-production-react 保持一致：工作区 NODE_ENV 不能启用
 // React 开发构建的无界渲染插桩，调试须显式设置 DSH_TUI_REACT_DEV=1。
 process.env.NODE_ENV = process.env.DSH_TUI_REACT_DEV === '1' ? 'development' : 'production'
@@ -675,7 +695,6 @@ const GENERATED_FILE_ENTRIES = new Set([
 // `dsh-tui --help` 在没装 dsh、profile 残缺时也必须能出（否则求助命令
 // 本身先触发一轮安装）。后续位置的同名字符串不截获，保持既有透传与
 // 工作区目标嗅探行为不变。
-const subcommand = process.argv[2]
 if (subcommand === 'version' || subcommand === '--version' || subcommand === '-v') {
   const role = runningInsideProfile ? 'profile' : 'launcher'
   console.log(`${PACKAGE} ${ownVersion ?? 'unknown'} (${role})`)
