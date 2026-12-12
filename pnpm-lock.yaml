@@ -144,8 +144,8 @@ importers:
         specifier: ^8.0.4
         version: 8.0.4
       dsh-working-activity:
-        specifier: ^0.7.0
-        version: 0.7.0(188a0104963fb157a9e29e56419433a7)
+        specifier: ^0.7.1
+        version: 0.7.1(188a0104963fb157a9e29e56419433a7)
       emoji-regex:
         specifier: ^11.0.0
         version: 11.0.0
@@ -3942,8 +3942,8 @@ packages:
     resolution: {integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==}
     engines: {node: '>=0.3.1'}
 
-  dsh-working-activity@0.7.0:
-    resolution: {integrity: sha512-Qv95X5zZlI2PGYufg/GhAEVmno180D6pcV7HRx6ox4a63dQPgSvlapbzK8EPM/qUktWpvgbYvbMnETmrs/ei4g==}
+  dsh-working-activity@0.7.1:
+    resolution: {integrity: sha512-7WAC42xGhk97Y0O/nZO6oENsaLEduFEkmo9ObTDEmVpjBR31kXGCE8xQRpbSPGkeSE74dP9eDePZdbPTuOEzVQ==}
     engines: {node: ^22.19 || >=24}
     peerDependencies:
       '@deepseek-ai/cordis': 4.2.0-alpha.4
@@ -8701,7 +8701,7 @@ snapshots:
 
   diff@9.0.0: {}
 
-  dsh-working-activity@0.7.0(188a0104963fb157a9e29e56419433a7):
+  dsh-working-activity@0.7.1(188a0104963fb157a9e29e56419433a7):
     dependencies:
       zod: 4.6.7
     optionalDependencies:
