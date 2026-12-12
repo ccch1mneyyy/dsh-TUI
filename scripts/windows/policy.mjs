@@ -75,6 +75,11 @@ export function assertKernelVersion(candidate, metadata) {
   return candidate
 }
 
+/** Whether a DSH release's `engines.node` accepts the Node the payload bundles. */
+export function kernelRunsOn(enginesNode, nodeVersion) {
+  return enginesNode === undefined || semver.satisfies(nodeVersion, enginesNode)
+}
+
 /** Select the newest published RC inside the contract, never an unrelated alpha channel. */
 export function selectKernelVersion(versions, metadata) {
   const selected = compatibleKernelVersions(versions, metadata)[0]
