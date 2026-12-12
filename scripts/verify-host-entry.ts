@@ -108,6 +108,34 @@ const located = (dir: string, env: NodeJS.ProcessEnv = {}, platform: NodeJS.Plat
 const npmBin = binDir('npm-bin')
 symlinkSync(join(hostDir, 'lib', 'bin.js'), join(npmBin, 'dsh'))
 check('an npm link resolves by realpath', JSON.stringify(located(npmBin)) === JSON.stringify({ packageDir: hostDir, via: 'link' }), located(npmBin))
+// Volta 2.0 shims name the package with volta run, not a JS file.
+const volta2Home = join(root, 'volta2')
+const volta2Bin = binDir('volta2/bin')
+const volta2Image = join(volta2Home, 'tools', 'image', 'packages', '@deepseek-ai', 'dsh', 'node_modules', '@deepseek-ai')
+mkdirSync(volta2Image, { recursive: true })
+symlinkSync(hostDir, join(volta2Image, 'dsh'))
+writeFileSync(join(volta2Bin, 'dsh.cmd'), '@echo off\r\nvolta run %~n0 %*\r\n')
+writeFileSync(join(volta2Bin, 'dsh'), '#!/bin/bash\nvolta run "$(basename $0)" "$@"\n')
+const volta2Windows = findHostDsh({ PATH: volta2Bin, VOLTA_HOME: volta2Home }, 'win32')
+check('a Volta 2 Windows shim resolves through the package image',
+  'packageDir' in volta2Windows && volta2Windows.via === 'volta' && realpathSync(volta2Windows.packageDir) === realpathSync(hostDir),
+  volta2Windows)
+const volta2Posix = findHostDsh({ PATH: volta2Bin, VOLTA_HOME: volta2Home }, 'linux')
+check('a Volta 2 POSIX shim resolves through the package image',
+  'packageDir' in volta2Posix && volta2Posix.via === 'volta' && realpathSync(volta2Posix.packageDir) === realpathSync(hostDir),
+  volta2Posix)
+// A mixed launcher can retain a Volta self-name line and still contain a
+// concrete JS fallback. A missing Volta image must not hide that fallback.
+const volta2MixedBin = binDir('volta2-mixed/bin')
+if (process.platform === 'win32') {
+  writeFileSync(join(volta2MixedBin, 'dsh.cmd'), '@echo off\r\nvolta run %~n0 %*\r\nnode "' + join(hostDir, 'lib', 'bin.js') + '" %*\r\n')
+} else {
+  writeFileSync(join(volta2MixedBin, 'dsh'), 'volta run "$(basename $0)" "$@"\nexec node "' + join(hostDir, 'lib', 'bin.js') + '" "$@"\n')
+}
+const volta2Mixed = findHostDsh({ PATH: volta2MixedBin, VOLTA_HOME: join(root, 'missing-volta') }, process.platform)
+check('a Volta 2 shim with a JS fallback keeps launcher parsing when the image is missing',
+  'packageDir' in volta2Mixed && volta2Mixed.via === 'shim' && realpathSync(volta2Mixed.packageDir) === realpathSync(hostDir),
+  volta2Mixed)
 // pnpm's global bin: a cmd-shim sh script relative to its own directory.
 const pnpmHome = binDir('pnpm-home')
 const pnpmGlobal = join(pnpmHome, 'global', '5', 'node_modules', '@deepseek-ai')
