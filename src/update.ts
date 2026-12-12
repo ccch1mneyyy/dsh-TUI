@@ -2503,7 +2503,7 @@ function unmetNodeRange(range: unknown): string | undefined {
 /**
  * Every published version of a package (abbreviated packument), split by
  * whether it runs on this Node. A release whose `engines.node` excludes the
- * running Node is never an install target: DSH 0.3.0-alpha.1 needs
+ * running Node is never an install target: DSH 0.3.0 needs
  * `^24.22.3 || >=26.13.1` while its 0.2.2 line runs from 24.9, so an older
  * Node 24 stays on 0.2.2. The excluded ones keep their range so an empty
  * selection can say "needs Node <range>" rather than "not published".

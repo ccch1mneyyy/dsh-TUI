@@ -2,8 +2,8 @@
  * Upstream compatibility contract.
  *
  * The TUI is validated against a set of upstream prerelease lines — the
- * current primary (0.3.0-alpha.1) plus older lines kept in backward
- * compatibility across the 0.2.2, 0.2.1, 0.2.0, 0.1.7, 0.1.5, 0.1.3, 0.1.2,
+ * current primary (0.3.0-rc.1) plus older lines kept in backward
+ * compatibility across the 0.3.0 alpha, 0.2.2, 0.2.1, 0.2.0, 0.1.7, 0.1.5, 0.1.3, 0.1.2,
  * 0.1.1 and 0.1.0 release families.
  * Every official package this adapter touches is blessed here; anything
  * else must go through upstream channels or the adapter, never the UI.
@@ -19,11 +19,11 @@ import { fileURLToPath } from 'node:url'
 import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES } from './host-contract.js'
 
 /** Primary validated upstream line (newest). */
-export const UPSTREAM_VALIDATED_VERSION = '0.3.0-alpha.1'
+export const UPSTREAM_VALIDATED_VERSION = '0.3.0-rc.1'
 
 /**
  * Node range the primary line's host CLI requires: mirrors `engines.node` of
- * `@deepseek-ai/dsh@0.3.0-alpha.1`, which refuses to start outside it. Move
+ * `@deepseek-ai/dsh@0.3.0-rc.1`, which refuses to start outside it. Move
  * it with {@link UPSTREAM_VALIDATED_VERSION}.
  */
 export const UPSTREAM_VALIDATED_NODE_RANGE = '^24.22.3 || >=26.13.1'
@@ -78,7 +78,11 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
 /**
  * Explicitly supported upstream prerelease lines, oldest first.
  *
- * 0.3.0-alpha.1 = primary continuous-CI line (the renumbered 0.2.3 train:
+ * 0.3.0-rc.1 = primary continuous-CI line (the first 0.3.0 release
+ * candidate: the framework packages leave their alpha builds — cordis 4.2.0,
+ * schemastery 3.20.0 — and the experimental `client-ui-rewind` bundle with its
+ * `rewind` Remote is removed; none of the surfaces this adapter reads move);
+ * 0.3.0-alpha.1 = previous 0.3.0 prerelease (the renumbered 0.2.3 train:
  * `dsh-session` splits into the `dsh-session` library and the
  * `dsh-session-store` plugin, Sessions are built from `ctx.sessionData`
  * (`dsh-session-data`) whose State Map now owns projection state, agent-loop
@@ -148,6 +152,7 @@ export const UPSTREAM_VALIDATED_VERSIONS = [
   '0.2.2-rc.4',
   '0.2.2-rc.5',
   '0.3.0-alpha.1',
+  '0.3.0-rc.1',
 ] as const
 
 /**

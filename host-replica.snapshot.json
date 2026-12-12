@@ -1,5 +1,5 @@
 {
-  "hostVersion": "0.3.0-alpha.1",
+  "hostVersion": "0.3.0-rc.1",
   "replicas": {
     "process-shutdown": "7c882bae3a49075290d18406abaad00e1a4ac8c4225c610db4028d51aada4a81",
     "process-shutdown-timeout": "7c882bae3a49075290d18406abaad00e1a4ac8c4225c610db4028d51aada4a81",
