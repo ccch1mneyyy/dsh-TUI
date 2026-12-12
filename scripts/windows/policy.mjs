@@ -47,6 +47,17 @@ export function compatibleKernelVersions(versions, metadata) {
     && semver.satisfies(value, metadata.kernelPeerRange)).sort(semver.rcompare)
 }
 
+/**
+ * The newest validated RC. The installer bundles RCs only, so its scheduled
+ * drift check anchors here rather than on the contract primary, which may be
+ * an alpha line the installer never ships.
+ */
+export function validatedRcBaseline(metadata) {
+  const baseline = metadata.validatedKernelVersions.filter(value => semver.prerelease(value)?.[0] === 'rc').at(-1)
+  if (baseline === undefined) throw new Error('The upstream contract validates no RC version of DSH')
+  return baseline
+}
+
 /** Published RC versions newer than the validated contract, newest first. */
 export function newerKernelVersions(versions, metadata) {
   if (!Array.isArray(versions)) throw new Error('Invalid registry version list')

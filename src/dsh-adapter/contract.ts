@@ -22,6 +22,38 @@ import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES }
 export const UPSTREAM_VALIDATED_VERSION = '0.3.0-alpha.1'
 
 /**
+ * Node range the primary line's host CLI requires: mirrors `engines.node` of
+ * `@deepseek-ai/dsh@0.3.0-alpha.1`, which refuses to start outside it. Move
+ * it with {@link UPSTREAM_VALIDATED_VERSION}.
+ */
+export const UPSTREAM_VALIDATED_NODE_RANGE = '^24.22.3 || >=26.13.1'
+
+/**
+ * The host CLI's `engines.node` by the first release that declared it, newest
+ * first, mirrored from the published `@deepseek-ai/dsh` manifests (0.2.3-alpha.2
+ * onward carries the primary's range, the 0.2.2 line `>=24.9.0`, earlier
+ * releases none).
+ */
+const UPSTREAM_HOST_NODE_RANGES: readonly (readonly [since: string, node: string])[] = [
+  ['0.2.3-alpha.2', UPSTREAM_VALIDATED_NODE_RANGE],
+  ['0.2.2-alpha.2', '>=24.9.0'],
+]
+
+/**
+ * The `engines.node` range the host CLI at `version` declares; undefined when
+ * it declares none (or the version is not an upstream prerelease). Boot and an
+ * offline `/update` cannot ask the registry, so they read this to keep a
+ * repair command on an engine that starts. The caller tests it with semver
+ * `satisfies` (`includePrerelease`): this module stays semver-free because the
+ * standalone entry's first stage imports it.
+ */
+export function upstreamHostNodeRange(version: string): string | undefined {
+  const parsed = parseUpstreamVersion(version)
+  if (parsed === undefined) return undefined
+  return UPSTREAM_HOST_NODE_RANGES.find(([since]) => compareVersions(parsed, parseUpstreamVersion(since)!) >= 0)?.[1]
+}
+
+/**
  * The host CLI package whose installation `/update` aligns with the TUI.
  * Re-exported here (the literal stays in host-contract.ts) so engine planning
  * can name it without importing the host-only module.

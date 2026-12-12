@@ -803,6 +803,7 @@ const dict = {
   'update-plan-blocked-title': { zh: '更新已取消：新 TUI {{tui}} 需要更新的 dsh', en: 'Update cancelled: the new TUI ({{tui}}) needs a newer dsh' },
   'update-plan-blocked-toast': { zh: '更新已取消：新 TUI {{tui}} 需要更新的 dsh；完整说明已写入会话。', en: 'Update cancelled: the new TUI ({{tui}}) needs a newer dsh; the full explanation is in the transcript.' },
   'update-plan-blocked-next-retry': { zh: '这是 registry 查询失败，不代表版本不兼容；网络或镜像恢复后重新 /update 即可。\n  若现在就要安装：{{command}}', en: 'The registry lookup failed; this is not a compatibility verdict. Retry /update once the network or mirror is reachable.\n  To install now anyway: {{command}}' },
+  'update-plan-blocked-next-node': { zh: '该范围内的 dsh 版本需要 Node {{node}}，当前是 Node {{current}}，装哪个版本都无法启动。请先把 Node 升级到 {{node}}，再重新 /update。', en: 'The dsh releases in this range need Node {{node}}, but this is Node {{current}}, so no install would start. Upgrade Node to {{node}}, then rerun /update.' },
   'update-plan-blocked-next-wait': { zh: '该范围要求的 dsh 版本尚未发布；等 dsh 发布后重新 /update 即可，无需手工安装。', en: 'The dsh release this range requires is not published yet; run /update again after it ships. No manual install is needed.' },
   'update-plan-blocked-next-switch': { zh: '引擎自动安装被 DSH_TUI_UPDATE_ENGINE=0 关闭；去掉该开关重新 /update，或现在手动执行：\n  {{command}}', en: 'Engine auto-install is switched off by DSH_TUI_UPDATE_ENGINE=0. Drop that switch and rerun /update, or install manually now:\n  {{command}}' },
   'update-plan-blocked-next-repair': { zh: '这是全局 dsh 安装本身的问题（见上）；修复后重新 /update，或现在手动执行：\n  {{command}}', en: 'The global dsh install itself is the problem (see above). Fix it and rerun /update, or install manually now:\n  {{command}}' },
@@ -835,6 +836,7 @@ const dict = {
   'update-host-newer': { zh: '当前 dsh 比目标 TUI 验证过的版本更新（不降级；等 dsh-tui 适配后会重新纳入验证）', en: 'the current dsh is newer than the target TUI validates (never downgraded; it is re-validated once a dsh-tui release supports it)' },
   'update-host-newer-published': { zh: 'registry 上已有 dsh {{newer}}，但该 TUI 版本尚未声明支持它（停在验证线内，等 dsh-tui 适配后再 /update）', en: 'dsh {{newer}} is already on the registry, but this TUI release does not declare support for it yet (staying on the validated line; run /update after a dsh-tui update adds support)' },
   'update-host-offline': { zh: '无法查询 registry 上的 dsh 版本（离线或 registry 不可达）', en: 'could not check dsh versions on the registry (offline or registry unreachable)' },
+  'update-host-node-unsupported': { zh: '目标 TUI 支持的 dsh 版本已发布，但需要 Node {{node}}（当前 Node {{current}}），需先升级 Node', en: 'the dsh releases the target TUI supports are published but need Node {{node}} (this is Node {{current}}); upgrade Node first' },
   'update-host-no-version': { zh: 'registry 上没有该 TUI 版本支持的 dsh 发行版', en: 'the registry has no dsh release supported by the target TUI' },
   'update-host-no-installer': { zh: '无法识别 dsh 的全局安装方式', en: 'the dsh global install layout is not recognised' },
   'update-host-group-unproven': { zh: '无法证明 dsh 所属的 pnpm 安装组只含它自己（单包安装会替换整组并移除同组其他工具）', en: 'the pnpm group that owns dsh cannot be proven to contain only it (a one-package install replaces the whole group and removes its other tools)' },
@@ -1080,7 +1082,8 @@ const dict = {
   'logo-tip-prefix': { zh: '提示：', en: 'Tip: ' },
   'logo-tip-more': { zh: '更多技巧', en: 'more tips' },
   // Upstream-drift notice (merged one-liner under the tip; copy explains
-  // the problem AND the fix — the command pins the validated line).
+  // the problem AND the fix — the command pins the newest validated line this
+  // Node can start, or `logo-drift-node` asks for a Node upgrade when none can).
   'logo-drift-newer': {
     zh: 'dsh 引擎为 {{installed}}，比本界面验证过的 {{validated}} 新，可能出现兼容问题；求稳可执行 npm i -g @deepseek-ai/dsh@{{primary}} 降级，或等待 dsh-tui 适配新版。',
     en: 'The dsh engine ({{installed}}) is newer than the {{validated}} this UI is validated against, so issues are possible; downgrade via npm i -g @deepseek-ai/dsh@{{primary}} for stability, or wait for a dsh-tui update.',
@@ -1096,6 +1099,10 @@ const dict = {
   'logo-drift-broken': {
     zh: 'dsh 引擎版本异常（{{installed}}），本界面验证过 {{validated}}；建议执行 npm i -g @deepseek-ai/dsh@{{primary}} 重装。',
     en: 'Unexpected dsh engine versions ({{installed}}); this UI is validated against {{validated}}. Reinstall via npm i -g @deepseek-ai/dsh@{{primary}}.',
+  },
+  'logo-drift-node': {
+    zh: 'dsh 引擎为 {{installed}}，与本界面验证过的 {{validated}} 不一致；但验证过的 dsh 都无法在当前 Node {{current}} 上启动，请先把 Node 升级到 {{node}}，再安装 dsh。',
+    en: 'The dsh engine ({{installed}}) does not match the {{validated}} this UI is validated against, and no validated dsh starts on this Node {{current}}. Upgrade Node to {{node}} before reinstalling dsh.',
   },
 
   // ── components/PromptInput.tsx ──────────────────────────────────────

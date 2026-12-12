@@ -17,6 +17,34 @@ interface ToolsServiceLike {
   definitions?(scope?: object): readonly ToolDefinitionLike[]
   /** 0.2.3+: the entries of the root a scope selects (a PTC root lists only `run_code`). */
   getAll?(scope?: object): readonly ToolDefinitionLike[]
+  get?(name: string, scope?: object): unknown
+}
+
+interface ToolSourceLike {
+  get(name: string, scope?: object): unknown
+  getAll(scope?: object): readonly ToolDefinitionLike[]
+}
+
+/**
+ * The registrations a scope sees on a 0.2.3+ `ctx.tools`: the source
+ * `setRoot()` hands every root, which a native root lists and a PTC root binds
+ * in programs (its `bindings(scope)`). Neither the PTC registry nor its
+ * bindings are reachable from `ctx.tools` (roots sit in a private map; a PTC
+ * root lists only `run_code`), so this reads dsh-tools' TS-private
+ * `registrations` source by shape. Undefined on 0.2.2 or without that source.
+ */
+function registrationsOf(service: ToolsServiceLike | undefined): ToolSourceLike | undefined {
+  if (typeof service?.definitions === 'function') return undefined
+  const source = (service as { registrations?: Partial<ToolSourceLike> } | undefined)?.registrations
+  return typeof source?.get === 'function' && typeof source.getAll === 'function' ? source as ToolSourceLike : undefined
+}
+
+/**
+ * Every tool registered for `scope`, whichever root offers it; undefined when
+ * the service has no registration read (0.2.2 or older keep their own reads).
+ */
+export function registeredTools(service: unknown, scope?: object): readonly ToolDefinitionLike[] | undefined {
+  return registrationsOf(service as ToolsServiceLike | undefined)?.getAll(scope)
 }
 
 /**
@@ -31,25 +59,24 @@ function viewNames(service: ToolsServiceLike, scope: object | undefined): Readon
   return read === undefined ? undefined : new Set(read.map(tool => tool.name))
 }
 
-/** The entry a 0.2.3+ PTC root lists (`dsh-tool-registry-ptc`'s shipped name). */
+/** The entry a 0.2.3+ PTC root lists; dsh-tools reserves the name, so no registration takes it. */
 const PROGRAM_ENTRY = 'run_code'
 
 /**
  * Whether an agent is offered the tool `name`: its root lists it, or, under a
- * 0.2.3+ program root, its programs may call it. A program root lists only its
- * program entry and keeps the bindings to itself, so a name it does not list
- * counts as bound there: the shipped program-root preset (`ptc`) binds every
- * host-layer tool and its own `skill`. 0.2.2 registries list every
- * registration under either executor. A failing read offers nothing.
+ * 0.2.3+ program root (one that lists `run_code`), its programs bind it, i.e.
+ * the scope's registrations resolve it. Without that registration read a
+ * program root offers only what it lists, so callers keep their local
+ * fallbacks. 0.2.2 registries list every registration under either executor.
+ * A failing read, such as a scope with no selected root, offers nothing.
  */
 export function toolOffered(service: unknown, name: string, scope: object | undefined): boolean {
-  const tools = service as (ToolsServiceLike & { get?(name: string, scope?: object): unknown }) | undefined
+  const tools = service as ToolsServiceLike | undefined
   if (typeof tools?.get !== 'function') return false
   try {
     if (tools.get(name, scope) !== undefined) return true
-    if (typeof tools.definitions === 'function' || typeof tools.getAll !== 'function') return false
-    const entries = tools.getAll(scope)
-    return entries.length === 1 && entries[0]!.name === PROGRAM_ENTRY
+    if (tools.get(PROGRAM_ENTRY, scope) === undefined) return false
+    return registrationsOf(tools)?.get(name, scope) !== undefined
   } catch {
     return false
   }

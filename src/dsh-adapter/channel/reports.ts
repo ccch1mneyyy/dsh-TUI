@@ -18,6 +18,7 @@ import { isExtraBundle, pluginManagerOf, localizedPluginText } from '../plugin-m
 import { pluginReport } from '../plugins-info.js'
 import { TUI_EXPERIMENTAL_BUNDLES } from '../experimental-bundles.js'
 import { cleanScalarText } from '../sanitize.js'
+import { registeredTools } from '../tool-scope.js'
 import type { PluginPanelBundle } from '../../adapter/ports/channel-ui.js'
 import type { ChannelOwner } from './owner.js'
 import { toolResultText } from './transcript.js'
@@ -55,9 +56,10 @@ export function createReportActions(ctx: Context, deps: {
     } | undefined
     const listed = (): readonly { name: string }[] => {
       if (typeof runtime?.schemas === 'function') return runtime.schemas()
-      // 0.2.3+ lists the entries of the root the unscoped context selects, and
-      // throws while no root is selected: then nothing is listed.
-      try { return runtime?.getAll?.() ?? [] } catch { return [] }
+      // 0.2.3+ reads the registrations, which a PTC root binds instead of
+      // listing; without that read, the entries of the root the unscoped
+      // context selects (a throw while none is selected lists nothing).
+      try { return registeredTools(runtime) ?? runtime?.getAll?.() ?? [] } catch { return [] }
     }
     const byServer = new Map<string, string[]>()
     for (const schema of listed()) {

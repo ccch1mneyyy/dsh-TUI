@@ -155,8 +155,14 @@ async function detachedSession(id: SessionId, header: SessionHeader): Promise<Se
     import('@deepseek-ai/dsh-session-data'),
     detachedService ??= createDetachedService(),
   ])
-  const log = SessionLibrary.checkSessionLog(id, header, [], undefined, 'snapshot')
-  return SessionClass.fromData(new ArraySessionData(log, service), { mode: 'create' })
+  // Read through the probe: older type lines name neither `checkSessionLog` nor this store's Session class.
+  const { checkSessionLog } = SessionLibrary as unknown as {
+    readonly checkSessionLog: (
+      id: SessionId, header: SessionHeader, events: readonly never[], inheritedEventCount: undefined, state: 'snapshot',
+    ) => ConstructorParameters<typeof ArraySessionData>[0]
+  }
+  const log = checkSessionLog(id, header, [], undefined, 'snapshot')
+  return SessionClass.fromData(new ArraySessionData(log, service), { mode: 'create' }) as unknown as Session
 }
 
 let detachedService: Promise<SessionDataService> | undefined

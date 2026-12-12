@@ -148,10 +148,17 @@ sourcePaths['@deepseek-ai/dsh-session-persistence-jsonl'] = [
 //   message list into any[], so `surfaceOp: 'append'` widens to string.
 // - dsh-agent-instructions (0.3.0+): names `path.PlatformPath`, which the
 //   upstream @types/node 22 line declares and this workspace's 26 line removed.
+// - dsh-session-projection: its `register` constraint assumes every
+//   SessionProjectionMap key also has a state-map entry, which holds only in
+//   upstream's own program. A checkout older than the installed line also loads
+//   the installed declarations of packages it lacks (0.3.0's agent-preset
+//   registry adds `agentPresetSelectable` to the view map only).
+// The package root and its subpaths (`/types`) map to the emitted declarations.
 const UPSTREAM_BUILT_PACKAGES = [
   ['@deepseek-ai/dsh-hmr', 'packages/boot/hmr'],
   ['@deepseek-ai/dsh-system-prompt', 'packages/core/system-prompt'],
   ['@deepseek-ai/dsh-agent-instructions', 'packages/context/agent-instructions'],
+  ['@deepseek-ai/dsh-session-projection', 'packages/session/session-projection'],
 ]
 const upstreamBuilt = UPSTREAM_BUILT_PACKAGES
   .map(([name, dir]) => ({ name, project: join(sourceRoot, dir, 'tsconfig.json') }))
@@ -163,7 +170,15 @@ if (upstreamBuilt.length > 0) {
   if (result.error !== undefined) throw result.error
   if (result.status !== 0) process.exit(result.status ?? 1)
   for (const { name, project } of upstreamBuilt) {
-    sourcePaths[name] = [join(dirname(project), 'lib/types/index.d.ts')]
+    const sourceDir = join(dirname(project), 'src')
+    const declarationDir = join(dirname(project), 'lib/types')
+    for (const key of Object.keys(sourcePaths)) {
+      if (key !== name && !key.startsWith(`${name}/`)) continue
+      sourcePaths[key] = sourcePaths[key].map(entry => (entry.startsWith(sourceDir)
+        ? join(declarationDir, entry.slice(sourceDir.length)).replace(/\.tsx?$/, '.d.ts')
+        : entry))
+    }
+    sourcePaths[name] = [join(declarationDir, 'index.d.ts')]
   }
 }
 

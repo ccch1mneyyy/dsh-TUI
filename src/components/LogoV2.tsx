@@ -1,7 +1,8 @@
 import React from 'react'
 import { getLang, t as tr, tOr } from '../i18n.js'
 import { pickRandomTip, type Tip } from '../tips.js'
-import { upstreamDriftSummary, UPSTREAM_VALIDATED_VERSION, type UpstreamDriftSummary } from '../dsh-adapter/contract.js'
+import { upstreamDriftSummary, upstreamHostNodeRange, UPSTREAM_VALIDATED_NODE_RANGE, UPSTREAM_VALIDATED_VERSION, UPSTREAM_VALIDATED_VERSIONS, type UpstreamDriftSummary } from '../dsh-adapter/contract.js'
+import satisfies from 'semver/functions/satisfies.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findPackageRoot } from '../utils/packageRoot.js'
@@ -494,6 +495,13 @@ export function LogoV2({
   const [driftLine] = React.useState<UpstreamDriftSummary | null | undefined>(() =>
     drift === undefined ? upstreamDriftSummary() : drift,
   )
+  // The notice's reinstall command names the newest validated engine whose
+  // host CLI starts on this Node (the list is oldest first) — not the primary
+  // when this Node is too old for it; none → ask for a Node upgrade instead.
+  const driftRepair = React.useMemo(() => driftLine == null ? undefined : UPSTREAM_VALIDATED_VERSIONS.findLast(version => {
+    const range = upstreamHostNodeRange(version)
+    return range === undefined || satisfies(process.versions.node, range, { includePrerelease: true })
+  }), [driftLine])
   // Indent that centers the tagline under the whale art's bounding box, from
   // the width the line ACTUALLY shows: the star easter egg renders a longer
   // line than `logo-tagline`, so reusing the tagline's width would push it
@@ -737,15 +745,22 @@ export function LogoV2({
             {chrome !== 'minimal' && driftLine != null && (
               <Text color="warning" wrap="wrap">
                 ⚠{' '}
-                {tOr(
-                  `logo-drift-${driftLine.kind}`,
-                  `The dsh engine (${driftLine.versions.join(' / ')}) does not match the validated ${UPSTREAM_VALIDATED_VERSION}; reinstall via npm i -g @deepseek-ai/dsh@${UPSTREAM_VALIDATED_VERSION}.`,
-                  {
+                {driftRepair === undefined
+                  ? tr('logo-drift-node', {
                     installed: driftLine.versions.join(' / '),
                     validated: UPSTREAM_VALIDATED_VERSION,
-                    primary: UPSTREAM_VALIDATED_VERSION,
-                  },
-                )}
+                    node: UPSTREAM_VALIDATED_NODE_RANGE,
+                    current: process.versions.node,
+                  })
+                  : tOr(
+                    `logo-drift-${driftLine.kind}`,
+                    `The dsh engine (${driftLine.versions.join(' / ')}) does not match the validated ${UPSTREAM_VALIDATED_VERSION}; reinstall via npm i -g @deepseek-ai/dsh@${driftRepair}.`,
+                    {
+                      installed: driftLine.versions.join(' / '),
+                      validated: UPSTREAM_VALIDATED_VERSION,
+                      primary: driftRepair,
+                    },
+                  )}
               </Text>
             )}
           </Box>

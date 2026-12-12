@@ -310,9 +310,12 @@ loader/include/group `1.2.0-alpha.4`。
   订阅者只保留最新值，无需改动。
 - **工具根**：`dsh-tool-executor-native` 改名 `dsh-tool-registry-native`；`definitions()` /
   `schemas()` / `resolve()` 删除，`getAll(scope)` / `get(name, scope)` 只返回所选根的条目，
-  PTC 根只列 `run_code`，宿主工具成为其私有绑定。`tool-scope.ts` 的 `toolOffered` 把程序根
-  视为提供宿主工具：能力探测 `toolPresent` 与技能目录（PTC 下 `skill` 绑定仍拥有 `/name`
-  手势，避免重复注入技能正文）都经它判断；`/mcp` 状态回落到 `getAll()`。
+  PTC 根只列 `run_code`，宿主工具成为其程序绑定。PTC 注册表与其 `bindings(scope)` 无法从
+  `ctx.tools` 取到（根存在私有映射里），而 `setRoot()` 交给每个根的正是作用域所见的注册集
+  （dsh-tools 的 TS 私有 `registrations`）；`tool-scope.ts` 按形状读它：`toolOffered` 在程序根下
+  只认注册集解析得到的名字，能力探测 `toolPresent` 与技能目录（`skill` 已绑定时由它拥有
+  `/name` 手势，否则本地注入技能正文）都经它判断；`/mcp` 经 `registeredTools()` 列出注册集，
+  读不到时回落 `getAll()`、程序根下技能手势走本地注入。
 - **AgentLoop 配置**：0.2.3-alpha.4 起 AgentLoop 拒绝 `agents` 键；`cordis.patch.yml` 的
   agent-loop 行按版本门表达式只在 0.2.3-alpha.3 及更早给出 `{ agents: [] }`。
 - **cordis 4.2 根上下文**：`ctx.root` 属性删除，根改存在 `Symbol.for('cordis.root')`。

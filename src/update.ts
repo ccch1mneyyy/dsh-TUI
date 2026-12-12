@@ -33,7 +33,7 @@ import { DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, DISABLE_WIN32_INPUT_
 import { DBP, DFE, DISABLE_MOUSE_TRACKING, EXIT_ALT_SCREEN, SHOW_CURSOR } from './ink/termio/dec.js'
 import { detachHandoffStdin } from './ink/stdin-handoff.js'
 import { runInstallerProcess } from './updateProcess.js'
-import { UPSTREAM_HOST_PACKAGE, UPSTREAM_HOST_PEER_PACKAGE, installedKernelPackageDir, installedKernelVersion } from './dsh-adapter/contract.js'
+import { UPSTREAM_HOST_PACKAGE, UPSTREAM_HOST_PEER_PACKAGE, installedKernelPackageDir, installedKernelVersion, upstreamHostNodeRange } from './dsh-adapter/contract.js'
 import { DSH_PM_ENV, PNPM_RELEASE_AGE_ENV, detectHostInstall, hostCompatibility, hostManualCommands, hostSatisfiesLine, parseHostLineRange, planHostStep, shellEnvPrefix, type HostInstall, type HostStep } from './updateHost.js'
 import { t } from './i18n.js'
 
@@ -2491,34 +2491,42 @@ async function fetchPackagePeerRange(
 }
 
 /**
- * Whether a published manifest's `engines.node` admits the Node running this
- * process, which is the Node a global `dsh` on the same PATH starts under. A
- * manifest without a readable range admits it.
+ * An `engines.node` range when it excludes the Node running this process,
+ * which is the Node a global `dsh` on the same PATH starts under; undefined
+ * when it admits it or is not a readable range.
  */
-function runsOnThisNode(manifest: unknown): boolean {
-  const range = isRecord(manifest) && isRecord(manifest.engines) ? manifest.engines.node : undefined
-  if (typeof range !== 'string' || validRange(range) === null) return true
-  return satisfies(process.versions.node, range, { includePrerelease: true })
+function unmetNodeRange(range: unknown): string | undefined {
+  if (typeof range !== 'string' || validRange(range) === null) return undefined
+  return satisfies(process.versions.node, range, { includePrerelease: true }) ? undefined : range
 }
 
 /**
- * Every published version of a package that runs on this Node (abbreviated
- * packument). A release whose `engines.node` excludes the running Node is
- * never an install target: DSH 0.3.0-alpha.1 needs `^24.22.3 || >=26.13.1`
- * while its 0.2.2 line runs from 24.9, so an older Node 24 stays on 0.2.2.
+ * Every published version of a package (abbreviated packument), split by
+ * whether it runs on this Node. A release whose `engines.node` excludes the
+ * running Node is never an install target: DSH 0.3.0-alpha.1 needs
+ * `^24.22.3 || >=26.13.1` while its 0.2.2 line runs from 24.9, so an older
+ * Node 24 stays on 0.2.2. The excluded ones keep their range so an empty
+ * selection can say "needs Node <range>" rather than "not published".
  */
 async function fetchPackageVersions(
   registryBase: string,
   packageName: string,
   signal?: AbortSignal,
-): Promise<string[] | undefined> {
+): Promise<{ versions: string[]; nodeBound: Record<string, string> } | undefined> {
   const payload = await fetchRegistryJson(
     `${registryBase}/${packageName}`,
     'application/vnd.npm.install-v1+json',
     signal,
   )
   if (!isRecord(payload) || !isRecord(payload.versions)) return undefined
-  return Object.entries(payload.versions).filter(([, manifest]) => runsOnThisNode(manifest)).map(([version]) => version)
+  const versions: string[] = []
+  const nodeBound: Record<string, string> = {}
+  for (const [version, manifest] of Object.entries(payload.versions)) {
+    const range = unmetNodeRange(isRecord(manifest) && isRecord(manifest.engines) ? manifest.engines.node : undefined)
+    if (range === undefined) versions.push(version)
+    else nodeBound[version] = range
+  }
+  return { versions, nodeBound }
 }
 
 /**
@@ -2737,19 +2745,26 @@ export async function resolveUpdatePlan(input: {
   const registryBase = resolveRegistryBase()
   const install = hostPackageDir === undefined ? undefined : detectHostInstall(hostPackageDir, env)
   const currentHost = input.installedHost ?? install?.version
-  const [hostRange, available] = await Promise.all([
+  const [hostRange, published] = await Promise.all([
     readTargetHostRange(registryBase, targetVersion, installedTuiVersion(), input.signal),
     fetchPackageVersions(registryBase, UPSTREAM_HOST_PACKAGE, input.signal),
   ])
+  const allowed = parseHostLineRange(hostRange)
   const host = planHostStep({
     current: currentHost,
     range: hostRange,
-    available,
+    available: published?.versions,
+    // Offline the registry cannot say which releases need another Node; the
+    // contract's mirror of the CLI's engines.node keeps the repair command on
+    // an engine that starts here.
+    nodeBound: published?.nodeBound ?? Object.fromEntries(allowed.flatMap(version => {
+      const range = unmetNodeRange(upstreamHostNodeRange(version))
+      return range === undefined ? [] : [[version, range] as const]
+    })),
     install,
     packageName: UPSTREAM_HOST_PACKAGE,
     disabled: env[UPDATE_ENGINE_ENV] === '0',
   })
-  const allowed = parseHostLineRange(hostRange)
   const compatible = hostCompatibility({ current: currentHost, allowed, step: host })
   // The official `dsh plugin update` validates the new TUI against the RUNNING
   // engine (`getDshRuntimeVersion()`), not against the one this plan would
@@ -2849,6 +2864,7 @@ export function describeHostStepReason(step: HostStep): string {
   switch (step.reason) {
     case 'offline': return t('update-host-offline')
     case 'no-version': return t('update-host-no-version')
+    case 'node-unsupported': return t('update-host-node-unsupported', { node: step.node ?? '?', current: process.versions.node })
     case 'no-installer': return t('update-host-no-installer')
     case 'not-writable': return t('update-host-not-writable')
     case 'group-unproven': return t('update-host-group-unproven')
@@ -2964,9 +2980,9 @@ export interface BlockedUpdateMessages {
 
 /**
  * The next step for a blocked preflight, split by cause so "wait for a
- * release", "wait for a TUI that declares the newer engine", "retry the
- * lookup", "drop the switch", "align the engine first" and "repair the global
- * install" do not read as one generic refusal (#1849 review).
+ * release", "wait for a TUI that declares the newer engine", "upgrade Node",
+ * "retry the lookup", "drop the switch", "align the engine first" and "repair
+ * the global install" do not read as one generic refusal (#1849 review).
  */
 function blockedNextStep(step: HostStep): string {
   if (step.kind === 'install') {
@@ -2976,6 +2992,9 @@ function blockedNextStep(step: HostStep): string {
   }
   if (step.kind === 'unavailable') {
     if (step.reason === 'no-version') return t('update-plan-blocked-next-wait')
+    // Every candidate needs another Node (published, or known offline): no
+    // install command would start, so the step is a Node upgrade.
+    if (step.node !== undefined) return t('update-plan-blocked-next-node', { node: step.node, current: process.versions.node })
     if (step.reason === 'offline') {
       return t('update-plan-blocked-next-retry', { command: hostStepManual(step) })
     }

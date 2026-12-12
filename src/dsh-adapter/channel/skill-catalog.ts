@@ -234,7 +234,7 @@ export function createSkillCatalog(
             // must never redirect another agent into its current session.
             if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
             // The `skill` tool's package also owns the `/name` gesture boundary;
-            // under a 0.2.3+ program root it is a binding `ctx.tools` does not list.
+            // under a 0.2.3+ program root it counts only while its programs bind it.
             if (toolOffered(ctx.get('tools'), 'skill', invoker)) {
               if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
               deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup')

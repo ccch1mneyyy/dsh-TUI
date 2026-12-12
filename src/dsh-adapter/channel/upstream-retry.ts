@@ -91,6 +91,30 @@ export function routesWithoutRetryPolicy(section: unknown, wanted?: readonly str
     .map(([route]) => route)
 }
 
+/**
+ * The exact policy this module seeded before INVALID_TOOL_ARGUMENTS joined
+ * the set. A route still carrying it took no deliberate choice of its own, so
+ * it is upgraded to the current policy; any other value is the user's.
+ */
+const LEGACY_SEEDED_POLICY = JSON.stringify({
+  mode: 'normal',
+  maxRetries: UPSTREAM_RETRY_MAX_RETRIES,
+  retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED'],
+})
+
+/**
+ * Provider routes whose resolved retryPolicy is exactly the one an earlier
+ * dsh-tui seeded (see LEGACY_SEEDED_POLICY). With `wanted`, only those routes.
+ */
+export function routesWithSeededLegacyPolicy(section: unknown, wanted?: readonly string[]): readonly string[] {
+  const filter = wanted === undefined ? undefined : new Set(wanted)
+  return Object.entries(providersOf(section))
+    .filter(([route]) => filter === undefined || filter.has(route))
+    .filter(([, profile]) => profile !== null && typeof profile === 'object'
+      && JSON.stringify((profile as { retryPolicy?: unknown }).retryPolicy) === LEGACY_SEEDED_POLICY)
+    .map(([route]) => route)
+}
+
 /** One settings mutation op per route (see ensureUpstreamRetry). */
 export function upstreamRetryOps(routes: readonly string[]): readonly {
   op: 'set'
@@ -146,20 +170,23 @@ export async function ensureUpstreamRetry(
   if (settings === undefined || typeof settings.describe !== 'function') return
   const revision = () => settings!.describe().find(row => row.ns === 'llm-pi-ai')?.revision
   if (revision() === undefined) return
-  const missing = routesWithoutRetryPolicy(settingsValue(settings, 'llm-pi-ai'), routes)
-  if (missing.length === 0) return
+  const section = settingsValue(settings, 'llm-pi-ai')
+  const missing = routesWithoutRetryPolicy(section, routes)
+  // Upgraded quietly: the user already saw the policy enabled when it was seeded.
+  const upgraded = routesWithSeededLegacyPolicy(section, routes)
+  const targets = [...missing, ...upgraded]
+  if (targets.length === 0) return
   try {
     try {
-      await settings.mutate('llm-pi-ai', upstreamRetryOps(missing), revision())
+      await settings.mutate('llm-pi-ai', upstreamRetryOps(targets), revision())
     } catch (error) {
       // One retry on a stale-revision conflict (a concurrent write landed
       // between describe and mutate); anything else propagates.
       if ((error as { code?: unknown })?.code !== 'SETTINGS_CONFLICT') throw error
-      await settings.mutate('llm-pi-ai', upstreamRetryOps(missing), revision())
+      await settings.mutate('llm-pi-ai', upstreamRetryOps(targets), revision())
     }
-    notify(t('upstream-retry-enabled', { routes: missing.join(', ') }), { color: 'success' })
+    if (missing.length > 0) notify(t('upstream-retry-enabled', { routes: missing.join(', ') }), { color: 'success' })
   } catch (error) {
-    ctx.logger.warn(`dsh-tui: upstream retry policy could not be seeded for ${missing.join(
-)} (${error instanceof Error ? error.message : String(error)})`)
+    ctx.logger.warn(`dsh-tui: upstream retry policy could not be seeded for ${targets.join(', ')} (${error instanceof Error ? error.message : String(error)})`)
   }
 }
