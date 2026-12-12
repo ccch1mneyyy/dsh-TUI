@@ -95,6 +95,8 @@ import { jobsFocusStore } from '../components/sidePanel/jobsFocusStore.js'
 import { SidePanelLayout } from '../components/sidePanel/SidePanelLayout.js'
 import { SidePanelColumn } from '../components/sidePanel/SidePanelColumn.js'
 import { panelStore } from '../components/sidePanel/PanelStore.js'
+import { requestTaskTimelinePanelOpen, TASK_TIMELINE_PANEL_ID, TaskTimelineStrip, useTaskTimelinePanel } from '../components/sidePanel/timeline/registration.js'
+import { timelineHasContent } from '../channel/timeline.js'
 import { pluginPanelServiceAvailable } from '../components/sidePanel/plugins/pluginPanelService.js'
 import type { PanelPickerRow } from '../components/sidePanel/PanelPicker.js'
 import type { BalanceResult } from '../deepseekBalance.js'
@@ -3061,7 +3063,7 @@ export function Chat({
     name: string,
     rawInput: string,
     images: readonly ComposerImageRef[] = [],
-    render?: { readonly block?: boolean; readonly report?: boolean },
+    render?: { readonly block?: boolean; readonly report?: boolean; readonly onSuccess?: () => void },
   ): Promise<boolean> => {
     const originAgentBinding = channel.agentBindingGeneration
     return channel.runExternalCommandOutcome(name, rawInput, images).then((outcome) => {
@@ -3070,6 +3072,7 @@ export function Chat({
         channel.notify(t('command-not-found', { name }), { color: 'error' })
         return false
       }
+      if (outcome.kind !== 'error') render?.onSuccess?.()
       if (render?.report === true) {
         const { lines, truncated } = cleanCommandReport(outcome.text)
         if (truncated) lines.push(t('command-output-truncated'))
@@ -4816,6 +4819,14 @@ export function Chat({
         }, 0)
         return true
       }
+      case 'timeline': {
+        // The timeline bundle's registry row owns /timeline (open, or import a
+        // checkpoint). Same dispatch as the default branch; a success also
+        // opens the task-timeline panel once its projection registers it.
+        if (!channel.commandList.some(command => command.external && command.name === 'timeline')) return false
+        setHelpOpen(false)
+        return runExternalCommand(name, rawInput, images, { report: true, onSuccess: requestTaskTimelinePanelOpen })
+      }
       case 'tips':
         setHelpOpen(false)
         dispatchOverlay({ type: 'open', overlay: { kind: 'tips' } })
@@ -4957,6 +4968,9 @@ export function Chat({
     fullscreen: fullscreen && !launchpadShown,
     editorOpen: promptEditorOpen,
   })
+  // The task-timeline panel exists only while the session publishes a timeline.
+  const taskTimeline = channel.timeline
+  useTaskTimelinePanel(taskTimeline, sidePanel.enabledPanelIds)
   /**
    * 「面板上屏」不等于「分栏在渲染」：分栏画出的是 activePanelId 那一块，
    * 而活动面板默认是启用列表第一项。浮层只在侧栏真的显示 btw 线程时让位；
@@ -7754,6 +7768,11 @@ export function Chat({
             onToggle={toggleTodoFooter}
             idleDismissal
           />
+        )}
+        {/* 任务时间线同理：分栏画着它时由右栏承载，否则底部一行进度。 */}
+        {!(sidePanel.split && sidePanel.enabledPanelIds.includes(TASK_TIMELINE_PANEL_ID))
+          && timelineHasContent(taskTimeline) && taskTimeline.trees.length > 0 && (
+          <TaskTimelineStrip timeline={taskTimeline} />
         )}
         {recap !== null && recap.auto && !recap.expanded && (
           <AutoRecapRow

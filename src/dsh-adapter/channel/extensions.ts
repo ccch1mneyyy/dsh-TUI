@@ -647,6 +647,10 @@ export function attachDshExtensions(
     seedActivity: options.seedActivity,
     seedContextOccupancy: options.seedContextOccupancy,
     seedTeam: options.seedTeam,
+    seedProjections: session => {
+      options.timeline?.seed(session)
+      options.executionHost?.seed(session)
+    },
     onBind: agent => toolScope.apply(agent),
     inputConvergence: core.inputConvergence,
     modelSelection,

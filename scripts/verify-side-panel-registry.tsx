@@ -68,9 +68,16 @@ const EXPECTED: readonly { id: string; icon: string; fullscreen: boolean }[] = [
 await new Promise(resolve => setTimeout(resolve, 0))
 const registry = panelStore.list()
 const defaultIds = prefs.DEFAULT_SIDE_PANEL_IDS.split(',')
+// Built-ins that register only while their data exists (the task timeline:
+// while the session publishes a `timeline` projection). They still take their
+// slot in the default order; the resolver drops them while unregistered.
+const CONDITIONAL: readonly string[] = ['task-timeline']
 check('r defaults: every built-in panel is selected once',
-  defaultIds.length === EXPECTED.length && EXPECTED.every(expected => defaultIds.filter(id => id === expected.id).length === 1),
+  defaultIds.length === EXPECTED.length + CONDITIONAL.length
+    && [...EXPECTED.map(expected => expected.id), ...CONDITIONAL].every(id => defaultIds.filter(other => other === id).length === 1),
   defaultIds.join(','))
+check('r defaults: a conditional built-in is not registered at startup',
+  CONDITIONAL.every(id => registry.every(candidate => candidate.definition.id !== id)))
 for (const expected of EXPECTED) {
   const entry = registry.find(candidate => candidate.definition.id === expected.id)
   check('r registry: ' + expected.id + ' is registered', entry !== undefined)
