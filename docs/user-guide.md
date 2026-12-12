@@ -644,8 +644,8 @@ provider / model / cwd / preset / workspace / sessionId / modes，
 - 或直接在集成终端运行 `dsh-tui`。
 - **图片**：缩略图与大图预览需要 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` 覆盖协议。
-- `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭。
-  - tmux/screen、非 TTY、无障碍模式下只显示文字，不影响把图片发给模型。
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭。
+  - tmux 默认只显示文字。如果 tmux 和外层终端都支持 Sixel，可设置 `DSH_TUI_IMAGE_PROTOCOL=sixel` 开启预览。GNU screen、非 TTY 和无障碍模式仍显示文字。图片照常发送给模型。
 - **粘贴剪贴板图片（Ctrl+V / Alt+V）**：Linux 需要 `wl-paste`（wl-clipboard）、`xclip` 或 `xsel` 之一。
   - WSL：WSLg 把 Windows 位图暴露为 `image/bmp`，dsh-tui 会转成 PNG 再附加。
   - 上面的工具读不到时，回退到 `powershell.exe`（需要 Windows interop）读取 Windows 剪贴板，

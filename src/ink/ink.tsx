@@ -47,7 +47,7 @@ import { isDecstbmSafe, isJetBrainsIdeTerminal, SYNC_OUTPUT_SUPPORTED, serialize
 import { CURSOR_HOME, cursorMove, cursorPosition, cursorStyle, DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, DISABLE_WIN32_INPUT_MODE, ENABLE_KITTY_KEYBOARD, ENABLE_MODIFY_OTHER_KEYS, ENABLE_WIN32_INPUT_MODE, ERASE_SCREEN, ERASE_SCROLLBACK, SGR_RESET } from './termio/csi.js';
 import { DBP, DFE, DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ENTER_ALT_SCREEN, ESU, EXIT_ALT_SCREEN, HIDE_CURSOR, SHOW_CURSOR } from './termio/dec.js';
 import { CLEAR_ITERM2_PROGRESS, CLEAR_TAB_STATUS, setClipboard, supportsTabStatus, wrapForMultiplexer } from './termio/osc.js';
-import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels, xtversion } from './terminal-querier.js';
+import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels, xtversion, type TerminalQuerier, type TerminalQuery } from './terminal-querier.js';
 import { TerminalWriteProvider } from './useTerminalNotification.js';
 import { TerminalImagesContext } from './hooks/use-terminal-images.js';
 import { DEFAULT_TERMINAL_CELL_SIZE, resolveTerminalCellSize, type TerminalImagePlacement } from './terminal-image.js';
@@ -1986,14 +1986,15 @@ export default class Ink {
       this.isPaused ||
       this.terminalQueriesSuspended ||
       !this.options.stdout.isTTY ||
-      process.env.TMUX !== undefined ||
       process.env.STY !== undefined ||
       isEnvTruthy(process.env.DSH_TUI_ACCESSIBILITY) ||
       isEnvTruthy(process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES)
-      || process.env.DSH_TUI_IMAGE_PROTOCOL === 'none'
     ) {
       return;
     }
+    const inTmux = process.env.TMUX !== undefined;
+    const override = process.env.DSH_TUI_IMAGE_PROTOCOL;
+    if ((inTmux && override !== 'sixel') || override === 'none') return;
     const querier = this.app?.querier;
     if (querier === undefined) return;
     this.kittyGraphicsProbeStarted = true;
@@ -2001,27 +2002,27 @@ export default class Ink {
     const columns = this.terminalColumns;
     const rows = this.terminalRows;
     void Promise.all([
-      querier.send(kittyGraphics(queryId)),
-      querier.send(terminalCellSizePixels()),
-      querier.send(terminalWindowSizePixels()),
-      querier.send(xtversion()),
-      querier.flush({ attributes: true }),
+      inTmux ? undefined : querier.send(kittyGraphics(queryId)),
+      this.sendImageQuery(querier, terminalCellSizePixels()),
+      this.sendImageQuery(querier, terminalWindowSizePixels()),
+      inTmux ? undefined : querier.send(xtversion()),
+      inTmux ? undefined : querier.flush({ attributes: true }),
     ])
       .then(async ([reply, cellPixels, windowPixels, identity, attributes]) => {
         if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) {
           return;
         }
-        const protocol = selectTerminalImageProtocol(reply?.status, attributes?.params, process.env.DSH_TUI_IMAGE_PROTOCOL);
+        const protocol = selectTerminalImageProtocol(reply?.status, attributes?.params, override);
         if (protocol === 'none') return;
         if (protocol === 'sixel') {
-          const [mode] = await Promise.all([querier.send(decrqm(80)), querier.flush()]);
+          const [mode] = await Promise.all([this.sendImageQuery(querier, decrqm(80)), inTmux ? undefined : querier.flush()]);
           if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) return;
           // A permanently set display mode cannot place a preview at CUP.
           if (mode?.status === 3) return;
           this.sixelGraphicsManager.setDisplayMode(mode?.status === 1);
           // Restrict the expected cursor semantics to Windows Terminal/ConPTY,
           // with a confirmed controllable sixel display mode and measured cells.
-          this.sixelCursorCheckSupported = (!!process.env.WT_SESSION || /Windows ?Terminal|ConPTY/iu.test(identity?.name ?? '')) &&
+          this.sixelCursorCheckSupported = !inTmux && (!!process.env.WT_SESSION || /Windows ?Terminal|ConPTY/iu.test(identity?.name ?? '')) &&
             (mode?.status === 1 || mode?.status === 2)
         }
         // Ghostty 1.3.1 can segfault while inflating a valid RGBA upload.
@@ -2062,6 +2063,15 @@ export default class Ink {
       });
   }
 
+  private sendImageQuery<T extends TerminalResponse>(querier: TerminalQuerier, query: TerminalQuery<T>): Promise<T | undefined> {
+    if (process.env.TMUX === undefined) return querier.send(query);
+    // tmux may omit the DA1 reply that normally ends a batch. Collect any
+    // pane geometry or display-mode reply without waiting indefinitely.
+    const pending = querier.prepare(query, 500);
+    this.options.stdout.write(pending.request);
+    return pending.response;
+  }
+
   /** Refresh image pixel geometry after a resize, coalescing resize bursts. */
   private refreshTerminalCellMetrics(): void {
     if (
@@ -2087,9 +2097,9 @@ export default class Ink {
     const columns = this.terminalColumns;
     const rows = this.terminalRows;
     void Promise.all([
-      querier.send(terminalCellSizePixels()),
-      querier.send(terminalWindowSizePixels()),
-      querier.flush(),
+      this.sendImageQuery(querier, terminalCellSizePixels()),
+      this.sendImageQuery(querier, terminalWindowSizePixels()),
+      process.env.TMUX === undefined ? querier.flush() : undefined,
     ])
       .then(([cellPixels, windowPixels]) => {
         if (this.isUnmounted) return;

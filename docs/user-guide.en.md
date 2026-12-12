@@ -708,8 +708,8 @@ plus the startup-level `effort` key.
 - Or run `dsh-tui` directly in the integrated terminal.
 - **Images**: thumbnails and full preview need Kitty graphics or Sixel (auto-detected, Kitty preferred).
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` overrides the protocol.
-- `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces preview off.
-  - tmux/screen, non-TTY, and accessibility mode show text only; sending images to the model is unaffected.
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces preview off.
+  - tmux shows text by default. If both tmux and the outer terminal support Sixel, set `DSH_TUI_IMAGE_PROTOCOL=sixel` to enable previews. GNU screen, non-TTY sessions, and accessibility mode show text only. Images can still be sent to the model.
 - **Pasting clipboard images (Ctrl+V / Alt+V)**: on Linux one of `wl-paste` (wl-clipboard), `xclip` or `xsel` is required.
   - WSL: WSLg exposes a Windows bitmap as `image/bmp`; dsh-tui converts it to PNG before attaching.
   - When those tools find nothing, it falls back to `powershell.exe` (needs Windows interop) to read the
