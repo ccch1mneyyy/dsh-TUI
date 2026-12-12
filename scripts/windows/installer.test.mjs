@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode, validatedRcBaseline } from './policy.mjs'
+import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode, supportsRuntime, validatedRcBaseline, kernelRunsOn } from './policy.mjs'
 import { FileTransaction, recoverTransaction } from './transaction.mjs'
 import { normalizeBundledWorkspaceReferences } from './payload-lock.mjs'
-import { installPayload, prepareStage, uninstallPackages } from './install-engine.mjs'
+import { inspectInstallation, installPayload, prepareStage, uninstallPackages } from './install-engine.mjs'
 import { collectPackageTree } from './package-tree.mjs'
 import { sha256File, verifyArchive } from './integrity.mjs'
 import { archiveEntries, buildArchives, extractArchives } from './archive.mjs'
@@ -29,6 +29,14 @@ test('Node reuse requires the supported version range and x64 native-module arch
     ['22.18.0', 'x64', false], ['23.0.0', 'x64', false], ['20.19.0', 'x64', false],
     ['24.16.0', 'ia32', false], ['24.16.0', 'arm64', false], ['invalid', 'x64', false],
   ]) assert.equal(supportsNode(version, architecture, range), expected, `${version} ${architecture}`)
+})
+
+test('Node reuse also requires the bundled DSH engine range', () => {
+  const metadata = { nodeRange: '^22.19 || >=24', kernelNodeRange: '^24.22.3 || >=26.13.1' }
+  assert.equal(supportsRuntime('24.16.0', 'x64', metadata), false)
+  assert.equal(supportsRuntime('24.24.0', 'x64', metadata), true)
+  assert.equal(supportsRuntime('24.24.0', 'arm64', metadata), false)
+  assert.equal(supportsRuntime('22.19.0', 'x64', { nodeRange: metadata.nodeRange }), true)
 })
 
 test('version gates distinguish missing, old, compatible, ahead, and unsupported prereleases', () => {
@@ -111,7 +119,9 @@ test('the bundled brand assets stay valid multi-size ICO and BMP files', () => {
 })
 
 test('payload builds refresh an older RC lock while explicit locks remain reproducible', { skip: process.platform !== 'win32' }, () => {
-  for (const locked of [false, true]) {
+  // tooNew: the newest compatible RC needs a newer Node than the payload
+  // bundles, so the build keeps the newest one that runs.
+  for (const [locked, tooNew] of [[false, false], [true, false], [false, true]]) {
     const root = mkdtempSync(join(tmpdir(), 'dsh-installer-build-'))
     const out = join(root, 'out')
     const locks = join(root, 'locks')
@@ -126,7 +136,8 @@ test('payload builds refresh an older RC lock while explicit locks remain reprod
       const fs = require('node:fs')
       const args = process.argv.slice(2)
       fs.appendFileSync(${JSON.stringify(join(root, 'calls.jsonl'))}, JSON.stringify(args) + '\\n')
-      if (args[0] === 'view') console.log(JSON.stringify(['0.1.5-rc.1', '0.2.0-rc.2', '0.2.1-alpha.2']))
+      if (args[0] === 'view' && args[2] === 'engines') console.log(JSON.stringify({ node: ${tooNew} && args[1].endsWith('@0.2.0-rc.2') ? '>=99' : '>=18' }))
+      else if (args[0] === 'view') console.log(JSON.stringify(['0.1.5-rc.1', '0.2.0-rc.2', '0.2.1-alpha.2']))
       else if (args[0] === 'install') {
         const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
         const version = pkg.dependencies['@deepseek-ai/dsh']
@@ -135,9 +146,10 @@ test('payload builds refresh an older RC lock while explicit locks remain reprod
     `)
     assert.throws(() => execFileSync(process.execPath, [fileURLToPath(new URL('./build-installer-payload.mjs', import.meta.url)), '--out', out, '--npm-cli', npmCli, ...(locked ? ['--locks', locks] : [])], { stdio: 'pipe' }), error => error.stderr.toString().includes('npm probe stopped before package installation'))
     const calls = readFileSync(join(root, 'calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    assert.deepEqual(calls.map(args => args[0]), locked ? ['ci'] : ['view', 'install', 'ci'])
-    assert.equal(JSON.parse(readFileSync(join(out, 'packages/dsh/package.json'))).dependencies['@deepseek-ai/dsh'], locked ? '0.1.5-rc.1' : '0.2.0-rc.2')
-    assert.equal(JSON.parse(readFileSync(join(out, 'packages/dsh/package-lock.json'))).packages['node_modules/@deepseek-ai/dsh'].version, locked ? '0.1.5-rc.1' : '0.2.0-rc.2')
+    const expected = locked || tooNew ? '0.1.5-rc.1' : '0.2.0-rc.2'
+    assert.deepEqual(calls.map(args => args[0]), locked ? ['view', 'ci'] : tooNew ? ['view', 'view', 'view', 'ci'] : ['view', 'view', 'install', 'ci'])
+    assert.equal(JSON.parse(readFileSync(join(out, 'packages/dsh/package.json'))).dependencies['@deepseek-ai/dsh'], expected)
+    assert.equal(JSON.parse(readFileSync(join(out, 'packages/dsh/package-lock.json'))).packages['node_modules/@deepseek-ai/dsh'].version, expected)
   }
 })
 
@@ -156,6 +168,14 @@ test('the RC drift baseline skips an alpha contract primary the installer never 
   assert.equal(validatedRcBaseline(alphaPrimary), '0.2.2-rc.5')
   assert.equal(selectKernelVersion(['0.2.1-rc.2', '0.2.2-rc.5', '0.3.0-alpha.1'], alphaPrimary), validatedRcBaseline(alphaPrimary))
   assert.throws(() => validatedRcBaseline({ ...alphaPrimary, validatedKernelVersions: ['0.3.0-alpha.1'] }), /no RC/)
+})
+
+test('the bundled DSH must start on the bundled Node', () => {
+  const range = '^24.22.3 || >=26.13.1'
+  assert.equal(kernelRunsOn(range, '24.16.0'), false)
+  assert.equal(kernelRunsOn(range, '24.24.0'), true)
+  assert.equal(kernelRunsOn('>=24.9.0', '24.16.0'), true)
+  assert.equal(kernelRunsOn(undefined, '22.19.0'), true)
 })
 
 test('profile merge preserves other plugins and metadata without duplicating bundles', () => {
@@ -784,6 +804,16 @@ for (const indexed of [false, true]) test(`registration failure restores files, 
   for (const [file, base, contents] of oldFiles) assert.equal(readFileSync(join(base, file), 'utf8'), contents, file)
   prepareStage(target, context)
   assert.equal(existsSync(join(target.stage, 'transaction.json')), false)
+})
+
+test('an existing Node the bundled DSH cannot run on is replaced by the bundled one', () => {
+  const { target, payload, metadata, context } = installationFixture()
+  context.system = action => action === 'inspect'
+    ? { path: '', pathContainsPrefix: false, running: [], nodePaths: [process.execPath], registration: null }
+    : { ok: true }
+  const kernelNodeRange = `>${process.versions.node}`
+  assert.equal(inspectInstallation(target, { ...metadata, kernelNodeRange }, context).installNode, true)
+  assert.equal(inspectInstallation(target, metadata, context).installNode, false)
 })
 
 test('an existing compatible Node runtime is reused without installing another copy', () => {

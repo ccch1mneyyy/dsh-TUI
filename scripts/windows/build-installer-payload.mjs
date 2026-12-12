@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import cmdShim from 'cmd-shim'
-import { extractContract, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, TUI_PACKAGE, DSH_PACKAGE } from './policy.mjs'
+import { extractContract, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, kernelRunsOn, TUI_PACKAGE, DSH_PACKAGE } from './policy.mjs'
 import { normalizeBundledWorkspaceReferences } from './payload-lock.mjs'
 import { collectPackageTree, copyRuntimeTree } from './package-tree.mjs'
 import { buildArchives } from './archive.mjs'
@@ -41,23 +41,42 @@ mkdirSync(runtime, { recursive: true })
 const locks = option('--locks', undefined)
 const kernelOverride = option('--kernel-version', undefined)
 if (locks && kernelOverride) throw new Error('--kernel-version cannot be combined with --locks')
+// The bundled DSH must start on the bundled Node: its host CLI refuses to run
+// outside its own `engines.node`.
+const engines = new Map()
+const kernelEngines = candidate => {
+  if (!engines.has(candidate)) engines.set(candidate, JSON.parse(execFileSync(process.execPath, [npmCli, 'view', `${DSH_PACKAGE}@${candidate}`, 'engines', '--json', '--cache', join(out, 'npm-cache')], { encoding: 'utf8' }) || '{}').node)
+  return engines.get(candidate)
+}
+const assertRunnable = candidate => {
+  const range = kernelEngines(candidate)
+  if (!kernelRunsOn(range, metadata.nodeVersion)) throw new Error(`DSH ${candidate} requires Node ${range}, but the payload bundles Node ${metadata.nodeVersion}`)
+  return candidate
+}
 // Precedence: an explicit --kernel-version, then a reproducible lock, then the
-// newest RC published upstream that the maintained contract still validates.
+// newest RC published upstream that the maintained contract still validates
+// and the bundled Node can run.
 if (kernelOverride) {
-  metadata.kernelVersion = assertKernelVersion(kernelOverride, metadata)
+  metadata.kernelVersion = assertRunnable(assertKernelVersion(kernelOverride, metadata))
   console.log(`Bundling DSH RC ${metadata.kernelVersion} (explicit --kernel-version)`)
 } else if (locks) {
   const locked = JSON.parse(readFileSync(join(resolve(locks), 'dsh.json'), 'utf8')).packages[`node_modules/${DSH_PACKAGE}`].version
-  metadata.kernelVersion = selectKernelVersion([locked], metadata)
+  metadata.kernelVersion = assertRunnable(selectKernelVersion([locked], metadata))
   console.log(`Bundling DSH RC ${metadata.kernelVersion} from supplied lock`)
 } else {
   const published = JSON.parse(execFileSync(process.execPath, [npmCli, 'view', DSH_PACKAGE, 'versions', '--json', '--cache', join(out, 'npm-cache')], { encoding: 'utf8' }))
-  metadata.kernelVersion = selectKernelVersion(published, metadata)
   const candidates = compatibleKernelVersions(published, metadata)
+  if (candidates.length === 0) selectKernelVersion(published, metadata)
+  const runnable = candidates.find(candidate => kernelRunsOn(kernelEngines(candidate), metadata.nodeVersion))
+  if (runnable === undefined) throw new Error(`No compatible published RC of DSH runs on the bundled Node ${metadata.nodeVersion} (candidates: ${candidates.join(', ')})`)
+  metadata.kernelVersion = runnable
   const ahead = newerKernelVersions(published, metadata)
-  console.log(`Bundling DSH RC ${metadata.kernelVersion} (newest compatible published RC; candidates: ${candidates.join(', ') || 'none'})`)
+  console.log(`Bundling DSH RC ${metadata.kernelVersion} (newest compatible published RC that runs on Node ${metadata.nodeVersion}; candidates: ${candidates.join(', ')})`)
   if (ahead.length) console.log(`[warn] Upstream publishes newer RC(s) outside the validated range ${metadata.kernelMinimum}..${metadata.kernelMaximum}: ${ahead.join(', ')}. Bump src/dsh-adapter/contract.ts to adopt them.`)
 }
+// The installer reuses an existing Node only when it also satisfies this.
+const kernelNodeRange = kernelEngines(metadata.kernelVersion)
+if (kernelNodeRange !== undefined) metadata.kernelNodeRange = kernelNodeRange
 const versions = { [DSH_PACKAGE]: metadata.kernelVersion, [TUI_PACKAGE]: metadata.tuiVersion, pnpm: metadata.pnpmVersion }
 for (const [name, version] of Object.entries(versions)) {
   const id = name === DSH_PACKAGE ? 'dsh' : name === TUI_PACKAGE ? 'tui' : 'pnpm'

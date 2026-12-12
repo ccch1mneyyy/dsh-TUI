@@ -9,7 +9,7 @@
 export const HOST_PACKAGE = '@deepseek-ai/dsh'
 
 /** The host line the reproduced pieces were checked against (host-replica.snapshot.json). */
-export const HOST_REPLICA_VERSION = '0.3.0-alpha.1'
+export const HOST_REPLICA_VERSION = '0.3.0-rc.1'
 
 /** Where the entry resolves a host module from. */
 export type HostModuleVia =
