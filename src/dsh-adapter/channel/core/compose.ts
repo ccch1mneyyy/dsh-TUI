@@ -522,11 +522,13 @@ export function createCoreChannel(
       return await timeline.edit(sessionId, request, {
         working: () => state.working,
         post: text => {
-          if (!owner.current() || state.sessionId !== sessionId) throw new Error('dsh-tui: the session changed')
+          if (!owner.current() || state.sessionId !== sessionId) return Promise.resolve(false)
           // The web client's rule: steer into a running turn, otherwise queue.
-          // Straight to the delivery pass (not the composer's submit grammar:
-          // a plan title must never read as a `!` shell route).
-          dispatchUserText(text, state.working ? 'steer' : 'followup', [], undefined)
+          // Through the generated-text entry, not the composer's submit: a plan
+          // title never reads as a `!` shell route, the chat draft's staged
+          // attachments stay for the user's own next submit, and the result is
+          // the real admission (a cancelled or refused message is not posted).
+          return inputDelivery.deliverGeneratedText(text, state.working ? 'steer' : 'followup')
         },
       })
     },

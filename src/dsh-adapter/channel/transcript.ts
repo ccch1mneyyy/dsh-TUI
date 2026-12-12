@@ -229,12 +229,13 @@ export function harnessToolResultView(
   // The task timeline's `timeline_tasks` returns its machine JSON to the
   // model and a progress receipt in `meta.timeline` for clients: the card
   // shows the receipt (tree progress before → after and the changed tasks).
-  // A no-op update has no receipt and keeps the generic card.
+  // A no-op update has no receipt and keeps the generic card. One text
+  // block, one line each: the generic card joins blocks without a separator.
   if (name === TIMELINE_TASKS_TOOL) {
     const receipt = asTimelineReceipt(data.meta)
     return receipt === undefined
       ? undefined
-      : { card: 'generic', content: timelineReceiptLines(receipt).map(text => ({ type: 'text', text })) }
+      : { card: 'generic', content: [{ type: 'text', text: timelineReceiptLines(receipt).join('\n') }] }
   }
   const lower = name.toLowerCase()
   const isGoalTool = lower.includes('goal')

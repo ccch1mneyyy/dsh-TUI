@@ -34,6 +34,7 @@ import type {
   TimelineView,
 } from '../adapter/ports/channel-view.js'
 import { timelineStatusLabel } from '../channel/timeline.js'
+import { WORKING_GATE_NOTICES } from '../commands.js'
 import { t } from '../i18n.js'
 import { attachSessionProjection, createSessionProjectionStore, type SessionProjectionStore } from './session-projection-store.js'
 
@@ -225,8 +226,12 @@ export interface TimelineSource {
 export interface TimelineEditHost {
   /** Whether a turn is running (a tree removal waits for an idle session). */
   working(): boolean
-  /** Post a visible user message to the session; throws when it cannot. */
-  post(text: string): void
+  /**
+   * Post a visible user message to the session. Resolves whether the session
+   * admitted it: false when an input plugin cancelled it, the backend refused
+   * it, or the session changed meanwhile.
+   */
+  post(text: string): Promise<boolean>
 }
 
 /** The slice of `ctx.timeline` this adapter calls (shape-probed, never imported). */
@@ -321,8 +326,9 @@ export async function runTimelineEdit(
         return { ok: true, posted: false }
       case 'remove': {
         // The service runs a removal as agent maintenance and tells the agent
-        // itself; the web client only offers it while the turn is idle.
-        if (host.working()) return { ok: false, reason: 'busy' }
+        // itself; the web client only offers it while the turn is idle (the
+        // same rule as importing a plan with /timeline, hence one notice).
+        if (host.working()) return { ok: false, reason: 'busy', message: t(WORKING_GATE_NOTICES.timeline) }
         const result = await service.edit({ action: 'remove', sessionId, tree: request.tree })
         return { ok: true, posted: isRecord(result) && result.notified === true }
       }
@@ -339,16 +345,18 @@ export async function runTimelineEdit(
         if (!isRecord(result) || annotation === undefined) throw new Error('Invalid Timeline request response')
         // An overlapping request is still awaiting the plan: nothing new to send.
         if (result.dispatch !== true) return { ok: true, posted: false }
-        let delivery: 'accepted' | 'unknown' = 'accepted'
+        // Saving and admission are separate outcomes: the request stays saved
+        // either way, and only an admitted message counts as delivered.
+        let delivery: 'accepted' | 'unknown' = 'unknown'
         try {
-          host.post([
+          const admitted = await host.post([
             `${t('task-timeline-msg-title')} · ${t('task-timeline-msg-controls')}`,
             messageContext(annotation, result.context),
             `${annotation.text}\n${t('task-timeline-msg-control-reply')}`,
           ].join('\n\n'))
+          if (admitted) delivery = 'accepted'
         } catch {
-          // Saving and admission are separate outcomes: the request stays saved.
-          delivery = 'unknown'
+          // Not admitted: the request stays saved as undelivered.
         }
         try {
           await service.edit({ action: 'delivery', sessionId, id: annotation.id, delivery })
@@ -363,14 +371,15 @@ export async function runTimelineEdit(
         const annotation = isRecord(result) ? asAnnotation(result.annotation) : undefined
         if (!isRecord(result) || annotation === undefined) throw new Error('Invalid Timeline annotation response')
         if (annotation.reply !== null) return { ok: true, posted: false }
+        // The note is saved either way; it is posted only when admitted.
         try {
-          host.post([
+          const admitted = await host.post([
             `${t('task-timeline-msg-title')} · ${t('task-timeline-msg-discussion')}`,
             messageContext(annotation, result.context),
             t('task-timeline-msg-annotation-request'),
             `${t('task-timeline-msg-user')}:\n${annotation.text}`,
           ].join('\n\n'))
-          return { ok: true, posted: true }
+          return { ok: true, posted: admitted }
         } catch {
           return { ok: true, posted: false }
         }

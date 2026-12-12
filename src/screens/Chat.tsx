@@ -4825,6 +4825,12 @@ export function Chat({
         // opens the task-timeline panel once its projection registers it.
         if (!channel.commandList.some(command => command.external && command.name === 'timeline')) return false
         setHelpOpen(false)
+        // Importing a plan needs an idle session (the plugin refuses it too,
+        // in English only); a bare /timeline only prints its usage.
+        if (rawInput.trim() !== '' && channel.working) {
+          channel.notify(t(WORKING_GATE_NOTICES.timeline), { color: 'warning' })
+          return true
+        }
         return runExternalCommand(name, rawInput, images, { report: true, onSuccess: requestTaskTimelinePanelOpen })
       }
       case 'tips':
@@ -7769,8 +7775,9 @@ export function Chat({
             idleDismissal
           />
         )}
-        {/* 任务时间线同理：分栏画着它时由右栏承载，否则底部一行进度。 */}
-        {!(sidePanel.split && sidePanel.enabledPanelIds.includes(TASK_TIMELINE_PANEL_ID))
+        {/* 任务时间线：分栏正显示它（活动面板）时由右栏承载；否则底部一行进度——
+            非活动面板是 display:none，启用了也看不见。 */}
+        {!(sidePanel.split && sidePanel.activePanelId === TASK_TIMELINE_PANEL_ID)
           && timelineHasContent(taskTimeline) && taskTimeline.trees.length > 0 && (
           <TaskTimelineStrip timeline={taskTimeline} />
         )}

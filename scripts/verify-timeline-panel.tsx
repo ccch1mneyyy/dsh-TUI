@@ -17,18 +17,37 @@
  *  G. 注册生命周期：投影有内容才注册、消失即撤下；`/timeline` 成功后的打开请求等面板进入
  *     启用集合再经 panel bridge 发出、过期请求作废；
  *  H. 底栏一行进度（分栏不可用时的回退）；
- *  I. 执行主机：workingDirectoryHost 收窄与信息栏「执行主机」行。
+ *  I. 执行主机：workingDirectoryHost 收窄与信息栏「执行主机」行；
+ *  J. 时间线消息的投递：自有入口不读也不消费聊天输入框暂存的上下文（附件 chip、
+ *     图片、IDE 选区），只有会话真正接收才算 posted / delivery=accepted
+ *     （tui/input 取消、handled、后端拒收都记 unknown / 未发出）；
+ *  K. 真实侧栏键分发：留言框里 Ctrl+V 走剪贴板粘贴，只写入仍打开的那次编辑。
+ *
+ * HOME 先隔离（真 channel 的提交会写 ~/.dsh-tui）：fake-home 必须是第一个 import。
  *
  * Run: node --import tsx/esm scripts/verify-timeline-panel.tsx
  */
 process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_LANG = 'en'
 
-import { readFileSync } from 'node:fs'
+import fakeHome from './lib/fake-home.mjs'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
+import { Context } from '@deepseek-ai/cordis'
 import React from 'react'
 import xtermHeadless from '@xterm/headless'
-import { render, ThemeProvider, AlternateScreen, Box, useInput } from '../src/ui.js'
+import { render, ThemeProvider, AlternateScreen, Box, Text, useInput, useTerminalSize } from '../src/ui.js'
+import { SidePanelLayout } from '../src/components/sidePanel/SidePanelLayout.js'
+import { SidePanelColumn } from '../src/components/sidePanel/SidePanelColumn.js'
+import { useSidePanel } from '../src/components/sidePanel/useSidePanel.js'
+import { setBtwClipboardReaderForTest } from '../src/components/sidePanel/btw/useBtwComposerPaste.js'
+import { applySidePanelOpen, applySidePanelPanels, applySidePanelRatio } from '../src/tuiDisplayPrefs.js'
+import { AssistantToolUseMessage } from '../src/components/messages/AssistantToolUseMessage.js'
+import { createChannel } from '../src/dsh-adapter/channel.js'
+import { createInputDelivery } from '../src/dsh-adapter/channel/input-delivery.js'
+import { createChannelOwner } from '../src/dsh-adapter/channel/owner.js'
+import { WORKING_GATE_NOTICES } from '../src/commands.js'
 import { SidePanelRuntimeContext, PanelContext } from '../src/components/sidePanel/SidePanelRuntimeContext.js'
 import { TaskTimelinePanel } from '../src/components/sidePanel/timeline/TaskTimelinePanel.js'
 import {
@@ -42,16 +61,19 @@ import {
   timelineCounts, timelineHasContent,
 } from '../src/channel/timeline.js'
 import { asTimelineReceipt, asTimelineView, createTimelineStore, runTimelineEdit, TIMELINE_PROJECTION_KEY } from '../src/dsh-adapter/timeline.js'
-import { asExecutionHost } from '../src/dsh-adapter/execution-host.js'
+import { asExecutionHost, createExecutionHostStore, EXECUTION_HOST_PROJECTION_KEY } from '../src/dsh-adapter/execution-host.js'
 import { harnessToolResultView } from '../src/dsh-adapter/channel/transcript.js'
 import { stringWidth } from '../src/ink/stringWidth.js'
 import type { ProjectionRegistryLike } from '../src/dsh-adapter/activity-store.js'
 import type { TimelineEditOutcome, TimelineEditRequest, TimelineView } from '../src/adapter/ports/channel-view.js'
 import { settled, sleep } from './lib/term-test.mjs'
-import { setLang } from '../src/i18n.js'
+import { setLang, t } from '../src/i18n.js'
+import type { TimelineSource } from '../src/dsh-adapter/timeline.js'
 
 // Static imports evaluate before the env pin above: pin the copy language explicitly.
 setLang('en')
+
+mkdirSync(join(fakeHome, '.dsh-tui'), { recursive: true })
 
 // @xterm/headless is CommonJS: its named export only resolves through the default object.
 const XTerm = xtermHeadless.Terminal
@@ -115,6 +137,27 @@ check('model: retired work is out of the plan', !measures.has('old') && !flatten
 check('model: rows are depth-first in authored order',
   flattenTimeline(mainTree.tasks).map(row => `${row.task.id}:${row.depth}`).join(',') === 'store:0,panel:0,panel-tree:1,panel-reports:1,actions:0')
 check('model: a child inherits its group\'s priority', effectivePriorities(mainTree.tasks).get('panel-tree') === 'P1')
+{
+  // A live task under a retired or a missing parent cannot come from the
+  // producer's writer; when one arrives anyway, rows, counts and the measure
+  // agree that it is not in the plan (the producer's measureAll and the web
+  // tree both walk from the root).
+  const base = mainTree.tasks.find(task => task.id === 'store')!
+  const orphans = [
+    ...mainTree.tasks,
+    { ...base, id: 'under-retired', parent: 'old', title: 'Under retired', status: 'active' as const, done: [0, 1] as const },
+    { ...base, id: 'under-missing', parent: 'gone', title: 'Under missing', status: 'blocked' as const, done: [0, 1] as const },
+  ]
+  const orphanRows = flattenTimeline(orphans).map(row => row.task.id)
+  const orphanCounts = timelineCounts(orphans)
+  const orphanMeasure = measureTimeline(orphans, true)
+  check('model: a task under a retired or missing parent is not listed',
+    !orphanRows.includes('under-retired') && !orphanRows.includes('under-missing'), orphanRows.join(','))
+  check('model: …not counted', JSON.stringify(orphanCounts) === JSON.stringify(timelineCounts(mainTree.tasks)), JSON.stringify(orphanCounts))
+  check('model: …and not measured (the root is unchanged)',
+    !orphanMeasure.has('under-retired') && !orphanMeasure.has('under-missing')
+    && orphanMeasure.get(null)?.progress === measureTimeline(mainTree.tasks, true).get(null)?.progress)
+}
 const counts = timelineCounts(mainTree.tasks)
 check('model: leaf counts', counts.leaves === 4 && counts.done === 1 && counts.active === 1 && counts.blocked === 1 && counts.paused === 1, JSON.stringify(counts))
 check('model: bar cells always sum to the width', [1, 7, 10, 33].every(width => timelineBarCells(parts, width).reduce((sum, item) => sum + item.cells, 0) === width))
@@ -185,6 +228,27 @@ published.set(SID, fixture.wire)
 for (const handler of ctx.handlers['internal/service'] ?? []) handler('timeline')
 check('store: the service coming back re-reads it', store.timelineOf(SID)?.trees.length === 2)
 
+{
+  // The exec-host bundle switched off: its projection goes without a change
+  // event, so the store re-reads the bound session on the profile write.
+  const hosts = new Map<string, unknown>([[SID, { id: 'ssh-1', cwd: '/srv/app' }]])
+  const hostRegistry: ProjectionRegistryLike = {
+    onChanged() { return () => undefined },
+    getProjections(session, keys) {
+      const id = String((session as { id: unknown }).id)
+      return { values: hosts.has(id) && keys?.includes(EXECUTION_HOST_PROJECTION_KEY) ? { [EXECUTION_HOST_PROJECTION_KEY]: hosts.get(id) } : {} }
+    },
+    snapshot() { throw new Error('snapshot is the pre-0.2.3 read') },
+  }
+  const hostCtx = fakeCtx(hostRegistry)
+  const hostStore = createExecutionHostStore(hostCtx as never)
+  hostStore.seed({ id: SID })
+  check('exec host store: the bound session reads its host', hostStore.hostOf(SID)?.id === 'ssh-1')
+  hosts.delete(SID)
+  for (const handler of hostCtx.handlers['plugin-manager/changed'] ?? []) handler()
+  check('exec host store: disabling the bundle clears the host on the profile write', hostStore.hostOf(SID) === undefined)
+}
+
 // ── D. edits through a fake ctx.timeline.edit ─────────────────────────────
 interface EditCall { readonly action: string; readonly [key: string]: unknown }
 function fakeService(reply: (input: EditCall) => unknown): { calls: EditCall[]; edit(input: unknown): Promise<unknown> } {
@@ -222,7 +286,7 @@ const controlReply = (dispatch: boolean) => (input: EditCall): unknown => {
   const service = fakeService(controlReply(true))
   ctx.services.timeline = service
   const posts: string[] = []
-  const host = { working: () => false, post: (text: string) => { posts.push(text) } }
+  const host = { working: () => false, post: async (text: string) => { posts.push(text); return true } }
   let outcome = await store.edit(SID, { kind: 'priority', tree: TREE, task: 'panel-tree', priority: 'P0' }, host)
   check('edit: priority payload', outcome.ok && JSON.stringify(service.calls[0]) === JSON.stringify({ action: 'priority', sessionId: SID, tree: TREE, task: 'panel-tree', priority: 'P0' }),
     JSON.stringify(service.calls[0]))
@@ -239,7 +303,7 @@ const controlReply = (dispatch: boolean) => (input: EditCall): unknown => {
   check('edit: delivery is recorded as accepted after the post',
     JSON.stringify(service.calls[2]) === JSON.stringify({ action: 'delivery', sessionId: SID, id: control.id, delivery: 'accepted' }) && outcome.ok && outcome.posted,
     JSON.stringify(service.calls[2]))
-  outcome = await store.edit(SID, { kind: 'control', action: 'resume', tree: TREE }, { working: () => true, post: () => { throw new Error('closed') } })
+  outcome = await store.edit(SID, { kind: 'control', action: 'resume', tree: TREE }, { working: () => true, post: () => Promise.reject(new Error('closed')) })
   check('edit: a post that fails records delivery=unknown and reports not posted',
     service.calls[3]?.action === 'control' && JSON.stringify(service.calls[3]?.target) === JSON.stringify({ kind: 'tree', tree: TREE })
     && service.calls[4]?.delivery === 'unknown' && outcome.ok && !outcome.posted, JSON.stringify(service.calls.slice(3)))
@@ -249,15 +313,27 @@ const controlReply = (dispatch: boolean) => (input: EditCall): unknown => {
   check('edit: a note is posted with the user message and the reply instruction',
     outcome.ok && outcome.posted && posts[1]!.startsWith('Timeline · Discussion') && posts[1]!.includes('Latest update: Rows render; details next')
     && posts[1]!.endsWith('User message:\nWhy the wait?') && posts[1]!.includes(' · Active'), posts[1] ?? '')
-  outcome = await store.edit(SID, { kind: 'remove', tree: TREE }, { working: () => true, post: () => undefined })
-  check('edit: a tree removal waits for an idle session (no service call)', !outcome.ok && outcome.reason === 'busy' && service.calls.length === 6)
+  outcome = await store.edit(SID, { kind: 'remove', tree: TREE }, { working: () => true, post: async () => true })
+  check('edit: a tree removal waits for an idle session (no service call, the shared mid-turn notice)',
+    !outcome.ok && outcome.reason === 'busy' && outcome.message === t(WORKING_GATE_NOTICES.timeline) && service.calls.length === 6,
+    JSON.stringify(outcome))
   outcome = await store.edit(SID, { kind: 'remove', tree: TREE }, host)
   check('edit: remove payload', outcome.ok && outcome.posted && JSON.stringify(service.calls[6]) === JSON.stringify({ action: 'remove', sessionId: SID, tree: TREE }))
   const quiet = fakeService(controlReply(false))
   ctx.services.timeline = quiet
   const quietPosts: string[] = []
-  outcome = await store.edit(SID, { kind: 'control', action: 'pause', tree: TREE, task: 'panel-tree' }, { working: () => false, post: text => { quietPosts.push(text) } })
+  outcome = await store.edit(SID, { kind: 'control', action: 'pause', tree: TREE, task: 'panel-tree' }, { working: () => false, post: async text => { quietPosts.push(text); return true } })
   check('edit: a request still awaiting the plan posts nothing and records no delivery', outcome.ok && !outcome.posted && quietPosts.length === 0 && quiet.calls.length === 1)
+  // Admission refused (an input plugin cancelled it, the backend refused it,
+  // or the session changed): the request stays saved, recorded undelivered.
+  const refused = fakeService(controlReply(true))
+  ctx.services.timeline = refused
+  const refusedHost = { working: () => false, post: async () => false }
+  outcome = await store.edit(SID, { kind: 'control', action: 'pause', tree: TREE, task: 'panel-tree' }, refusedHost)
+  check('edit: a request whose message is not admitted records delivery=unknown and is not posted',
+    outcome.ok && !outcome.posted && refused.calls[1]?.action === 'delivery' && refused.calls[1]?.delivery === 'unknown', JSON.stringify(refused.calls))
+  outcome = await store.edit(SID, { kind: 'annotate', target: { kind: 'tree', tree: TREE }, text: 'Status?' }, refusedHost)
+  check('edit: a note whose message is not admitted is saved but not posted', outcome.ok && !outcome.posted && refused.calls[2]?.action === 'annotate')
   ctx.services.timeline = fakeService(() => new Error('Unknown available Timeline task'))
   outcome = await store.edit(SID, { kind: 'priority', tree: TREE, task: 'x', priority: null }, host)
   check('edit: a service refusal resolves failed with its message', !outcome.ok && outcome.reason === 'failed' && outcome.message === 'Unknown available Timeline task')
@@ -276,7 +352,8 @@ const controlReply = (dispatch: boolean) => (input: EditCall): unknown => {
 
 // ── E. timeline_tasks tool card ────────────────────────────────────────────
 const card = harnessToolResultView('timeline_tasks', { meta: fixture.meta } as never)
-const cardLines = (card?.content ?? []).map(block => (block as { text?: string }).text ?? '')
+check('card: the receipt is one text block (the generic card joins blocks without a separator)', card?.content?.length === 1)
+const cardLines = ((card?.content?.[0] as { text?: string } | undefined)?.text ?? '').split('\n')
 check('card: the receipt renders a progress card', card?.card === 'generic' && cardLines[0] === '◆ Ship the timeline panel · 0% → 35%', cardLines[0] ?? 'none')
 check('card: one line per changed task with its move and note',
   cardLines[1] === '✓ Projection store · 0% → 100% · Narrowed the wire value' && cardLines[2] === '● Task tree view · 0% → 33% · Rows render; details next',
@@ -284,7 +361,7 @@ check('card: one line per changed task with its move and note',
 const many = structuredClone(fixture.meta) as { timeline: { total: number } }
 many.timeline.total = 9
 check('card: changes beyond the six listed are counted', asTimelineReceipt(many) !== undefined
-  && (harnessToolResultView('timeline_tasks', { meta: many } as never)?.content ?? []).some(block => (block as { text?: string }).text === '+7 more changes'))
+  && ((harnessToolResultView('timeline_tasks', { meta: many } as never)?.content?.[0] as { text?: string } | undefined)?.text ?? '').split('\n').includes('+7 more changes'))
 check('card: a no-op update (null receipt) keeps the generic card', harnessToolResultView('timeline_tasks', { meta: { timeline: null } } as never) === undefined)
 check('card: a malformed receipt keeps the generic card', harnessToolResultView('timeline_tasks', { meta: { timeline: { tree: 1 } } } as never) === undefined)
 
@@ -296,6 +373,7 @@ const captured: { handler: ((input: string, key: Record<string, boolean | undefi
 }
 interface FakeChannel {
   timeline: TimelineView | undefined
+  sessionId: string
   version: number
   edits: TimelineEditRequest[]
   notes: string[]
@@ -309,6 +387,7 @@ const listeners = new Set<() => void>()
 function makeChannel(timeline: TimelineView | undefined): FakeChannel {
   const channel: FakeChannel = {
     timeline,
+    sessionId: 'sess-1',
     version: 0,
     edits: [],
     notes: [],
@@ -447,16 +526,54 @@ const unregisterForHint = panelStore.register(TASK_TIMELINE_PANEL, 'builtin')
     await press(A.stdin, 'a')
     check('note: a opens the note editor for the focused task', await settled(() => has(A.lines(), 'Note → Edit actions')))
     await press(A.stdin, 'Is review done?')
+    channel.respond = () => Promise.resolve({ ok: false, reason: 'failed', message: 'Too long' })
     await press(A.stdin, '\r')
-    check('note: Enter sends the note to the focused task', await settled(() => channel.edits.length === 4)
-      && JSON.stringify(channel.edits[3]) === JSON.stringify({ kind: 'annotate', target: { kind: 'task', tree: TREE, task: 'actions' }, text: 'Is review done?' }), JSON.stringify(channel.edits[3]))
-    check('note: the editor closes after sending', await settled(() => !has(A.lines(), 'Note → ')))
+    check('note: a note the service refuses keeps the editor, its target and its text',
+      await settled(() => channel.edits.length === 4 && channel.notes.some(note => note.includes('Timeline edit failed: Too long')))
+      && await settled(() => has(A.lines(), 'Note → Edit actions') && has(A.lines(), 'Is review done?')), A.lines().join('\n'))
+    channel.respond = () => Promise.resolve({ ok: true, posted: true })
+    await press(A.stdin, '\r')
+    check('note: Enter sends the note to the focused task', await settled(() => channel.edits.length === 5)
+      && JSON.stringify(channel.edits[4]) === JSON.stringify({ kind: 'annotate', target: { kind: 'task', tree: TREE, task: 'actions' }, text: 'Is review done?' }), JSON.stringify(channel.edits[4]))
+    check('note: the editor closes once the note is saved', await settled(() => !has(A.lines(), 'Note → ')))
+
+    await press(A.stdin, 'a')
+    await settled(() => has(A.lines(), 'Note → Edit actions'))
+    await press(A.stdin, 'x'.repeat(4001))
+    await press(A.stdin, '\r')
+    check('note: a note over the producer\'s 4000-character limit is refused locally, the editor stays',
+      await settled(() => channel.notes.some(note => note.includes('the limit is 4000'))) && channel.edits.length === 5 && has(A.lines(), 'Note → Edit actions'),
+      channel.notes.slice(-2).join(' | '))
+    await press(A.stdin, '\x1b')
+    await settled(() => !has(A.lines(), 'Note → '))
+
+    // A session switch while a note is open: the note belongs to the old one.
+    await press(A.stdin, 'a')
+    await settled(() => has(A.lines(), 'Note → '))
+    await press(A.stdin, 'stale note')
+    channel.sessionId = 'sess-2'
+    channel.version += 1
+    for (const listener of [...listeners]) listener()
+    check('session: a switch discards the open note', await settled(() => !has(A.lines(), 'Note → ') && !has(A.lines(), 'stale note')))
+    await press(A.stdin, '\r')
+    await sleep(60) // 固定窗:探针 换会话后 Enter 不得把旧会话的留言发出去
+    check('session: Enter after the switch sends nothing', channel.edits.length === 5, JSON.stringify(channel.edits.slice(5)))
+    await press(A.stdin, DOWN)
+    await press(A.stdin, 'p')
+    check('session: (precondition) a choice is open', await settled(() => has(A.lines(), 'Priority: 0 urgent')), A.lines().join('\n'))
+    channel.sessionId = 'sess-3'
+    channel.version += 1
+    for (const listener of [...listeners]) listener()
+    check('session: a switch discards an open choice too', await settled(() => !has(A.lines(), 'Priority: 0 urgent')))
+    await press(A.stdin, '0')
+    await sleep(60) // 固定窗:探针 换会话后选择键不得落到新会话
+    check('session: the choice key after the switch sends nothing', channel.edits.length === 5)
 
     await press(A.stdin, 'd')
-    check('remove: d asks for confirmation first', await settled(() => has(A.lines(), 'Press d again to remove')) && channel.edits.length === 4)
+    check('remove: d asks for confirmation first', await settled(() => has(A.lines(), 'Press d again to remove')) && channel.edits.length === 5)
     await press(A.stdin, 'd')
-    check('remove: the second d removes the tree', await settled(() => channel.edits.length === 5)
-      && JSON.stringify(channel.edits[4]) === JSON.stringify({ kind: 'remove', tree: TREE }), JSON.stringify(channel.edits[4]))
+    check('remove: the second d removes the tree', await settled(() => channel.edits.length === 6)
+      && JSON.stringify(channel.edits[5]) === JSON.stringify({ kind: 'remove', tree: TREE }), JSON.stringify(channel.edits[5]))
 
     channel.respond = () => Promise.resolve({ ok: false, reason: 'unavailable' })
     await press(A.stdin, ' ')
@@ -501,8 +618,72 @@ const unregisterForHint = panelStore.register(TASK_TIMELINE_PANEL, 'builtin')
   } finally {
     await B.unmount()
   }
+
+  // PgUp/PgDn read a focused item taller than the viewport before moving on
+  // (no mouse): a 25-item report in a 15-row body.
+  const items = Array.from({ length: 25 }, (_, index) => `item ${String(index + 1).padStart(2, '0')}`)
+  const T0 = Date.UTC(2026, 0, 5, 9, 0, 0)
+  const tall: TimelineView = {
+    ...view,
+    reports: [
+      { id: 'report-tall', level: 0, start: T0 + 3_600_000, end: T0 + 4_500_000, source: 'model', summary: { progress: items, uncertainties: [], userActions: [] } },
+      { id: 'report-short', level: 0, start: T0, end: T0 + 900_000, source: 'model', summary: { progress: ['short one'], uncertainties: [], userActions: [] } },
+    ],
+  }
+  panelSize = { width: 46, height: 18 }
+  const P = await mount(<Harness channel={makeChannel(tall)} />)
+  const PGDN = '\x1b[6~'
+  const PGUP = '\x1b[5~'
+  const focusedReport = (lines: string[]): string => lines.find(line => /^ ›\d/u.test(line) || line.includes('›') && /\d\d:\d\d/u.test(line)) ?? ''
+  try {
+    await settled(() => has(P.lines(), 'Whole plan'))
+    await press(P.stdin, '\t')
+    check('paging: the tall report opens at its top', await settled(() => has(P.lines(), 'item 01') && !has(P.lines(), 'item 25')))
+    const tallHeader = focusedReport(P.lines())
+    await press(P.stdin, PGDN)
+    check('paging: PgDn scrolls inside the focused tall report to its end',
+      await settled(() => has(P.lines(), 'item 25') && !has(P.lines(), 'item 01')), P.lines().join('\n'))
+    // Focus did not jump: the next report (whose block follows item 25) is not pulled into view.
+    check('paging: focus stays on the tall report while it scrolls', !has(P.lines(), 'short one'), P.lines().join('\n'))
+    await press(P.stdin, PGDN)
+    check('paging: at its end PgDn moves focus to the next report',
+      await settled(() => has(P.lines(), 'short one') && focusedReport(P.lines()) !== '' && focusedReport(P.lines()) !== tallHeader),
+      P.lines().join('\n'))
+    await press(P.stdin, PGUP)
+    check('paging: PgUp goes back to the tall report from its top', await settled(() => has(P.lines(), 'item 01') && focusedReport(P.lines()) === tallHeader),
+      P.lines().join('\n'))
+    await press(P.stdin, PGDN)
+    await press(P.stdin, PGUP)
+    check('paging: PgUp scrolls back inside the tall report before leaving it',
+      await settled(() => has(P.lines(), 'item 01') && focusedReport(P.lines()) === tallHeader), P.lines().join('\n'))
+  } finally {
+    await P.unmount()
+  }
 }
 unregisterForHint()
+
+// ── E2. the receipt card through the real tool-card renderer ──────────────
+{
+  const C = await mount(
+    <AssistantToolUseMessage
+      tool={{ callId: 'tl-1', name: 'timeline_tasks', argsText: '', status: 'ok', startedAt: 0, durationMs: 5, resultView: card } as never}
+      marginTopOnTurn={false}
+      verbose
+    />,
+    100,
+  )
+  try {
+    const rendered = await settled(() => has(C.lines(), '◆ Ship the timeline panel'))
+    const ls = C.lines()
+    const summary = ls.find(line => line.includes('◆ Ship the timeline panel')) ?? ''
+    check('card render: the summary sits on its own line', rendered && summary.includes('0% → 35%') && !summary.includes('Projection store'), summary)
+    check('card render: each change is on its own line',
+      ls.some(line => line.includes('✓ Projection store · 0% → 100%') && !line.includes('Task tree view'))
+      && ls.some(line => line.includes('● Task tree view · 0% → 33%') && !line.includes('Projection store')), ls.filter(Boolean).join('\n'))
+  } finally {
+    await C.unmount()
+  }
+}
 
 // ── G. registration lifecycle ────────────────────────────────────────────
 {
@@ -587,6 +768,170 @@ check('exec host: narrowing', asExecutionHost({ id: 'ssh-1', cwd: '/srv/app' })?
     check('info: the exec host row shows the remote host and directory', await settled(() => I.lines().some(line => line.includes('Exec host') && line.includes('ssh-1:/srv/app'))))
   } finally {
     await I.unmount()
+  }
+}
+
+// ── J. delivery of timeline messages ─────────────────────────────────────
+{
+  // J1: the generated-text entry itself. The composer, the IDE selection and
+  // the staged "Send to Chat" contexts throw when touched: a timeline message
+  // must neither read nor consume them.
+  const owner = createChannelOwner()
+  let decision: unknown
+  let accept = true
+  const submitted: { text: string; blocks: readonly { type: string; text?: string }[]; placement: string }[] = []
+  const session = {
+    status: 'idle',
+    submit: async (input: { text: string; blocks: readonly { type: string; text?: string }[] }, placement: string) => {
+      submitted.push({ text: input.text, blocks: input.blocks, placement })
+      return accept ? { accepted: true } : { accepted: false, reason: 'backend refused' }
+    },
+  }
+  const host = {
+    logger: { warn: () => undefined },
+    runtime: {},
+    get: () => undefined,
+    dispatchDecision: async () => decision,
+    dispatchNotification: async () => undefined,
+    installDecisionGuard: () => undefined,
+    markDecisionDispatchTopology: () => () => undefined,
+    localSettingsSections: () => undefined,
+  }
+  const untouchable = (what: string) => () => { throw new Error(`${what} must not be read`) }
+  const composer = new Proxy({}, { get: (_target, prop) => untouchable(`composer.${String(prop)}`) })
+  const notes: string[] = []
+  const delivery = createInputDelivery(
+    host as never, owner, { session } as never,
+    () => ({ cwd: '/tmp/demo', workingDirectory: undefined, agentId: 'agent-1', agentBindingGeneration: 0 }),
+    text => { notes.push(text); return () => undefined },
+    () => undefined, () => undefined,
+    composer as never, untouchable('selection') as never, () => undefined, undefined, undefined,
+    untouchable('consumeAttachedContexts') as never,
+  )
+  const text = 'Timeline · Discussion\n\nPlan: Fix @src/a.ts [Image #1]'
+  check('delivery: an admitted timeline message resolves true', await delivery.deliverGeneratedText(text, 'followup') === true, notes.join(' | '))
+  check('delivery: …as plain text, no staged context, no @ attachment',
+    submitted.length === 1 && submitted[0]!.blocks.length === 1 && submitted[0]!.blocks[0]!.text === text && submitted[0]!.placement === 'followup',
+    JSON.stringify(submitted[0]))
+  check('delivery: …and no stale-placeholder warning for a bracket in a plan title', !notes.some(note => note.includes('Image #1')), notes.join(' | '))
+  decision = { cancel: true, reason: 'input plugin said no' }
+  check('delivery: a tui/input cancel resolves false and submits nothing',
+    await delivery.deliverGeneratedText('cancel me', 'steer') === false && submitted.length === 1 && notes.includes('input plugin said no'))
+  decision = { handled: true }
+  check('delivery: a handled line resolves false', await delivery.deliverGeneratedText('handled', 'followup') === false && submitted.length === 1)
+  decision = undefined
+  accept = false
+  check('delivery: a backend refusal resolves false', await delivery.deliverGeneratedText('refused', 'followup') === false && submitted.length === 2
+    && notes.includes('backend refused'))
+  owner.dispose()
+}
+{
+  // J2: through a real channel. A staged "Send to Chat" context stays for the
+  // user's own next submit and never rides along with a timeline message;
+  // an admitted request is recorded accepted.
+  const delivered: { content: readonly { type: string; text?: string }[] }[] = []
+  const agent = {
+    id: 'agent-a', status: 'idle', options: {},
+    ctx: { on: () => () => undefined },
+    session: { id: 'sess-a', seq: 0, events: [], header: {} },
+    followup(message: { content: readonly { type: string; text?: string }[] }) { delivered.push(message) },
+    steer(message: { content: readonly { type: string; text?: string }[] }) { delivered.push(message) },
+    inbox: { remove: () => true },
+    cancel() {},
+    whenIdle: () => Promise.resolve(),
+  }
+  const ctx = new Context()
+  ctx.provide('agents', { get: () => undefined, create: () => Promise.reject(new Error('no new sessions here')) })
+  const service = fakeService(controlReply(true))
+  const source: TimelineSource = {
+    timelineOf: () => undefined,
+    subscribe: () => () => undefined,
+    seed: () => undefined,
+    edit: (sessionId, request, editHost) => runTimelineEdit(service, sessionId, request, editHost),
+  }
+  const channel = createChannel(ctx, agent as never, { model: 'm0', cwd: '/tmp/demo', provider: 'p0', activity: false, timeline: source } as never)
+  try {
+    channel.attachContext({ source: 'panel', sourceId: 'job-142', title: 'Job #142', content: 'boom' })
+    const outcome = await channel.editTimeline({ kind: 'annotate', target: { kind: 'tree', tree: TREE }, text: 'Status?' })
+    check('channel: an admitted note is posted', outcome.ok && outcome.posted, JSON.stringify(outcome))
+    check('channel: the timeline message carries none of the staged context',
+      await settled(() => delivered.length === 1) && delivered[0]!.content.length === 1 && (delivered[0]!.content[0]!.text ?? '').startsWith('Timeline · Discussion'),
+      JSON.stringify(delivered[0]?.content))
+    check('channel: the staged context is still staged afterwards', channel.attachedContexts.length === 1)
+    channel.submit('my own message')
+    check('channel: the next chat submit carries the staged context',
+      await settled(() => delivered.length === 2) && delivered[1]!.content.length === 2 && (delivered[1]!.content[1]!.text ?? '').includes('title="Job #142"'),
+      JSON.stringify(delivered[1]?.content))
+    const control = await channel.editTimeline({ kind: 'control', action: 'pause', tree: TREE })
+    const deliveryCall = service.calls.find(call => call.action === 'delivery')
+    check('channel: an admitted request is recorded accepted and posted',
+      control.ok && control.posted && deliveryCall?.delivery === 'accepted', JSON.stringify(service.calls))
+  } finally {
+    channel.releaseContributions()
+  }
+}
+
+// ── K. real side-panel key dispatch: paste into the open note ─────────────
+{
+  const channel = makeChannel(view)
+  function PanelFixture(): React.ReactNode {
+    const size = useTerminalSize()
+    const sp = useSidePanel({ columns: size.columns, fullscreen: true, editorOpen: false })
+    React.useEffect(() => { sp.focusPanel() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+    const [, bump] = React.useState(0)
+    React.useEffect(() => channel.subscribe(() => bump(value => value + 1)), [])
+    useInput((input, key, event) => {
+      if (key.wheelUp || key.wheelDown) return
+      sp.handleKey(input, key as never, event)
+    })
+    const geo = sp.geometry
+    return (
+      <SidePanelLayout
+        geometry={geo}
+        focus={sp.focus}
+        onActivateChat={sp.focusChat}
+        onActivatePanel={sp.focusPanel}
+        side={geo === null ? null : <SidePanelColumn width={geo.panel} controller={sp} channel={channel as never} />}
+      >
+        <Box flexGrow={1}><Text>chat-body</Text></Box>
+      </SidePanelLayout>
+    )
+  }
+  const unregister = panelStore.register(TASK_TIMELINE_PANEL, 'builtin')
+  applySidePanelOpen(true)
+  applySidePanelRatio(0.55)
+  applySidePanelPanels(TASK_TIMELINE_PANEL_ID)
+  let reads = 0
+  setBtwClipboardReaderForTest(() => { reads += 1; return Promise.resolve({ kind: 'text', text: 'PASTED\nTEXT' }) })
+  const R = await mount(<PanelFixture />, 140)
+  try {
+    check('dispatch: the panel mounts in the real side-panel column', await settled(() => has(R.lines(), 'Whole plan')), R.lines().join('\n'))
+    await press(R.stdin, 'a')
+    check('dispatch: a opens the note editor', await settled(() => has(R.lines(), 'Note → ')), R.lines().join('\n'))
+    await press(R.stdin, 'Hello ')
+    await press(R.stdin, '\x16') // Ctrl+V: the keymap's paste action
+    check('dispatch: Ctrl+V pastes the clipboard into the note, flattened to one line',
+      await settled(() => has(R.lines(), 'Hello PASTED TEXT')), R.lines().join('\n'))
+    await press(R.stdin, '\r')
+    check('dispatch: the pasted note is what gets sent',
+      await settled(() => channel.edits.some(edit => edit.kind === 'annotate' && edit.text === 'Hello PASTED TEXT')), JSON.stringify(channel.edits))
+    // A paste that lands after its edit closed writes nowhere.
+    let release!: () => void
+    setBtwClipboardReaderForTest(() => new Promise(resolve => { release = () => resolve({ kind: 'text', text: 'LATE' }) }))
+    await press(R.stdin, 'a')
+    await settled(() => has(R.lines(), 'Note → '))
+    await press(R.stdin, '\x16')
+    await press(R.stdin, '\x1b')
+    await settled(() => !has(R.lines(), 'Note → '))
+    await press(R.stdin, 'a')
+    await settled(() => has(R.lines(), 'Note → '))
+    release()
+    await sleep(80) // 固定窗:探针 迟到的剪贴板结果不得写进新打开的留言
+    check('dispatch: a late clipboard read never writes into a later edit', !has(R.lines(), 'LATE') && reads === 1, R.lines().join('\n'))
+  } finally {
+    setBtwClipboardReaderForTest(undefined)
+    await R.unmount()
+    unregister()
   }
 }
 

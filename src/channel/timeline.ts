@@ -52,8 +52,47 @@ function remainderPart(status: TimelineTaskStatus): 'active' | 'pending' | 'bloc
 }
 
 /**
- * Measure every non-retired task and the virtual root (`null`), weighting
- * siblings by their relative effort exactly as the producer does.
+ * The live plan: non-retired tasks grouped under their parent, siblings in
+ * the order the agent wrote them. Only what the root reaches through live
+ * parents is in the plan — the producer's `measureAll` and the web client's
+ * task tree both walk from the root, so a live task under a retired or
+ * missing parent (which the producer's writer refuses to create) is neither
+ * shown, counted nor measured anywhere here.
+ * @param tasks - one tree's tasks.
+ * @returns the children of each parent id (`null` = top level) and the
+ *   reachable tasks in depth-first order with their depth.
+ */
+function livePlan(tasks: readonly TimelineTask[]): {
+  readonly children: ReadonlyMap<string | null, readonly TimelineTask[]>
+  readonly reachable: readonly { readonly task: TimelineTask; readonly depth: number }[]
+} {
+  const children = new Map<string | null, TimelineTask[]>()
+  for (const task of tasks) {
+    if (task.status === 'retired') continue
+    const siblings = children.get(task.parent)
+    if (siblings === undefined) children.set(task.parent, [task])
+    else siblings.push(task)
+  }
+  const reachable: { task: TimelineTask; depth: number }[] = []
+  // A cycle cannot come from the producer (it rejects one); a corrupt value
+  // must still not hang the renderer.
+  const seen = new Set<string>()
+  const walk = (parent: string | null, depth: number): void => {
+    for (const task of children.get(parent) ?? []) {
+      if (seen.has(task.id)) continue
+      seen.add(task.id)
+      reachable.push({ task, depth })
+      walk(task.id, depth + 1)
+    }
+  }
+  walk(null, 0)
+  return { children, reachable }
+}
+
+/**
+ * Measure every task of the live plan (see {@link livePlan}) and the virtual
+ * root (`null`), weighting siblings by their relative effort exactly as the
+ * producer does.
  * @param tasks - one tree's tasks.
  * @param withParts - also compute the segmented-bar shares.
  * @returns the measure of each task id and of the whole tree at `null`.
@@ -62,13 +101,8 @@ export function measureTimeline(
   tasks: readonly TimelineTask[],
   withParts = false,
 ): ReadonlyMap<string | null, TimelineMeasure> {
-  const children = new Map<string | null, TimelineTask[]>()
-  for (const task of tasks) {
-    if (task.status === 'retired') continue
-    const siblings = children.get(task.parent)
-    if (siblings === undefined) children.set(task.parent, [task])
-    else siblings.push(task)
-  }
+  // Visiting from the root measures exactly the live plan's reachable tasks.
+  const { children } = livePlan(tasks)
   const result = new Map<string | null, TimelineMeasure>()
   const visiting = new Set<string | null>()
   const visit = (id: string | null): MutableMeasure | undefined => {
@@ -159,14 +193,14 @@ export interface TimelineCounts {
 }
 
 /**
- * Count the plan's leaves by status (a task with live children is a group).
+ * Count the live plan's leaves by status (a task with live children is a
+ * group; see {@link livePlan} for what is in the plan).
  * @param tasks - one tree's tasks.
  * @returns the leaf counts.
  */
 export function timelineCounts(tasks: readonly TimelineTask[]): TimelineCounts {
-  const live = tasks.filter(task => task.status !== 'retired')
-  const parents = new Set(live.map(task => task.parent))
-  const leaves = live.filter(task => !parents.has(task.id))
+  const { children, reachable } = livePlan(tasks)
+  const leaves = reachable.map(row => row.task).filter(task => (children.get(task.id)?.length ?? 0) === 0)
   const count = (status: TimelineTaskStatus): number => leaves.filter(task => task.status === status).length
   return { leaves: leaves.length, done: count('done'), active: count('active'), blocked: count('blocked'), paused: count('paused') }
 }
@@ -181,34 +215,16 @@ export interface TimelineTaskRow {
 
 /**
  * Depth-first rows of the live plan, siblings in the order the agent wrote
- * them. Retired tasks (and their subtrees) are out of the plan and skipped; a
- * task whose parent is missing is shown at the top level rather than lost.
+ * them. Retired tasks are out of the plan, and so is anything only reachable
+ * through a retired or missing parent — the same rule as the measure and the
+ * counts (see {@link livePlan}), so every row the panel draws is part of the
+ * progress it shows.
  * @param tasks - one tree's tasks.
  * @returns the rows to render.
  */
 export function flattenTimeline(tasks: readonly TimelineTask[]): readonly TimelineTaskRow[] {
-  const live = tasks.filter(task => task.status !== 'retired')
-  const ids = new Set(live.map(task => task.id))
-  const children = new Map<string | null, TimelineTask[]>()
-  for (const task of live) {
-    const parent = task.parent !== null && ids.has(task.parent) ? task.parent : null
-    const siblings = children.get(parent)
-    if (siblings === undefined) children.set(parent, [task])
-    else siblings.push(task)
-  }
-  const rows: TimelineTaskRow[] = []
-  const seen = new Set<string>()
-  const walk = (parent: string | null, depth: number): void => {
-    for (const task of children.get(parent) ?? []) {
-      if (seen.has(task.id)) continue
-      seen.add(task.id)
-      const group = (children.get(task.id)?.length ?? 0) > 0
-      rows.push({ task, depth, group })
-      walk(task.id, depth + 1)
-    }
-  }
-  walk(null, 0)
-  return rows
+  const { children, reachable } = livePlan(tasks)
+  return reachable.map(({ task, depth }) => ({ task, depth, group: (children.get(task.id)?.length ?? 0) > 0 }))
 }
 
 /**
@@ -251,6 +267,13 @@ export function latestTimelineControl(
 }
 
 /** One-cell status glyphs (the minimal-UI-safe set). */
+/**
+ * The longest note the producer saves (`annotationText` in
+ * `packages/experimental/timeline/src/records.ts`: trimmed, 1..4000 UTF-16
+ * units). Checked before sending so a long draft is not refused remotely.
+ */
+export const TIMELINE_NOTE_MAX_CHARS = 4000
+
 export const TIMELINE_STATUS_GLYPH: Readonly<Record<TimelineTaskStatus, string>> = {
   pending: '○',
   active: '●',

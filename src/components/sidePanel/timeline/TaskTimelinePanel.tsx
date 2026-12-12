@@ -13,6 +13,7 @@
 import React from 'react'
 import { Box, Text, InputCaret } from '../../../ui.js'
 import { t } from '../../../i18n.js'
+import { WORKING_GATE_NOTICES } from '../../../commands.js'
 import type { ChannelUi } from '../../../adapter/channel/ui-policy.js'
 import type {
   TimelineAnnotation,
@@ -36,6 +37,7 @@ import {
   timelineBarCells,
   timelineCounts,
   timelineStatusLabel,
+  TIMELINE_NOTE_MAX_CHARS,
   TIMELINE_STATUS_GLYPH,
   type TimelineMeasure,
   type TimelineProgressPart,
@@ -46,6 +48,7 @@ import { stringWidth } from '../../../ink/stringWidth.js'
 import type { WheelEvent } from '../../../ink/events/wheel-event.js'
 import type { Theme } from '../../../theme.js'
 import { btwComposerKey, composerWindow, type BtwComposerState } from '../btw/BtwComposer.js'
+import { insertBtwPaste, readInlinePaste } from '../btw/useBtwComposerPaste.js'
 import { panelStore } from '../PanelStore.js'
 import { useSidePanelChannel } from '../SidePanelRuntimeContext.js'
 import { usePanelInput } from '../usePanelInput.js'
@@ -65,11 +68,12 @@ type KeyFlags = SidePanelKeyFlags & { readonly tab?: boolean }
 
 type PanelView = 'tasks' | 'reports'
 
+/** Every layer above browsing belongs to the session it was opened in. */
 type Mode =
   | { readonly kind: 'browse' }
-  | { readonly kind: 'priority'; readonly tree: string; readonly task: string; readonly title: string }
-  | { readonly kind: 'confirm'; readonly tree: string; readonly title: string }
-  | { readonly kind: 'note'; readonly target: TimelineTarget; readonly label: string }
+  | { readonly kind: 'priority'; readonly sessionId: string; readonly tree: string; readonly task: string; readonly title: string }
+  | { readonly kind: 'confirm'; readonly sessionId: string; readonly tree: string; readonly title: string }
+  | { readonly kind: 'note'; readonly sessionId: string; readonly target: TimelineTarget; readonly label: string }
 
 const BROWSE: Mode = { kind: 'browse' }
 const EMPTY_DRAFT: BtwComposerState = { text: '', caret: 0 }
@@ -198,7 +202,7 @@ function controlActionFor(annotations: readonly TimelineAnnotation[], tree: stri
 
 function failureText(outcome: Extract<TimelineEditOutcome, { ok: false }>): string {
   if (outcome.reason === 'unavailable') return t('task-timeline-edit-unavailable')
-  if (outcome.reason === 'busy') return t('task-timeline-edit-busy')
+  if (outcome.reason === 'busy') return outcome.message ?? t(WORKING_GATE_NOTICES.timeline)
   return t('task-timeline-edit-failed', { err: oneLine(outcome.message ?? '') })
 }
 
@@ -212,13 +216,15 @@ function Row({ children, onClick }: { children: React.ReactNode; onClick?: () =>
 
 export function TaskTimelinePanel({ width, height, focused, visible }: PanelProps): React.ReactNode {
   const channel = useSidePanelChannel()
-  return <TaskTimelineView channel={channel} timeline={channel.timeline} width={width} height={height} focused={focused} visible={visible} />
+  return <TaskTimelineView channel={channel} timeline={channel.timeline} sessionId={channel.sessionId} width={width} height={height} focused={focused} visible={visible} />
 }
 
 /** 面板本体（与 channel 读取分开，便于无头夹具直接喂视图）。 */
-export function TaskTimelineView({ channel, timeline, width, height, focused, visible }: {
+export function TaskTimelineView({ channel, timeline, sessionId, width, height, focused, visible }: {
   readonly channel: Pick<ChannelUi, 'editTimeline' | 'notify'>
   readonly timeline: TimelineView | undefined
+  /** The bound session: an open note or choice never outlives it. */
+  readonly sessionId: string
   readonly width: number
   readonly height: number
   readonly focused: boolean
@@ -247,6 +253,26 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
     draftRef.current = next
     setDraftState(next)
   }
+  const sessionRef = React.useRef(sessionId)
+  sessionRef.current = sessionId
+  const mountedRef = React.useRef(true)
+  React.useEffect(() => () => { mountedRef.current = false }, [])
+  const pasteBusyRef = React.useRef(false)
+  // A switch (/new, /continue, a resume) rebinds the panel to another
+  // session's timeline: a note or a choice opened on the previous one must
+  // not land on this one, so it is discarded with the selection state.
+  const boundSessionRef = React.useRef(sessionId)
+  React.useEffect(() => {
+    if (boundSessionRef.current === sessionId) return
+    boundSessionRef.current = sessionId
+    setMode(BROWSE)
+    setDraft(EMPTY_DRAFT)
+    setSelectedTreeId(undefined)
+    setFocusByView({})
+    setExpandedKey(undefined)
+    setScrollTop(0)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the session only
+  }, [sessionId])
 
   // --- 数据派生 -----------------------------------------------------------
   const trees = timeline === undefined ? [] : orderedTrees(timeline)
@@ -451,7 +477,11 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
       // The channel lifetime ended under an in-flight edit: nothing to tell.
     }
   }
-  const runEdit = (request: TimelineEditRequest, success: (posted: boolean) => { text: string; color?: 'success' | 'warning' }): void => {
+  const runEdit = (
+    request: TimelineEditRequest,
+    success: (posted: boolean) => { text: string; color?: 'success' | 'warning' },
+    saved?: () => void,
+  ): void => {
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
@@ -464,6 +494,7 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
     void pending
       .then(outcome => {
         if (outcome.ok) {
+          if (mountedRef.current) saved?.()
           const message = success(outcome.posted)
           notify(message.text, message.color)
         } else {
@@ -508,14 +539,64 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
     )
   }
 
+  // The editor (target, text, caret) stays open until the service has saved
+  // the note: a refusal leaves everything in place to fix and resend. A note
+  // that is saved but not admitted to the conversation closes with a notice.
   const submitNote = (current: Extract<Mode, { kind: 'note' }>, text: string): void => {
     const body = text.trim()
     if (body === '') return
-    setMode(BROWSE)
-    setDraft(EMPTY_DRAFT)
+    if (body.length > TIMELINE_NOTE_MAX_CHARS) {
+      notify(t('task-timeline-note-too-long', { n: String(body.length), max: String(TIMELINE_NOTE_MAX_CHARS) }), 'warning')
+      return
+    }
     runEdit({ kind: 'annotate', target: current.target, text: body }, posted => posted
       ? { text: t('task-timeline-note-sent'), color: 'success' }
-      : { text: t('task-timeline-note-unconfirmed'), color: 'warning' })
+      : { text: t('task-timeline-note-unconfirmed'), color: 'warning' }, () => {
+      if (modeRef.current !== current) return
+      setMode(BROWSE)
+      setDraft(EMPTY_DRAFT)
+    })
+  }
+
+  // The app paste key (Ctrl+V / Alt+V): the btw composer's clipboard read and
+  // single-line flattening, written only into the edit that asked for it.
+  const pasteIntoNote = (current: Extract<Mode, { kind: 'note' }>): void => {
+    if (pasteBusyRef.current) return
+    pasteBusyRef.current = true
+    void readInlinePaste()
+      .then(result => {
+        if (!mountedRef.current || modeRef.current !== current || busyRef.current) return
+        if (result.kind === 'notice') {
+          notify(result.notice.text, result.notice.failure ? 'error' : 'warning')
+          return
+        }
+        const draftNow = draftRef.current
+        const next = insertBtwPaste(draftNow.text, draftNow.caret, result.text)
+        setDraft({ text: next.text, caret: next.caret })
+      })
+      .catch(() => undefined)
+      .finally(() => { pasteBusyRef.current = false })
+  }
+
+  /** Lines of the focused item, and whether it is taller than the viewport. */
+  const focusedBlockTall = focusFirst >= 0 && focusLast - focusFirst + 1 > viewport
+  /** PgDn: page through a focused item taller than the viewport, then move on. */
+  const pageDown = (): void => {
+    const page = Math.max(1, viewport - 1)
+    if (focusFirst >= 0 && focusLast >= top + viewport) {
+      setScrollTop(Math.min(maxTop, focusLast - viewport + 1, top + page))
+      return
+    }
+    moveFocus(focusedBlockTall ? 1 : page)
+  }
+  /** PgUp: back to the start of a tall focused item first, then move on. */
+  const pageUp = (): void => {
+    const page = Math.max(1, viewport - 1)
+    if (focusFirst >= 0 && focusFirst < top) {
+      setScrollTop(Math.max(focusFirst, top - page))
+      return
+    }
+    moveFocus(focusedBlockTall ? -1 : -page)
   }
 
   const moveFocus = (delta: number): void => {
@@ -544,7 +625,13 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
 
   usePanelInput((input, rawKey) => {
     const key = rawKey as KeyFlags
-    const current = modeRef.current
+    let current = modeRef.current
+    // A layer opened on another session (the switch landed between renders).
+    if (current.kind !== 'browse' && current.sessionId !== sessionRef.current) {
+      setMode(BROWSE)
+      setDraft(EMPTY_DRAFT)
+      current = BROWSE
+    }
     if (current.kind === 'note') {
       if (key.escape === true) {
         setMode(BROWSE)
@@ -553,6 +640,12 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
       }
       const result = btwComposerKey(draftRef.current, input, key, 'panel')
       if (result === null) return false
+      // While the note is being saved its text is what was sent: hold edits.
+      if (busyRef.current) return true
+      if (result.paste === true) {
+        pasteIntoNote(current)
+        return true
+      }
       if (result.state !== undefined) setDraft(result.state)
       if (result.submit === true) submitNote(current, draftRef.current.text)
       return true
@@ -585,8 +678,8 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
     if (key.escape === true || key.ctrl === true || key.meta === true) return false
     if (key.upArrow === true) { moveFocus(-1); return true }
     if (key.downArrow === true) { moveFocus(1); return true }
-    if (key.pageUp === true) { moveFocus(-Math.max(1, viewport - 1)); return true }
-    if (key.pageDown === true) { moveFocus(Math.max(1, viewport - 1)); return true }
+    if (key.pageUp === true) { pageUp(); return true }
+    if (key.pageDown === true) { pageDown(); return true }
     if (key.tab === true || input === '\t') {
       setView(previous => (previous === 'tasks' ? 'reports' : 'tasks'))
       setExpandedKey(undefined)
@@ -603,7 +696,7 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
       const target = targetOfFocus()
       if (target !== undefined) {
         setDraft(EMPTY_DRAFT)
-        setMode({ kind: 'note', target: target.target, label: target.label })
+        setMode({ kind: 'note', sessionId: sessionRef.current, target: target.target, label: target.label })
       }
       return true
     }
@@ -612,7 +705,7 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
       if (busyRef.current) return true
       const task = taskOf(focusKey)
       if (task === undefined) notify(t('task-timeline-pick-task'), 'warning')
-      else setMode({ kind: 'priority', tree: tree.id, task: task.id, title: oneLine(task.title) })
+      else setMode({ kind: 'priority', sessionId: sessionRef.current, tree: tree.id, task: task.id, title: oneLine(task.title) })
       return true
     }
     if (input === ' ') {
@@ -620,7 +713,7 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
       return true
     }
     if (input === 'd') {
-      if (!busyRef.current) setMode({ kind: 'confirm', tree: tree.id, title: oneLine(tree.title) })
+      if (!busyRef.current) setMode({ kind: 'confirm', sessionId: sessionRef.current, tree: tree.id, title: oneLine(tree.title) })
       return true
     }
     return false
@@ -705,7 +798,14 @@ export function TaskTimelineView({ channel, timeline, width, height, focused, vi
       {mode.kind === 'browse' && busy && (
         <Row><Text dimColor wrap="truncate-end">{t('task-timeline-sending')}</Text></Row>
       )}
-      {mode.kind === 'note' && <NoteEditor label={t('task-timeline-note-label', { target: mode.label })} draft={draft} width={contentWidth} focused={focused} />}
+      {mode.kind === 'note' && (
+        <NoteEditor
+          label={busy ? t('task-timeline-sending') : t('task-timeline-note-label', { target: mode.label })}
+          draft={draft}
+          width={contentWidth}
+          focused={focused}
+        />
+      )}
     </Box>
   )
 }

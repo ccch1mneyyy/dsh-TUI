@@ -2573,7 +2573,6 @@ const dict = {
   'task-timeline-pick-task': { zh: '先选中一个任务', en: 'Select a task first' },
   'task-timeline-already-done': { zh: '这部分工作已完成，无需暂停或继续', en: 'This work is already done' },
   'task-timeline-edit-unavailable': { zh: '本会话没有时间线服务（/plugin enable @deepseek-ai/dsh-timeline）', en: 'No timeline service in this session (/plugin enable @deepseek-ai/dsh-timeline)' },
-  'task-timeline-edit-busy': { zh: '请等这一轮结束，或先停止生成', en: 'Wait for the current turn to finish, or stop it first' },
   'task-timeline-edit-failed': { zh: '时间线操作失败：{{err}}', en: 'Timeline edit failed: {{err}}' },
   'task-timeline-priority-set': { zh: '「{{title}}」优先级：{{priority}}', en: '"{{title}}" priority: {{priority}}' },
   'task-timeline-pause-sent': { zh: '已请求暂停「{{title}}」', en: 'Asked the agent to pause "{{title}}"' },
@@ -2581,6 +2580,7 @@ const dict = {
   'task-timeline-control-unconfirmed': { zh: '请求已保存但未发出（已有请求在等待，或送达未确认）；先看对话再重试', en: 'Request saved but not sent (one is still pending, or delivery is unconfirmed); check the conversation first' },
   'task-timeline-note-sent': { zh: '留言已保存并发到对话', en: 'Note saved and posted to the conversation' },
   'task-timeline-note-unconfirmed': { zh: '留言已保存，但未确认发到对话；请先查看对话', en: 'Note saved; posting it was not confirmed, check the conversation' },
+  'task-timeline-note-too-long': { zh: '留言有 {{n}} 字，最多 {{max}} 字；请缩短后再发', en: 'The note has {{n}} characters; the limit is {{max}}. Shorten it and send again' },
   'task-timeline-removed': { zh: '已删除任务树「{{title}}」', en: 'Removed task tree "{{title}}"' },
   'task-timeline-receipt-more': { zh: '另有 {{n}} 项变更', en: '+{{n}} more changes' },
   // 发给智能体的请求/留言正文（与官方 Web 客户端同构：上下文块 + 回复引用）。
@@ -3025,6 +3025,7 @@ const dict = {
   'channel-picker-hint': { zh: '↑↓ 移动 · Enter 切换/执行 · Esc 关闭', en: '↑↓ move · Enter switch/run · Esc close' },
   'channel-already-active': { zh: '已是当前渠道', en: 'Already the active channel' },
   'channel-switch-while-working': { zh: '回合运行中，无法切换或改动渠道', en: 'Cannot switch or change channels while a turn is running' },
+  'timeline-transfer-while-working': { zh: '回合运行中，无法导入或删除任务树；等回合结束或先停止它', en: 'Cannot import or remove a task tree while a turn is running; wait for it to finish or stop it first' },
   'channel-switched': { zh: '已切换到 {{name}}，模型显示已刷新', en: 'Switched to {{name}}; the model display refreshed' },
   'channel-import-done': { zh: '已导入渠道 {{name}}（重复导入会刷新它）', en: 'Imported channel {{name}} (a re-import refreshes it)' },
   'channel-import-none': { zh: 'settings.json 里没有可导入的映射（ANTHROPIC_BASE_URL / ANTHROPIC_*_MODEL）', en: 'Nothing importable in settings.json (ANTHROPIC_BASE_URL / ANTHROPIC_*_MODEL)' },

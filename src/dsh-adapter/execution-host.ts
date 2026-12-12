@@ -47,6 +47,10 @@ export function createExecutionHostStore(ctx: Context): SessionProjectionStore<E
     warn: message => { ctx.logger.warn(message) },
   })
   attachSessionProjection(ctx, EXECUTION_HOST_PROJECTION_KEY, store as SessionProjectionStore<unknown>)
+  // Disabling the exec-host bundle unregisters the projection without a
+  // change event: read the bound session again on every applied profile
+  // write, or the Info panel keeps naming a host nothing routes to.
+  ctx.on('plugin-manager/changed', () => { store.reseed() })
   return Object.assign(store, {
     hostOf: (sessionId: string) => (store.boundId === sessionId ? store.read() : undefined),
   })

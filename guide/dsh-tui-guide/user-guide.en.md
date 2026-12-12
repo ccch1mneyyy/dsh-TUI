@@ -309,6 +309,20 @@ one-column seam between the two surfaces.
   `trajectory` (the session's wake band + ledger + inspector: ↑/↓ select, Enter expands, Tab
   switches to the hotspot view — ←/→ always stay the host's panel-cycling keys), `workspace`
   (working-directory overview; Enter opens the full workspace home), `btw` (follow-up threads, also opened by `/btw`).
+- **Task timeline** (`task-timeline`, DSH only): appears while the session has a plan from the experimental
+  `@deepseek-ai/dsh-timeline` plugin (enable it in the `plugins` panel or `/plugin`) and goes away with it; a
+  successful `/timeline` opens it. Header: plan selector (◆ the plan the agent is using, `t`/`T` switch plans),
+  weighted progress bar (done / active / blocked / pending) with leaves done, `Tasks · Reports n` tabs (`Tab`).
+  Tasks: `○` pending, `●` active, `‖` paused, `⊘` blocked, `✓` done, with own priority and percent; `Enter` shows
+  steps, weight, time left, inherited priority, the latest note, details, the last pause/resume request and
+  discussions. Actions (sent to the plugin's own service, results as notifications): `p` then `0`–`3`/`x`
+  priority, `Space` asks the agent to pause or continue the task (on "Whole plan": the plan), `a` leaves a note
+  (also on a report; up to 4000 characters, `Ctrl+V` pastes; the editor stays open until the note is saved),
+  `d` twice removes the plan (only while the agent is idle, like importing one with `/timeline @file`).
+  `PgUp`/`PgDn` page through a long focused task or report before moving on. Reports group by level with
+  progress, open questions and things you can do. Without the panel on screen (narrow terminal, inline mode,
+  another panel active) a one-row progress strip sits above the input. With an explicit `sidePanel.panels`
+  list, tick `task-timeline` to show it.
 - **Pet (companion) details**: the pet sits at the BOTTOM of the panel with a status area above
   it (mood · subagent/session counts · current animation). Interactions: clicking its left/right
   half pokes it (poke-left/right), three rapid clicks tickle it, **holding and dragging walks it
@@ -333,7 +347,7 @@ one-column seam between the two surfaces.
 | `/panel toggle` | Really open / really close (closing returns focus to the chat) |
 | `/panel focus` | Open and focus the panel |
 | `/panel zoom` | Open and zoom the active panel |
-| `/panel <id>` | Open a panel by id: `todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion` (completion lists the enabled ids) |
+| `/panel <id>` | Open a panel by id: `todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion`, plus `task-timeline` while a timeline exists (completion lists the enabled ids) |
 
 - Views that used to be full-screen-only now also live in the sidebar: with the split up and the
   matching panel enabled, `Ctrl+T` / `/trace` open the trajectory panel and `/home` opens the

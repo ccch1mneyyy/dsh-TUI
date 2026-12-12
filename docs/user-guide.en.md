@@ -317,9 +317,12 @@ one-column seam between the two surfaces.
   steps, weight, time left, inherited priority, the latest note, details, the last pause/resume request and
   discussions. Actions (sent to the plugin's own service, results as notifications): `p` then `0`–`3`/`x`
   priority, `Space` asks the agent to pause or continue the task (on "Whole plan": the plan), `a` leaves a note
-  (also on a report), `d` twice removes the plan (only while the agent is idle). Reports group by level with
-  progress, open questions and things you can do. Without a split (narrow terminal, inline mode) a one-row
-  progress strip sits above the input. With an explicit `sidePanel.panels` list, tick `task-timeline` to show it.
+  (also on a report; up to 4000 characters, `Ctrl+V` pastes; the editor stays open until the note is saved),
+  `d` twice removes the plan (only while the agent is idle, like importing one with `/timeline @file`).
+  `PgUp`/`PgDn` page through a long focused task or report before moving on. Reports group by level with
+  progress, open questions and things you can do. Without the panel on screen (narrow terminal, inline mode,
+  another panel active) a one-row progress strip sits above the input. With an explicit `sidePanel.panels`
+  list, tick `task-timeline` to show it.
 - **Pet (companion) details**: the pet sits at the BOTTOM of the panel with a status area above
   it (mood · subagent/session counts · current animation). Interactions: clicking its left/right
   half pokes it (poke-left/right), three rapid clicks tickle it, **holding and dragging walks it
