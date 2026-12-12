@@ -90,6 +90,7 @@ import {
   type ShortcutActionId,
 } from '../utils/keymap.js'
 import { attachHerdrIntegration } from '../herdr.js'
+import { clearProgramResumeOnExit, consumeProgramResumeEnv } from '../programResume.js'
 import { logMouseDebug } from '../utils/debug.js'
 import { Chat } from '../screens/Chat.js'
 import { openInjectChannel, type InjectChannel, type InjectController } from './inject-channel.js'
@@ -976,6 +977,12 @@ export function waitingQuestionNotice(
 }
 
 export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, configOwner: Context = ctx, runtimeOptions: RuntimeApplyOptions = {}): Promise<void> {
+  // OSC 7577: claim the pane token first, before this process can spawn a child
+  // that would inherit it — including the headless-host early return below,
+  // which does not report but must not leak a record-granting secret either.
+  // A pane that supplied none reports nothing (see src/programResume.ts); the
+  // hook reports once a resumable session is active.
+  consumeProgramResumeEnv()
   const config = configValues<Config>(runtimeConfig)
   const taskNotifier = createTerminalNotifier(process.stdout)
   const { settings: notificationSettings, configure: configureTaskNotifications } = createTaskNotificationSettings(taskNotifier, {
@@ -3310,6 +3317,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           ? `Resume with the command below:\n${resumeCommand(profile, channel.agentId)}`
           : undefined
       }
+      // OSC 7577: an intentional quit removes the pane's record so the
+      // terminal does not bring back a session the user closed. SIGHUP/SIGTERM
+      // mean the terminal itself is ending — exactly when the record is needed
+      // — so they keep it; /update, /restart, kernel switches and crashes left
+      // through their own branches above, which keep it too.
+      const terminatingSignal = processExitRequest?.kind === 'signal' ? processExitRequest.signal : undefined
+      if (terminatingSignal !== 'SIGHUP' && terminatingSignal !== 'SIGTERM') clearProgramResumeOnExit()
       // Same resumability as the markers above.
       refreshLastRunRecord()
       const request = processExitRequest

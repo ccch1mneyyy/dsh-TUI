@@ -213,6 +213,10 @@ dsh 意外结束时，安全模式提供只读的环境诊断、profile 插件�
   报告 `idle` / `working` / `blocked` / `done` / `error`，实现了该协议的终端或
   agent 收件箱可据此显示会话在做什么、何时需要你介入。未实现的终端会忽略该
   序列，因此无需配置；设 `DSH_TUI_PROGRAM_STATUS=0` 可关闭报告。
+  实现了 [OSC 7577（Program Resume Protocol）](https://www.superlogical.com/rex/docs/build/program-resume)
+  的终端（如 Rex）还会收到一条经 `OSC7577_TOKEN` 认证的恢复命令，终端在
+  重启、升级或机器重启后可直接把当前会话带回来；未设置令牌的窗格不报告，
+  令牌也不会传给工具子进程。设 `DSH_TUI_PROGRAM_RESUME=0` 可关闭恢复报告。
 
 ## 更新到最新版本
 

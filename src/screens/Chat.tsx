@@ -67,7 +67,9 @@ import { useSearchHighlight } from '../ink/hooks/use-search-highlight.js'
 import { ChatTitle } from '../components/ChatTitle.js'
 import { useTerminalFocus } from '../ink/hooks/use-terminal-focus.js'
 import { useProgramStatus, type ProgramBlockedPrompt } from '../ink/hooks/use-program-status.js'
+import { useProgramResume } from '../ink/hooks/use-program-resume.js'
 import { supportsProgramStatus } from '../ink/termio/osc7501.js'
+import { programResumeEnabled } from '../programResume.js'
 import { useCopyOnSelect } from '../ink/hooks/use-copy-on-select.js'
 import { useSelection } from '../ink/hooks/use-selection.js'
 import { NoSelect } from '../ink/components/NoSelect.js'
@@ -2916,6 +2918,37 @@ export function Chat({
     channel,
     blocked: programStatusBlocked,
     enabled: programStatusEnabled,
+  })
+
+  // OSC 7577 program resume: keep the terminal's record on the session it can
+  // actually reopen. `rows` carries the user row only once a user message is in
+  // the durable transcript (the same evidence exit-resume looks for), so a
+  // fresh unsaved session never advertises a `--resume` that would fail.
+  const programResumeAvailable = React.useMemo(() => programResumeEnabled(stdout.isTTY === true), [stdout])
+  // Partial channel views exist in harnesses/embeds that predate `sessionRef`;
+  // fall back to the fields those views do carry instead of crashing the
+  // screen (the resume hook reports nothing without a usable session id).
+  const programResumeSessionId = channel.sessionRef?.sessionId ?? channel.sessionId ?? ''
+  const programResumeBackendId = channel.sessionRef?.backendId ?? 'dsh'
+  // Resumability is monotonic for a bound session: compaction or a rewind can
+  // fold the user row out of `rows`, but the log `--resume` opens stays. Latch
+  // it per session so a fold cannot clear a record that is still valid.
+  const programResumeLatchRef = React.useRef<{ sessionId: string; resumable: boolean }>({ sessionId: '', resumable: false })
+  const programResumeResumable = React.useMemo(() => {
+    if (programResumeSessionId === '') return false
+    const latch = programResumeLatchRef.current
+    if (latch.sessionId !== programResumeSessionId) programResumeLatchRef.current = { sessionId: programResumeSessionId, resumable: false }
+    if (!programResumeLatchRef.current.resumable && channel.rows.some(row => row.kind === 'user')) {
+      programResumeLatchRef.current = { sessionId: programResumeSessionId, resumable: true }
+    }
+    return programResumeLatchRef.current.resumable
+  }, [programResumeSessionId, channel.rows])
+  useProgramResume({
+    enabled: programResumeAvailable,
+    sessionId: programResumeSessionId,
+    backendId: programResumeBackendId,
+    resumable: programResumeResumable,
+    cwd: channel.cwd,
   })
 
   const handleWorkspaceResult = (result: TuiWorkspaceCommandResult): void => {

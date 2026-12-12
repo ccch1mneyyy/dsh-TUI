@@ -227,6 +227,13 @@ diagnostics, a profile plugin inventory, and repair guidance.
   is doing and when it needs you. Terminals that do not implement it ignore the
   sequence, so there is nothing to configure; set `DSH_TUI_PROGRAM_STATUS=0` to
   turn the reports off.
+  Terminals that implement
+  [OSC 7577 (Program Resume Protocol)](https://www.superlogical.com/rex/docs/build/program-resume)
+  (Rex, for example) additionally receive a resume command authenticated with
+  `OSC7577_TOKEN`, so the terminal can bring the current session back after a
+  restart, upgrade, or reboot. A pane without the token gets no report, and the
+  token is never handed to tool subprocesses. Set `DSH_TUI_PROGRAM_RESUME=0` to
+  turn resume reports off.
 
 ## Update to the latest version
 

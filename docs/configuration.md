@@ -380,6 +380,7 @@ Profile 模式不再使用旧的 `DSH_TUI_COMPACT_RATIO`、`DSH_TUI_COMPACT_RETA
 | `DSH_TUI_THEME` | 锁定内置（`auto`/`light`/`dark`/`dark-ansi`/`pink-day`/`pink-night`/`pink-ansi`）、静态主题或已注册的插件主题，优先于持久化选择 |
 | `DSH_TUI_DISABLE_MOUSE` | 在 fullscreen 模式临时关闭鼠标处理 |
 | `DSH_TUI_PROGRAM_STATUS` | 设为 `0`（或 `false`/`no`/`off`）可停止用 [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) 向终端报告会话状态；默认开启，未实现该协议的终端上无副作用 |
+| `DSH_TUI_PROGRAM_RESUME` | 设为 `0`（或 `false`/`no`/`off`）可停止用 [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) 向支持该协议的终端报告恢复命令（终端重启后可把当前会话带回来）；默认开启。只有终端在窗格环境里设置了 `OSC7577_TOKEN`、且本次启动有可重建的命令时才报告；`OSC7577_TOKEN` 会在启动时从环境移除，不传给工具等子进程 |
 | `DSH_TUI_DISABLE_TERMINAL_IMAGES` | 设为 `1` 时强制关闭 Kitty/Sixel 探测、预览读取/解码与终端图片渲染，优先于 config 和 /settings；保留文字信息 |
 | `DSH_TUI_FORCE_EXTENDED_KEYS` | 设为 `1`（或 `true`/`yes`/`on`）时让不在内建白名单里的终端也发送扩展键开启序列（`CSI >1u` / `CSI >4;2m`）。只对确实实现了协议的终端有意义：忽略该序列的终端行为不变，而响应了开启序列却发出解析器不认识的码位的终端会让按键变成未绑定形式——试过不对就关掉 |
 | `DSH_TUI_DISABLE_EXTENDED_KEYS` | 设为 `1`（或 `true`/`yes`/`on`）时对白名单内的终端也停用扩展键，用于 SSH、嵌套 xterm.js 等会重写输入的场合；与 `DSH_TUI_FORCE_EXTENDED_KEYS` 同时设置时以本项为准 |
