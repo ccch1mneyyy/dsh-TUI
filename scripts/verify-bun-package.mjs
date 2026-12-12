@@ -1,5 +1,5 @@
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { constants, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -84,7 +84,15 @@ try {
 
   await writeFile(join(temporaryRoot, 'package.json'), '{"private":true,"type":"module"}\n')
   const bunCommand = await resolveBunCommand()
-  run(bunCommand, ['add', join(temporaryRoot, report.filename)], temporaryRoot)
+  // The DSH host supplies the framework packages dsh-tui declares as optional
+  // peers (`npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui`), so
+  // install the ones the root entry imports, at the versions this checkout uses,
+  // instead of relying on another dependency's peer to drag them in.
+  const hostFramework = ['@deepseek-ai/cordis', '@deepseek-ai/schemastery'].map(name => {
+    const { version } = JSON.parse(readFileSync(join(projectRoot, 'node_modules', name, 'package.json'), 'utf8'))
+    return `${name}@${version}`
+  })
+  run(bunCommand, ['add', join(temporaryRoot, report.filename), ...hostFramework], temporaryRoot)
   run(bunCommand, [
     '-e',
     [
