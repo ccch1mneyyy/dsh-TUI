@@ -1,5 +1,5 @@
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { constants, readFileSync } from 'node:fs'
+import { constants, readdirSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +16,28 @@ const isExecutable = async path => {
   } catch {
     return false
   }
+}
+
+/** Optional `@deepseek-ai/*` peers that the published `lib/bundle` imports. */
+const bundledHostPeers = () => {
+  const manifest = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8'))
+  const peers = new Set(Object.entries(manifest.peerDependenciesMeta ?? {})
+    .filter(([name, meta]) => meta.optional === true && name.startsWith('@deepseek-ai/'))
+    .map(([name]) => name))
+  const used = new Set()
+  const specifier = /(?:from|import)\s*\(?\s*['"](@deepseek-ai\/[a-z0-9-]+)(?:\/[^'"]*)?['"]/g
+  const scan = directory => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name)
+      if (entry.isDirectory()) scan(path)
+      else if (/\.m?js$/.test(entry.name)) {
+        for (const match of readFileSync(path, 'utf8').matchAll(specifier)) if (peers.has(match[1])) used.add(match[1])
+      }
+    }
+  }
+  scan(join(projectRoot, 'lib', 'bundle'))
+  if (used.size === 0) throw new Error('lib/bundle imports no DSH host package; build before running this check')
+  return [...used].sort()
 }
 
 const resolveBunCommand = async () => {
@@ -85,10 +107,11 @@ try {
   await writeFile(join(temporaryRoot, 'package.json'), '{"private":true,"type":"module"}\n')
   const bunCommand = await resolveBunCommand()
   // The DSH host supplies the framework packages dsh-tui declares as optional
-  // peers (`npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui`), so
-  // install the ones the root entry imports, at the versions this checkout uses,
-  // instead of relying on another dependency's peer to drag them in.
-  const hostFramework = ['@deepseek-ai/cordis', '@deepseek-ai/schemastery'].map(name => {
+  // peers (`npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui`).
+  // Stand in for it with every optional peer the shipped bundle imports, at the
+  // versions this checkout resolves, instead of relying on another
+  // dependency's peer to drag them in.
+  const hostFramework = bundledHostPeers().map(name => {
     const { version } = JSON.parse(readFileSync(join(projectRoot, 'node_modules', name, 'package.json'), 'utf8'))
     return `${name}@${version}`
   })
