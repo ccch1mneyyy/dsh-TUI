@@ -170,11 +170,15 @@ export async function ensureUpstreamRetry(
   if (settings === undefined || typeof settings.describe !== 'function') return
   const revision = () => settings!.describe().find(row => row.ns === 'llm-pi-ai')?.revision
   if (revision() === undefined) return
-  const section = settingsValue(settings, 'llm-pi-ai')
-  const missing = routesWithoutRetryPolicy(section, routes)
-  // Upgraded quietly: the user already saw the policy enabled when it was seeded.
-  const upgraded = routesWithSeededLegacyPolicy(section, routes)
-  const targets = [...missing, ...upgraded]
+  // Read from the current section on every attempt: a concurrent write may
+  // have given a route its own policy, which then stays untouched.
+  const plan = () => {
+    const section = settingsValue(settings!, 'llm-pi-ai')
+    const missing = routesWithoutRetryPolicy(section, routes)
+    // Upgraded quietly: the user already saw the policy enabled when it was seeded.
+    return { missing, targets: [...missing, ...routesWithSeededLegacyPolicy(section, routes)] }
+  }
+  let { missing, targets } = plan()
   if (targets.length === 0) return
   try {
     try {
@@ -183,6 +187,8 @@ export async function ensureUpstreamRetry(
       // One retry on a stale-revision conflict (a concurrent write landed
       // between describe and mutate); anything else propagates.
       if ((error as { code?: unknown })?.code !== 'SETTINGS_CONFLICT') throw error
+      ;({ missing, targets } = plan())
+      if (targets.length === 0) return
       await settings.mutate('llm-pi-ai', upstreamRetryOps(targets), revision())
     }
     if (missing.length > 0) notify(t('upstream-retry-enabled', { routes: missing.join(', ') }), { color: 'success' })

@@ -143,7 +143,7 @@ const clearPref = () => { try { unlinkSync(prefFile()) } catch { /* absent */ } 
       describe: () => live,
       mutate: async (ns, opsToApply, revision) => {
         mutations.push({ ns, opsToApply, revision, attempt: mutations.length + 1 })
-        if (behavior.conflictOnce && mutations.length === 1) { const error = new Error('stale'); error.code = 'SETTINGS_CONFLICT'; throw error }
+        if (behavior.conflictOnce && mutations.length === 1) { behavior.concurrent?.(live); const error = new Error('stale'); error.code = 'SETTINGS_CONFLICT'; throw error }
         if (behavior.refuse) throw new Error('refused')
         apply(ns, opsToApply)
       },
@@ -194,6 +194,27 @@ const clearPref = () => { try { unlinkSync(prefFile()) } catch { /* absent */ } 
       && env.notifies.length === 0)
     await ensureUpstreamRetry(env.ctx, env.notify, ['seeded', 'tuned'])
     check('an upgraded route and a tuned policy stay put afterwards', env.mutations().length === 1)
+  }
+  {
+    // The user's own edit wins the race: the retry re-reads the section and
+    // leaves the now-customized route alone.
+    const env = makeSettings([{ ns: 'llm-pi-ai', revision: 3, value: structuredClone(legacySection) }], {
+      conflictOnce: true,
+      concurrent: live => { live[0].value.providers.seeded.retryPolicy = { ...legacySeeded, maxRetries: 3 } },
+    })
+    await ensureUpstreamRetry(env.ctx, env.notify, ['seeded'])
+    check('a conflict re-plans and keeps a policy the user customized meanwhile', env.mutations().length === 1
+      && env.settings.describe()[0].value.providers.seeded.retryPolicy.maxRetries === 3)
+  }
+  {
+    const env = makeSettings([{ ns: 'llm-pi-ai', revision: 3, value: structuredClone(legacySection) }], {
+      conflictOnce: true,
+      concurrent: live => { live[0].value.providers.other = { baseURL: 'https://example' } },
+    })
+    await ensureUpstreamRetry(env.ctx, env.notify, ['seeded'])
+    const retried = env.mutations()[1]?.opsToApply
+    check('a conflict still upgrades a route that keeps the earlier seeded policy', env.mutations().length === 2
+      && retried?.length === 1 && retried[0]?.path?.[1] === 'seeded')
   }
   {
     const env = makeSettings([{ ns: 'llm-pi-ai', revision: 2, value: section }])
