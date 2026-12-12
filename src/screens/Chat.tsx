@@ -745,6 +745,12 @@ export function Chat({
    */
   promptControllerRef?: React.RefObject<PromptController | null>
 }) {
+  const { stdout } = useApp()
+  const repaintOwner = React.useRef<ReturnType<typeof instances.get>>(undefined)
+  React.useLayoutEffect(() => {
+    repaintOwner.current = instances.get(stdout)
+    return () => { repaintOwner.current = undefined }
+  }, [stdout])
   const { internal_eventEmitter: inputEmitter } = useStdin()
   const writeRaw = React.useContext(TerminalWriteContext)
   // Re-render whenever the channel mutates; rows/status are read fresh below.
@@ -1938,13 +1944,16 @@ export function Chat({
    * resets, plus the search overlay and the side question, and repaint the
    * transcript pinned to the bottom so rewinds and model switches can continue.
    */
-  const repaintTranscript = (): void => {
-    const ink = instances.get(process.stdout) ?? instances.values().next().value
-    // Wait one task so React commits the new session's tree before the
-    // scrollback clear repaints (same pattern as `/new`).
+  const repaintTranscript = (position: 'top' | 'bottom' = 'bottom'): void => {
+    const renderer = repaintOwner.current
+    if (renderer === undefined) return
+    // Commit the new tree before clearing its terminal. A late command result
+    // or pending timer must not repaint a window that closed or was replaced.
     setTimeout(() => {
-      handle?.scrollToBottom()
-      ink?.clearScrollbackAndRedraw()
+      if (repaintOwner.current !== renderer || instances.get(stdout) !== renderer) return
+      if (position === 'top') handle?.scrollTo(0)
+      else handle?.scrollToBottom()
+      renderer.clearScrollbackAndRedraw()
     }, 0)
   }
   // This root's reveal keyspace. A process can hold more than one Chat root
@@ -2817,8 +2826,6 @@ export function Chat({
   const thinkingStatus = useThinkingStatus(channel.spinnerMode === 'thinking')
 
   const terminalFocused = useTerminalFocus()
-  // Gate the stream this app renders to; embedders may replace process.stdout.
-  const { stdout } = useApp()
   const programStatusEnabled = React.useMemo(() => supportsProgramStatus(stdout.isTTY === true), [stdout])
   // Mouse text selection auto-copy: active only in
   // fullscreen (<AlternateScreen> supplies mouse tracking); a no-op
@@ -3672,7 +3679,7 @@ export function Chat({
         // non-destructive — no second confirmation is required.
         setHelpOpen(false)
         void channel.newSession().then((ok) => {
-          if (!ok) return
+          if (!ok || repaintOwner.current === undefined) return
           // A new session is a fresh terminal page, not merely an emptied
           // transcript. Reset view-local state, return the ScrollBox to the
           // top, then clear native scrollback and repaint the whale homepage.
@@ -3685,13 +3692,7 @@ export function Chat({
           setLoadedContextOpen(false)
           handle?.scrollTo(0)
           channel.notify(t('new-session-started'))
-          const ink = instances.get(process.stdout) ?? instances.values().next().value
-          // Wait one task so React commits the empty transcript/homepage tree;
-          // clearing before that would immediately repaint the old session.
-          setTimeout(() => {
-            handle?.scrollTo(0)
-            ink?.clearScrollbackAndRedraw()
-          }, 0)
+          repaintTranscript('top')
         })
         return true
       }
