@@ -138,18 +138,33 @@ sourcePaths['@deepseek-ai/dsh-session-persistence-jsonl'] = [
   }
 }
 
-// HMR is an indirect settings dependency, not a TUI-owned implementation.
-// Compile it with upstream's strict options: our renderer's noImplicitAny=false
-// changes its evolving empty arrays into never[]. Keep the declarations
-// source-authoritative rather than hiding diagnostics or using npm instead.
-const hmrProject = join(sourceRoot, 'packages/boot/hmr/tsconfig.json')
-if (existsSync(hmrProject)) {
+// Upstream packages whose source only compiles under upstream's own options and
+// @types/node, built with upstream's tsc and mapped to the declarations that
+// build emits. Keep them source-authoritative rather than hiding diagnostics
+// or using npm instead.
+// - dsh-hmr, an indirect settings dependency: our renderer's noImplicitAny=false
+//   changes its evolving empty arrays into never[].
+// - dsh-system-prompt (0.3.0+): the same option turns a system admission's
+//   message list into any[], so `surfaceOp: 'append'` widens to string.
+// - dsh-agent-instructions (0.3.0+): names `path.PlatformPath`, which the
+//   upstream @types/node 22 line declares and this workspace's 26 line removed.
+const UPSTREAM_BUILT_PACKAGES = [
+  ['@deepseek-ai/dsh-hmr', 'packages/boot/hmr'],
+  ['@deepseek-ai/dsh-system-prompt', 'packages/core/system-prompt'],
+  ['@deepseek-ai/dsh-agent-instructions', 'packages/context/agent-instructions'],
+]
+const upstreamBuilt = UPSTREAM_BUILT_PACKAGES
+  .map(([name, dir]) => ({ name, project: join(sourceRoot, dir, 'tsconfig.json') }))
+  .filter(({ project }) => existsSync(project))
+if (upstreamBuilt.length > 0) {
   const result = spawnSync(process.execPath, [
-    join(sourceRoot, 'node_modules/typescript/bin/tsc'), '-b', hmrProject,
+    join(sourceRoot, 'node_modules/typescript/bin/tsc'), '-b', ...upstreamBuilt.map(({ project }) => project),
   ], { cwd: sourceRoot, stdio: 'inherit' })
   if (result.error !== undefined) throw result.error
   if (result.status !== 0) process.exit(result.status ?? 1)
-  sourcePaths['@deepseek-ai/dsh-hmr'] = [join(dirname(hmrProject), 'lib/types/index.d.ts')]
+  for (const { name, project } of upstreamBuilt) {
+    sourcePaths[name] = [join(dirname(project), 'lib/types/index.d.ts')]
+  }
 }
 
 const typescriptRoot = dirname(fileURLToPath(import.meta.resolve('typescript/package.json')))
