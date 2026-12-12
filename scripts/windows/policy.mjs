@@ -80,6 +80,14 @@ export function kernelRunsOn(enginesNode, nodeVersion) {
   return enginesNode === undefined || semver.satisfies(nodeVersion, enginesNode)
 }
 
+/**
+ * Whether an existing Node can run the installation: the TUI's own range and
+ * the bundled DSH's `engines.node` (recorded by the payload build) both apply.
+ */
+export function supportsRuntime(version, architecture, metadata) {
+  return supportsNode(version, architecture, metadata.nodeRange) && kernelRunsOn(metadata.kernelNodeRange, version)
+}
+
 /** Select the newest published RC inside the contract, never an unrelated alpha channel. */
 export function selectKernelVersion(versions, metadata) {
   const selected = compatibleKernelVersions(versions, metadata)[0]

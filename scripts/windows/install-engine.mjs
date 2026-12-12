@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import semver from 'semver'
-import { DSH_PACKAGE, TUI_PACKAGE, kernelAction, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode } from './policy.mjs'
+import { DSH_PACKAGE, TUI_PACKAGE, kernelAction, tuiNeedsDowngrade, mergeProfile, updatePath, supportsRuntime } from './policy.mjs'
 import { assertWithin, assertSafePath, FileTransaction, recoverTransaction } from './transaction.mjs'
 import { verifyArchive } from './integrity.mjs'
 
@@ -50,7 +50,7 @@ function windows(action, data, context) {
   return readJson(response)
 }
 
-function nodeAvailable(state, prefix, range) {
+function nodeAvailable(state, prefix, metadata) {
   const local = join(prefix, 'node.exe')
   const candidates = existsSync(local) ? [local] : state.nodePaths
   return candidates.slice(0, 1).some(candidate => {
@@ -58,7 +58,7 @@ function nodeAvailable(state, prefix, range) {
     if (result.status !== 0) return false
     try {
       const runtime = JSON.parse(result.stdout)
-      return supportsNode(runtime.version, runtime.arch, range)
+      return supportsRuntime(runtime.version, runtime.arch, metadata)
     } catch { return false }
   })
 }
@@ -79,7 +79,7 @@ export function inspectInstallation(target, metadata, context) {
     system, kernelInstalled, tuiInstalled, profileInstalled, otherProfiles,
     kernelAction: kernelAction(kernelInstalled, metadata),
     tuiDowngrade: tuiNeedsDowngrade(tuiInstalled, metadata) || tuiNeedsDowngrade(profileInstalled, metadata),
-    installNode: !nodeAvailable(system, target.prefix, metadata.nodeRange),
+    installNode: !nodeAvailable(system, target.prefix, metadata),
     installPnpm: !existsSync(join(target.prefix, 'pnpm.cmd')),
   }
 }
@@ -382,7 +382,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const context = { fileOnly: options['file-only'], work: dirname(resolve(options.result ?? join(here, 'result.ini'))), report: message => console.log(message) }
     let result
     if (operation === 'runtime') {
-      if (!supportsNode(process.versions.node, process.arch, metadata.nodeRange)) throw new Error('Incompatible Node runtime')
+      if (!supportsRuntime(process.versions.node, process.arch, metadata)) throw new Error('Incompatible Node runtime')
       result = {}
     } else if (operation === 'inspect') result = inspectInstallation(target, metadata, context)
     else if (operation === 'prepare') { prepareStage(target, context); result = {} }

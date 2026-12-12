@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode, validatedRcBaseline, kernelRunsOn } from './policy.mjs'
+import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode, supportsRuntime, validatedRcBaseline, kernelRunsOn } from './policy.mjs'
 import { FileTransaction, recoverTransaction } from './transaction.mjs'
 import { normalizeBundledWorkspaceReferences } from './payload-lock.mjs'
-import { installPayload, prepareStage, uninstallPackages } from './install-engine.mjs'
+import { inspectInstallation, installPayload, prepareStage, uninstallPackages } from './install-engine.mjs'
 import { collectPackageTree } from './package-tree.mjs'
 import { sha256File, verifyArchive } from './integrity.mjs'
 import { archiveEntries, buildArchives, extractArchives } from './archive.mjs'
@@ -29,6 +29,14 @@ test('Node reuse requires the supported version range and x64 native-module arch
     ['22.18.0', 'x64', false], ['23.0.0', 'x64', false], ['20.19.0', 'x64', false],
     ['24.16.0', 'ia32', false], ['24.16.0', 'arm64', false], ['invalid', 'x64', false],
   ]) assert.equal(supportsNode(version, architecture, range), expected, `${version} ${architecture}`)
+})
+
+test('Node reuse also requires the bundled DSH engine range', () => {
+  const metadata = { nodeRange: '^22.19 || >=24', kernelNodeRange: '^24.22.3 || >=26.13.1' }
+  assert.equal(supportsRuntime('24.16.0', 'x64', metadata), false)
+  assert.equal(supportsRuntime('24.24.0', 'x64', metadata), true)
+  assert.equal(supportsRuntime('24.24.0', 'arm64', metadata), false)
+  assert.equal(supportsRuntime('22.19.0', 'x64', { nodeRange: metadata.nodeRange }), true)
 })
 
 test('version gates distinguish missing, old, compatible, ahead, and unsupported prereleases', () => {
@@ -796,6 +804,16 @@ for (const indexed of [false, true]) test(`registration failure restores files, 
   for (const [file, base, contents] of oldFiles) assert.equal(readFileSync(join(base, file), 'utf8'), contents, file)
   prepareStage(target, context)
   assert.equal(existsSync(join(target.stage, 'transaction.json')), false)
+})
+
+test('an existing Node the bundled DSH cannot run on is replaced by the bundled one', () => {
+  const { target, payload, metadata, context } = installationFixture()
+  context.system = action => action === 'inspect'
+    ? { path: '', pathContainsPrefix: false, running: [], nodePaths: [process.execPath], registration: null }
+    : { ok: true }
+  const kernelNodeRange = `>${process.versions.node}`
+  assert.equal(inspectInstallation(target, { ...metadata, kernelNodeRange }, context).installNode, true)
+  assert.equal(inspectInstallation(target, metadata, context).installNode, false)
 })
 
 test('an existing compatible Node runtime is reused without installing another copy', () => {

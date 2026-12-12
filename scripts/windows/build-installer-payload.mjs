@@ -43,7 +43,11 @@ const kernelOverride = option('--kernel-version', undefined)
 if (locks && kernelOverride) throw new Error('--kernel-version cannot be combined with --locks')
 // The bundled DSH must start on the bundled Node: its host CLI refuses to run
 // outside its own `engines.node`.
-const kernelEngines = candidate => JSON.parse(execFileSync(process.execPath, [npmCli, 'view', `${DSH_PACKAGE}@${candidate}`, 'engines', '--json', '--cache', join(out, 'npm-cache')], { encoding: 'utf8' }) || '{}').node
+const engines = new Map()
+const kernelEngines = candidate => {
+  if (!engines.has(candidate)) engines.set(candidate, JSON.parse(execFileSync(process.execPath, [npmCli, 'view', `${DSH_PACKAGE}@${candidate}`, 'engines', '--json', '--cache', join(out, 'npm-cache')], { encoding: 'utf8' }) || '{}').node)
+  return engines.get(candidate)
+}
 const assertRunnable = candidate => {
   const range = kernelEngines(candidate)
   if (!kernelRunsOn(range, metadata.nodeVersion)) throw new Error(`DSH ${candidate} requires Node ${range}, but the payload bundles Node ${metadata.nodeVersion}`)
@@ -70,6 +74,9 @@ if (kernelOverride) {
   console.log(`Bundling DSH RC ${metadata.kernelVersion} (newest compatible published RC that runs on Node ${metadata.nodeVersion}; candidates: ${candidates.join(', ')})`)
   if (ahead.length) console.log(`[warn] Upstream publishes newer RC(s) outside the validated range ${metadata.kernelMinimum}..${metadata.kernelMaximum}: ${ahead.join(', ')}. Bump src/dsh-adapter/contract.ts to adopt them.`)
 }
+// The installer reuses an existing Node only when it also satisfies this.
+const kernelNodeRange = kernelEngines(metadata.kernelVersion)
+if (kernelNodeRange !== undefined) metadata.kernelNodeRange = kernelNodeRange
 const versions = { [DSH_PACKAGE]: metadata.kernelVersion, [TUI_PACKAGE]: metadata.tuiVersion, pnpm: metadata.pnpmVersion }
 for (const [name, version] of Object.entries(versions)) {
   const id = name === DSH_PACKAGE ? 'dsh' : name === TUI_PACKAGE ? 'tui' : 'pnpm'
