@@ -357,6 +357,11 @@ export const WORKING_GATE_NOTICES = {
   codex: 'kernel-switch-while-working',
   claude: 'kernel-switch-while-working',
   channel: 'channel-switch-while-working',
+  // `/timeline` is the DSH timeline bundle's registry row: importing a plan
+  // with it runs as agent maintenance and needs an idle session (Chat refuses
+  // an import mid-turn), and the task-timeline panel's plan removal is the
+  // same tree transfer, so both read this one notice.
+  timeline: 'timeline-transfer-while-working',
 } as const
 
 /**

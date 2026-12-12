@@ -383,6 +383,8 @@ export function createCoreChannel(
   // the accessor on the state below stays cheap.
   const contextPressure = options.contextPressure
   const team = options.team
+  const timeline = options.timeline
+  const executionHost = options.executionHost
 
   /**
    * The subagent control for `session`: interrupt always; the transcript read
@@ -502,6 +504,33 @@ export function createCoreChannel(
     /** The bound session's Agent Team, a cached read of the team source. */
     get team() {
       return team?.teamOf(state.sessionId)
+    },
+    /** The bound session's task timeline, a cached read of the timeline source. */
+    get timeline() {
+      return timeline?.timelineOf(state.sessionId)
+    },
+    /** The bound session's execution host (absent while it runs locally). */
+    get executionHost() {
+      return executionHost?.hostOf(state.sessionId)
+    },
+    editTimeline: async request => {
+      if (!owner.current() || timeline === undefined) return { ok: false, reason: 'unavailable' }
+      // The edit and the message it posts belong to the session that asked:
+      // a switch while the service call is in flight must not post the
+      // request into the next session.
+      const sessionId = state.sessionId
+      return await timeline.edit(sessionId, request, {
+        working: () => state.working,
+        post: text => {
+          if (!owner.current() || state.sessionId !== sessionId) return Promise.resolve(false)
+          // The web client's rule: steer into a running turn, otherwise queue.
+          // Through the generated-text entry, not the composer's submit: a plan
+          // title never reads as a `!` shell route, the chat draft's staged
+          // attachments stay for the user's own next submit, and the result is
+          // the real admission (a cancelled or refused message is not posted).
+          return inputDelivery.deliverGeneratedText(text, state.working ? 'steer' : 'followup')
+        },
+      })
     },
     commandList: localCommandsFor(initialCapabilities.commands),
     backendCapabilities: initialCapabilities,
@@ -775,6 +804,14 @@ export function createCoreChannel(
   // Same for the team roster: the Lead log moves it between this session's events.
   if (team !== undefined) {
     owner.own(team.subscribe(() => {
+      if (owner.current()) state.emit()
+    }))
+  }
+  // And the timeline and execution host: service edits and plugin toggles
+  // move them without a transcript event.
+  for (const source of [timeline, executionHost]) {
+    if (source === undefined) continue
+    owner.own(source.subscribe(() => {
       if (owner.current()) state.emit()
     }))
   }

@@ -205,6 +205,7 @@
     "verify:plugin-guard": "node --import tsx/esm scripts/verify-plugin-guard.ts",
     "verify:plugin-lifecycle": "node --import tsx/esm scripts/verify-plugin-lifecycle.ts",
     "verify:plugin-panels": "node --import tsx/esm scripts/verify-plugin-panels.tsx",
+    "verify:timeline-panel": "node --import tsx/esm scripts/verify-timeline-panel.tsx",
     "verify:root-guard-events": "node --import tsx/esm scripts/verify-root-guard-events.ts",
     "verify:fresh-agent-activation": "node --import tsx/esm scripts/verify-fresh-agent-activation.ts",
     "verify:runtime-themes": "node --import tsx/esm scripts/verify-runtime-themes.ts",

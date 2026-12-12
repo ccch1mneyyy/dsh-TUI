@@ -36,7 +36,7 @@ dsh-tui   # 或短别名 dst
 
 <h3 align="center">分屏工作台、分栏 Diff 与 Agent Teams</h3>
 
-<p align="center">流式思考、双栏代码对比、<code>Ctrl+B</code> 可调宽侧栏（9 个内置面板）、时间轴跳转、分段上下文条与实时 TPS 仪表，全部原生渲染在终端里。</p>
+<p align="center">流式思考、双栏代码对比、<code>Ctrl+B</code> 可调宽侧栏（9 个内置面板，开启 DSH timeline 插件后另有任务时间线）、时间轴跳转、分段上下文条与实时 TPS 仪表，全部原生渲染在终端里。</p>
 
 <p align="center">
   <picture>

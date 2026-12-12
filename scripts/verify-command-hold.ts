@@ -38,15 +38,20 @@ import { i18nDict } from '../src/i18n.js'
 
 // `/channel` is not in the static roster: a backend serves it only when it
 // declares the typed `channels` capability (`core/session-controls.ts`), so the
-// typed name is the second place a gated command can come from.
+// typed name is the second place a gated command can come from. `/timeline` is
+// the third: the DSH timeline bundle's registry row, which Chat dispatches
+// itself (`case 'timeline'`, refusing an import mid-turn) and whose notice the
+// task-timeline panel's plan removal shares.
+const REGISTRY_GATED_COMMANDS: readonly string[] = ['timeline']
 const isLocal = (name: string): boolean =>
   LOCAL_COMMANDS.some(command => command.name === name) || BACKEND_CHANNEL_COMMAND.name === name
+  || REGISTRY_GATED_COMMANDS.includes(name)
 
 // ── 1+2: the gated set names real commands with real notices ───────────────
 const gated = Object.keys(WORKING_GATE_NOTICES)
 assert.deepEqual(gated, [
   'new', 'compact', 'fork', 'model', 'preset', 'workspace', 'update',
-  'resume', 'rewind', 'kernel', 'dsh', 'codex', 'claude', 'channel',
+  'resume', 'rewind', 'kernel', 'dsh', 'codex', 'claude', 'channel', 'timeline',
 ])
 for (const name of gated) {
   assert.ok(isLocal(name), `gated command ${name} must exist in LOCAL_COMMANDS`)

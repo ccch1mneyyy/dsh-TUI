@@ -35,7 +35,7 @@ Sign in via `/auth` or `/provider` (or set `DEEPSEEK_API_KEY`), and run `/update
 
 <h3 align="center">Split Workspace, Side-by-Side Diffs &amp; Agent Teams</h3>
 
-<p align="center">Streaming thinking, split diff cards, a resizable <code>Ctrl+B</code> side panel (9 built-in panels), clickable timeline rail, segmented context bar, and live TPS gauge — rendered natively in your terminal.</p>
+<p align="center">Streaming thinking, split diff cards, a resizable <code>Ctrl+B</code> side panel (9 built-in panels, plus a task timeline with the DSH timeline plugin), clickable timeline rail, segmented context bar, and live TPS gauge — rendered natively in your terminal.</p>
 
 <p align="center">
   <picture>

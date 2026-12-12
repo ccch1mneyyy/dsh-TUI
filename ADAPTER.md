@@ -340,6 +340,27 @@ loader/include/group `1.2.0-alpha.4`。
 - **pi-ai 1.9.0**：OpenAI 直连登录要求应用提供设备 ID，TUI 一直传入持久化的
   `getDeviceId`；llm-pi-ai profile 需要 `requestImageBudgetCount`（取上游默认 20）。新 catalog
   里的 GitHub Copilot、Kimi、OpenRouter 等 OAuth 路由暂未进 `/provider` 列表。
+- **timeline 插件**（实验 bundle `@deepseek-ai/dsh-timeline`，进 `TUI_EXPERIMENTAL_BUNDLES`）：
+  投影 `timeline` 的 wire 是 `state.view`（`trees / annotations / activeTreeId / reports / error`，每次
+  变更换新身份）。`src/dsh-adapter/timeline.ts` 用会话投影 store 读它，`asTimelineView` 按形状收窄
+  （丢 task `history`，`timeShare` 读作 `weight`，坏任务整棵树丢、坏报告/留言单条丢），绑定、
+  `plugin-manager/changed` 与 `timeline` 服务出现时重读。写入经 `ctx.get('timeline', false)` 形状探测
+  `edit`：`ChannelUi.editTimeline` 照 web 客户端流程调用 `priority`、`control`（之后把请求作为消息
+  steer 进运行中的回合或排队，再写 `delivery`）、`annotate`（同样发消息）与 `remove`（会话忙时直接回
+  `busy`）；服务缺席回 `unavailable`，服务拒绝回 `failed`，从不抛。消息走 `input-delivery.ts` 的
+  `deliverGeneratedText`：与键入的消息同一条 FIFO、会话围栏与 `tui/input` 判定，但不读也不消费输入框暂存
+  的图片、IDE 选区与「Send to Chat」上下文，也不解析 `@` 引用；它返回会话是否真的接收，只有接收才记
+  `delivery: accepted` / `posted`，插件取消、handled、后端拒收或换会话都记 `unknown`（请求本身仍已保存）。
+  删除计划的忙碌提示与 Chat 拒绝回合中 `/timeline @文件` 导入共用 `WORKING_GATE_NOTICES.timeline`。
+  `timeline_tasks` 结果的 `meta.timeline` 回执渲染成进度卡（一个文本块、每项一行；null 回执与坏回执回落
+  通用卡）。不导入生产者包，类型都是 `channel-view.ts` 的本地窄类型；
+  `scripts/fixtures/dsh/timeline-0.3.0-alpha.1.wire.json` 是用上游投影定义折出的真实 wire。`/timeline`
+  仍由上游注册表命令处理，TUI 只在成功后打开 `task-timeline` 面板。面板只在投影有内容时注册，它不是分栏
+  的活动面板时由输入框上方的一行进度代替。退役或缺失父任务下的存活任务与上游 `measureAll` 一致：不显示、
+  不计数、不计进度。
+- **执行主机**：`dsh-working-directory` 的 `workingDirectoryHost` 投影（`{ id, cwd } | null`）由
+  `src/dsh-adapter/execution-host.ts` 读，非空时信息栏「会话」组多一行「执行主机」；与时间线一样在
+  `plugin-manager/changed` 时重读，关掉 bundle 后这一行随之消失。
 - **其余**：loaded-context 的 `systemUpdates` 给空列表；`/update` 只在注册表里当前 Node 满足
   `engines.node` 的版本中选引擎目标，Node 24.22.3 以下的用户停在 0.2.2-rc.5。exec-host 改名、
   会话面板 activities、Office→Document 改名、`working-directory-context` 拆分与

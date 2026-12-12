@@ -1350,6 +1350,11 @@ const GROUPS = {
 // 信息栏回归：分组键值渲染（模型/思考深度/模式/权限/上下文/缓存/TPS/消耗/工作目录/
 // 会话标题与 ID）、无数据回落 ——、长值截断不溢出、窄列可读、visible=false 不订阅。
     ["verify-info-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-info-panel.tsx']],
+// 任务时间线（DSH 可选 timeline bundle）：真实 0.3.0-alpha.1 wire 收窄、加权进度与继承优先级、
+// 投影 store 隔离与插件开关重读、编辑接口（priority/control+delivery/annotate/remove）的
+// payload 与回落、timeline_tasks 回执卡、面板 46/30 列渲染与动作键、按投影注册/撤下、
+// `/timeline` 成功后的延迟打开、底栏一行进度、信息栏执行主机行。
+    ["verify-timeline-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-timeline-panel.tsx']],
 // 工作目录（工作区）面板回归：账本渲染与当前项高亮、缺失目录标记、长路径不溢出、
 // 失败分支、↑/↓ 选择、滚轮、鼠标点行与 hover、visible=false 不重复拉取。
     ["verify-workspace-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-panel.tsx']],

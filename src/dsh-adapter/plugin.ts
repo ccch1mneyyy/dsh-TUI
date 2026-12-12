@@ -101,6 +101,8 @@ import { attachSessionListMetadata } from './session-list-metadata.js'
 import { createActivityStore } from './activity-store.js'
 import { createContextOccupancyStore } from './context-occupancy.js'
 import { createTeamRosterStore } from './team-roster.js'
+import { createTimelineStore } from './timeline.js'
+import { createExecutionHostStore } from './execution-host.js'
 import { createTeamCommandEntry, filterTeamReplacedTools } from './team-mode.js'
 import { getHostToastStore, type TuiToastRuntime } from './toast.js'
 import { getHostShortcuts, type TuiShortcutRuntime } from './shortcuts.js'
@@ -1794,6 +1796,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // Read side of the Agent Teams `agentTeam` projection, for the same TDZ
   // reason; empty unless the profile mounts the team service.
   const teamRosterStore = createTeamRosterStore(ctx)
+  // The optional timeline bundle's `timeline` projection and the exec-host
+  // `workingDirectoryHost` projection, for the same TDZ reason; both stay
+  // empty in a composition that does not mount them.
+  const timelineStore = createTimelineStore(ctx)
+  const executionHostStore = createExecutionHostStore(ctx)
   // The channel holds a backend session; this DSH one owns the resolved
   // handle (disposed by the binding when a later adoption replaces it).
   let startupSession: AgentSession
@@ -1919,6 +1926,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     seedContextOccupancy: session => contextOccupancyStore.seed(session),
     team: teamRosterStore,
     seedTeam: session => teamRosterStore.seed(session),
+    timeline: timelineStore,
+    executionHost: executionHostStore,
     // A RESUMED session keeps its persisted header cwd (issue #96 review):
     // pre-upgrade sessions recorded the launch directory, and re-resolving
     // from the current launch directory would split @ expansion / file

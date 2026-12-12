@@ -3,6 +3,8 @@ import { toolResultPayload } from '../compat/messages.js'
 import { t } from '../../i18n.js'
 import type { ChatRow, ToolResultView, ToolViewPresenter } from './types.js'
 import { markChannelReadDirty } from '../../adapter/channel/read-view.js'
+import { timelineReceiptLines } from '../../channel/timeline.js'
+import { asTimelineReceipt, TIMELINE_TASKS_TOOL } from '../timeline.js'
 import { ARGS_PREVIEW_LIMIT, LOCAL_OUTPUT_LIMIT, MAX_ROWS, preview, previewIndented, RESULT_PREVIEW_LIMIT, trimLocalRows } from '../../channel/transcript.js'
 
 // Limits and the preview helper are backend-neutral (src/channel/transcript.ts);
@@ -224,6 +226,17 @@ export function harnessToolResultView(
   name: string,
   data: SessionEvent<'tool/result'>['data'],
 ): ToolResultView | undefined {
+  // The task timeline's `timeline_tasks` returns its machine JSON to the
+  // model and a progress receipt in `meta.timeline` for clients: the card
+  // shows the receipt (tree progress before → after and the changed tasks).
+  // A no-op update has no receipt and keeps the generic card. One text
+  // block, one line each: the generic card joins blocks without a separator.
+  if (name === TIMELINE_TASKS_TOOL) {
+    const receipt = asTimelineReceipt(data.meta)
+    return receipt === undefined
+      ? undefined
+      : { card: 'generic', content: [{ type: 'text', text: timelineReceiptLines(receipt).join('\n') }] }
+  }
   const lower = name.toLowerCase()
   const isGoalTool = lower.includes('goal')
   const isTodoTool = lower.includes('todo')
