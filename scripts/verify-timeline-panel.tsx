@@ -633,6 +633,30 @@ const unregisterForHint = panelStore.register(TASK_TIMELINE_PANEL, 'builtin')
     await A.unmount()
   }
 
+  // The panel unmounts (the split collapses) with an edit in flight, then the
+  // session switches: the late outcome is still the previous session's.
+  {
+    const channel = makeChannel(view)
+    let release: (outcome: TimelineEditOutcome) => void = () => {}
+    const U = await mount(<Harness channel={channel} />)
+    try {
+      await settled(() => has(U.lines(), 'Whole plan'))
+      channel.respond = () => new Promise(resolve => { release = resolve })
+      await press(U.stdin, ' ')
+      check('unmounted: (precondition) an edit is in flight', await settled(() => channel.edits.length === 1))
+    } finally {
+      await U.unmount()
+    }
+    channel.sessionId = 'sess-after-unmount'
+    channel.version += 1
+    for (const listener of [...listeners]) listener()
+    const before = channel.notes.length
+    release({ ok: true, posted: true })
+    check('unmounted: a late outcome after a switch is marked as the previous session\'s',
+      await settled(() => channel.notes.length === before + 1) && (channel.notes.at(-1) ?? '').startsWith('Previous session: '),
+      channel.notes.slice(before).join(' | '))
+  }
+
   // Narrow column: everything truncates inside 30 cells.
   panelSize = { width: 30, height: 18 }
   const B = await mount(<Harness channel={makeChannel(view)} />)

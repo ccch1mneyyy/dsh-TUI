@@ -221,7 +221,7 @@ export function TaskTimelinePanel({ width, height, focused, visible }: PanelProp
 
 /** 面板本体（与 channel 读取分开，便于无头夹具直接喂视图）。 */
 export function TaskTimelineView({ channel, timeline, sessionId, width, height, focused, visible }: {
-  readonly channel: Pick<ChannelUi, 'editTimeline' | 'notify'>
+  readonly channel: Pick<ChannelUi, 'editTimeline' | 'notify' | 'sessionId'>
   readonly timeline: TimelineView | undefined
   /** The bound session: an open note or choice never outlives it. */
   readonly sessionId: string
@@ -494,9 +494,12 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
     const token = ++editTokenRef.current
     const current = (): boolean => editTokenRef.current === token
     // The outcome is still the user's, so a switch keeps it, marked as the
-    // previous session's so it does not read as this session's result.
+    // previous session's so it does not read as this session's result. The
+    // channel's live session decides: an unmounted panel sees no switch.
+    const startedIn = channel.sessionId
     const say = (text: string, color?: 'success' | 'warning' | 'error'): void => {
-      notify(current() ? text : t('task-timeline-previous-session', { text }), color)
+      const ours = current() && channel.sessionId === startedIn
+      notify(ours ? text : t('task-timeline-previous-session', { text }), color)
     }
     let pending: Promise<TimelineEditOutcome>
     try {
