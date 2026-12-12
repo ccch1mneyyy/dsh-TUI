@@ -80,8 +80,10 @@ import { createSessionTreeReader } from './session-tree.js'
 import { webSettingsSections } from './settings-host.js'
 import { createTreeRewindAction } from './session-tree-actions.js'
 import { createSkillCatalog } from './skill-catalog.js'
-import { createSubagentProjection, type SubagentsServiceView } from './subagent-projection.js'
-import { readChildTranscriptPage } from './subagent-transcript.js'
+import type { ProjectionRegistryLike } from '../activity-store.js'
+import type { SubagentTokenTotals } from '../../adapter/ports/channel-view.js'
+import { createSubagentProjection, subagentTokenTotalsOf, TOKEN_USAGE_PROJECTION_KEY, type SubagentsServiceView } from './subagent-projection.js'
+import { readChildLastUsage, readChildTokenTotals, readChildTranscriptPage, type ChildPersistenceSource, type ChildProjectionCacheSource, type ChildTranscriptCapture } from './subagent-transcript.js'
 import { DSH_BACKEND_LABEL, type ChannelLaunchOptions } from './state.js'
 import { sessionWorkingDirectory } from '../../channel/working-directory.js'
 import { ensureUpstreamRetry } from './upstream-retry.js'
@@ -160,15 +162,22 @@ export function attachDshExtensions(
     const agents = ctx.get('agents') as { get(id: string): { status?: string; session?: unknown; options?: { provider?: string; model?: string } } | undefined } | undefined
     return agents?.get(id)
   }
+  /** The binding capture/fence shared by every child read (transcript and
+   *  token history), so a swapped binding invalidates all of them alike. */
+  const captureChildBinding = (): ChildTranscriptCapture | undefined => {
+    const captured = binding.capture()
+    return { sessionId: String(captured.agent.session.id), generation: captured.generation, session: captured.session }
+  }
+  const childBindingCurrent = (capture: ChildTranscriptCapture): boolean =>
+    binding.isCurrent({ session: capture.session as never, agent: binding.agent, generation: capture.generation })
+  /** Optional host services, re-resolved per call: they mount by other plugins. */
+  const serviceOf = (name: string): unknown => (ctx as { get(name: string): unknown }).get(name)
   const childTranscript = ctx.get('sessionPersistence') === undefined ? undefined : readChildTranscriptPage.bind(null, {
-    capture: () => {
-      const captured = binding.capture()
-      return { sessionId: String(captured.agent.session.id), generation: captured.generation, session: captured.session }
-    },
-    isCurrent: capture => binding.isCurrent({ session: capture.session as never, agent: binding.agent, generation: capture.generation }),
-    subagents: () => (ctx as { get(name: string): unknown }).get('subagents') as SubagentsServiceView | undefined,
-    persistence: () => (ctx as { get(name: string): unknown }).get('sessionPersistence') as import('./subagent-transcript.js').ChildPersistenceSource | undefined,
-    sessionsStore: () => (ctx as { get(name: string): unknown }).get('sessions') as import('./subagent-transcript.js').ChildSessionsStore | undefined,
+    capture: captureChildBinding,
+    isCurrent: childBindingCurrent,
+    subagents: () => serviceOf('subagents') as SubagentsServiceView | undefined,
+    persistence: () => serviceOf('sessionPersistence') as ChildPersistenceSource | undefined,
+    sessionsStore: () => serviceOf('sessions') as import('./subagent-transcript.js').ChildSessionsStore | undefined,
     lookupChild,
     // A fresh translator per call, like backend/session.ts's `history()`,
     // so the live translator's frame fence and open-call ledger stay
@@ -182,6 +191,69 @@ export function attachDshExtensions(
     }),
     ownerSignal: owner.signal,
   })
+  // Token readings come from the host meter's `tokenUsage` projection: the
+  // live value from its change feed (plus a bind/start snapshot), history from
+  // the persisted projection cache and the child log's bounded tail. All four
+  // paths are optional services: without them the surfaces show `—`.
+  /** The host `tokenUsage` whole value for one live child Session: the
+   *  bind/start baseline the change feed cannot replay. */
+  const tokenTotalsOf = (session: unknown): SubagentTokenTotals | undefined => {
+    const registry = serviceOf('sessionProjections') as ProjectionRegistryLike | undefined
+    if (registry === undefined) return undefined
+    try {
+      return subagentTokenTotalsOf(registry.snapshot(session, [TOKEN_USAGE_PROJECTION_KEY]).values[TOKEN_USAGE_PROJECTION_KEY])
+    } catch { return undefined }
+  }
+  /** The after-drive change feed for the same unit, mapped to display totals.
+   *  The registry is host-wide; the projection routes each delivery to the
+   *  reducer that owns the named child session, so nothing leaks across. */
+  const watchTokenUsage = (listener: (session: unknown, totals: SubagentTokenTotals) => void): (() => void) => {
+    const offs = new Set<() => void>()
+    const onChange = (session: { readonly id: unknown }, key: string, value: unknown): void => {
+      if (key !== TOKEN_USAGE_PROJECTION_KEY) return
+      const totals = subagentTokenTotalsOf(value)
+      if (totals !== undefined) listener(session, totals)
+    }
+    const attach = (registry: ProjectionRegistryLike | undefined): void => {
+      if (registry === undefined) return
+      try { offs.add(registry.onChanged(onChange)) } catch { /* optional service */ }
+    }
+    attach(serviceOf('sessionProjections') as ProjectionRegistryLike | undefined)
+    // A stand-in context with no injection seam keeps the feed absent
+    // instead of failing the whole assembly.
+    if (offs.size === 0 && typeof (ctx as { inject?: unknown }).inject === 'function') {
+      // The meter unit mounts by another plugin: subscribe through the
+      // injected fiber so a late registry is picked up and a re-provide
+      // cannot stack listeners.
+      ctx.inject(['sessionProjections'] as never, ((projectionCtx: Context) => {
+        // A channel swap disposes this owner first; a late injection must not
+        // re-attach a feed into the projection that teardown already retired.
+        if (!owner.current()) return
+        const registry = (projectionCtx as unknown as { sessionProjections?: ProjectionRegistryLike }).sessionProjections
+        if (registry === undefined) return
+        let off: (() => void) | undefined
+        try { off = registry.onChanged(onChange) } catch { return }
+        const release = off
+        offs.add(release)
+        projectionCtx.effect(() => () => { offs.delete(release); release() }, 'dsh-tui subagent token feed')
+      }) as never)
+    }
+    return () => {
+      for (const off of [...offs]) off()
+      offs.clear()
+    }
+  }
+  const childTokenHistory = {
+    capture: captureChildBinding,
+    isCurrent: childBindingCurrent,
+    subagents: () => serviceOf('subagents') as SubagentsServiceView | undefined,
+    persistence: () => serviceOf('sessionPersistence') as ChildPersistenceSource | undefined,
+    projectionCache: () => serviceOf('sessionProjectionCache') as ChildProjectionCacheSource | undefined,
+    sessionsStore: () => serviceOf('sessions') as import('./subagent-transcript.js').ChildSessionsStore | undefined,
+    lookupChild,
+    ownerSignal: owner.signal,
+  }
+
   // Subagent projection owns the child store, transcript row identity and
   // stream batching. Transport subscriptions below only route scoped events.
   const subagentProjection = createSubagentProjection(() => state, {
@@ -190,10 +262,14 @@ export function attachDshExtensions(
     // The continuation service is an optional host plugin: the projection's
     // message capability (direct prompt, catalog roster) exists only when the
     // service and its methods do.
-    subagents: () => (ctx as { get(name: string): unknown }).get('subagents') as SubagentsServiceView | undefined,
+    subagents: () => serviceOf('subagents') as SubagentsServiceView | undefined,
     ownerSignal: owner.signal,
     lookupChild,
     ...(childTranscript === undefined ? {} : { readChildTranscript: childTranscript }),
+    tokenTotals: tokenTotalsOf,
+    watchTokenUsage,
+    historicalTotals: agentId => readChildTokenTotals(childTokenHistory, agentId),
+    historicalLast: agentId => readChildLastUsage(childTokenHistory, agentId),
   })
   owner.own(() => subagentProjection.dispose())
   // Job projection owns registry callbacks and transcript rows. The optional

@@ -24,7 +24,7 @@ import { homeDir } from '../utils/paths.js'
 import { displayWorkingDirectory } from '../sessions/format.js'
 import { sessionWorkingDirectory } from '../channel/working-directory.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
-import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-view.js'
+import type { LlmModelInfo, LlmProviderInfo, SubagentTokenRequestScope } from '../adapter/ports/channel-view.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
@@ -2093,6 +2093,14 @@ export function Chat({
   /** Esc 的返回路由：面板来源回面板（路由经模块记忆保真），整屏来源回整屏。 */
   const exitAgentView = React.useCallback((source: AgentViewSource): void => {
     setAgentView(null)
+    // 场景帧高与聊天不同时，增量重绘会在退出的那一帧留下旧字符：整屏重绘。
+    // 这里只清可见屏（forceRedraw），不动终端原生 scrollback——退出视图不是
+    // `/new` 那种销毁历史的边界，用户上翻看过的内容必须留着。
+    setTimeout(() => {
+      const ink = instances.get(process.stdout) ?? instances.values().next().value
+      handle?.scrollToBottom()
+      ink?.forceRedraw()
+    }, 0)
     const sidePanel = sidePanelRef.current
     const panelReturn = (sidePanel !== null && sidePanel.split && sidePanel.enabledPanelIds.includes('agents'))
     if (source.kind === 'agents-dashboard') {
@@ -2104,7 +2112,7 @@ export function Chat({
       if (source.panel === true && panelReturn) sidePanel.openPanel('agents', { focus: true })
       else setSubagentDetailId(source.agentId)
     }
-  }, [])
+  }, [handle])
   /**
    * Hidden `/deepseek` easter egg: each invocation bumps this key so the
    * logo header remounts and replays the whale spout + text shimmer.
@@ -7151,6 +7159,7 @@ export function Chat({
         messages={viewMessages}
         {...(messageControl === undefined ? {} : { compose: { control: messageControl, target: viewTarget } })}
         roster={channel.subagents}
+        onRequestTokens={(id) => channel.subagentControl?.requestTokens?.(id, 'cumulative')}
         // Switching to a sibling or the parent swaps the viewed agent in
         // place; Esc still returns to the original entry point.
         onSwitchAgent={switchViewedAgent}
@@ -7178,6 +7187,7 @@ export function Chat({
         onFailureRead={agent => subagentFailureRead.acknowledge(failureScope, agent)}
         onInterrupt={(id) => channel.subagentControl?.interrupt(id)}
         {...(channel.subagentControl?.history === undefined ? {} : { loadTranscript: channel.subagentControl.history })}
+        onRequestTokens={(id: string, scope?: SubagentTokenRequestScope) => channel.subagentControl?.requestTokens?.(id, scope)}
         onOpenView={() => openAgentView(subagent.agentId, { kind: 'agent-detail', agentId: subagent.agentId })}
         messages={detailMessages}
         {...(detailControl === undefined ? {} : { compose: { control: detailControl, target: detailTarget } })}
@@ -7242,6 +7252,7 @@ export function Chat({
           setSubagentDetailId(id)
         }}
         onOpenView={(id) => openAgentView(id, { kind: 'agents-dashboard' })}
+        onRequestTokens={(id) => channel.subagentControl?.requestTokens?.(id, 'cumulative')}
         messages={channel.subagentControl?.message?.messages()}
         onClose={() => setSubagentDashboardOpen(false)}
       />
