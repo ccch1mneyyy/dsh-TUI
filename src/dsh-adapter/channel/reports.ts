@@ -49,9 +49,18 @@ export function createReportActions(ctx: Context, deps: {
   }
 
   const mcpStatus = (): string[] => {
-    const runtime = ctx.get('tools') as { schemas(scope?: unknown): readonly { name: string; description: string }[] } | undefined
+    const runtime = ctx.get('tools') as {
+      schemas?(scope?: unknown): readonly { name: string }[]
+      getAll?(scope?: unknown): readonly { name: string }[]
+    } | undefined
+    const listed = (): readonly { name: string }[] => {
+      if (typeof runtime?.schemas === 'function') return runtime.schemas()
+      // 0.2.3+ lists the entries of the root the unscoped context selects, and
+      // throws while no root is selected: then nothing is listed.
+      try { return runtime?.getAll?.() ?? [] } catch { return [] }
+    }
     const byServer = new Map<string, string[]>()
-    for (const schema of runtime?.schemas() ?? []) {
+    for (const schema of listed()) {
       const match = schema.name.match(/^mcp__([a-z0-9-]+)__(.+)$/)
       if (!match) continue
       const tools = byServer.get(match[1]) ?? []

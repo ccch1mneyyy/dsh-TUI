@@ -2,7 +2,8 @@
  * Upstream auto-retry for DSH sessions: the llm-retry plugin (dsh-base)
  * already retries transient model-request failures per each provider
  * route's resolved retry policy, but the stock retryable-code set
- * (EMPTY_RESPONSE / RATE_LIMIT / SERVER / TIMEOUT / TRANSPORT) does not
+ * (EMPTY_RESPONSE / INVALID_TOOL_ARGUMENTS from 0.2.3 / RATE_LIMIT / SERVER /
+ * TIMEOUT / TRANSPORT) does not
  * include STREAM_CLOSED — the code dsh-llm-pi-ai throws when an upstream
  * SSE stream simply ends with no terminal event, i.e. the bare upstream
  * link drop. Those drops are exactly as transient as the classified
@@ -35,11 +36,14 @@ export const UPSTREAM_RETRY_MAX_RETRIES = 5
  * Failure codes the widened policy retries: the stock set dsh-llm's
  * resolveRetryPolicy defaults to, plus STREAM_CLOSED (dsh-llm-pi-ai's
  * signature for an upstream event stream that ended without a terminal
- * event). Codes outside the set (AUTH, INVALID_REQUEST, QUOTA, …) stay
- * non-retryable exactly as before.
+ * event). INVALID_TOOL_ARGUMENTS joined the stock set in 0.2.3 (a tool call
+ * whose arguments are not a JSON object); older hosts never raise it, and
+ * the schema admits any code string. Codes outside the set (AUTH,
+ * INVALID_REQUEST, QUOTA, …) stay non-retryable exactly as before.
  */
 export const UPSTREAM_RETRYABLE_CODES: readonly string[] = [
   'EMPTY_RESPONSE',
+  'INVALID_TOOL_ARGUMENTS',
   'RATE_LIMIT',
   'SERVER',
   'TIMEOUT',

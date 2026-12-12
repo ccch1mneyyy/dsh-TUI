@@ -69,7 +69,28 @@ export interface ProjectionRegistryLike {
     value: unknown,
     seq: number,
   ) => void): () => void
+  /** One consistent read of the selected units (0.2.3+). */
+  getProjections?(session: unknown, keys?: readonly string[]): { readonly values: Record<string, unknown> }
+  /** The same read up to 0.2.2; deprecated from 0.2.3. */
   snapshot(session: unknown, keys?: readonly string[]): { readonly values: Record<string, unknown> }
+}
+
+/**
+ * Read projection values: `getProjections` where the registry has it, the
+ * deprecated `snapshot` on older hosts.
+ * @param registry - The host projection registry.
+ * @param session - Session to read.
+ * @param keys - Units to compute.
+ * @returns the values by key.
+ */
+export function readProjections(
+  registry: ProjectionRegistryLike,
+  session: unknown,
+  keys: readonly string[],
+): Record<string, unknown> {
+  return (typeof registry.getProjections === 'function'
+    ? registry.getProjections(session, keys)
+    : registry.snapshot(session, keys)).values
 }
 
 /**
@@ -393,8 +414,7 @@ export function seedActivity(
   if (registry === undefined || session === null || session === undefined) return
   const id = String((session as { id: unknown }).id)
   try {
-    const snapshot = registry.snapshot(session, [ACTIVITY_PROJECTION_KEY])
-    const view = asActivityView(snapshot.values[ACTIVITY_PROJECTION_KEY])
+    const view = asActivityView(readProjections(registry, session, [ACTIVITY_PROJECTION_KEY])[ACTIVITY_PROJECTION_KEY])
     if (view === undefined) store.clear(id)
     else {
       store.remember(id, session)

@@ -11,6 +11,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { parse } from 'yaml'
 import { settled } from './lib/term-test.mjs'
 import { registerBundledPresets } from '../lib/types/dsh-adapter/bundled-presets.js'
+import { SessionData } from './lib/dsh-runtime.mjs'
 
 function harness(declared = []) {
   const registrations = []
@@ -126,6 +127,8 @@ try {
 
   runtime.baseUrl = new URL('../cordis.patch.yml', import.meta.url).href
   await runtime.plugin(Loader)
+  // 0.2.3+ the projection registry waits on sessionData.
+  if (SessionData !== undefined) await runtime.plugin(SessionData)
   await runtime.plugin(SessionProjectionRegistry)
   await runtime.plugin(AgentRegistry)
   await runtime.plugin(AgentPresetRegistry, { default: 'liangshen' })

@@ -15,6 +15,7 @@ import AgentPresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { composePreset } from '../lib/types/dsh-adapter/presets.js'
 import { settled } from './lib/term-test.mjs'
+import { SessionData } from './lib/dsh-runtime.mjs'
 
 const fixtureKey = Symbol.for('dsh-tui.verify-preset-startup')
 const runtimeUrl = new URL('../lib/types/dsh-adapter/plugin.js', import.meta.url).href
@@ -37,6 +38,8 @@ async function runtime() {
   ctx.baseUrl = new URL('../cordis.patch.yml', import.meta.url).href
   ctx.provide('agents', {}) // The stubbed terminal never creates a model Agent.
   await ctx.plugin(Loader)
+  // 0.2.3+ the projection registry waits on sessionData.
+  if (SessionData !== undefined) await ctx.plugin(SessionData)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentPresetRegistry, { default: 'fixture' })
   ctx.loader.builtins.frontend = entry

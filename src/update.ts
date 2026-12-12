@@ -7,6 +7,7 @@ import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
 import gt from 'semver/functions/gt.js'
 import gte from 'semver/functions/gte.js'
 import lt from 'semver/functions/lt.js'
+import satisfies from 'semver/functions/satisfies.js'
 import valid from 'semver/functions/valid.js'
 import validRange from 'semver/ranges/valid.js'
 import { findPackageRoot } from './utils/packageRoot.js'
@@ -2489,7 +2490,23 @@ async function fetchPackagePeerRange(
   return typeof range === 'string' ? range : undefined
 }
 
-/** Every published version of a package (abbreviated packument). */
+/**
+ * Whether a published manifest's `engines.node` admits the Node running this
+ * process, which is the Node a global `dsh` on the same PATH starts under. A
+ * manifest without a readable range admits it.
+ */
+function runsOnThisNode(manifest: unknown): boolean {
+  const range = isRecord(manifest) && isRecord(manifest.engines) ? manifest.engines.node : undefined
+  if (typeof range !== 'string' || validRange(range) === null) return true
+  return satisfies(process.versions.node, range, { includePrerelease: true })
+}
+
+/**
+ * Every published version of a package that runs on this Node (abbreviated
+ * packument). A release whose `engines.node` excludes the running Node is
+ * never an install target: DSH 0.3.0-alpha.1 needs `^24.22.3 || >=26.13.1`
+ * while its 0.2.2 line runs from 24.9, so an older Node 24 stays on 0.2.2.
+ */
 async function fetchPackageVersions(
   registryBase: string,
   packageName: string,
@@ -2501,7 +2518,7 @@ async function fetchPackageVersions(
     signal,
   )
   if (!isRecord(payload) || !isRecord(payload.versions)) return undefined
-  return Object.keys(payload.versions)
+  return Object.entries(payload.versions).filter(([, manifest]) => runsOnThisNode(manifest)).map(([version]) => version)
 }
 
 /**

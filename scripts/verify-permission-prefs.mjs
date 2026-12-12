@@ -87,7 +87,8 @@ const clearPref = () => { try { unlinkSync(prefFile()) } catch { /* absent */ } 
 {
   check('policy retries 5 times', upstreamRetryPolicy().maxRetries === UPSTREAM_RETRY_MAX_RETRIES && UPSTREAM_RETRY_MAX_RETRIES === 5)
   check('policy covers the stock codes plus STREAM_CLOSED',
-    UPSTREAM_RETRYABLE_CODES.includes('STREAM_CLOSED') && UPSTREAM_RETRYABLE_CODES.includes('TRANSPORT') && UPSTREAM_RETRYABLE_CODES.includes('EMPTY_RESPONSE'))
+    UPSTREAM_RETRYABLE_CODES.includes('STREAM_CLOSED') && UPSTREAM_RETRYABLE_CODES.includes('TRANSPORT') && UPSTREAM_RETRYABLE_CODES.includes('EMPTY_RESPONSE')
+      && UPSTREAM_RETRYABLE_CODES.includes('INVALID_TOOL_ARGUMENTS'))
   const first = upstreamRetryPolicy()
   const second = upstreamRetryPolicy()
   check('policy objects are fresh per call', first !== second && JSON.stringify(first) === JSON.stringify(second))

@@ -35,7 +35,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { sessionLayer } from './lib/dsh-runtime.mjs'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import * as JsonlModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 const Jsonl = 'default' in JsonlModule ? JsonlModule.default : JsonlModule
@@ -114,7 +115,7 @@ function writeSession(id) {
 }
 
 const ctx = new Context()
-await ctx.plugin(SessionStore)
+for (const plugin of sessionLayer()) await ctx.plugin(plugin)
 const fork = ctx.plugin(Jsonl, { root })
 if (fork && typeof fork.await === 'function') await fork.await()
 else await fork

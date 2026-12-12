@@ -13,12 +13,12 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as PersistenceModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { AGENT_LOOP_CONFIG, NativeTools, sessionLayer } from './lib/dsh-runtime.mjs'
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'fresh-agent-activation-')))
 const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
@@ -53,9 +53,9 @@ try {
     let rowFailure: unknown
     let seen = 0
     try {
-      for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) await root.plugin(plugin)
+      for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) await root.plugin(plugin)
       if (persisted) await root.plugin(Persistence, { root: join(scratch, 'sessions'), compression: 'none' })
-      await root.plugin(AgentLoop, { agents: [] })
+      await root.plugin(AgentLoop, AGENT_LOOP_CONFIG)
       root.llm.registerAdapter(['fixture'], new Adapter())
       const observer = await root.plugin({
         name: 'existing-host-observer',

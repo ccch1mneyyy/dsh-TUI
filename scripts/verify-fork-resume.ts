@@ -27,7 +27,7 @@ const [
   { default: AgentRegistry },
   { default: AgentLoop },
   { default: LlmRuntime },
-  { default: SessionStore, SessionId },
+  { sessionLayer, NativeTools, AGENT_LOOP_CONFIG, SessionId },
   { default: SessionProjectionRegistry },
   JsonlSessionPersistenceModule,
   { default: SystemPrompt },
@@ -38,7 +38,7 @@ const [
   import('@deepseek-ai/dsh-agent'),
   import('@deepseek-ai/dsh-agent-loop'),
   import('@deepseek-ai/dsh-llm'),
-  import('@deepseek-ai/dsh-session'),
+  import('./lib/dsh-runtime.mjs'),
   import('@deepseek-ai/dsh-session-projection'),
   import('@deepseek-ai/dsh-session-persistence-jsonl'),
   import('@deepseek-ai/dsh-system-prompt'),
@@ -55,11 +55,11 @@ const channels: ChannelState[] = []
 async function runtime(): Promise<ContextType> {
   const ctx = new Context()
   contexts.push(ctx)
-  for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, AgentRegistry]) {
+  for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
     await ctx.plugin(plugin)
   }
   await ctx.plugin(JsonlSessionPersistence, { root: sessionsRoot })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
   return ctx
 }
 

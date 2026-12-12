@@ -22,14 +22,14 @@ process.env.DSH_TUI_LANG = 'en'
 const [
   { Context }, { default: AgentRegistry }, { default: AgentLoop },
   { default: LlmRuntime, LlmAdapter, createUserMessage, createAssistantMessage, ReasoningEffortId },
-  { default: SessionStore, SessionId }, { default: SessionProjectionRegistry },
-  JsonlModule, { default: SystemPrompt }, { default: ToolRuntime }, NativeExecutor,
+  { sessionLayer, NativeTools, AGENT_LOOP_CONFIG, SessionId }, { default: SessionProjectionRegistry },
+  JsonlModule, { default: SystemPrompt }, { default: ToolRuntime },
   { createChannel }, { readEffortPref, writeEffortPref }, { settled },
 ] = await Promise.all([
   import('@deepseek-ai/cordis'), import('@deepseek-ai/dsh-agent'), import('@deepseek-ai/dsh-agent-loop'),
-  import('@deepseek-ai/dsh-llm'), import('@deepseek-ai/dsh-session'), import('@deepseek-ai/dsh-session-projection'),
+  import('@deepseek-ai/dsh-llm'), import('./lib/dsh-runtime.mjs'), import('@deepseek-ai/dsh-session-projection'),
   import('@deepseek-ai/dsh-session-persistence-jsonl'), import('@deepseek-ai/dsh-system-prompt'),
-  import('@deepseek-ai/dsh-tools'), import('@deepseek-ai/dsh-tool-executor-native'),
+  import('@deepseek-ai/dsh-tools'),
   import('../src/dsh-adapter/channel.js'), import('../src/effortPrefs.js'), import('./lib/term-test.mjs'),
 ])
 const JsonlPersistence = 'default' in JsonlModule ? JsonlModule.default : JsonlModule
@@ -67,10 +67,10 @@ async function runtime(label: string, inputTokens?: number) {
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
-  for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, ToolRuntime, NativeExecutor, AgentRegistry]) await ctx.plugin(plugin)
+  for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, ToolRuntime, NativeTools, AgentRegistry]) await ctx.plugin(plugin)
   await ctx.plugin(SystemPrompt, { personaPrefix: 'route={{provider}}/{{model}}' })
   await ctx.plugin(JsonlPersistence, { root: join(root, label, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
   ctx.llm.registerAdapter(['fixture', 'fixture-next'], new OfflineAdapter())
   const create = (id: string, route: ModelSelection = a, setup?: AgentSetup) => ctx.agents.create({
     sessionId: SessionId(id), meta: { cwd: root }, agentOptions: route, ...(setup === undefined ? {} : { setup }),

@@ -41,7 +41,9 @@ export function createLoadedContextRefresher(
         const assembly = await systemPrompt.assemble(assembleContextFor(target))
         if (!deps.owner.current() || target !== deps.agent()) return
         for (const section of assembly.sections) {
-          const text = renderPrompt({ sections: [section], contexts: [], tools: [], variables: assembly.variables })
+          // One section rendered alone; 0.2.3+ assemblies also carry Session writes,
+          // which a display render never commits.
+          const text = renderPrompt({ sections: [section], contexts: [], tools: [], variables: assembly.variables, systemUpdates: () => [] })
           if (text.length > 0) sections.push({ name: section.name, text })
         }
         contexts.push(...renderContextSections(assembly))

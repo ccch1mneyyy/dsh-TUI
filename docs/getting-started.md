@@ -16,7 +16,7 @@
 
 ## 前置条件
 
-- 当前官方 DSH `0.2.2` CLI 需要 Node.js `>=24.9.0`。CI 使用 Node 24；TUI 包自身保留 `^22.19 || >=24`，用于更早的受支持宿主。
+- npm `latest` 上的官方 DSH `0.2.2` CLI 需要 Node.js `>=24.9.0`；主验证线 DSH `0.3.0-alpha.1`（npm `alpha` 标签）需要 Node.js `^24.22.3 || >=26.13.1`，`/update` 不会把引擎升到当前 Node 跑不了的版本。CI 使用 Node 24；TUI 包自身保留 `^22.19 || >=24`，用于更早的受支持宿主。
 - 官方 DeepSeek Harness CLI：`@deepseek-ai/dsh`。
 - `pnpm` **10 或更高**（CI 使用 11）。`dsh plugin` 把 profile 内的包安装
   交给 pnpm；pnpm 9 的传递依赖提升行为不同，会让 `dsh-working-activity`
@@ -280,11 +280,11 @@ pnpm 轮换全局安装组后，直接 DSH 启动路径会重新解析并探测�
 ```sh
 # 只对齐 TUI
 dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest
-# 对齐引擎
-npm install -g @deepseek-ai/dsh@0.2.2-rc.5
+# 对齐引擎（Node 不满足 ^24.22.3 || >=26.13.1 时改装仍受支持的 0.2.2-rc.5）
+npm install -g @deepseek-ai/dsh@0.3.0-alpha.1
 # 或（pnpm 全局布局；先确认 dsh 所在全局组只有它自己，
 # 否则单包安装会替换整组并移除同组其他命令）
-pnpm add -g @deepseek-ai/dsh@0.2.2-rc.5
+pnpm add -g @deepseek-ai/dsh@0.3.0-alpha.1
 # 对齐全局启动器
 npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@latest
 # 或（确认 pnpm 全局组内只有本包时；刚发布的版本见下面「pnpm 延迟」一条）

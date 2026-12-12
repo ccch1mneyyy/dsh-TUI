@@ -14,6 +14,7 @@ import type { AccountClientMetadata, AccountUpdate, AccountView, DeepSeekAccount
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { getLang } from '../../i18n.js'
 import { QuestionBridge, type AskFn, type QuestionBridgeHelpers } from './interaction.js'
+import { rootContext } from '../cordis-root.js'
 
 export const DEEPSEEK_ACCOUNT_PROVIDER = 'deepseek-account'
 
@@ -60,7 +61,7 @@ export function createDeepSeekCallbackOriginResolver(ctx: Context): {
     if (disposed) throw new Error('dsh-auth: callback listener owner was disposed')
     // Another Host row may have become available while the import resolved.
     if (ctx.get('webServer') !== undefined) return
-    const fiber = ctx.root.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    const fiber = rootContext(ctx).plugin(WebServer, { host: '127.0.0.1', port: 0 })
     fallback = fiber
     try {
       await fiber

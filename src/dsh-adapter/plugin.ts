@@ -111,6 +111,7 @@ import { attachSessionToWorkspace } from './workspace.js'
 import { createLocalWorkspaceRuntime, getHostWorkspaceRuntime } from './workspaces.js'
 import { trackHostSettingsSection, type TuiSettingsField, type TuiSettingsFieldWrite, type TuiSettingsSection } from './settings-sections.js'
 import { compositionRoot, outsideActivation, withHostRootCapability } from './host-access.js'
+import { rootContext } from './cordis-root.js'
 import { createRowAttachment } from './row-attachment.js'
 import { armAdmissionLoader } from './admission-loader.js'
 import { assembleBackendsFromProfile } from './backend-assembly.js'
@@ -4873,7 +4874,7 @@ function disposeRootAndThen(ctx: Context, done: () => void, fallback: number | (
   // A composition still running into this root settles first.
   // The pooled, process-wide resources of every backend this process actually
   // loaded are closed here — after the fiber, never before (P0 D4-P2/P3).
-  void disposeRootSettled(ctx, () => withHostRootCapability(() => ctx.root.fiber.dispose())).finally(() => unloadBackends()).then(
+  void disposeRootSettled(ctx, () => withHostRootCapability(() => rootContext(ctx).fiber.dispose())).finally(() => unloadBackends()).then(
     () => {
       clearTimeout(timer)
       // The teardown's length, to restart.log only (never the terminal).

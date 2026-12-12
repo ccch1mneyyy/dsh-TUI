@@ -1,4 +1,5 @@
-/** Per-agent preset/team tool visibility on the 0.2.2 registry seam.
+/** Per-agent preset/team tool visibility on the registry seam: the 0.2.2
+ * scoped definitions and the 0.2.3+ root tool registries (`getAll`).
  * Older hosts retain the final assembly filters in plugin.ts instead.
  */
 import type { Context } from '@deepseek-ai/cordis'
@@ -12,7 +13,51 @@ interface ToolDefinitionLike {
 
 interface ToolsServiceLike {
   restrict?(filter: { readonly deny?: readonly string[] }): () => void
+  /** 0.2.2: the tools a scope declares. */
   definitions?(scope?: object): readonly ToolDefinitionLike[]
+  /** 0.2.3+: the entries of the root a scope selects (a PTC root lists only `run_code`). */
+  getAll?(scope?: object): readonly ToolDefinitionLike[]
+}
+
+/**
+ * The names a scope's tool view offers, on either registry generation; undefined
+ * when the service has neither read. 0.2.3+ `restrict({ deny })` accepts names
+ * nothing offers, so its callers no longer narrow the mask to inherited names.
+ */
+function viewNames(service: ToolsServiceLike, scope: object | undefined): ReadonlySet<string> | undefined {
+  const read = typeof service.definitions === 'function'
+    ? service.definitions(scope)
+    : typeof service.getAll === 'function' ? service.getAll(scope) : undefined
+  return read === undefined ? undefined : new Set(read.map(tool => tool.name))
+}
+
+/** The entry a 0.2.3+ PTC root lists (`dsh-tool-registry-ptc`'s shipped name). */
+const PROGRAM_ENTRY = 'run_code'
+
+/**
+ * Whether an agent is offered the tool `name`: its root lists it, or, under a
+ * 0.2.3+ program root, its programs may call it. A program root lists only its
+ * program entry and keeps the bindings to itself, so a name it does not list
+ * counts as bound there: the shipped program-root preset (`ptc`) binds every
+ * host-layer tool and its own `skill`. 0.2.2 registries list every
+ * registration under either executor. A failing read offers nothing.
+ */
+export function toolOffered(service: unknown, name: string, scope: object | undefined): boolean {
+  const tools = service as (ToolsServiceLike & { get?(name: string, scope?: object): unknown }) | undefined
+  if (typeof tools?.get !== 'function') return false
+  try {
+    if (tools.get(name, scope) !== undefined) return true
+    if (typeof tools.definitions === 'function' || typeof tools.getAll !== 'function') return false
+    const entries = tools.getAll(scope)
+    return entries.length === 1 && entries[0]!.name === PROGRAM_ENTRY
+  } catch {
+    return false
+  }
+}
+
+/** Whether the service can carry an agent mask: `restrict` plus a scoped read. */
+function restrictable(service: ToolsServiceLike | undefined): service is ToolsServiceLike & { restrict(filter: { readonly deny?: readonly string[] }): () => void } {
+  return typeof service?.restrict === 'function' && (typeof service.definitions === 'function' || typeof service.getAll === 'function')
 }
 
 /** The agent shape the restriction needs; no driver implementation is owned here. */
@@ -47,7 +92,7 @@ export function createToolScope(
   const tools = (ctx as unknown as { get?(key: string): ToolsServiceLike | undefined }).get?.('tools')
   // No registry-side work is needed on legacy hosts (or a rosterless fixture).
   // Their assembly filter is still authoritative, with its original lifecycle.
-  if (typeof tools?.restrict !== 'function' || typeof tools.definitions !== 'function' || scopeParentOf === undefined) return { apply: () => undefined }
+  if (!restrictable(tools) || scopeParentOf === undefined) return { apply: () => undefined }
   const tracked = new Set<ScopedAgentLike>()
   const retired = new WeakSet<object>()
   const applied = new Map<ScopedAgentLike, { readonly signature: string; readonly dispose: () => void }>()
@@ -75,18 +120,22 @@ export function createToolScope(
   const applyOne = (agent: ScopedAgentLike): void => {
     const scoped = agent.ctx as unknown as { get?(key: string): ToolsServiceLike | undefined } | undefined
     const service = scoped?.get?.('tools')
-    if (typeof service?.restrict !== 'function' || typeof service.definitions !== 'function' || scopeParentOf === undefined) return
+    if (!restrictable(service) || scopeParentOf === undefined) return
     try {
       // The parent view contains inherited/restrictable names before OUR mask.
       // The exact-agent view also contains own-scope Team tools. Using the
       // latter alone would forget already-hidden spawners on the next refresh;
       // using the global view would never see preset or Team registrations.
-      const inherited = new Set(service.definitions(scopeParentOf(agent)).map(tool => tool.name))
-      const visible = new Set(service.definitions(agent).map(tool => tool.name))
+      const inherited = viewNames(service, scopeParentOf(agent)) ?? new Set<string>()
+      const visible = viewNames(service, agent) ?? new Set<string>()
+      // 0.2.2 rejects a deny name the scope does not inherit; the root
+      // registries accept any name, which also reaches the bindings a PTC
+      // root's programs call (its `getAll` lists only `run_code`).
+      const narrowToInherited = typeof service.definitions === 'function'
       const deny = [...new Set([
         ...presetToolDeny(runningPresetOf(agent.session)),
         ...teamReplacedToolDeny(new Set([...inherited, ...visible])),
-      ])].filter(name => inherited.has(name)).sort()
+      ])].filter(name => !narrowToInherited || inherited.has(name)).sort()
       const signature = deny.join('\n')
       if (applied.get(agent)?.signature === signature) return
       release(agent)

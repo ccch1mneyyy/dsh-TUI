@@ -41,6 +41,7 @@ import type { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import type { AgentCapabilities, CommandCapability } from '../../adapter/ports/channel-capabilities.js'
 import type { LocalCommand } from '../../commands.js'
 import { presetHidesHostAskTool, runningPresetOf, serviceForAgent } from '../presets.js'
+import { toolOffered } from '../tool-scope.js'
 
 /** The exact service surface `compaction` evidence requires. */
 type CompactionSeam = { compactNow?: unknown }
@@ -139,8 +140,7 @@ export function agentCapabilityEvidence(ctx: Context, agent: Agent | undefined):
     service: read,
     toolPresent: name => {
       try {
-        const tools = ctx.get('tools') as { get(name: string, scope?: unknown): unknown } | undefined
-        return tools?.get(name, agent) !== undefined
+        return toolOffered(ctx.get('tools'), name, agent)
       } catch {
         return false
       }

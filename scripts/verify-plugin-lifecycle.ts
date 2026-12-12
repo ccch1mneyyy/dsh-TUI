@@ -17,6 +17,8 @@ import TuiSceneRuntime, { getHostSceneRuntime } from '../src/dsh-adapter/scenes.
 import TuiSettingsSectionsRuntime, { getHostSettingsSections } from '../src/dsh-adapter/settings-sections.js'
 import TuiWorkspaceRuntime, { getHostWorkspaceRuntime } from '../src/dsh-adapter/workspaces.js'
 import TuiCommandTreeRuntime, { getHostCommandTrees } from '../src/dsh-adapter/command-trees.js'
+import { rootContext } from '../src/dsh-adapter/cordis-root.js'
+import { createSession, sessionLayer } from './lib/dsh-runtime.mjs'
 
 let failures = 0
 let checks = 0
@@ -100,19 +102,22 @@ let foreignSceneActive: unknown
 const rootProbe = root.inject(
   ['tuiDialogs', 'tuiStatus', 'tuiShortcuts', 'tuiRenderers', 'tuiThemes', 'tuiScenes', 'tuiSettingsSections', 'tuiWorkspaces', 'tuiCommandTrees'],
   (pluginCtx) => {
-    const rootCtx = pluginCtx.root
+    const rootCtx = rootContext(pluginCtx)
     rootCtx.get('tuiStatus')?.set('root-leak', 'must not persist')
     rootCtx.get('tuiStatus')?.registerView({ key: 'root-view-leak', component: () => null })
     rootCtx.get('tuiShortcuts')?.register('alt+z', { description: 'root leak', handler: () => {} })
     rootCtx.get('tuiRenderers')?.register('root/leak', () => ({ lines: ['must not persist'] }))
     rootCtx.get('tuiThemes')?.register({ name: 'root:leak', base: 'dark' })
-    const canonicalRoot = rootCtx.root
+    // Cordis 4.2 keeps the root under `Symbol.for('cordis.root')`, 4.1 under `root`.
+    const rootKey: PropertyKey = Symbol.for('cordis.root') in rootCtx ? Symbol.for('cordis.root') : 'root'
+    const forgeable = rootCtx as unknown as Record<PropertyKey, unknown>
+    const canonicalRoot = forgeable[rootKey]
     const rootBoundStatus = rootCtx.get('tuiStatus')
-    rootCtx.root = new Context()
+    forgeable[rootKey] = new Context()
     try {
       rootBoundStatus?.set('root-mutate-leak', 'must not persist')
     } finally {
-      rootCtx.root = canonicalRoot
+      forgeable[rootKey] = canonicalRoot
     }
     rootDialog = rootCtx.get('tuiDialogs')?.confirm(rootCtx, { title: 'must not queue' })
     try {
@@ -546,7 +551,7 @@ await root.fiber.dispose()
   compositionRoot(entryRoot)
   const tryRoot = (ctx: Context): string => {
     try {
-      ;(ctx.root.plugin({ name: 'smuggled', apply() {} }) as unknown as { dispose(): unknown }).dispose()
+      ;(rootContext(ctx).plugin({ name: 'smuggled', apply() {} }) as unknown as { dispose(): unknown }).dispose()
       return 'allowed'
     } catch (error) {
       return error instanceof Error && error.message.includes('unavailable from a plugin activation') ? 'denied' : String(error)
@@ -596,13 +601,13 @@ await root.fiber.dispose()
       markCoreEntered()
       await coreGate
       try {
-        ctx.root.effect(() => {})
+        rootContext(ctx).effect(() => {})
         outcome.generic = 'allowed'
       } catch (error) {
         outcome.generic = denied(error)
       }
       try {
-        ;(ctx.root as unknown as { accessor(name: string, options: unknown): unknown }).accessor('coreProbe', { get: () => undefined })
+        ;(rootContext(ctx) as unknown as { accessor(name: string, options: unknown): unknown }).accessor('coreProbe', { get: () => undefined })
         outcome.accessor = 'allowed'
       } catch (error) {
         outcome.accessor = denied(error)
@@ -734,7 +739,7 @@ await root.fiber.dispose()
       armRootCapabilityGuard(entryRoot)
       let result = 'allowed'
       await entryRoot.plugin({ name: 'dsh-remote-row', apply(ctx: Context) {
-        try { ctx.root.accessor('invocation', { get: () => undefined }) } catch (error) { result = error instanceof Error ? error.message : String(error) }
+        try { rootContext(ctx).accessor('invocation', { get: () => undefined }) } catch (error) { result = error instanceof Error ? error.message : String(error) }
       } })
       return result
     } finally {
@@ -805,6 +810,8 @@ for (const order of ['registry first', 'guard first'] as const) {
   const { armRootCapabilityGuard, compositionRoot, concreteService, deferRootCapabilityGuard } = await import('../src/dsh-adapter/host-access.js')
   const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
   const teamRoot = new Context()
+  // 0.2.3+ the registry waits on sessionData.
+  for (const plugin of sessionLayer()) await teamRoot.plugin(plugin)
   const release = deferRootCapabilityGuard(teamRoot)
   compositionRoot(teamRoot)
   armRootCapabilityGuard(teamRoot)
@@ -813,20 +820,22 @@ for (const order of ['registry first', 'guard first'] as const) {
   release()
   if (order === 'guard first') await teamRoot.plugin(SessionProjectionRegistry)
   const definition = { key: 'agentTeamProbe', stateSchema: z.number(), init: () => 0, apply: (state: number) => state, stateVersion: 0 }
-  const registry = concreteService((teamRoot as unknown as { sessionProjections: object }).sessionProjections) as { registrations: Map<string, unknown> }
+  const service = concreteService((teamRoot as unknown as { sessionProjections: object }).sessionProjections) as { registrations?: Map<string, unknown>; viewCells?: Map<string, unknown> }
+  // The unit table: `registrations` up to 0.2.2, `viewCells` from 0.2.3.
+  const registry = { registrations: (service.registrations ?? service.viewCells)! }
   const outcome: Record<string, string> = {}
   const teamFiber = teamRoot.plugin({
     name: 'agent-team',
     apply(ctx: Context) {
       try {
         // No outer effect: only the caller's fiber can drop the key on unload.
-        ;(ctx.root as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
+        ;(rootContext(ctx) as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
         outcome.register = 'allowed'
       } catch (error) {
         outcome.register = error instanceof Error ? error.message : String(error)
       }
       try {
-        ctx.root.effect(() => () => {})
+        rootContext(ctx).effect(() => () => {})
         outcome.rootEffect = 'allowed'
       } catch (error) {
         outcome.rootEffect = error instanceof Error && error.message.includes('unavailable from a plugin activation') ? 'denied' : String(error)
@@ -854,7 +863,7 @@ for (const order of ['registry first', 'guard first'] as const) {
     name: 'agent-team-ordered',
     apply(ctx: Context) {
       ctx.effect(() => {
-        const disposeProjection = (ctx.root as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
+        const disposeProjection = (rootContext(ctx) as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
         return async () => {
           try {
             await (async () => {})()
@@ -875,7 +884,7 @@ for (const order of ['registry first', 'guard first'] as const) {
   const reloading = teamRoot.plugin({
     name: 'agent-team-reload',
     apply(ctx: Context) {
-      ;(ctx.root as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
+      ;(rootContext(ctx) as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
     },
   }, { generation: 1 })
   await reloading
@@ -890,7 +899,7 @@ for (const order of ['registry first', 'guard first'] as const) {
   const failing = teamRoot.plugin({
     name: 'agent-team-failing',
     apply(ctx: Context) {
-      ;(ctx.root as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
+      ;(rootContext(ctx) as unknown as { sessionProjections: { register(def: unknown): () => void } }).sessionProjections.register(definition)
       throw new Error('activation failed')
     },
   })
@@ -906,7 +915,7 @@ for (const order of ['registry first', 'guard first'] as const) {
   type Handle = { stateOf(session: InstanceType<typeof Session>): number; readerFor(session: InstanceType<typeof Session>): () => number; dispose(): Promise<void> }
   type Registration = (() => unknown) & Promise<Handle>
   const readyDefinition = { ...definition, key: 'rootReadyProbe', apply: (state: number) => state + 1 }
-  const session = Session.create(SessionId(`root-ready-${order}`))
+  const session = createSession(SessionId(`root-ready-${order}`), undefined, undefined, undefined, (teamRoot as unknown as { sessionData?: object }).sessionData)
   const refsOf = (): number => (registry.registrations.get(readyDefinition.key) as { refs?: number } | undefined)?.refs ?? 0
   const watches = (): number => concreteService(teamRoot.events)._hooks['internal/status']?.length ?? 0
   const watchBaseline = watches()
@@ -916,7 +925,7 @@ for (const order of ['registry first', 'guard first'] as const) {
   const awaited = teamRoot.plugin({
     name: 'root-ready-projection',
     async apply(ctx: Context) {
-      pending = ctx.root.sessionProjections.register(readyDefinition) as unknown as Registration
+      pending = rootContext(ctx).sessionProjections.register(readyDefinition) as unknown as Registration
       handle = await pending
     },
   })
@@ -953,7 +962,7 @@ for (const order of ['registry first', 'guard first'] as const) {
   const rejected = teamRoot.plugin({
     name: 'root-rejected-projection',
     async apply(ctx: Context) {
-      const registration = ctx.root.sessionProjections.register({ ...readyDefinition, stateVersion: 1 })
+      const registration = rootContext(ctx).sessionProjections.register({ ...readyDefinition, stateVersion: 1 })
       try { await registration } catch (error) { conflict = error }
     },
   })
@@ -966,7 +975,7 @@ for (const order of ['registry first', 'guard first'] as const) {
     name: 'root-dispose-in-activation',
     async apply(ctx: Context) {
       try {
-        const owned = await ctx.root.sessionProjections.register(readyDefinition)
+        const owned = await rootContext(ctx).sessionProjections.register(readyDefinition)
         await owned.dispose()
         await owned.dispose()
         activeDisposal = 'released'
@@ -989,7 +998,7 @@ for (const order of ['registry first', 'guard first'] as const) {
   const held = teamRoot.plugin({
     name: 'root-ready-teardown',
     async apply(ctx: Context) {
-      retained = await ctx.root.sessionProjections.register(readyDefinition)
+      retained = await rootContext(ctx).sessionProjections.register(readyDefinition)
       ctx.effect(() => async () => {
         enterTeardown()
         await teardownGate
@@ -1029,7 +1038,7 @@ for (const order of ['registry first', 'guard first'] as const) {
   const plugin = legacyRoot.plugin({
     name: 'legacy-root-projection',
     async apply(ctx: Context) {
-      legacy = (ctx.root.sessionProjections as unknown as LegacyProjectionRegistry).register()
+      legacy = (rootContext(ctx).sessionProjections as unknown as LegacyProjectionRegistry).register()
       asyncDispose = await legacy
     },
   })

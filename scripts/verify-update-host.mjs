@@ -1176,7 +1176,27 @@ try {
     check('execute: the newer-engine refusal opens no installer and moves no TUI', aheadOutcome.code === 1
       && !existsSync(fakeDsh.marker), JSON.stringify({ code: aheadOutcome.code }))
 
-    // Engine disabled by env: the step must still carry the target/command so
+    // A release whose engines.node excludes the running Node is never the
+    // target, even inside the line (0.3.0-alpha.1 needs a newer Node 24 than
+    // 0.2.2): the plan settles on the newest version this Node can run.
+    installFakeRegistry({
+      '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },
+      '/@deepseek-harness-tui/dsh-tui/9.9.9': { version: '9.9.9', peerDependencies: { '@deepseek-ai/dsh-app-boot': '0.2.1-rc.5 || 0.2.1-rc.6 || 0.2.2-rc.2' } },
+      '/@deepseek-ai/dsh': { versions: {
+        '0.2.1-rc.5': {},
+        '0.2.1-rc.6': { engines: { node: '>=' + process.versions.node } },
+        '0.2.2-rc.2': { engines: { node: '>=999.0.0' } },
+      } },
+    })
+    const nodeBound = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir,
+      installedHost: '0.2.1-rc.5',
+      env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+    })
+    check('plan: an engine release this Node cannot run is never the install target',
+      nodeBound.host.kind === 'install' && nodeBound.host.to === '0.2.1-rc.6',
+      JSON.stringify(nodeBound.host))
+
     // the refusal can explain what to run (never silently bless the pair).
     installFakeRegistry({
       '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },

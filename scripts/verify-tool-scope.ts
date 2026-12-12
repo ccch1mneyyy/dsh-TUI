@@ -9,11 +9,12 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { AGENT_LOOP_CONFIG, NativeTools, sessionLayer } from './lib/dsh-runtime.mjs'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { createToolScope, type ScopedAgentLike } from '../src/dsh-adapter/tool-scope.js'
+import { createToolScope, toolOffered, type ScopedAgentLike } from '../src/dsh-adapter/tool-scope.js'
 import * as presets from '../src/dsh-adapter/presets.js'
 import * as teams from '../src/dsh-adapter/team-mode.js'
 
@@ -22,7 +23,11 @@ const definition = (name: string): ToolDefinition => ({
   output: { schema: { type: 'object', properties: {} }, render: () => [] },
   async execute() { return {} },
 })
-const names = (root: Context, scope?: object): string[] => root.tools.definitions(scope).map(tool => tool.name).sort()
+// 0.2.2 lists a scope's definitions; 0.2.3+ the entries of the root it selects.
+const names = (root: Context, scope?: object): string[] => {
+  const tools = root.tools as unknown as { definitions?(scope?: object): readonly ToolDefinition[]; getAll(scope?: object): readonly ToolDefinition[] }
+  return (tools.definitions?.(scope) ?? tools.getAll(scope)).map(tool => tool.name).sort()
+}
 const owner = () => {
   const releases: Array<() => void> = []
   return {
@@ -32,8 +37,8 @@ const owner = () => {
 }
 async function toolsRoot(): Promise<Context> {
   const root = new Context()
-  await root.plugin(SystemPrompt)
-  await root.plugin(ToolsService)
+  // 0.2.3+ SystemPrompt waits on sessionProjections, which waits on sessionData.
+  for (const plugin of [...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolsService, NativeTools]) await root.plugin(plugin)
   return root
 }
 let failures = 0
@@ -117,8 +122,8 @@ await check('real created, child, background and parked agents receive restricti
   const root = new Context()
   const lifetime = owner()
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolsService, AgentRegistry]) await root.plugin(plugin)
-    await root.plugin(AgentLoop, { agents: [] })
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolsService, NativeTools, AgentRegistry]) await root.plugin(plugin)
+    await root.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     root.tools.register(definition('create_worktree'))
     let current: ScopedAgentLike | undefined
     createToolScope(root, lifetime.own, () => current)
@@ -150,6 +155,31 @@ await check('real created, child, background and parked agents receive restricti
     assert.deepEqual(names(root, parent.agent), ['another_tool', 'ask_user_question', 'create_worktree'], 'owner cleanup lifts all live masks')
   } finally {
     lifetime.dispose()
+    await root.fiber.dispose()
+  }
+})
+
+await check('a program root offers the tools its programs bind; a native root only what it lists', async () => {
+  const root = await toolsRoot()
+  const agent = {}
+  const scoped = createScope(root, agent)
+  try {
+    root.tools.register(definition('skill'))
+    assert.equal(toolOffered(root.tools, 'skill', agent), true, 'the native root lists the registration')
+    assert.equal(toolOffered(root.tools, 'ask_user_question', agent), false, 'a native root offers only what it lists')
+    // A PTC root lists only its program entry and binds the rest privately.
+    const program = definition('run_code')
+    const programRoot = {
+      register: () => () => undefined, include: () => () => undefined,
+      get: (name: string) => name === 'run_code' ? program : undefined, getAll: () => [program],
+    }
+    if (typeof (root.tools as unknown as { setRoot?: unknown }).setRoot !== 'function') return
+    scoped.ctx.get('tools').setRoot(programRoot as never)
+    assert.equal(toolOffered(root.tools, 'skill', agent), true, 'a program root binds the registration')
+    assert.equal(toolOffered(root.tools, 'skill', undefined), true, 'the unscoped root is still native')
+    assert.equal(toolOffered(undefined, 'skill', agent), false, 'no registry offers nothing')
+  } finally {
+    await scoped.dispose()
     await root.fiber.dispose()
   }
 })
@@ -187,4 +217,4 @@ await check('legacy assembly filtering preserves sections, tool safety and unrel
 })
 
 if (failures > 0) process.exitCode = 1
-console.log(`tool-scope: ${4 - failures}/4 scenarios passed`)
+console.log(`tool-scope: ${5 - failures}/5 scenarios passed`)
