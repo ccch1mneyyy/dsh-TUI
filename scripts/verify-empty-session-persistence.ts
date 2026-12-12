@@ -20,12 +20,12 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import PlanMode from '@deepseek-ai/dsh-plan-mode'
 import SandboxPolicy, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
-import SessionStore, { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as JsonlSessionPersistenceModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { AGENT_LOOP_CONFIG, NativeTools, sessionLayer } from './lib/dsh-runtime.mjs'
 import Approval, { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { settled, sleep } from './lib/term-test.mjs'
 
@@ -50,9 +50,9 @@ if (handoffRole === 'child') {
   const expected = process.env.DSH_TUI_EMPTY_HANDOFF_SESSION ?? ''
   const ctx = new Context()
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) await ctx.plugin(plugin)
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) await ctx.plugin(plugin)
     await ctx.plugin(JsonlSessionPersistence, { root: process.env.DSH_TUI_EMPTY_HANDOFF_ROOT, compression: 'none' })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     const handle = target === undefined
       ? await createFreshAgent(ctx, ctx.agents, { sessionId: SessionId('handoff-fresh'), meta: { cwd: process.env.HOME } })
       : await ctx.agents.resume({ resumeSessionId: SessionId(target) })
@@ -159,11 +159,11 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
   let savedId: SessionId | undefined
   let teardownSession: Session | undefined
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
       await ctx.plugin(plugin)
     }
     const backend = await ctx.plugin(JsonlSessionPersistence, { root: sessionsRoot, compression })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     ctx.llm.registerAdapter(['scripted'], new ScriptedAdapter())
     const createFlushes = new Set<string>()
     const writers = new Map<string, { writer: { append(events: readonly SessionEvent[]): Promise<void> }; flush: () => Promise<void> }>()
@@ -794,7 +794,7 @@ async function verifyCutPolicyReplay(): Promise<void> {
   const ctx = new Context()
   const handles: AgentHandle[] = []
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
       await ctx.plugin(plugin)
     }
     await ctx.plugin(JsonlSessionPersistence, { root: policyRoot, compression: 'none' })
@@ -831,7 +831,7 @@ async function verifyCutPolicyReplay(): Promise<void> {
       assert.equal(onDisk(session), expected, 'durable workspace membership')
       assert.equal(attachmentCalls.get(session.id) ?? 0, expected ? 1 : 0, 'attach invocation count')
     }
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     await ctx.plugin(SandboxPolicy, { mode: 'workspace-write' })
     await ctx.plugin(Approval)
     await ctx.plugin(PlanMode, { section: 'plan mode is active' })
@@ -1131,7 +1131,7 @@ async function verifyCutPolicyReplay(): Promise<void> {
       const { gate: exitGate, session: lastChild } = await cutDuringAppend()
       const lastLog = artifact(lastChild)
       try { checkOwnership(lastChild, false) } catch (error) { exitGate.resume(); throw error }
-      const disposed = ctx.root.fiber.dispose()
+      const disposed = ctx.fiber.dispose()
       try {
         await setImmediate()
         assert.equal(ctx.get('workspaceRegistry'), undefined, 'root disposal has made new registry lookups inactive')
@@ -1156,11 +1156,11 @@ async function verifyPermanentRegistryFailure(): Promise<void> {
   const cwd = join(root, 'permanent-registry-failure')
   const ctx = new Context()
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
       await ctx.plugin(plugin)
     }
     await ctx.plugin(JsonlSessionPersistence, { root: join(cwd, 'sessions'), compression: 'none' })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     await ctx.plugin(Storage)
     await ctx.plugin(StorageJson, { root: join(cwd, 'registry') })
     await ctx.plugin(StorageDomain, { backend: 'json' })
@@ -1185,7 +1185,7 @@ async function verifyPermanentRegistryFailure(): Promise<void> {
     const log = concreteService(ctx.sessionPersistence).locate(session.header).path
     const beforeExit = readFileSync(log, 'utf8')
     assert.equal(beforeExit.split('keep this event once').length, 2)
-    await ctx.root.fiber.dispose()
+    await ctx.fiber.dispose()
     assert.ok(failures > failuresBeforeExit, 'root shutdown attempted registration on the still-broken store')
     assert.equal(statSync(ledger).isDirectory(), true)
     assert.equal(readFileSync(log, 'utf8'), beforeExit)

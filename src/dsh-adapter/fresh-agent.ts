@@ -3,6 +3,7 @@ import type { AgentHandle, AgentSetup, CreateAgentOptions } from '@deepseek-ai/d
 import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
 import { concreteService, outsideActivation } from './host-access.js'
+import { isJsonlPersistence, JSONL_PERSISTENCE } from './sessions/jsonl-provider.js'
 
 interface SessionWriter {
   readonly id: string
@@ -12,10 +13,16 @@ interface SessionWriter {
 }
 
 interface JsonlPersistence {
-  readonly name: string
+  /** Up to 0.2.2 only; 0.2.3+ instances carry no name. */
+  readonly name?: string
   readonly ctx: Context
   create(header: SessionHeader, options?: unknown): Promise<SessionWriter>
   readonly open: unknown
+}
+
+/** Whether the mounted persistence is the official JSONL backend with its write handles. */
+function isJsonlWriter(service: JsonlPersistence | undefined): service is JsonlPersistence {
+  return service !== undefined && typeof service.open === 'function' && isJsonlPersistence(service)
 }
 
 type AgentCreator = { create(options: CreateAgentOptions): Promise<AgentHandle> }
@@ -174,7 +181,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
   // routing so it can outlive consumer unloads. Older providers route on the
   // service fiber itself. Never suppress the root's unrelated observers.
   const parentFiber = concreteService(providerFiber.parent.fiber)
-  const routingFiber = parentFiber.name === source.name ? parentFiber : providerFiber
+  const routingFiber = parentFiber.name === JSONL_PERSISTENCE ? parentFiber : providerFiber
   const descriptor = Object.getOwnPropertyDescriptor(session, Context.filter)
   const originalFilter = session[Context.filter]
   const flush = writer.flush
@@ -310,7 +317,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
 export async function createFreshAgent(ctx: Context, agents: AgentCreator, options: CreateAgentOptions): Promise<AgentHandle> {
   const service = ctx.get('sessionPersistence') as JsonlPersistence | undefined
   // Legacy id-addressed stores and custom providers retain their own routing.
-  if (service?.name !== 'session-persistence-jsonl' || typeof service.open !== 'function') {
+  if (!isJsonlWriter(service)) {
     return outsideActivation(() => agents.create(options))
   }
   const source = concreteService(service)

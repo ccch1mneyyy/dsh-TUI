@@ -16,7 +16,7 @@ The prerequisites below apply to command-line installation. The EXE includes its
 
 ## Prerequisites
 
-- Node.js `>=24.9.0` for the current official DSH `0.2.2` CLI; CI uses Node 24. The TUI package itself retains `^22.19 || >=24` for older supported hosts.
+- Node.js `>=24.9.0` for the official DSH `0.2.2` CLI on npm `latest`; the primary validated DSH `0.3.0-alpha.1` (npm `alpha` tag) needs Node.js `^24.22.3 || >=26.13.1`, and `/update` never moves the engine to a release the current Node cannot run. CI uses Node 24. The TUI package itself retains `^22.19 || >=24` for older supported hosts.
 - The official DeepSeek Harness CLI: `@deepseek-ai/dsh`.
 - `pnpm` **10 or newer** (CI uses 11). `dsh plugin` delegates profile
   installation to pnpm; pnpm 9 hoists transitive dependencies differently,
@@ -323,11 +323,11 @@ downgrade; for an unpublished release it only asks you to wait):
 ```sh
 # TUI only
 dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest
-# engine
-npm install -g @deepseek-ai/dsh@0.2.2-rc.5
+# engine (on a Node outside ^24.22.3 || >=26.13.1, install the still-supported 0.2.2-rc.5)
+npm install -g @deepseek-ai/dsh@0.3.0-alpha.1
 # or, for a pnpm global layout (first confirm the global group holds dsh
 # alone; a one-package install replaces the whole group and its other commands):
-pnpm add -g @deepseek-ai/dsh@0.2.2-rc.5
+pnpm add -g @deepseek-ai/dsh@0.3.0-alpha.1
 # global launcher
 npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@latest
 # or, only after confirming the pnpm global group contains this package alone:

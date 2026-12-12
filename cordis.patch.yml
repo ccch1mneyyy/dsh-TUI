@@ -50,11 +50,31 @@
     reasoningEffort: max
 
 # The TUI creates (or resumes) its agent at runtime through the agent
-# factory; no declarative agents are started at boot, and the configured
-# agent list stays the base's empty default.
+# factory; no declarative agents are started at boot. Up to 0.2.3-alpha.3
+# the row keeps the base's empty `agents` list; from 0.2.3-alpha.4 (0.3.0)
+# agent-loop rejects any `agents` key, even an empty one, so the row keeps
+# the loop's own defaults (`maxParallelToolCalls`) there.
 - id: agent-loop
-  config:
-    agents: []
+  config: !!js >-
+    (() => {
+      const reqs = (globalThis[Symbol.for('dsh-tui.patch-require')] ??= new Map())
+      let require = reqs.get(ctx.baseUrl)
+      if (!require) reqs.set(ctx.baseUrl, require = process.getBuiltinModule('node:module').createRequire(ctx.baseUrl))
+      try {
+        const fs = process.getBuiltinModule('node:fs')
+        const manifest = require.resolve('@deepseek-ai/dsh-agent-loop/package.json')
+        const version = String(JSON.parse(fs.readFileSync(manifest, 'utf8')).version ?? '')
+        const match = /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?/u.exec(version)
+        if (match === null) return {}
+        const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])]
+        if (major > 0 || minor > 2 || (minor === 2 && patch > 3)) return {}
+        if (minor < 2 || patch < 3) return { agents: [] }
+        // 0.2.3: the alpha.4 prerelease and every later 0.2.3 build drop `agents`.
+        return match[4] === 'alpha' && Number(match[5]) < 4 ? { agents: [] } : {}
+      } catch {
+        return {}
+      }
+    })()
 
 # ── agent presets (issue #8) ────────────────────────────────────────────────
 #

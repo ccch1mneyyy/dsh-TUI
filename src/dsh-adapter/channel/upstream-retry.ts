@@ -2,7 +2,8 @@
  * Upstream auto-retry for DSH sessions: the llm-retry plugin (dsh-base)
  * already retries transient model-request failures per each provider
  * route's resolved retry policy, but the stock retryable-code set
- * (EMPTY_RESPONSE / RATE_LIMIT / SERVER / TIMEOUT / TRANSPORT) does not
+ * (EMPTY_RESPONSE / INVALID_TOOL_ARGUMENTS from 0.2.3 / RATE_LIMIT / SERVER /
+ * TIMEOUT / TRANSPORT) does not
  * include STREAM_CLOSED — the code dsh-llm-pi-ai throws when an upstream
  * SSE stream simply ends with no terminal event, i.e. the bare upstream
  * link drop. Those drops are exactly as transient as the classified
@@ -35,11 +36,14 @@ export const UPSTREAM_RETRY_MAX_RETRIES = 5
  * Failure codes the widened policy retries: the stock set dsh-llm's
  * resolveRetryPolicy defaults to, plus STREAM_CLOSED (dsh-llm-pi-ai's
  * signature for an upstream event stream that ended without a terminal
- * event). Codes outside the set (AUTH, INVALID_REQUEST, QUOTA, …) stay
- * non-retryable exactly as before.
+ * event). INVALID_TOOL_ARGUMENTS joined the stock set in 0.2.3 (a tool call
+ * whose arguments are not a JSON object); older hosts never raise it, and
+ * the schema admits any code string. Codes outside the set (AUTH,
+ * INVALID_REQUEST, QUOTA, …) stay non-retryable exactly as before.
  */
 export const UPSTREAM_RETRYABLE_CODES: readonly string[] = [
   'EMPTY_RESPONSE',
+  'INVALID_TOOL_ARGUMENTS',
   'RATE_LIMIT',
   'SERVER',
   'TIMEOUT',
@@ -84,6 +88,30 @@ export function routesWithoutRetryPolicy(section: unknown, wanted?: readonly str
   return Object.entries(providersOf(section))
     .filter(([route, profile]) => filter === undefined || filter.has(route))
     .filter(([, profile]) => !(profile !== null && typeof profile === 'object' && 'retryPolicy' in profile))
+    .map(([route]) => route)
+}
+
+/**
+ * The exact policy this module seeded before INVALID_TOOL_ARGUMENTS joined
+ * the set. A route still carrying it took no deliberate choice of its own, so
+ * it is upgraded to the current policy; any other value is the user's.
+ */
+const LEGACY_SEEDED_POLICY = JSON.stringify({
+  mode: 'normal',
+  maxRetries: UPSTREAM_RETRY_MAX_RETRIES,
+  retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED'],
+})
+
+/**
+ * Provider routes whose resolved retryPolicy is exactly the one an earlier
+ * dsh-tui seeded (see LEGACY_SEEDED_POLICY). With `wanted`, only those routes.
+ */
+export function routesWithSeededLegacyPolicy(section: unknown, wanted?: readonly string[]): readonly string[] {
+  const filter = wanted === undefined ? undefined : new Set(wanted)
+  return Object.entries(providersOf(section))
+    .filter(([route]) => filter === undefined || filter.has(route))
+    .filter(([, profile]) => profile !== null && typeof profile === 'object'
+      && JSON.stringify((profile as { retryPolicy?: unknown }).retryPolicy) === LEGACY_SEEDED_POLICY)
     .map(([route]) => route)
 }
 
@@ -142,20 +170,29 @@ export async function ensureUpstreamRetry(
   if (settings === undefined || typeof settings.describe !== 'function') return
   const revision = () => settings!.describe().find(row => row.ns === 'llm-pi-ai')?.revision
   if (revision() === undefined) return
-  const missing = routesWithoutRetryPolicy(settingsValue(settings, 'llm-pi-ai'), routes)
-  if (missing.length === 0) return
+  // Read from the current section on every attempt: a concurrent write may
+  // have given a route its own policy, which then stays untouched.
+  const plan = () => {
+    const section = settingsValue(settings!, 'llm-pi-ai')
+    const missing = routesWithoutRetryPolicy(section, routes)
+    // Upgraded quietly: the user already saw the policy enabled when it was seeded.
+    return { missing, targets: [...missing, ...routesWithSeededLegacyPolicy(section, routes)] }
+  }
+  let { missing, targets } = plan()
+  if (targets.length === 0) return
   try {
     try {
-      await settings.mutate('llm-pi-ai', upstreamRetryOps(missing), revision())
+      await settings.mutate('llm-pi-ai', upstreamRetryOps(targets), revision())
     } catch (error) {
       // One retry on a stale-revision conflict (a concurrent write landed
       // between describe and mutate); anything else propagates.
       if ((error as { code?: unknown })?.code !== 'SETTINGS_CONFLICT') throw error
-      await settings.mutate('llm-pi-ai', upstreamRetryOps(missing), revision())
+      ;({ missing, targets } = plan())
+      if (targets.length === 0) return
+      await settings.mutate('llm-pi-ai', upstreamRetryOps(targets), revision())
     }
-    notify(t('upstream-retry-enabled', { routes: missing.join(', ') }), { color: 'success' })
+    if (missing.length > 0) notify(t('upstream-retry-enabled', { routes: missing.join(', ') }), { color: 'success' })
   } catch (error) {
-    ctx.logger.warn(`dsh-tui: upstream retry policy could not be seeded for ${missing.join(
-)} (${error instanceof Error ? error.message : String(error)})`)
+    ctx.logger.warn(`dsh-tui: upstream retry policy could not be seeded for ${targets.join(', ')} (${error instanceof Error ? error.message : String(error)})`)
   }
 }

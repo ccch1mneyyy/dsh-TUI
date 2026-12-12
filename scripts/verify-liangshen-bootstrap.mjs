@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { apply } from '../presets/liangshen/tool-bootstrap.mjs'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { createSession } from './lib/dsh-runtime.mjs'
 
 const listeners = {}
 const ctx = {
@@ -72,7 +73,7 @@ listeners['session/event'](
 )
 assert.equal((await assemble('compacted', compactedEvents)).tools, tools)
 
-const modern = Session.create(SessionId('bootstrap-v3'))
+const modern = createSession(SessionId('bootstrap-v3'))
 const assembleModern = () => listeners['system-prompt/assemble'](
   undefined,
   { agent: { session: modern } },

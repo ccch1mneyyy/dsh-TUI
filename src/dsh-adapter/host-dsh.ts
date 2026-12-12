@@ -852,6 +852,10 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   // 1–2. composeProfile (no `--patch` overlays from the launcher).
   const profile = profileBoot.prepareProfile(options.profile, true, undefined)
   const resolution = await appBoot.createRuntimeResolution({ installAnchor: profileBoot.INSTALL_ANCHOR, profile })
+  // 0.2.3+ composeProfile reports bundle rows whose declared package the
+  // resolution could not select; older hosts have no such report.
+  const reportBundlePluginWarnings = (appBoot as { reportBundlePluginWarnings?: (binName: string, resolution: unknown) => void }).reportBundlePluginWarnings
+  if (typeof reportBundlePluginWarnings === 'function') reportBundlePluginWarnings(BIN_NAME, resolution)
   const rootConfig = join(profile.dir, profileBoot.PROFILE_ROOT_FILENAME)
   // Build the neutral Loader root first: discovery needs its resolver before
   // the final kernel can decide whether DSH-only preparation is appropriate.
@@ -860,6 +864,9 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   // `dshHomePath` and resolve bare package names against `baseUrl`.
   ;(ctx as Context & { baseUrl?: string }).baseUrl = pathToFileURL(dirname(rootConfig)).href + '/'
   ctx.provide('dshHomePath', host.homePaths.dshHomePath)
+  // 0.2.3+ boot() also provides the category path resolver to `!!js` configs.
+  const dshPath = (host.homePaths as { dshPath?: unknown }).dshPath
+  if (typeof dshPath === 'function') ctx.provide('dshPath', dshPath)
   // `boot` registered this hook until 0.2.1: a live profile reload's failures
   // were swallowed instead of escaping into the TUI. 0.2.2 dropped it when the
   // waterfall became `(resolvedConfig, next)` and started awaiting the restart
@@ -875,7 +882,12 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   const appReady = createAppReady()
   let uninstallFailLoud = (): void => undefined
   // `startedBundles` names what is really composed.
+  // `overlays` (parsed patches, up to 0.2.2) became `overlayPaths` (files
+  // read on every composition, 0.2.3+); the launcher passes none, so both stay
+  // empty and each host line reads the key it knows.
+  const legacyOverlays = { overlays: [] as const }
   const profileContextFor = (startedBundles: readonly string[]): AppBoot.ProfileContext => ({
+    ...legacyOverlays,
     name: options.profile,
     dir: profile.dir,
     patchPath: profile.patchPath,
@@ -883,7 +895,7 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
     startedBundles: [...startedBundles],
     cwd: process.cwd(),
     home: host.homePaths.resolveDshHome(),
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED,
   })
   let profileContext: AppBoot.ProfileContext | undefined

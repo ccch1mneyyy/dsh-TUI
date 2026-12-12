@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode } from './policy.mjs'
+import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode, validatedRcBaseline } from './policy.mjs'
 import { FileTransaction, recoverTransaction } from './transaction.mjs'
 import { normalizeBundledWorkspaceReferences } from './payload-lock.mjs'
 import { installPayload, prepareStage, uninstallPackages } from './install-engine.mjs'
@@ -146,6 +146,16 @@ test('contract extraction derives bounds and rejects a primary outside the peer 
   const pkg = { version: '0.14.0', engines: { node: '^22.19 || >=24' }, peerDependencies: { '@deepseek-ai/dsh-agent': metadata.kernelPeerRange } }
   assert.equal(extractContract(pkg, source).kernelMaximum, '0.2.0-rc.2')
   assert.throws(() => extractContract({ ...pkg, peerDependencies: { '@deepseek-ai/dsh-agent': '0.1.0-rc.6' } }, source), /primary/i)
+})
+
+test('the RC drift baseline skips an alpha contract primary the installer never bundles', () => {
+  const source = "export const UPSTREAM_VALIDATED_VERSION = '0.3.0-alpha.1'\nexport const UPSTREAM_VALIDATED_VERSIONS = ['0.2.1-rc.2', '0.2.2-rc.5', '0.3.0-alpha.1'] as const"
+  const pkg = { version: '0.20.2', engines: { node: '^22.19 || >=24' }, peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.1-rc.2 || 0.2.2-rc.5 || 0.3.0-alpha.1' } }
+  const alphaPrimary = extractContract(pkg, source)
+  assert.equal(alphaPrimary.kernelVersion, '0.3.0-alpha.1')
+  assert.equal(validatedRcBaseline(alphaPrimary), '0.2.2-rc.5')
+  assert.equal(selectKernelVersion(['0.2.1-rc.2', '0.2.2-rc.5', '0.3.0-alpha.1'], alphaPrimary), validatedRcBaseline(alphaPrimary))
+  assert.throws(() => validatedRcBaseline({ ...alphaPrimary, validatedKernelVersions: ['0.3.0-alpha.1'] }), /no RC/)
 })
 
 test('profile merge preserves other plugins and metadata without duplicating bundles', () => {

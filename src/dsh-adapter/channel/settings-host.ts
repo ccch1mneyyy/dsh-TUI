@@ -144,7 +144,7 @@ export function webSettingsSections(ctx: ServiceLookup, namespaces: readonly Set
   // fields a pinned `searchApiKeyEnv` names the store, otherwise the shared
   // DEEPSEEK_API_KEY the provider falls back to; the legacy Messages route
   // keeps its own `apiKeyEnv`.
-  // 0.2.2-rc.5 composes no provider: the unset selection is the per-route
+  // From 0.2.2-rc.5 the base composes no provider: the unset selection is the per-route
   // Automatic mode, which runs Messages search on a DeepSeek model route and
   // the Search API on every other route. It therefore keeps the Messages
   // route's control and gains the Search API's when the two read different
@@ -219,7 +219,7 @@ export function webSettingsSections(ctx: ServiceLookup, namespaces: readonly Set
     fields: [
       {
         path: ['searchProvider'], label: 'Search', descriptions: { zh: '搜索' }, kind: 'text',
-        // The unset selection is 0.2.2-rc.5's per-route Automatic mode, not the
+        // The unset selection is the per-route Automatic mode (0.2.2-rc.5+), not the
         // legacy Messages provider, so it clears the user layer. A host whose
         // base layer still pins the provider keeps its value and hides the
         // option, as its own Web menu does.

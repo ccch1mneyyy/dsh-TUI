@@ -401,7 +401,7 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
   // (`disposeRootSettled`, root-dispose.ts); the fiber tree still goes first and
   // the pools after it either way.
   check('one exit funnel, fiber first: dispose the tree, then close the pools (D4-P2/P3)',
-    /disposeRootSettled\(ctx, \(\) => withHostRootCapability\(\(\) => ctx\.root\.fiber\.dispose\(\)\)\)\.finally\(\(\) => unloadBackends\(\)\)/.test(disposal))
+    /disposeRootSettled\(ctx, \(\) => withHostRootCapability\(\(\) => rootContext\(ctx\)\.fiber\.dispose\(\)\)\)\.finally\(\(\) => unloadBackends\(\)\)/.test(disposal))
 }
 
 // ── 7. The generated index: discovery, order, and fail-loud generation ─────────

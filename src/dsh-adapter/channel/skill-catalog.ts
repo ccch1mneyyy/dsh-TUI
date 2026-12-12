@@ -6,6 +6,7 @@ import { isUserInvocable, renderSkillContent, type SkillSummary } from '@deepsee
 import { HIDDEN_COMMAND_NAMES, isLocalCommandName, parseCommandName, LOCAL_COMMANDS, type LocalCommand, type LocalizedDescriptions } from '../../commands.js'
 import { t } from '../../i18n.js'
 import { serviceForAgent } from '../presets.js'
+import { toolOffered } from '../tool-scope.js'
 import { hasCommandErrorCode, mapCommandError } from '../command-errors.js'
 import { concreteService, outsideActivation } from '../host-access.js'
 import type { ChannelOwner } from './owner.js'
@@ -232,8 +233,9 @@ export function createSkillCatalog(
             // This registration is bound to this Channel; retained handlers
             // must never redirect another agent into its current session.
             if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
-            const tools = ctx.get('tools') as { get(name: string, scope?: unknown): unknown } | undefined
-            if (tools?.get('skill', invoker) !== undefined) {
+            // The `skill` tool's package also owns the `/name` gesture boundary;
+            // under a 0.2.3+ program root it counts only while its programs bind it.
+            if (toolOffered(ctx.get('tools'), 'skill', invoker)) {
               if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
               deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup')
               return { kind: 'success' }

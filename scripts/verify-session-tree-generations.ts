@@ -7,7 +7,8 @@ import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rm
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId, SessionLogOffset, interruptedTurnClosers, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SessionLogOffset, interruptedTurnClosers, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { createSession, freshHeader } from './lib/dsh-runtime.mjs'
 import type { CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import * as JsonlModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { Session as LegacySession } from '../vendor/sqlite-island/index.js'
@@ -58,7 +59,7 @@ try {
     sourceFiles.push({ path, bytes })
   }
   const restored = await readPersistedSession(ctx.sessionPersistence, SessionId('legacy-branch'))
-  const live = Session.create(SessionId('current'), restored.events, {
+  const live = createSession(SessionId('current'), restored.events, {
     ...restored.meta, id: SessionId('current'), parentSession: SessionId('legacy-branch'), isSeeded: true,
   }, SessionLogOffset(restored.events.length))
   const agent = { id: live.id, session: live, status: 'idle' }
@@ -78,8 +79,8 @@ try {
   let replayed: readonly SessionEvent[] = []
   const capture = { agent, generation: 1 }
   const agents = { create: async (options: CreateAgentOptions) => {
-    const child = Session.create(options.sessionId, options.seed, {
-      ...Session.create(options.sessionId).header, createdAt: 1, ...options.meta,
+    const child = createSession(options.sessionId, options.seed, {
+      ...freshHeader(options.sessionId), createdAt: 1, ...options.meta,
     }, options.inheritedEventCount)
     const childAgent = { id: child.id, session: child, status: 'idle', inbox: { clear() {} } }
     const setup = await options.setup?.(ctx, childAgent as never)
@@ -112,7 +113,7 @@ try {
 
   const limitedPath = join(root, 'limited.jsonl')
   const limitedHeader = { type: 'session', version: 0, id: 'limited', createdAt: 1, cwd: root }
-  const limitedLive = Session.create(SessionId('limited-child'), [], {
+  const limitedLive = createSession(SessionId('limited-child'), [], {
     ...live.header, id: SessionId('limited-child'), parentSession: SessionId('limited'), isSeeded: true,
   }, SessionLogOffset(0))
   let opened = 0

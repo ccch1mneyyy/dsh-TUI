@@ -97,7 +97,7 @@ for (const source of ['env', 'memory', 'config', 'dsh', 'dsh-rc2', 'proxy-failur
       ...appBoot,
       loadLayeredEnv: () => ({ get: () => undefined, getFrom: () => undefined }),
       createRuntimeResolution: async () => ({
-        profilesDir: home, profileDir, localPackageNames: [], entries: [], linkedRoots: [],
+        profilesDir: home, profileDir, localPackageNames: [], entries: [], linkedRoots: [], bundlePluginWarnings: [],
       }),
       installFailLoud: () => {
         failLoudInstalled += 1

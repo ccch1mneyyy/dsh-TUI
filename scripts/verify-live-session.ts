@@ -43,17 +43,53 @@ interface UpstreamSessionView {
   ownEvents(): readonly { readonly type: string; readonly seq: number }[]
 }
 
+/** `Session.create(id, seed, header, inheritedEventCount)` as the 0.2.2 line exported it. */
+type UpstreamSessionCreate = (
+  id: unknown,
+  seed?: readonly unknown[],
+  header?: Record<string, unknown>,
+  inheritedEventCount?: number,
+) => UpstreamSessionView
+
 interface UpstreamSessionModule {
   readonly SESSION_FORMAT_VERSION: number
   SessionId(value: string): unknown
   SessionLogOffset(value: number): number
-  readonly Session: {
-    create(
-      id: unknown,
-      seed?: readonly unknown[],
-      header?: Record<string, unknown>,
-      inheritedEventCount?: number,
-    ): UpstreamSessionView
+  /** Up to 0.2.2; from 0.2.3 the class lives in `dsh-session-store`. */
+  readonly Session?: { readonly create: UpstreamSessionCreate }
+  /** From 0.2.3: the checked log a Session's data starts from. */
+  checkSessionLog?(id: unknown, header: unknown, seed: readonly unknown[], inheritedEventCount: unknown, state: 'snapshot'): unknown
+  buildSessionHeader?(id: unknown): Record<string, unknown>
+}
+
+/**
+ * The checkout's own Session construction: `dsh-session`'s `Session.create`
+ * up to 0.2.2; from 0.2.3 `dsh-session-store`'s `Session.fromData` over
+ * `dsh-session-data`'s array data, bound to a detached `sessionData` service
+ * (in-memory creation, nothing to open), all loaded from the same source tree.
+ */
+async function upstreamSessionCreate(sourceRoot: string, upstream: UpstreamSessionModule): Promise<UpstreamSessionCreate> {
+  if (typeof upstream.Session?.create === 'function') return upstream.Session.create.bind(upstream.Session)
+  const sourceModule = (path: string) => import(pathToFileURL(resolve(sourceRoot, path)).href)
+  const [store, data, cordis] = await Promise.all([
+    sourceModule('packages/core/session-store/src/index.ts'),
+    sourceModule('packages/core/session-data/src/index.ts'),
+    import('@deepseek-ai/cordis'),
+  ])
+  const checkSessionLog = upstream.checkSessionLog!
+  class DetachedSessionDataService extends data.SessionDataService {
+    async createData(header: { readonly id: unknown }, options: { readonly seed?: readonly unknown[]; readonly inheritedEventCount?: unknown }) {
+      return new data.ArraySessionData(checkSessionLog(header.id, header, options.seed ?? [], options.inheritedEventCount, 'snapshot'), this)
+    }
+
+    async open(id: unknown): Promise<never> {
+      throw new Error(`detached Session data cannot open the stored Session "${String(id)}"`)
+    }
+  }
+  const service = new DetachedSessionDataService(new cordis.Context())
+  return (id, seed, header, inheritedEventCount) => {
+    const log = checkSessionLog(id, header ?? upstream.buildSessionHeader!(id), seed ?? [], inheritedEventCount, 'snapshot')
+    return store.Session.fromData(new data.ArraySessionData(log, service), { mode: 'create' }) as UpstreamSessionView
   }
 }
 
@@ -251,9 +287,10 @@ async function verifyRealUpstreamSession(): Promise<void> {
 
   const sessionEntry = pathToFileURL(resolve(sourceRoot, 'packages/core/session/src/index.ts')).href
   const upstream = await import(sessionEntry) as unknown as UpstreamSessionModule
+  const createSession = await upstreamSessionCreate(sourceRoot, upstream)
 
   const parentId = upstream.SessionId('dsh-tui-real-upstream-parent')
-  const source = upstream.Session.create(parentId)
+  const source = createSession(parentId)
   source.append('turn/start', { turn: 1 })
   source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 
@@ -294,7 +331,7 @@ async function verifyRealUpstreamSession(): Promise<void> {
     parentSession: request.meta['parentSession'],
     isSeeded: request.meta['isSeeded'],
   }
-  const child = upstream.Session.create(
+  const child = createSession(
     request.sessionId,
     request.seed,
     header,

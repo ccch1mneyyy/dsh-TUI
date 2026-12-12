@@ -13,7 +13,7 @@ const [
   { PassThrough, Writable }, React, { Terminal }, { render, AlternateScreen },
   { Settings: SettingsScreen }, { settled, viewportLines },
   { Context }, { default: Loader }, { default: Include }, { default: Settings }, { default: Web }, WebApi,
-  { default: ToolRuntime }, NativeToolExecutor, { default: SystemPrompt }, ToolWeb, { ToolCallId },
+  { default: ToolRuntime }, { NativeTools: NativeToolExecutor, sessionLayer }, { default: SystemPrompt }, ToolWeb, { ToolCallId },
   { createSettingsHosts, webSettingsSections }, { SettingsForm, getPath }, { createChannel }, { disposeChannelOwner },
 ] = await Promise.all([
   import('node:assert/strict'), import('node:fs'), import('node:os'), import('node:path'),
@@ -21,7 +21,7 @@ const [
   import('../src/screens/Settings.js'), import('./lib/term-test.mjs'),
   import('@deepseek-ai/cordis'), import('@deepseek-ai/cordis-plugin-loader'), import('@deepseek-ai/cordis-plugin-include'), import('@deepseek-ai/dsh-settings'),
   import('@deepseek-ai/dsh-web'), import('@deepseek-ai/dsh-web-deepseek-api'),
-  import('@deepseek-ai/dsh-tools'), import('@deepseek-ai/dsh-tool-executor-native'), import('@deepseek-ai/dsh-system-prompt'), import('@deepseek-ai/dsh-tool-web'), import('@deepseek-ai/dsh-llm'),
+  import('@deepseek-ai/dsh-tools'), import('./lib/dsh-runtime.mjs'), import('@deepseek-ai/dsh-system-prompt'), import('@deepseek-ai/dsh-tool-web'), import('@deepseek-ai/dsh-llm'),
   import('../src/dsh-adapter/channel/settings-host.js'), import('../src/dsh-adapter/settingsEditor.js'),
   import('../src/dsh-adapter/channel.js'), import('../src/dsh-adapter/channel/owner.js'),
 ])
@@ -31,6 +31,14 @@ import { pathToFileURL } from 'node:url'
 import { concreteService } from '../src/dsh-adapter/host-access.js'
 
 const { default: Schema } = await import('@deepseek-ai/schemastery')
+
+/** A volatile config value's current value. */
+const plain = (value: unknown): string => String((value as { get?(): unknown } | null)?.get?.() ?? value)
+/** 0.2.3+ model route plugins connect the deployment their settings name to `ctx.deepseekAuth`. */
+function connectRoute(routeCtx: CordisContext, kind: string, route: string, connection: () => { baseURL: string; reference?: string }): void {
+  const auth = routeCtx.get('deepseekAuth' as never) as { connect(kind: string, route: string, connection: () => unknown): () => void } | undefined
+  if (auth !== undefined) routeCtx.effect(() => auth.connect(kind, route, connection))
+}
 
 const home = mkdtempSync(join(tmpdir(), 'dsh-tui-web-settings-'))
 const root = new Context()
@@ -83,21 +91,34 @@ try {
       credentialValues.set(ref, value)
     },
   })
-  root.provide('agents', { currentInitiator: () => ({ session: {
+  // 0.2.3+ tool-web lists the Agents at load and reads one by Session id.
+  root.provide('agents', { list: () => [], get: () => undefined, currentInitiator: () => ({ session: {
     requestContext: () => ({ provider: route }),
     deriveMessages: () => [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: prompt }] }],
   } }) })
-  root.provide('deepseekAccount', { resolveToken: async () => 'fixture-account-token' })
+  root.provide('deepseekAccount', {
+    resolveToken: async () => 'fixture-account-token',
+    // 0.2.3+ `ctx.deepseekAuth` asks the account for the request's headers.
+    resolveRequestCredential: async () => ({
+      headers: { 'x-dsh-auth-token': 'fixture-account-token' }, revoked: new AbortController().signal, reject: async () => {},
+    }),
+  })
+  // 0.2.3+ web providers ask `ctx.deepseekAuth` for each request's credential (dsh-base mounts it).
+  if ((WebApi as { inject?: readonly string[] }).inject?.includes('deepseekAuth')) {
+    await root.plugin((await import('@deepseek-ai/dsh-deepseek-auth')).default)
+  }
   await root.plugin(Settings)
   root.loader.builtins.web = Web
   root.loader.builtins.webApi = WebApi
-  // 0.2.2-rc.5 ships no search provider: the row composes only the fetch
+  // From 0.2.2-rc.5 the base ships no search provider: the row composes only the fetch
   // default, so every provider choice below is a real user-layer write.
   await root.loader.create({ id: 'web', name: 'cordis:web', config: { fetchProvider: 'http' } })
   await root.loader.create({ id: 'web-deepseek-api', name: 'cordis:webApi', config: {
     searchBaseURL: 'https://web-fixture.invalid/tools', fetchBaseURL: 'https://web-fixture.invalid/tools',
   } })
   await root.loader.await()
+  // 0.2.3+ SystemPrompt waits on sessionProjections, which waits on sessionData.
+  for (const plugin of [...sessionLayer(), (await import('@deepseek-ai/dsh-session-projection')).default]) await root.plugin(plugin)
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
   await root.plugin(NativeToolExecutor)
@@ -113,7 +134,9 @@ try {
   const host = createSettingsHosts(root).settingsHost()!
   const valueOf = (ns: string, key: string) => getPath(host.listNamespaces().find(view => view.ns === ns)?.value, [key])
   const agent = { id: 'fixture-agent', ctx: { on: () => () => {} }, status: 'idle',
-    // 0.2.2-rc.5's web tools read the model route off the session so search can
+    // 0.2.3+ tool-web checks readiness for the route the Agent's model names.
+    model: { current: () => ({ provider: route, model: 'fixture' }) },
+    // From 0.2.2-rc.5 the web tools read the model route off the session so search can
     // pick its provider per route.
     session: { id: 'fixture-session', seq: 0, events: [], requestContext: () => ({ provider: route }) },
     inbox: { remove: () => true } } as unknown as Agent
@@ -217,11 +240,21 @@ try {
     ['web_fetch', { url: 'https://page.invalid' }, 'Retrieved page'],
   ] as const) {
     const signal = new AbortController().signal
-    const toolSet = await root.tools.resolve({ agent, modelSelection: { provider: route, model: 'fixture' }, signal })
+    const tools = root.tools as unknown as {
+      resolve?(input: unknown): Promise<{ view(agent: Agent): ReadonlySet<string>; dispose(): void }>
+      getAll(scope?: object): readonly { name: string }[]
+      execute(input: unknown): Promise<{ results: readonly { callId: string; result: { isError: boolean; content: readonly { type: string; text?: string }[]; meta?: unknown } }[] }>
+    }
+    // 0.2.2 resolves a step's tool set; 0.2.3+ offers the tool per Agent once its route check passes.
+    const toolSet = typeof tools.resolve === 'function'
+      ? await tools.resolve({ agent, modelSelection: { provider: route, model: 'fixture' }, signal })
+      : undefined
+    if (toolSet === undefined) await (root as unknown as { serial(name: string, ...args: unknown[]): Promise<unknown> }).serial('agent/created', { agent })
     try {
-      assert.ok(toolSet.view(agent).has(name), 'the selected route admits the conditional web tool')
+      const offered = toolSet?.view(agent) ?? new Set(tools.getAll(agent).map(tool => tool.name))
+      assert.ok(offered.has(name), 'the selected route admits the conditional web tool')
       const callId = ToolCallId(name)
-      const batch = await root.tools.execute({ agent, toolSet, signal,
+      const batch = await tools.execute({ agent, signal, ...toolSet === undefined ? {} : { toolSet },
         calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
       })
       assert.deepEqual(batch.results.map(result => result.callId), [callId], 'the real executor correlates every call')
@@ -229,7 +262,7 @@ try {
       assert.equal(result.isError, false, JSON.stringify(result))
       assert.ok(result.content.some(block => block.type === 'text' && block.text.includes(expected)), 'official tool output retains API content')
       assert.ok(result.meta !== undefined, 'official tool result retains presentation metadata')
-    } finally { toolSet.dispose() }
+    } finally { toolSet?.dispose() }
   }
   const changed = formFor('web-deepseek-api')
   changed.edit(field('web-deepseek-api', 'sendOriginalQuestion'), 'false')
@@ -250,7 +283,9 @@ try {
     listProviders: () => llmProviders.map(id => ({ id })),
     listConfigurableProviders: () => llmRoutes,
   })
-  root.loader.builtins.accountRoute = { name: 'llm-deepseek-account', Config: Schema.object({}), apply() {} }
+  root.loader.builtins.accountRoute = { name: 'llm-deepseek-account', Config: Schema.object({}), apply(routeCtx: CordisContext) {
+    connectRoute(routeCtx, 'account', 'deepseek-account', () => ({ baseURL: 'https://api.deepseek.com' }))
+  } }
   await root.loader.create({ id: 'account-route', name: 'cordis:accountRoute', config: {} })
   await root.loader.await()
   root.loader.resolve('account-route').options.name = '@deepseek-ai/dsh-llm-deepseek-account'
@@ -294,7 +329,9 @@ try {
       baseURL: Schema.string().default('https://api.deepseek.com').volatile(),
       apiKeyEnv: Schema.string().default('DEEPSEEK_API_KEY').volatile(),
     }),
-    apply() {},
+    apply(routeCtx: CordisContext, config: { baseURL: unknown; apiKeyEnv: unknown }) {
+      connectRoute(routeCtx, 'api-key', 'deepseek-official', () => ({ baseURL: plain(config.baseURL), reference: plain(config.apiKeyEnv) }))
+    },
   }
   await root.loader.create({ id: 'official-route', name: 'cordis:officialRoute', config: { apiKeyEnv: 'DEEPSEEK_ROUTE_KEY' } })
   await root.loader.await()

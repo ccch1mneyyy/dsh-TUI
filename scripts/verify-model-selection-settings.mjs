@@ -1,6 +1,6 @@
 /** Native profile ownership and the policy actually written to each fresh session. */
 import assert from 'node:assert/strict'
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { Loader } from '@deepseek-ai/cordis-plugin-loader'
 import { mountRootInclude, recomposeProfile } from '@deepseek-ai/dsh-app-boot'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { createSession, SessionData } from './lib/dsh-runtime.mjs'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { parse } from 'yaml'
 
@@ -35,6 +36,15 @@ try { createRequire(import.meta.url).resolve(settings) } catch (reason) {
   hasSettings = false
 }
 const plugin = hasSettings ? (await import(settings)).default : undefined
+// From 0.2.3 the service is a live setting: `allowedRoutes()` is read at each
+// delegation and no `subagent/model-selection-policy` event is written.
+const livePolicy = typeof plugin?.prototype?.allowedRoutes === 'function'
+/** The policy the mounted service currently grants, in the pre-0.2.3 `current()` shape. */
+function grantedPolicy(service) {
+  if (service === undefined || !livePolicy) return service?.current()
+  const allowedModels = service.allowedRoutes()
+  return allowedModels === undefined ? { enabled: false, allowedModels: [] } : { enabled: true, allowedModels }
+}
 
 async function scenario(label, stages, legacy = false, watchConfig) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-tui-model-settings-'))
@@ -54,13 +64,21 @@ async function scenario(label, stages, legacy = false, watchConfig) {
       await mkdir(previous, { recursive: true })
       await writeFile(join(previous, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-tool-subagent', exports: { '.': './index.js' } }))
     } else {
-      await symlink(join(root, 'node_modules', '@deepseek-ai'), join(modules, '@deepseek-ai'), 'junction')
+      // Link each package by its real path: pnpm's relative package links do not
+      // resolve through a junction to the whole scope on Windows.
+      const scope = join(root, 'node_modules', '@deepseek-ai')
+      await mkdir(join(modules, '@deepseek-ai'), { recursive: true })
+      for (const name of await readdir(scope)) {
+        await symlink(await realpath(join(scope, name)), join(modules, '@deepseek-ai', name), 'junction')
+      }
     }
     ctx.baseUrl = pathToFileURL(file).href
     ctx.provide('sessions', {})
     const calls = []
     ctx.provide('settingsCalls', calls)
     await ctx.plugin(Loader)
+    // 0.2.3+ the projection registry waits on sessionData.
+    if (SessionData !== undefined) await ctx.plugin(SessionData)
     await ctx.plugin(SessionProjectionRegistry)
     let applyFromFile
     if (watchConfig) {
@@ -114,12 +132,12 @@ async function scenario(label, stages, legacy = false, watchConfig) {
       assert.deepEqual(owners.map(fiber => fiber.state).sort(), states, step)
       assert.deepEqual([...ctx.loader.entries()].filter(row => row.fiber?.state === 3).map(row => row.options.id),
         expected === 'FAILED' ? [officialId] : [], step)
-      assert.deepEqual(ctx.get('subagentModelSelection')?.current(), expected === null || waiting ? undefined
+      assert.deepEqual(grantedPolicy(ctx.get('subagentModelSelection')), expected === null || waiting ? undefined
         : expected ? policy(expected) : { enabled: false, allowedModels: [] }, step)
-      const session = Session.create(SessionId(step))
+      const session = createSession(SessionId(step), undefined, undefined, undefined, ctx.get('sessionData'))
       await ctx.parallel('agent/created', { agent: { session } })
       const events = session.snapshotEvents().filter(item => item.type === 'subagent/model-selection-policy')
-      assert.deepEqual(events.map(item => item.data.allowedModels), expected && !waiting ? [policy(expected).allowedModels] : [], step)
+      assert.deepEqual(events.map(item => item.data.allowedModels), expected && !waiting && !livePolicy ? [policy(expected).allowedModels] : [], step)
       assert.ok(calls.every(id => id === officialId), step + ': expression evaluated under another entry')
       counts.push(calls.length)
     }

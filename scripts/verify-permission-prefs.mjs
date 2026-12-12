@@ -39,6 +39,7 @@ const { readPermissionPref, writePermissionPref } = await import('../lib/types/p
 const {
   ensureUpstreamRetry,
   routesWithoutRetryPolicy,
+  routesWithSeededLegacyPolicy,
   upstreamRetryOps,
   upstreamRetryPolicy,
   UPSTREAM_RETRY_MAX_RETRIES,
@@ -87,7 +88,8 @@ const clearPref = () => { try { unlinkSync(prefFile()) } catch { /* absent */ } 
 {
   check('policy retries 5 times', upstreamRetryPolicy().maxRetries === UPSTREAM_RETRY_MAX_RETRIES && UPSTREAM_RETRY_MAX_RETRIES === 5)
   check('policy covers the stock codes plus STREAM_CLOSED',
-    UPSTREAM_RETRYABLE_CODES.includes('STREAM_CLOSED') && UPSTREAM_RETRYABLE_CODES.includes('TRANSPORT') && UPSTREAM_RETRYABLE_CODES.includes('EMPTY_RESPONSE'))
+    UPSTREAM_RETRYABLE_CODES.includes('STREAM_CLOSED') && UPSTREAM_RETRYABLE_CODES.includes('TRANSPORT') && UPSTREAM_RETRYABLE_CODES.includes('EMPTY_RESPONSE')
+      && UPSTREAM_RETRYABLE_CODES.includes('INVALID_TOOL_ARGUMENTS'))
   const first = upstreamRetryPolicy()
   const second = upstreamRetryPolicy()
   check('policy objects are fresh per call', first !== second && JSON.stringify(first) === JSON.stringify(second))
@@ -106,6 +108,17 @@ const clearPref = () => { try { unlinkSync(prefFile()) } catch { /* absent */ } 
   check('ops carry the widened policy', ops[1]?.value?.retryableCodes?.includes('STREAM_CLOSED') === true && ops[1]?.value?.maxRetries === 5)
   check('wanted filtering keeps only requested routes', JSON.stringify(routesWithoutRetryPolicy(section, ['zhipu', 'deepseek'])) === JSON.stringify(['zhipu']))
   check('wanted filtering drops unknown routes', routesWithoutRetryPolicy(section, ['native-adapter-route']).length === 0)
+  const legacySeeded = { mode: 'normal', maxRetries: 5, retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED'] }
+  const legacySection = {
+    providers: {
+      seeded: { retryPolicy: legacySeeded },
+      current: { retryPolicy: upstreamRetryPolicy() },
+      tuned: { retryPolicy: { ...legacySeeded, maxRetries: 3 } },
+      reordered: { retryPolicy: { ...legacySeeded, retryableCodes: [...legacySeeded.retryableCodes].reverse() } },
+    },
+  }
+  check('only the exact earlier seeded policy is upgraded', JSON.stringify(routesWithSeededLegacyPolicy(legacySection)) === JSON.stringify(['seeded']))
+  check('legacy upgrade honors wanted routes', routesWithSeededLegacyPolicy(legacySection, ['current', 'tuned']).length === 0)
 
   // A settings fake whose describe() reflects successful mutations, so
   // idempotency (a seeded route drops out) is observable.
@@ -130,7 +143,7 @@ const clearPref = () => { try { unlinkSync(prefFile()) } catch { /* absent */ } 
       describe: () => live,
       mutate: async (ns, opsToApply, revision) => {
         mutations.push({ ns, opsToApply, revision, attempt: mutations.length + 1 })
-        if (behavior.conflictOnce && mutations.length === 1) { const error = new Error('stale'); error.code = 'SETTINGS_CONFLICT'; throw error }
+        if (behavior.conflictOnce && mutations.length === 1) { behavior.concurrent?.(live); const error = new Error('stale'); error.code = 'SETTINGS_CONFLICT'; throw error }
         if (behavior.refuse) throw new Error('refused')
         apply(ns, opsToApply)
       },
@@ -170,6 +183,38 @@ const clearPref = () => { try { unlinkSync(prefFile()) } catch { /* absent */ } 
     const env = makeSettings([{ ns: 'llm-pi-ai', revision: 2, value: { providers: { deepseek: { retryPolicy: { mode: 'always' } } } } }])
     await ensureUpstreamRetry(env.ctx, env.notify, ['deepseek'])
     check('routes that already declare a policy are left alone', env.mutations().length === 0 && env.notifies.length === 0)
+  }
+  {
+    const env = makeSettings([{ ns: 'llm-pi-ai', revision: 3, value: legacySection }])
+    await ensureUpstreamRetry(env.ctx, env.notify, ['seeded', 'tuned'])
+    const op = env.mutations()[0]?.opsToApply
+    check('an earlier seeded policy is upgraded quietly to the current codes', env.mutations().length === 1
+      && op?.length === 1 && op[0]?.path?.[1] === 'seeded'
+      && op[0]?.value?.retryableCodes?.includes('INVALID_TOOL_ARGUMENTS') === true
+      && env.notifies.length === 0)
+    await ensureUpstreamRetry(env.ctx, env.notify, ['seeded', 'tuned'])
+    check('an upgraded route and a tuned policy stay put afterwards', env.mutations().length === 1)
+  }
+  {
+    // The user's own edit wins the race: the retry re-reads the section and
+    // leaves the now-customized route alone.
+    const env = makeSettings([{ ns: 'llm-pi-ai', revision: 3, value: structuredClone(legacySection) }], {
+      conflictOnce: true,
+      concurrent: live => { live[0].value.providers.seeded.retryPolicy = { ...legacySeeded, maxRetries: 3 } },
+    })
+    await ensureUpstreamRetry(env.ctx, env.notify, ['seeded'])
+    check('a conflict re-plans and keeps a policy the user customized meanwhile', env.mutations().length === 1
+      && env.settings.describe()[0].value.providers.seeded.retryPolicy.maxRetries === 3)
+  }
+  {
+    const env = makeSettings([{ ns: 'llm-pi-ai', revision: 3, value: structuredClone(legacySection) }], {
+      conflictOnce: true,
+      concurrent: live => { live[0].value.providers.other = { baseURL: 'https://example' } },
+    })
+    await ensureUpstreamRetry(env.ctx, env.notify, ['seeded'])
+    const retried = env.mutations()[1]?.opsToApply
+    check('a conflict still upgrades a route that keeps the earlier seeded policy', env.mutations().length === 2
+      && retried?.length === 1 && retried[0]?.path?.[1] === 'seeded')
   }
   {
     const env = makeSettings([{ ns: 'llm-pi-ai', revision: 2, value: section }])

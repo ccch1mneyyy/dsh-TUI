@@ -15,7 +15,9 @@
  * - an engine failure is non-fatal when the current combination is still in
  *   range, and a blocked plan (new TUI + engine outside its line) never starts
  *   an installer nor restarts;
- * - the offline/idle and disabled paths degrade without inventing versions.
+ * - the offline/idle and disabled paths degrade without inventing versions;
+ *   engines.node never steers an older Node to an engine it cannot start
+ *   (offline repair command, "needs Node <range>" instead of "wait").
  *
  * Run after a build: node scripts/verify-update-host.mjs
  * No network, no real profile, no real global prefix.
@@ -275,6 +277,13 @@ function installFakeRegistry(routes) {
     }
     return new Response('not found', { status: 404 })
   }
+}
+
+/** Run `fn` as if this process were Node `version` (engines.node checks). */
+function withNode(version, fn) {
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'node')
+  Object.defineProperty(process.versions, 'node', { ...descriptor, value: version })
+  return Promise.resolve().then(fn).finally(() => Object.defineProperty(process.versions, 'node', descriptor))
 }
 
 function withEnv(overrides, fn) {
@@ -1175,6 +1184,110 @@ try {
     const aheadOutcome = await update.updateTui('fixture-profile', aheadEngine)
     check('execute: the newer-engine refusal opens no installer and moves no TUI', aheadOutcome.code === 1
       && !existsSync(fakeDsh.marker), JSON.stringify({ code: aheadOutcome.code }))
+
+    // A release whose engines.node excludes the running Node is never the
+    // target, even inside the line (0.3.0-alpha.1 needs a newer Node 24 than
+    // 0.2.2): the plan settles on the newest version this Node can run.
+    installFakeRegistry({
+      '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },
+      '/@deepseek-harness-tui/dsh-tui/9.9.9': { version: '9.9.9', peerDependencies: { '@deepseek-ai/dsh-app-boot': '0.2.1-rc.5 || 0.2.1-rc.6 || 0.2.2-rc.2' } },
+      '/@deepseek-ai/dsh': { versions: {
+        '0.2.1-rc.5': {},
+        '0.2.1-rc.6': { engines: { node: '>=' + process.versions.node } },
+        '0.2.2-rc.2': { engines: { node: '>=999.0.0' } },
+      } },
+    })
+    const nodeBound = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir,
+      installedHost: '0.2.1-rc.5',
+      env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+    })
+    check('plan: an engine release this Node cannot run is never the install target',
+      nodeBound.host.kind === 'install' && nodeBound.host.to === '0.2.1-rc.6',
+      JSON.stringify(nodeBound.host))
+
+    // Every in-line release is published but only for a newer Node (0.3.0-alpha.1
+    // on Node 24.16): still blocked, but the refusal names the Node range —
+    // waiting for a release cannot help — and prints no install command.
+    const NODE_RANGE = '^24.22.3 || >=26.13.1'
+    const newerNodeOnly = {
+      '/@deepseek-ai/dsh': { versions: {
+        '0.2.2-rc.5': { engines: { node: '>=24.9.0' } },
+        '0.3.0-alpha.1': { engines: { node: NODE_RANGE } },
+      } },
+    }
+    installFakeRegistry({
+      '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },
+      '/@deepseek-harness-tui/dsh-tui/9.9.9': { version: '9.9.9', peerDependencies: { '@deepseek-ai/dsh-app-boot': '0.3.0-alpha.1' } },
+      ...newerNodeOnly,
+    })
+    await withNode('24.16.0', async () => {
+      const plan = await update.resolveUpdatePlan({
+        hostPackageDir: host14b.packageDir,
+        installedHost: '0.2.2-rc.5',
+        env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+      })
+      check('plan: a line published only for a newer Node is node-unsupported, not no-version',
+        plan.blocked === true && plan.host.kind === 'unavailable' && plan.host.reason === 'node-unsupported'
+          && plan.host.node === NODE_RANGE && plan.host.to === '0.3.0-alpha.1' && plan.host.manual.length === 0,
+        JSON.stringify(plan.host))
+      const report = update.blockedUpdateMessages(plan).report
+      check('plan: that refusal asks for a Node upgrade to the range, not a wait or an install',
+        report.includes(NODE_RANGE) && report.includes('24.16.0')
+          && (report.includes('Upgrade Node') || report.includes('升级到'))
+          && !report.includes('not published yet') && !report.includes('尚未发布')
+          && !report.includes('npm install'),
+        report)
+    })
+    // The same split on an idle plan (TUI current): reported, never "aligned".
+    installFakeRegistry({ '/@deepseek-harness-tui/dsh-tui/latest': { version: repoVersion }, ...newerNodeOnly })
+    await withNode('22.22.2', async () => {
+      const plan = await update.resolveUpdatePlan({
+        hostPackageDir: host14b.packageDir,
+        installedHost: '0.2.1-rc.5',
+        env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+      })
+      check('plan: TUI current + only newer-Node engines is idle and names the Node range',
+        update.updatePlanState(plan) === 'idle' && plan.host.kind === 'unavailable' && plan.host.reason === 'node-unsupported'
+          && update.describeHostStepReason(plan.host).includes(NODE_RANGE),
+        `${update.updatePlanState(plan)} :: ${JSON.stringify(plan.host)}`)
+    })
+
+    // Offline the registry cannot say which releases this Node runs; the
+    // contract's mirror of engines.node keeps the repair command on one that
+    // starts (0.2.2-rc.5 on Node 24.16), and with none in the line the step
+    // asks for a Node upgrade instead of printing an install.
+    const offlineEngine = range => installFakeRegistry({
+      '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },
+      '/@deepseek-harness-tui/dsh-tui/9.9.9': { version: '9.9.9', peerDependencies: { '@deepseek-ai/dsh-app-boot': range } },
+    })
+    const offlinePlan = () => update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir,
+      installedHost: '0.2.1-rc.4',
+      env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+    })
+    offlineEngine('0.2.2-rc.5 || 0.3.0-alpha.1')
+    for (const [node, target] of [['24.16.0', '0.2.2-rc.5'], ['24.22.3', '0.3.0-alpha.1']]) {
+      await withNode(node, async () => {
+        const plan = await offlinePlan()
+        const report = update.blockedUpdateMessages(plan).report
+        check(`plan: offline repair on Node ${node} names the newest engine it starts (${target})`,
+          plan.blocked === true && plan.host.kind === 'unavailable' && plan.host.reason === 'offline'
+            && plan.host.node === undefined && update.hostStepManual(plan.host).includes(`@deepseek-ai/dsh@${target}`)
+            && report.includes(`@deepseek-ai/dsh@${target}`),
+          `${JSON.stringify(plan.host)} :: ${report}`)
+      })
+    }
+    offlineEngine('0.3.0-alpha.1')
+    await withNode('24.16.0', async () => {
+      const plan = await offlinePlan()
+      const report = update.blockedUpdateMessages(plan).report
+      check('plan: offline with no engine this Node starts asks for a Node upgrade, no install',
+        plan.blocked === true && plan.host.kind === 'unavailable' && plan.host.reason === 'offline'
+          && plan.host.node === NODE_RANGE && update.hostStepManual(plan.host) === ''
+          && report.includes(NODE_RANGE) && !report.includes('@deepseek-ai/dsh@'),
+        `${JSON.stringify(plan.host)} :: ${report}`)
+    })
 
     // Engine disabled by env: the step must still carry the target/command so
     // the refusal can explain what to run (never silently bless the pair).

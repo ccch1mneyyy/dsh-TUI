@@ -1,13 +1,13 @@
 {
-  "hostVersion": "0.2.2-rc.5",
+  "hostVersion": "0.3.0-alpha.1",
   "replicas": {
-    "process-shutdown": "c7ff07e9b156cddb762cc7b2b32b6499880b73eef4c52281ee0d8af792f57878",
-    "process-shutdown-timeout": "c7ff07e9b156cddb762cc7b2b32b6499880b73eef4c52281ee0d8af792f57878",
-    "app-ready": "c7ff07e9b156cddb762cc7b2b32b6499880b73eef4c52281ee0d8af792f57878",
-    "compose-profile": "c7ff07e9b156cddb762cc7b2b32b6499880b73eef4c52281ee0d8af792f57878",
-    "run-profile": "c7ff07e9b156cddb762cc7b2b32b6499880b73eef4c52281ee0d8af792f57878",
-    "boot": "a8d2138bb274bd982079df14a615f6c0d5d7589c9faeae81973128a72293b6de",
-    "startup-report": "6d6f81facede1b4abe66e69ee570caf74e9f6aaa1de354568be2debe1109f266",
-    "run-cli": "dd252231436bd1a72824ba45ff6f0b8e44acac2605e060df25c81a046f4d9ba9"
+    "process-shutdown": "7c882bae3a49075290d18406abaad00e1a4ac8c4225c610db4028d51aada4a81",
+    "process-shutdown-timeout": "7c882bae3a49075290d18406abaad00e1a4ac8c4225c610db4028d51aada4a81",
+    "app-ready": "7c882bae3a49075290d18406abaad00e1a4ac8c4225c610db4028d51aada4a81",
+    "compose-profile": "7c882bae3a49075290d18406abaad00e1a4ac8c4225c610db4028d51aada4a81",
+    "run-profile": "7c882bae3a49075290d18406abaad00e1a4ac8c4225c610db4028d51aada4a81",
+    "boot": "38bf4048eb3e9a74007dd0fc74226fbeb72d724eb6c9ec0424f689028aae9554",
+    "startup-report": "2bd4d727edb90f1cd333a524685292ef1c7a874986bbd0543deb984e3d0d7002",
+    "run-cli": "3360a4e81afe5d74a9e097845c63938f2eab170b1121788b9ab2a3d650fda358"
   }
 }

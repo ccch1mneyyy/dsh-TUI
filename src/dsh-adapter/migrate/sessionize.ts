@@ -2,7 +2,7 @@
  * Cross-agent conversation migration: MigrationSession → official DSH events.
  *
  * The sessionize step owns NO storage decisions. It drives the official
- * `Session` logical-event API (`Session.create` + `append`), so envelope
+ * `Session` logical-event API (a detached Session + `append`), so envelope
  * fields (seq/time/id), surface contract and format version come from the
  * upstream implementation — the part the first iteration of this feature got
  * wrong by hand-crafting physical log rows. Physical encoding, project
@@ -58,12 +58,14 @@ import {
 import type { ReasoningBlock, SystemMessage, TextBlock, ToolCallBlock } from '@deepseek-ai/dsh-llm'
 import {
   SESSION_FORMAT_VERSION,
-  Session,
   SessionId,
+  type Session,
   type SessionSeq,
   type SessionEvent,
   type SessionHeader,
 } from '@deepseek-ai/dsh-session'
+import * as SessionLibrary from '@deepseek-ai/dsh-session'
+import type { SessionDataService } from '@deepseek-ai/dsh-session-data'
 import { userTitleData } from '../compat/sessionLog.js'
 import { estimateTokens } from '../channel/usage.js'
 import { normalizeTitle } from './parse/title.js'
@@ -130,6 +132,59 @@ function emptySystemHead(): SystemMessage {
   return create('', 'dsh-tui-migrate')
 }
 
+/** The pre-0.2.3 static factory on the `dsh-session` value export. */
+interface LegacySessionClass {
+  create(id: SessionId, seed: undefined, header: SessionHeader): Session
+}
+
+/**
+ * A detached, storage-free Session over an empty log, whichever construction
+ * the installed harness offers (shape probe, no version gate). Up to 0.2.2
+ * `dsh-session` exports the `Session` class with `Session.create`; from
+ * 0.2.3-alpha.3 the class lives in `dsh-session-store` and is built from
+ * Session data (`Session.fromData` over `ArraySessionData`), which binds a
+ * `sessionData` service: Session state (`requestHeader()` and the like)
+ * folds through that service's registry. The detached service stores and
+ * opens nothing.
+ */
+async function detachedSession(id: SessionId, header: SessionHeader): Promise<Session> {
+  const legacy = (SessionLibrary as unknown as { readonly Session?: Partial<LegacySessionClass> }).Session
+  if (typeof legacy?.create === 'function') return legacy.create(id, undefined, header)
+  const [{ Session: SessionClass }, { ArraySessionData }, service] = await Promise.all([
+    import('@deepseek-ai/dsh-session-store'),
+    import('@deepseek-ai/dsh-session-data'),
+    detachedService ??= createDetachedService(),
+  ])
+  // Read through the probe: older type lines name neither `checkSessionLog` nor this store's Session class.
+  const { checkSessionLog } = SessionLibrary as unknown as {
+    readonly checkSessionLog: (
+      id: SessionId, header: SessionHeader, events: readonly never[], inheritedEventCount: undefined, state: 'snapshot',
+    ) => ConstructorParameters<typeof ArraySessionData>[0]
+  }
+  const log = checkSessionLog(id, header, [], undefined, 'snapshot')
+  return SessionClass.fromData(new ArraySessionData(log, service), { mode: 'create' }) as unknown as Session
+}
+
+let detachedService: Promise<SessionDataService> | undefined
+
+/** One process-wide `sessionData` service for detached migration Sessions. */
+async function createDetachedService(): Promise<SessionDataService> {
+  const [{ Context }, { SessionDataService: Base }] = await Promise.all([
+    import('@deepseek-ai/cordis'),
+    import('@deepseek-ai/dsh-session-data'),
+  ])
+  class DetachedSessionDataService extends Base {
+    protected override async createData(): Promise<never> {
+      throw new Error('dsh-tui: a migration Session creates no Session data')
+    }
+
+    override async open(id: SessionId): Promise<never> {
+      throw new Error(`dsh-tui: a migration Session opens no stored Session ("${id}")`)
+    }
+  }
+  return new DetachedSessionDataService(new Context())
+}
+
 /**
  * Build one official DSH session log from a normalized foreign conversation.
  *
@@ -140,7 +195,7 @@ function emptySystemHead(): SystemMessage {
  * @returns the official header plus the full event log, exactly as the
  *   persistence backend expects them.
  */
-export function sessionize(id: SessionId, agentId: string, session: MigrationSession): SessionizedLog {
+export async function sessionize(id: SessionId, agentId: string, session: MigrationSession): Promise<SessionizedLog> {
   const header: SessionHeader = {
     version: SESSION_FORMAT_VERSION,
     id,
@@ -148,7 +203,7 @@ export function sessionize(id: SessionId, agentId: string, session: MigrationSes
     cwd: session.cwd,
     isSeeded: false,
   }
-  const model = Session.create(id, undefined, header)
+  const model = await detachedSession(id, header)
   // Collect each append()'s RETURN (a fully enveloped event) instead of the
   // deprecated snapshotEvents() bulk read — upstream forbids NEW callers of
   // the latter, and append already returns seq/time-stamped events.
