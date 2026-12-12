@@ -583,6 +583,30 @@ const unregisterForHint = panelStore.register(TASK_TIMELINE_PANEL, 'builtin')
     check('failure: a thrown edit is a notification, the panel keeps rendering',
       await settled(() => channel.notes.some(note => note.includes('Timeline edit failed: socket closed'))) && has(A.lines(), 'Whole plan'))
 
+    // An edit still in flight when the session switches belongs to the old
+    // session: it must not hold this one's actions, and its late settle must
+    // not clear the busy state of an edit this session started meanwhile.
+    let releaseStale: (outcome: TimelineEditOutcome) => void = () => {}
+    channel.respond = () => new Promise(resolve => { releaseStale = resolve })
+    const beforeStale = channel.edits.length
+    await press(A.stdin, ' ')
+    check('session: (precondition) an edit is in flight', await settled(() => channel.edits.length === beforeStale + 1 && has(A.lines(), 'Sending…')))
+    channel.sessionId = 'sess-4'
+    channel.version += 1
+    for (const listener of [...listeners]) listener()
+    check('session: a switch releases the old session\'s in-flight edit', await settled(() => !has(A.lines(), 'Sending…')), A.lines().join('\n'))
+    let releaseFresh: (outcome: TimelineEditOutcome) => void = () => {}
+    channel.respond = () => new Promise(resolve => { releaseFresh = resolve })
+    await press(A.stdin, ' ')
+    check('session: the next session acts while the old edit is still in flight',
+      await settled(() => channel.edits.length === beforeStale + 2 && has(A.lines(), 'Sending…')), JSON.stringify(channel.edits.slice(beforeStale)))
+    releaseStale({ ok: true, posted: true })
+    await sleep(60) // 固定窗:探针 旧会话的迟到收尾不得清掉新会话进行中的编辑
+    check('session: the old edit\'s late settle keeps the new edit busy', has(A.lines(), 'Sending…'), A.lines().join('\n'))
+    releaseFresh({ ok: true, posted: true })
+    check('session: the new edit\'s own settle frees the panel', await settled(() => !has(A.lines(), 'Sending…')))
+    channel.respond = () => Promise.resolve({ ok: true, posted: true })
+
     await press(A.stdin, '\t')
     check('reports: Tab shows the level group and the three summary groups', await settled(() => {
       const lines = A.lines()

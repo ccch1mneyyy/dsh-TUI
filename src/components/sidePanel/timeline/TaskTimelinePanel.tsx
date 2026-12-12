@@ -240,6 +240,9 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
   const [draft, setDraftState] = React.useState<BtwComposerState>(EMPTY_DRAFT)
   const [busy, setBusy] = React.useState(false)
   const busyRef = React.useRef(false)
+  // Identifies the edit that owns `busy`: a session switch retires it, so a
+  // late settle from the previous session neither blocks nor closes this one's.
+  const editTokenRef = React.useRef(0)
   const lastIndexRef = React.useRef<Record<PanelView, number>>({ tasks: 0, reports: 0 })
   // Keys of one stdin chunk arrive before the next render: the layer and the
   // draft are read from refs written in the same step, never from the closure.
@@ -265,6 +268,9 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
   React.useEffect(() => {
     if (boundSessionRef.current === sessionId) return
     boundSessionRef.current = sessionId
+    editTokenRef.current += 1
+    busyRef.current = false
+    setBusy(false)
     setMode(BROWSE)
     setDraft(EMPTY_DRAFT)
     setSelectedTreeId(undefined)
@@ -485,6 +491,8 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
+    const token = ++editTokenRef.current
+    const current = (): boolean => editTokenRef.current === token
     let pending: Promise<TimelineEditOutcome>
     try {
       pending = channel.editTimeline(request)
@@ -494,7 +502,7 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
     void pending
       .then(outcome => {
         if (outcome.ok) {
-          if (mountedRef.current) saved?.()
+          if (mountedRef.current && current()) saved?.()
           const message = success(outcome.posted)
           notify(message.text, message.color)
         } else {
@@ -504,6 +512,7 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
         notify(t('task-timeline-edit-failed', { err: oneLine(error instanceof Error ? error.message : String(error)) }), 'error')
       })
       .finally(() => {
+        if (!current()) return
         busyRef.current = false
         setBusy(false)
       })
