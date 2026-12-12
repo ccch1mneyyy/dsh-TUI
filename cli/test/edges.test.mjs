@@ -139,7 +139,7 @@ test('unvalidated versions fail before starting a task; native forwarding is ret
 })
 
 test('every validated version passes the contract gate and reports itself', async () => {
-  for (const version of ['0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5']) {
+  for (const version of ['0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5']) {
     let launches = 0
     const adapter = createDshAdapter({ locate: () => ({ path: fixture, version }), start: () => { launches++; throw new Error('launched') } })
     const described = io([])
@@ -151,6 +151,14 @@ test('every validated version passes the contract gate and reports itself', asyn
     assert.equal(launches, 1, version)
     assert.notEqual(JSON.parse(streams.text()).error.code, 'ADAPTER_UNAVAILABLE', version)
   }
+})
+
+test('validated set follows the TUI contract primary DSH line', async () => {
+  // The CLI may not import src/, so read the primary line from the contract source; a bump there must re-validate this adapter.
+  const primary = (await readFile(join(root, 'src/dsh-adapter/contract.ts'), 'utf8')).match(/export const UPSTREAM_VALIDATED_VERSION = '([^']+)'/u)?.[1]
+  assert(primary, 'UPSTREAM_VALIDATED_VERSION not found in src/dsh-adapter/contract.ts')
+  const adapter = createDshAdapter({ locate: () => ({ path: fixture, version: primary }) })
+  assert.equal((await adapter.capabilities({})).validated, true, `cli/adapters/dsh does not validate the TUI primary line ${primary}`)
 })
 
 test('migrated single-file global launcher uses updated profile CLI and preserves old help', async () => {
