@@ -2566,6 +2566,7 @@ const dict = {
   'task-timeline-priority-prompt': { zh: '优先级：0 紧急 · 1 高 · 2 中 · 3 低 · x 清除 · Esc 取消', en: 'Priority: 0 urgent · 1 high · 2 medium · 3 low · x clear · Esc cancel' },
   'task-timeline-remove-confirm': { zh: '再按 d 删除「{{title}}」及其讨论 · Esc 取消', en: 'Press d again to remove "{{title}}" and its discussions · Esc cancel' },
   'task-timeline-sending': { zh: '发送中…', en: 'Sending…' },
+  'task-timeline-previous-session': { zh: '上一个会话：{{text}}', en: 'Previous session: {{text}}' },
   'task-timeline-hint-tasks': { zh: '↑↓ 选择 · Enter 详情 · Tab 报告 · t 换树 · p 优先级 · 空格 暂停/继续 · a 留言 · d 删树', en: '↑↓ select · Enter details · Tab reports · t tree · p priority · Space pause/resume · a note · d remove' },
   'task-timeline-hint-reports': { zh: '↑↓ 选择 · Tab 任务树 · t 换树 · a 留言', en: '↑↓ select · Tab tasks · t tree · a note' },
   'task-timeline-hint-note': { zh: 'Enter 发送 · Esc 取消', en: 'Enter send · Esc cancel' },

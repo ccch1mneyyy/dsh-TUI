@@ -493,6 +493,11 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
     setBusy(true)
     const token = ++editTokenRef.current
     const current = (): boolean => editTokenRef.current === token
+    // The outcome is still the user's, so a switch keeps it, marked as the
+    // previous session's so it does not read as this session's result.
+    const say = (text: string, color?: 'success' | 'warning' | 'error'): void => {
+      notify(current() ? text : t('task-timeline-previous-session', { text }), color)
+    }
     let pending: Promise<TimelineEditOutcome>
     try {
       pending = channel.editTimeline(request)
@@ -504,12 +509,12 @@ export function TaskTimelineView({ channel, timeline, sessionId, width, height, 
         if (outcome.ok) {
           if (mountedRef.current && current()) saved?.()
           const message = success(outcome.posted)
-          notify(message.text, message.color)
+          say(message.text, message.color)
         } else {
-          notify(failureText(outcome), outcome.reason === 'failed' ? 'error' : 'warning')
+          say(failureText(outcome), outcome.reason === 'failed' ? 'error' : 'warning')
         }
       }, (error: unknown) => {
-        notify(t('task-timeline-edit-failed', { err: oneLine(error instanceof Error ? error.message : String(error)) }), 'error')
+        say(t('task-timeline-edit-failed', { err: oneLine(error instanceof Error ? error.message : String(error)) }), 'error')
       })
       .finally(() => {
         if (!current()) return

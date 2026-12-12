@@ -600,9 +600,12 @@ const unregisterForHint = panelStore.register(TASK_TIMELINE_PANEL, 'builtin')
     await press(A.stdin, ' ')
     check('session: the next session acts while the old edit is still in flight',
       await settled(() => channel.edits.length === beforeStale + 2 && has(A.lines(), 'Sending…')), JSON.stringify(channel.edits.slice(beforeStale)))
+    const notesBeforeStale = channel.notes.length
     releaseStale({ ok: true, posted: true })
     await sleep(60) // 固定窗:探针 旧会话的迟到收尾不得清掉新会话进行中的编辑
     check('session: the old edit\'s late settle keeps the new edit busy', has(A.lines(), 'Sending…'), A.lines().join('\n'))
+    check('session: the old edit\'s outcome is still told, marked as the previous session\'s',
+      channel.notes.length === notesBeforeStale + 1 && (channel.notes.at(-1) ?? '').startsWith('Previous session: '), channel.notes.slice(notesBeforeStale).join(' | '))
     releaseFresh({ ok: true, posted: true })
     check('session: the new edit\'s own settle frees the panel', await settled(() => !has(A.lines(), 'Sending…')))
     channel.respond = () => Promise.resolve({ ok: true, posted: true })
