@@ -365,7 +365,11 @@ try {
     const invoker = createExternalCommandInvoker(ctx, {
       commandService: commands, runtime: { mode: 'legacy', slices: [] }, agent: () => agent as never,
       capture: () => 1, bindingCurrent: () => true, allows: () => true, notify: noop,
-      composer: { snapshot: () => new Map([['stage', ref]]), includeLegacyImageRefs: (_text: string, images: unknown) => images } as never,
+      composer: {
+        snapshot: () => new Map([['stage', ref]]),
+        includeLegacyImageRefs: (_text: string, images: unknown) => images,
+        noteAdmittedImageTokens: () => () => undefined,
+      } as never,
       attachments: () => store as never,
     })
     const result = await invoker.invoke('photo', ' [Image #1]', [{ token: '[Image #1]', stageId: 'stage' }])
