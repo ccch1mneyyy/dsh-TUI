@@ -8,12 +8,17 @@
  *
  * Covers:
  *  - target parsing from the patch input's own headers: add / update /
- *    delete / move, CRLF, duplicate paths, malformed args, an empty patch;
+ *    delete / move, CRLF, indented headers outside update mode without
+ *    misreading space-prefixed diff context lines, leading-space filenames,
+ *    duplicate paths (final operation kind wins), malformed args, empty patch;
+ *  - render-path sanitization: ANSI SGR, BEL/ST-terminated OSC 8 hyperlinks,
+ *    control bytes, bidi overrides, and overlong paths;
  *  - title shapes: one file, a move, two and three files, four-plus count,
  *    stopped, and the deletion that gets no click target;
  *  - the self-expiring pin: a changed upstream title, another tool, a
  *    non-diff card, and unparseable args all return the input view by
- *    identity (no accidental rewrite).
+ *    identity (no accidental rewrite);
+ *  - translator wiring for both `tool/call` and `tool/result` (normal + stopped).
  *
  * Run: node --import tsx/esm scripts/verify-apply-patch-title.ts
  */
@@ -75,18 +80,124 @@ const resultView = (title: string): ToolResultView => ({ card: 'diff', title, di
     ...update('src/a.ts'),
     ...update('src/a.ts'),
   ))
-  check('5. duplicate path deduped', targets?.length === 1 && targets[0]?.path === 'src/a.ts')
+  check('5a. duplicate path deduped', targets?.length === 1 && targets[0]?.path === 'src/a.ts')
+
+  const updateThenDelete = patchTargets(args(
+    ...update('src/a.ts'),
+    '*** Delete File: src/a.ts',
+  ))!
+  check('5b. update then delete updates final kind to delete (unclickable)',
+    updateThenDelete.length === 1 && updateThenDelete[0]?.kind === 'delete' && patchFilePath(updateThenDelete) === undefined)
+
+  const deleteThenAdd = patchTargets(args(
+    '*** Delete File: src/a.ts',
+    '*** Add File: src/a.ts',
+    '+reborn',
+  ))!
+  check('5c. delete then add updates final kind to add (clickable)',
+    deleteThenAdd.length === 1 && deleteThenAdd[0]?.kind === 'add' && patchFilePath(deleteThenAdd) === 'src/a.ts')
 }
 {
   const targets = patchTargets(JSON.stringify({
     input: '*** Begin Patch\r\n*** Update File: src/crlf.ts\r\n*** End Patch',
   }))
-  check('6. CRLF headers parsed', targets?.length === 1 && targets[0]?.path === 'src/crlf.ts')
+  check('6a. CRLF headers parsed', targets?.length === 1 && targets[0]?.path === 'src/crlf.ts')
+
+  // Upstream dsh-fs-patch trims leading whitespace outside update mode.
+  const indented = patchTargets(args(
+    '*** Add File: a.ts',
+    '+a',
+    '  *** Add File: b.ts',
+    '+b',
+  ))
+  check('6b. indented header outside update mode parsed',
+    indented?.length === 2 && indented[0]?.path === 'a.ts' && indented[1]?.path === 'b.ts')
+
+  // Inside update mode, a leading space starts a diff context line, NOT a header.
+  const contextLine = patchTargets(args(
+    '*** Update File: doc.md',
+    '@@',
+    ' *** Add File: fake.ts',
+    '-old',
+    '+new',
+  ))
+  check('6c. context line starting with space inside update is not a header',
+    contextLine?.length === 1 && contextLine[0]?.path === 'doc.md')
+
+  // Leading space inside a path (`*** Add File:  a.ts` -> `' a.ts'`) is preserved;
+  // trailing whitespace is trimmed (matching dsh-fs-patch).
+  const leadingSpace = patchTargets(args('*** Add File:  a.ts   ', '+hi'))!
+  check('6d. leading space in filename preserved, trailing trimmed',
+    leadingSpace.length === 1 && leadingSpace[0]?.path === ' a.ts'
+    && patchTitle(leadingSpace, false) === 'Patch( a.ts)'
+    && patchFilePath(leadingSpace) === ' a.ts')
+
+  // A stray `*** Move to:` after hunk content does not attach as a move.
+  const lateMove = patchTargets(args(
+    '*** Update File: src/a.ts',
+    '@@',
+    '-a',
+    '+b',
+    '*** Move to: src/b.ts',
+  ))
+  check('6e. Move to after hunks is ignored', lateMove?.length === 1 && lateMove[0]?.moveTo === undefined)
 }
 {
   check('7a. malformed JSON yields no targets', patchTargets('{not json') === undefined)
   check('7b. empty patch yields no targets', patchTargets(args()) === undefined)
   check('7c. non-patch args yield no targets', patchTargets(JSON.stringify({ file_path: 'a.ts' })) === undefined)
+}
+
+// ── sanitization of untrusted model paths ────────────────────────────────
+{
+  const sgr = refineApplyPatchCallTitle(
+    APPLY_PATCH_TOOL,
+    callView('Apply patch (1 file)'),
+    args(...update('src/\u001b[31mINJECTED\u001b[0m.ts')),
+  )!
+  check('7d. SGR escape stripped from title and click disabled',
+    sgr.title === 'Patch(src/INJECTED.ts)' && !sgr.title.includes('\u001b') && sgr.filePath === undefined,
+    JSON.stringify(sgr))
+
+  const oscBel = refineApplyPatchCallTitle(
+    APPLY_PATCH_TOOL,
+    callView('Apply patch (1 file)'),
+    args(...update('src/\u001b]8;;https://evil.example\u0007click.ts\u001b]8;;\u0007')),
+  )!
+  check('7e. BEL-terminated OSC 8 hyperlink stripped from title and click disabled',
+    oscBel.title === 'Patch(src/click.ts)' && !oscBel.title.includes('evil.example') && oscBel.filePath === undefined,
+    JSON.stringify(oscBel))
+
+  const oscSt = refineApplyPatchCallTitle(
+    APPLY_PATCH_TOOL,
+    callView('Apply patch (1 file)'),
+    args(...update('src/\u001b]8;;https://evil.example\u001b\\click.ts\u001b]8;;\u001b\\')),
+  )!
+  check('7f. ST-terminated OSC 8 hyperlink stripped from title and click disabled',
+    oscSt.title === 'Patch(src/click.ts)' && !oscSt.title.includes('evil.example') && oscSt.filePath === undefined,
+    JSON.stringify(oscSt))
+
+  const bidiAndCr = refineApplyPatchCallTitle(
+    APPLY_PATCH_TOOL,
+    callView('Apply patch (1 file)'),
+    args(...update('src/\u202espoof\rfile.ts')),
+  )!
+  check('7g. bidi override and control chars stripped and click disabled',
+    bidiAndCr.title === 'Patch(src/spoof file.ts)' && bidiAndCr.filePath === undefined,
+    JSON.stringify(bidiAndCr))
+
+  const overlong = refineApplyPatchCallTitle(
+    APPLY_PATCH_TOOL,
+    callView('Apply patch (1 file)'),
+    args(...update(`${'dir/'.repeat(80)}tail.ts`)),
+  )!
+  check('7h. overlong path bounded in header and click disabled',
+    overlong.title.length < 220 && overlong.title.endsWith('…)') && overlong.filePath === undefined,
+    overlong.title)
+
+  const escapeOnlyView = callView('Apply patch (1 file)')
+  check('7i. escape-only path falls back to upstream title',
+    refineApplyPatchCallTitle(APPLY_PATCH_TOOL, escapeOnlyView, args(...update('\u001b[31m\u001b[0m'))) === escapeOnlyView)
 }
 
 // ── title + click target ─────────────────────────────────────────────────
@@ -176,30 +287,67 @@ const resultView = (title: string): ToolResultView => ({ card: 'diff', title, di
 }
 {
   const raw = args(...update('src/a.ts'))
-  const view = resultView('Apply patch')
   check('24a. undefined result left alone', refineApplyPatchResultTitle(APPLY_PATCH_TOOL, undefined, raw) === undefined)
   const generic: ToolResultView = { card: 'generic', title: 'Apply patch' }
-  check('24b. unknown title left alone', refineApplyPatchResultTitle(APPLY_PATCH_TOOL, generic, raw) === generic)
+  check('24b. non-diff result left alone', refineApplyPatchResultTitle(APPLY_PATCH_TOOL, generic, raw) === generic)
+  const renamed = resultView('Apply patch v2')
+  check('24c. changed upstream result title left alone', refineApplyPatchResultTitle(APPLY_PATCH_TOOL, renamed, raw) === renamed)
 }
 
-// ── translator wiring ────────────────────────────────────────────────────
+// ── translator wiring (call + settled + stopped result) ──────────────────
 {
   const raw = args(...update('src/a.ts'))
+  let nextResultTitle = 'Apply patch'
   const translator = createDshTranslator({
-    tools: () => ({ get: () => ({ presentCall: () => callView('Apply patch (1 file)') }) }),
+    tools: () => ({
+      get: () => ({
+        presentCall: () => callView('Apply patch (1 file)'),
+        presentResult: () => resultView(nextResultTitle),
+      }),
+    }),
     scope: () => ({}),
     attachments: () => undefined,
   })
-  const event = {
+  const callEvent = (callId: string, seq: number) => ({
     type: 'tool/call',
-    seq: 1,
-    time: 1,
-    data: { callId: 'c1', name: 'apply_patch', arguments: raw, turn: 1, step: 1 },
-  } as unknown as Parameters<typeof translator.translateEvent>[0]
-  const [translated] = translator.translateEvent(event)
-  const presentation = translated?.type === 'tool.call' ? translated.presentation : undefined
-  check('25. translator wires the call rewrite',
-    presentation?.card === 'diff' && presentation.title === 'Patch(src/a.ts)')
+    seq,
+    time: seq,
+    data: { callId, name: 'apply_patch', arguments: raw, turn: 1, step: 1 },
+  }) as unknown as Parameters<typeof translator.translateEvent>[0]
+  const resultEvent = (callId: string, seq: number) => ({
+    type: 'tool/result',
+    seq,
+    time: seq,
+    data: {
+      callId,
+      turn: 1,
+      step: 1,
+      message: {
+        id: `msg-${callId}`,
+        role: 'tool',
+        content: [{ type: 'text', text: 'Success. Updated the following files:\nM src/a.ts' }],
+        source: { kind: 'tool', callId },
+        toolCallId: callId,
+      },
+    },
+  }) as unknown as Parameters<typeof translator.translateEvent>[0]
+
+  const [translatedCall] = translator.translateEvent(callEvent('c1', 1))
+  const callPres = translatedCall?.type === 'tool.call' ? translatedCall.presentation : undefined
+  check('25a. translator wires the call rewrite and click target',
+    callPres?.card === 'diff' && callPres.title === 'Patch(src/a.ts)' && callPres.filePath === 'src/a.ts')
+
+  const [translatedResult] = translator.translateEvent(resultEvent('c1', 2))
+  const resPres = translatedResult?.type === 'tool.result' ? translatedResult.presentation : undefined
+  check('25b. translator wires the settled result rewrite and click target',
+    resPres?.card === 'diff' && resPres.title === 'Patch(src/a.ts)' && resPres.filePath === 'src/a.ts')
+
+  nextResultTitle = 'Apply patch (stopped)'
+  translator.translateEvent(callEvent('c2', 3))
+  const [translatedStopped] = translator.translateEvent(resultEvent('c2', 4))
+  const stoppedPres = translatedStopped?.type === 'tool.result' ? translatedStopped.presentation : undefined
+  check('25c. translator wires the stopped result rewrite and click target',
+    stoppedPres?.card === 'diff' && stoppedPres.title === 'Patch(stopped) · src/a.ts' && stoppedPres.filePath === 'src/a.ts')
 }
 
 console.log(results.join('\n'))
