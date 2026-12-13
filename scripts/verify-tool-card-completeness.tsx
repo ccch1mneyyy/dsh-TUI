@@ -82,7 +82,8 @@ async function paint(tool: Record<string, unknown>, opts: { verbose?: boolean, s
     }),
     { stdout: rig.stdout, debug: true, exitOnCtrlC: false, patchConsole: false },
   )
-  await settled((): boolean => screenOf(rig.term).includes('Bash') || screenOf(rig.term).includes('读取') || screenOf(rig.term).includes('编辑'))
+  await settled((): boolean => screenOf(rig.term).includes('Bash') || screenOf(rig.term).includes('读取')
+    || screenOf(rig.term).includes('编辑') || screenOf(rig.term).includes('Patch'))
   const screen = screenOf(rig.term)
   app.unmount()
   return screen
@@ -176,15 +177,44 @@ async function paint(tool: Record<string, unknown>, opts: { verbose?: boolean, s
   check('9. 有全文的展开卡不加任何披露', !screen.includes('整理后的视图') && !screen.includes('原始数据已折叠'))
 }
 
-// ── 10. Long error body: preview folds, verbose shows everything ─────────
+// ── 10. apply_patch header names the single file ─────────────────────────
+{
+  const path = 'src/messages/Chat.tsx'
+  const screen = await paint({
+    name: 'apply_patch',
+    callView: {
+      card: 'diff',
+      title: `Patch(${path})`,
+      diffs: [{ path, oldText: 'old-line', newText: 'new-line' }],
+      filePath: path,
+    },
+  })
+  check('10a. apply_patch 单文件标题可见', screen.includes(`Patch(${path})`))
+  check('10b. 文件名不被 diff 正文挤掉', screen.includes('Chat.tsx'))
+}
+{
+  const path = 'scripts/verify-command-hold.ts'
+  const screen = await paint({
+    name: 'apply_patch',
+    resultView: {
+      card: 'diff',
+      title: `Patch(stopped) · ${path}`,
+      diffs: [{ path, oldText: 'old-line', newText: 'new-line' }],
+      filePath: path,
+    },
+  })
+  check('11. stopped 状态保留在标题里', screen.includes(`Patch(stopped) · ${path}`))
+}
+
+// ── 12. Long error body: preview folds, verbose shows everything ─────────
 {
   const errorText = Array.from({ length: 6 }, (_, i) => `err-line-${i + 1}`).join('\n')
   const collapsed = await paint({ status: 'error', errorText })
-  check('10a. 错误长文折叠提示', collapsed.includes('… +3 行（ctrl+o 展开）'))
-  check('10b. 错误首行可见', collapsed.includes('err-line-1'))
+  check('12a. 错误长文折叠提示', collapsed.includes('… +3 行（ctrl+o 展开）'))
+  check('12b. 错误首行可见', collapsed.includes('err-line-1'))
   const expanded = await paint({ status: 'error', errorText }, { verbose: true })
-  check('10c. 展开显示全部错误行', expanded.includes('err-line-6'))
-  check('10d. 展开无窗口告知（未超窗）', !expanded.includes('只显示前'))
+  check('12c. 展开显示全部错误行', expanded.includes('err-line-6'))
+  check('12d. 展开无窗口告知（未超窗）', !expanded.includes('只显示前'))
 }
 
 console.log(results.join('\n'))

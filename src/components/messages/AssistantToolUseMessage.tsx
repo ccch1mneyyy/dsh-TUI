@@ -133,6 +133,7 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   grep: 'tool-name-grep',
   write: 'tool-name-write',
   edit: 'tool-name-edit',
+  apply_patch: 'tool-name-apply_patch',
   todo_write: 'tool-name-todo_write',
   present: 'tool-name-present',
   subagent: 'tool-name-subagent',
@@ -239,6 +240,7 @@ function sendMessageResumedOf(tool: ToolRow): string | undefined {
 }
 
 function filePathFromTool(tool: ToolRow, view: ToolCallView | ToolResultView | undefined): string | undefined {
+  if (view !== undefined && typeof view.filePath === 'string') return view.filePath
   if (view !== undefined && 'path' in view && typeof view.path === 'string') return view.path
   const parsed = parseJsonArgs(tool.argsFull ?? tool.argsText)
   if (parsed !== null && typeof parsed === 'object') {

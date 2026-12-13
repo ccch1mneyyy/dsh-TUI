@@ -1067,6 +1067,9 @@ const GROUPS = {
 // DSH 翻译器：同一批 fixture 的 live/replay 两路，每类 DSH 事件产出对应的
 // AgentEvent 与身份字段。
     ["verify-dsh-translate", ['node', '--import', 'tsx/esm', 'scripts/verify-dsh-translate.ts']],
+// `apply_patch` 卡头改写：上游标题是固定串、单文件 diff 正文不印路径——锁住
+// `Patch(<单文件>)` / 移动 / 多文件计数 / 删除不可点 / stopped 保留 / 上游漂移不误改。
+    ["verify-apply-patch-title", ['node', '--import', 'tsx/esm', 'scripts/verify-apply-patch-title.ts']],
 // 非 DSH 会话上的 channel：能力快照、只提供后端支持的命令、DSH 专属动作明确不可用、
 // /new 经后端 open、换会话后的代际栅栏；DSH channel 的命令表不变。
     ["verify-backend-channel", ['node', '--import', 'tsx/esm', 'scripts/verify-backend-channel.ts']],
