@@ -13,7 +13,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { ProjectionRegistryLike } from './activity-store.js'
+import { readProjections, type ProjectionRegistryLike } from './activity-store.js'
 
 /** The session whose projection value the session on screen shows. */
 export interface WatchedSession {
@@ -152,7 +152,7 @@ export function createSessionProjectionStore<T>(options: SessionProjectionStoreO
     watched = next
     if (registry === undefined || next?.session === undefined) return
     try {
-      store.update(next.id, registry.snapshot(next.session, [options.key]).values[options.key])
+      store.update(next.id, readProjections(registry, next.session, [options.key])[options.key])
     } catch (error) {
       store.noteReadFailure(error)
     }

@@ -31,13 +31,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
-import { settled, sleep, viewportLines } from './lib/term-test.mjs'
 
 // `DATA_DIR` is resolved at module load from the home directory, so the temp
 // HOME must be in place before the harness imports the compiled app.
 const home = mkdtempSync(join(tmpdir(), 'dsh-tui-history-persist-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
+
+const { settled, sleep, viewportLines } = await import('./lib/term-test.mjs')
 
 const dataDir = join(home, '.dsh-tui')
 const historyFile = join(dataDir, 'history.jsonl')

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { PassThrough, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import React from 'react'
+import chalk from 'chalk'
 import xterm from '@xterm/headless'
 import { decode } from 'sixel'
 import { AlternateScreen, Box, Image, ScrollBox, Text, render } from '../lib/types/ui.js'
@@ -435,6 +436,8 @@ for (const [fullscreen, terminalImages] of [[true, true], [false, true], [true, 
       </ScrollBox><Text>PROMPT</Text></Box>
     return fullscreen ? <AlternateScreen>{content}</AlternateScreen> : content
   }
+  const previousLevel = chalk.level
+  if (!fullscreen && terminalImages) chalk.level = 3
   const app = await render(gallery(), { stdin: input, stdout: output, stderr, exitOnCtrlC: false, patchConsole: false, terminalImages })
   try {
     if (fullscreen && terminalImages) {
@@ -475,6 +478,7 @@ for (const [fullscreen, terminalImages] of [[true, true], [false, true], [true, 
       assert.ok(!output.chunks.some(chunk => chunk.includes('\x1b_G')), 'disabled previews do not probe image protocols')
     }
   } finally {
+    chalk.level = previousLevel
     output.isTTY = false
     app.unmount()
     if (previousProtocol === undefined) delete process.env.DSH_TUI_IMAGE_PROTOCOL

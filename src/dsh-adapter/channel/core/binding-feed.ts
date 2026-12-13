@@ -81,8 +81,8 @@ export function createSessionBatchRouter(deps: {
   taskCompletion?: ReturnType<typeof createTaskCompletion>
 }) {
   const reconcileRetiredProjection = (status: 'idle' | 'disposed'): void => {
-    if (!deps.state.working) return
-    deps.warn(`dsh-tui: agent became ${status} while the channel still projected an open turn; releasing volatile UI gates`)
+    if (!deps.state.working && !deps.state.cancelPending && !deps.inputConvergence.cancelInFlight) return
+    deps.warn(`dsh-tui: agent became ${status} while the channel still held turn or cancellation gates; releasing volatile UI gates`)
     deps.inputConvergence.cancelInFlight = false
     deps.state.cancelPending = false
     deps.state.working = false
@@ -220,7 +220,7 @@ export function createSessionBatchRouter(deps: {
     deps.taskCompletion?.(events, meta, current)
   }
 
-  return { route, reconcileRetiredProjection, turnStarts: (): number => turnStarts, turnEnds: (): number => turnEnds }
+  return { route, reconcileRetiredProjection, observeStatus: applyStatus, turnStarts: (): number => turnStarts, turnEnds: (): number => turnEnds }
 }
 
 /**
@@ -374,8 +374,9 @@ export function createBindingFeed(ctx: { readonly logger: ChannelHostLogger }, d
    * Every core adoption (`/new`, `/resume`, a rewind's fork) and the plugin's
    * startup session pass the history in instead.
    */
-  const replayHistory = (capture: BindingCapture, current: () => boolean): void => {
-    void capture.session.history().then(events => {
+  let historyReplay: Promise<void> | undefined
+  const replayHistory = (capture: BindingCapture, current: () => boolean): Promise<void> => {
+    return capture.session.history().then(events => {
       if (events.length === 0 || !current()) return
       if (state.rows.length > 0) {
         logForDebugging('channel: history arrived after live rows; not replayed')
@@ -408,18 +409,68 @@ export function createBindingFeed(ctx: { readonly logger: ChannelHostLogger }, d
       replay: paintHistory,
       seed(capture, current, replayed) {
         state.status = statusOf(capture.session)
-        if (!replayed) replayHistory(capture, current)
+        if (!replayed) historyReplay = replayHistory(capture, current)
         controls.seed(capture.session, current)
       },
     },
   })
 
+  // Only an outstanding cancellation observes backend status. A lost terminal
+  // notification must not leave the UI gates stuck; elapsed time never ends
+  // a running/requires-action session. One owned timer, no idle polling.
+  let cancelStatusTimer: ReturnType<typeof setTimeout> | undefined
+  let cancelWatchGeneration = 0
+  const clearCancelStatusTimer = (): void => {
+    if (cancelStatusTimer !== undefined) clearTimeout(cancelStatusTimer)
+    cancelStatusTimer = undefined
+  }
+  owner.own(clearCancelStatusTimer)
+  const watchCancellation = (session: AgentSession): void => {
+    const capture = binding.capture()
+    if (capture.session !== session) return
+    const starts = router.turnStarts()
+    const interrupt = inputConvergence.interruptSeq
+    const current = (): boolean => owner.current() && binding.isCurrent(capture)
+      && router.turnStarts() === starts && inputConvergence.interruptSeq === interrupt
+      && (state.cancelPending || inputConvergence.cancelInFlight)
+    if (!current()) return
+    clearCancelStatusTimer()
+    const watch = ++cancelWatchGeneration
+    const observe = (): void => {
+      if (watch !== cancelWatchGeneration) return
+      cancelStatusTimer = undefined
+      if (!current()) return
+      let status: AgentSession['status']
+      try { status = session.status } catch {
+        if (current() && watch === cancelWatchGeneration) ctx.logger.warn('dsh-tui: cancellation status observation failed; waiting for a backend terminal notification')
+        return
+      }
+      // A getter can start another cancellation, dispatch events, or replace
+      // the bound session. Only the latest observer keeps the timer.
+      if (!current() || watch !== cancelWatchGeneration) return
+      if (status === 'idle' || status === 'disposed') {
+        router.observeStatus(status)
+        return
+      }
+      schedule()
+    }
+    const schedule = (): void => {
+      cancelStatusTimer = setTimeout(observe, 1000)
+      cancelStatusTimer.unref()
+    }
+    schedule()
+  }
+
   let endsBeforeBind = 0
   return {
     projector,
     router,
+    watchCancellation,
+    get historyReplay() { return historyReplay },
     liveTurnEnds: (): number => router.turnEnds() - endsBeforeBind,
     bind(seed?: readonly AgentEvent[]): void {
+      historyReplay = undefined
+      clearCancelStatusTimer()
       // Capture before subscribe can synchronously deliver an entire live turn.
       endsBeforeBind = router.turnEnds()
       binder.bind(seed)

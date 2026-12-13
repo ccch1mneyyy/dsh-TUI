@@ -1,8 +1,7 @@
 import autoBind from 'auto-bind';
 import { closeSync, constants as fsConstants, openSync, readSync, writeSync } from 'fs';
-import noop from 'lodash-es/noop.js';
-import throttle from 'lodash-es/throttle.js';
 import React, { type ReactNode } from 'react';
+import { createLeadingTrailingThrottle } from './throttle.js';
 import type { FiberRoot } from 'react-reconciler';
 import { ConcurrentRoot } from 'react-reconciler/constants.js';
 import { onExit } from 'signal-exit';
@@ -41,19 +40,21 @@ import reconciler, { dispatcher, getLastCommitMs, getLastYogaMs, isDebugRepaints
 import renderNodeToOutput, { consumeFollowScroll, consumeViewportResizes, didLayoutShift } from './render-node-to-output.js';
 import { applyPositionedHighlight, type MatchPosition, scanPositions } from './render-to-screen.js';
 import createRenderer, { type Renderer } from './renderer.js';
-import { CellWidth, CharPool, cellAt, createScreen, HyperlinkPool, isEmptyCellAt, migrateScreenPools, StylePool } from './screen.js';
+import { CellWidth, CharPool, cellAt, createScreen, HyperlinkPool, isEmptyCellAt, migrateScreenPools, STYLE_POOL_COMPACT_THRESHOLD, StylePool } from './screen.js';
 import { applySearchHighlight } from './transcript-highlight.js';
-import { applySelectionOverlay, captureScrolledRows, clearSelection, createSelectionState, extendSelection, type FocusMove, findPlainTextUrlAt, getSelectedText, getSelectionCursor, hasSelection, moveFocus, pickFollowForSelection, refreshSelectionFingerprint, refreshSelectionPane, type SelectionState, selectLineAt, selectWordAt, shiftAnchor, shiftSelection, shiftSelectionForFollow, shiftSelectionForViewportResize, shiftSelectionForViewportTranslation, startSelection, updateSelection } from './selection.js';
-import { isDecstbmSafe, SYNC_OUTPUT_SUPPORTED, serializeDiff, supportsCursorStyleReset, supportsDecrqmProbe, supportsExtendedKeys, supportsWin32InputMode, type Terminal, writeDiffToTerminal } from './terminal.js';
+import { applySelectionOverlay, captureScrolledRows, clearSelection, createSelectionState, extendSelection, type FocusMove, findPlainTextUrlAt, getSelectedText, getSelectionCursor, hasSelection, moveFocus, pickFollowForSelection, refreshSelectionFingerprint, refreshSelectionPane, type SelectionState, selectLineAt, selectWordAt, shiftSelection, shiftSelectionForViewportResize, shiftSelectionForViewportTranslation, startSelection, updateSelection } from './selection.js';
+import { isDecstbmSafe, isJetBrainsIdeTerminal, SYNC_OUTPUT_SUPPORTED, serializeDiff, supportsCursorStyleReset, supportsDecrqmProbe, supportsExtendedKeys, supportsWin32InputMode, type Terminal, writeDiffToTerminal } from './terminal.js';
 import { CURSOR_HOME, cursorMove, cursorPosition, cursorStyle, DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, DISABLE_WIN32_INPUT_MODE, ENABLE_KITTY_KEYBOARD, ENABLE_MODIFY_OTHER_KEYS, ENABLE_WIN32_INPUT_MODE, ERASE_SCREEN, ERASE_SCROLLBACK, SGR_RESET } from './termio/csi.js';
 import { DBP, DFE, DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ENTER_ALT_SCREEN, ESU, EXIT_ALT_SCREEN, HIDE_CURSOR, SHOW_CURSOR } from './termio/dec.js';
 import { CLEAR_ITERM2_PROGRESS, CLEAR_TAB_STATUS, setClipboard, supportsTabStatus, wrapForMultiplexer } from './termio/osc.js';
-import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels, xtversion } from './terminal-querier.js';
+import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels, xtversion, type TerminalQuerier, type TerminalQuery } from './terminal-querier.js';
 import { TerminalWriteProvider } from './useTerminalNotification.js';
 import { TerminalImagesContext, type TerminalImageStatus } from './hooks/use-terminal-images.js';
 import { DEFAULT_TERMINAL_CELL_SIZE, resolveTerminalCellSize, type TerminalImagePlacement } from './terminal-image.js';
 import { detachHandoffStdin } from './stdin-handoff.js';
 import { claimShutdownInput, type ShutdownInput } from './shutdown-input.js'
+
+const noop = (): void => {};
 
 // Alt-screen: renderer.ts sets cursor.visible = !isTTY || screen.height===0,
 // which is always false in alt-screen (TTY + content fills screen).
@@ -142,10 +143,12 @@ export default class Ink {
         return 'disabled';
       }
       // The remaining permanent gates maybeProbeKittyGraphics() refuses on.
+      const inTmux = process.env.TMUX !== undefined;
+      const override = process.env.DSH_TUI_IMAGE_PROTOCOL;
       if (
-        process.env.TMUX !== undefined ||
+        (inTmux && override !== 'sixel') ||
         process.env.STY !== undefined ||
-        process.env.DSH_TUI_IMAGE_PROTOCOL === 'none' ||
+        override === 'none' ||
         this.terminalImageProbeFoundNone
       ) {
         return 'unsupported';
@@ -247,6 +250,10 @@ export default class Ink {
   // LF-induced scroll when screen.height === terminalRows) and gates
   // alt-screen-aware SIGCONT/resize/unmount handling.
   private altScreenActive = false;
+  // ConPTY can report DEC2026 unsupported without forwarding the query to
+  // Windows Terminal. Keep the existing inline best-effort frame markers on
+  // local Windows TTYs too; this does not promote the DECSTBM capability gate.
+  private readonly syncOutputMarkers: boolean;
   // Set alongside altScreenActive so SIGCONT resume knows whether to
   // re-enable mouse tracking (not all <AlternateScreen> uses want it).
   private altScreenMouseTracking = false;
@@ -323,6 +330,10 @@ export default class Ink {
       stdout: options.stdout,
       stderr: options.stderr
     };
+    this.syncOutputMarkers = SYNC_OUTPUT_SUPPORTED || (
+      process.platform === 'win32' && options.stdout.isTTY === true &&
+      !process.env.TMUX && !process.env.ZELLIJ && !process.env.SSH_CONNECTION && !process.env.SSH_TTY
+    );
     this.terminalColumns = options.stdout.columns || 80;
     this.terminalRows = options.stdout.rows || 24;
     this.altScreenParkPatch = makeAltScreenParkPatch(this.terminalRows);
@@ -356,10 +367,7 @@ export default class Ink {
         this.onRender();
       });
     };
-    this.scheduleRender = throttle(deferredRender, FRAME_INTERVAL_MS, {
-      leading: true,
-      trailing: true
-    });
+    this.scheduleRender = createLeadingTrailingThrottle(deferredRender, FRAME_INTERVAL_MS);
 
     // Ignore last render after unmounting a tree to prevent empty output before exit
     this.isUnmounted = false;
@@ -600,7 +608,7 @@ export default class Ink {
     // Replies cannot be routed while the child owns stdin. Release every
     // query hold before cooked mode is restored; an interrupted first Kitty
     // probe may be attempted again after the handoff.
-    if (!this.kittyGraphicsSupported && !this.sixelGraphicsSupported) this.kittyGraphicsProbeStarted = false;
+    if (!this.kittyGraphicsSupported && !this.sixelGraphicsSupported && !this.terminalImageProbeFoundNone) this.kittyGraphicsProbeStarted = false;
     this.suspendStdin();
     // Kitty placements are independent of the terminal cell grid: clearing
     // the screen for an external editor does not remove them. Delete every
@@ -694,6 +702,7 @@ export default class Ink {
       this.resumeStdin();
       suppressInputFor(TERMINAL_REPLY_QUARANTINE_MS);
       this.repaint();
+      if (isJetBrainsIdeTerminal()) this.reanchorViewport();
       // repaint()'s fresh empty frontFrame would let the blit fast path
       // copy blanks and diff to nothing — same flag forceRedraw() sets.
       this.prevFrameContaminated = true;
@@ -812,6 +821,9 @@ export default class Ink {
       return;
     }
 
+    if (this.stylePool.size >= STYLE_POOL_COMPACT_THRESHOLD) {
+      this.compactStylePool();
+    }
     const renderStart = performance.now();
     const terminalWidth = this.terminalColumns;
     const terminalRows = this.terminalRows;
@@ -863,7 +875,7 @@ export default class Ink {
       const resize = pickFollowForSelection(
         viewportResizes,
         this.selection.anchor.row,
-        this.selection.anchor.col,
+        this.selection.virtualAnchorCol ?? this.selection.anchor.col,
       );
       // Terminal resize rebuilds the screen at new dimensions; the
       // selection's screen-buffer coords are stale against the previous
@@ -894,6 +906,7 @@ export default class Ink {
             resize.prevBottom,
             resize.top,
             resize.bottom,
+            resize.boxDeltaY ?? 0,
           );
           selectionCoordinated = true;
           // Both-ends-covered clear must notify React-land so useHasSelection
@@ -918,10 +931,14 @@ export default class Ink {
     // (screen-local) so only anchor shifts — selection grows toward the
     // mouse as the anchor walks up. After release, both ends are text-
     // anchored and move as a block.
+    const followEvents = consumeFollowScroll()
     const follow = pickFollowForSelection(
-      consumeFollowScroll(),
+      followEvents,
       this.selection.anchor?.row ?? null,
-      this.selection.anchor?.col,
+      // A pane anchor that scrolled above the viewport has its col clamped
+      // to 0; the virtual col is the pane-origin column and is what the
+      // viewport attribution must use on the next frame.
+      this.selection.virtualAnchorCol ?? this.selection.anchor?.col,
     );
     // pickFollowForSelection already checked anchor-in-viewport (that IS
     // the "selection is on scrollbox content" guard — footer/prompt
@@ -944,8 +961,8 @@ export default class Ink {
       // OPPOSITE direction so they track the text, not the screen.
       const rows = Math.abs(delta);
       const up = delta > 0;
-      const firstRow = up ? viewportTop : viewportBottom - rows + 1;
-      const lastRow = up ? viewportTop + rows - 1 : viewportBottom;
+      const firstRow = up ? viewportTop : Math.max(viewportTop, viewportBottom - rows + 1);
+      const lastRow = up ? Math.min(viewportBottom, viewportTop + rows - 1) : viewportBottom;
       const side: 'above' | 'below' = up ? 'above' : 'below';
       const shift = up ? -rows : rows;
       // captureScrolledRows and shift* are a pair: capture grabs rows about
@@ -957,44 +974,56 @@ export default class Ink {
       // each shift branch so the pairing can't be broken by a new guard.
       if (this.selection.isDragging) {
         if (hasSelection(this.selection)) {
-          captureScrolledRows(this.selection, this.frontFrame.screen, firstRow, lastRow, side, follow.screenRowOffset);
+          captureScrolledRows(
+            this.selection, this.frontFrame.screen, firstRow, lastRow, side,
+            follow.screenRowOffset, -shift,
+          );
           // Record the viewport bounds for finishSelection's deferred
           // commit-time check: the in-flight drag never clears (a wheel
           // must not kill the gesture), so a drag that wheeled fully
           // off-edge is dropped when it ENDS, not while it is running.
           this.selection.dragBounds = { top: viewportTop, bottom: viewportBottom };
         }
-        // allowClear=false: both ends clamp to the edge; the ghost guard
-        // runs at release via dragBounds above.
-        shiftSelectionForFollow(this.selection, shift, viewportTop, viewportBottom, false);
+        // A live drag keeps its focus at the mouse (screen-local); only the
+        // text anchor follows the scroll, so the selection grows toward the
+        // held pointer instead of collapsing inward. allowClear=false: the
+        // ghost guard runs at release via dragBounds.
+        shiftSelection(
+          this.selection,
+          shift,
+          viewportTop,
+          viewportBottom,
+          this.frontFrame.screen.width,
+          false,
+          false,
+        );
         selectionCoordinated = true;
       } else if (
-      // Flag-3 guard: the anchor check above only proves ONE endpoint is
-      // on scrollbox content. A drag from row 3 (scrollbox) into the
-      // footer at row 6, then release, leaves focus outside the viewport
-      // — shiftSelectionForFollow would clamp it to viewportBottom,
-      // teleporting the highlight from static footer into the scrollbox.
-      // Symmetric check: require BOTH ends inside to translate. A
-      // straddling selection falls through to NEITHER shift NOR capture:
-      // the footer endpoint pins the selection, text scrolls away under
-      // the highlight, and getSelectedText reads the CURRENT screen
-      // contents — no accumulation. Both endpoints are text-anchored in
-      // the active drag branch too, so a wheel cannot leave focus on the
-      // old screen row.
-      !this.selection.focus || this.selection.focus.row >= viewportTop && this.selection.focus.row <= viewportBottom) {
+        // Preserve the flag-3 guard: a selection that started in the
+        // scrollbox and ended in static chrome (footer/composer) must not
+        // be teleported into the scrollbox by a wheel. A text-anchored
+        // endpoint that scrolled off-screen has a virtual row and is
+        // different: it belongs to this viewport and keeps following.
+        !this.selection.focus ||
+        (this.selection.focus.row >= viewportTop &&
+          this.selection.focus.row <= viewportBottom) ||
+        this.selection.virtualFocusRow !== undefined
+      ) {
         if (hasSelection(this.selection)) {
           captureScrolledRows(this.selection, this.frontFrame.screen, firstRow, lastRow, side, follow.screenRowOffset);
         }
-        const cleared = shiftSelectionForFollow(this.selection, shift, viewportTop, viewportBottom);
+        // A released selection is text-anchored at BOTH ends. Keep it
+        // through the off-screen range (allowClear=false): the user can
+        // scroll back and still copy the captured rows.
+        shiftSelection(
+          this.selection,
+          shift,
+          viewportTop,
+          viewportBottom,
+          this.frontFrame.screen.width,
+          false,
+        );
         selectionCoordinated = true;
-        // Auto-clear (both ends overshot an edge — off the top via
-        // follow/wheel-down, off the bottom via wheel-up) must notify
-        // React-land so useHasSelection re-renders and the footer
-        // copy/escape hint disappears. notifySelectionChange() would
-        // recurse into onRender; fire the listeners directly — they
-        // schedule a React update for LATER, they don't re-enter this
-        // frame. (#185 self-heal guard: same as selection.notify.)
-        if (cleared) for (const cb of this.selectionListeners) callWithUpdateOverflowGuard('selection.notify', cb);
       }
     }
 
@@ -1317,7 +1346,7 @@ export default class Ink {
       }
     }
     const tWrite = performance.now();
-    writeDiffToTerminal(this.terminal, optimized, this.altScreenActive && !SYNC_OUTPUT_SUPPORTED, takeTerminalFlushWaiters(this.options.stdout));
+    writeDiffToTerminal(this.terminal, optimized, this.altScreenActive && !this.syncOutputMarkers, takeTerminalFlushWaiters(this.options.stdout));
     const writeMs = performance.now() - tWrite;
     // One frame reached the terminal. Components holding a widened mount
     // window until its content is actually flushed (MessageList's paint
@@ -1459,6 +1488,9 @@ export default class Ink {
       this.resetFramesForAltScreen();
     } else {
       this.repaint();
+      // Clearing owns the viewport; the ordinary JediTerm append repaint
+      // owns only the frame and must not infer this recovery from emptiness.
+      if (isJetBrainsIdeTerminal()) this.reanchorViewport();
       // repaint() resets frontFrame to 0×0. Without this flag the next
       // frame's blit optimization copies from that empty screen and the
       // diff sees no content. onRender resets the flag at frame end.
@@ -1486,6 +1518,7 @@ export default class Ink {
       this.resetFramesForAltScreen();
     } else {
       this.repaint();
+      if (isJetBrainsIdeTerminal()) this.reanchorViewport();
       this.prevFrameContaminated = true;
     }
     this.renderNow();
@@ -2001,14 +2034,15 @@ export default class Ink {
       this.isPaused ||
       this.terminalQueriesSuspended ||
       !this.options.stdout.isTTY ||
-      process.env.TMUX !== undefined ||
       process.env.STY !== undefined ||
       isEnvTruthy(process.env.DSH_TUI_ACCESSIBILITY) ||
       isEnvTruthy(process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES)
-      || process.env.DSH_TUI_IMAGE_PROTOCOL === 'none'
     ) {
       return;
     }
+    const inTmux = process.env.TMUX !== undefined;
+    const override = process.env.DSH_TUI_IMAGE_PROTOCOL;
+    if ((inTmux && override !== 'sixel') || override === 'none') return;
     const querier = this.app?.querier;
     if (querier === undefined) return;
     this.kittyGraphicsProbeStarted = true;
@@ -2016,23 +2050,23 @@ export default class Ink {
     const columns = this.terminalColumns;
     const rows = this.terminalRows;
     void Promise.all([
-      querier.send(kittyGraphics(queryId)),
-      querier.send(terminalCellSizePixels()),
-      querier.send(terminalWindowSizePixels()),
-      querier.send(xtversion()),
-      querier.flush({ attributes: true }),
+      inTmux ? undefined : querier.send(kittyGraphics(queryId)),
+      this.sendImageQuery(querier, terminalCellSizePixels()),
+      this.sendImageQuery(querier, terminalWindowSizePixels()),
+      inTmux ? undefined : querier.send(xtversion()),
+      inTmux ? undefined : querier.flush({ attributes: true }),
     ])
       .then(async ([reply, cellPixels, windowPixels, identity, attributes]) => {
         if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) {
           return;
         }
-        const protocol = selectTerminalImageProtocol(reply?.status, attributes?.params, process.env.DSH_TUI_IMAGE_PROTOCOL);
+        const protocol = selectTerminalImageProtocol(reply?.status, attributes?.params, override);
         if (protocol === 'none') {
           this.markTerminalImageProbeFoundNone();
           return;
         }
         if (protocol === 'sixel') {
-          const [mode] = await Promise.all([querier.send(decrqm(80)), querier.flush()]);
+          const [mode] = await Promise.all([this.sendImageQuery(querier, decrqm(80)), inTmux ? undefined : querier.flush()]);
           if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) return;
           // A permanently set display mode cannot place a preview at CUP.
           if (mode?.status === 3) {
@@ -2042,7 +2076,7 @@ export default class Ink {
           this.sixelGraphicsManager.setDisplayMode(mode?.status === 1);
           // Restrict the expected cursor semantics to Windows Terminal/ConPTY,
           // with a confirmed controllable sixel display mode and measured cells.
-          this.sixelCursorCheckSupported = (!!process.env.WT_SESSION || /Windows ?Terminal|ConPTY/iu.test(identity?.name ?? '')) &&
+          this.sixelCursorCheckSupported = !inTmux && (!!process.env.WT_SESSION || /Windows ?Terminal|ConPTY/iu.test(identity?.name ?? '')) &&
             (mode?.status === 1 || mode?.status === 2)
         }
         // Ghostty 1.3.1 can segfault while inflating a valid RGBA upload.
@@ -2079,8 +2113,24 @@ export default class Ink {
         this.scheduleRender();
       })
       .catch(() => {
-        /* Capability detection is best-effort; fallback remains visible. */
+        /* Capability detection is best-effort; settle status so text fallback can paint. */
+        if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) return;
+        this.markTerminalImageProbeFoundNone();
       });
+  }
+
+  private sendImageQuery<T extends TerminalResponse>(querier: TerminalQuerier, query: TerminalQuery<T>): Promise<T | undefined> {
+    if (process.env.TMUX === undefined) return querier.send(query);
+    // tmux may omit the DA1 reply that normally ends a batch. Collect any
+    // pane geometry or display-mode reply without waiting indefinitely.
+    const pending = querier.prepare(query, 500);
+    try {
+      this.options.stdout.write(pending.request);
+    } catch (error) {
+      pending.cancel();
+      return Promise.reject(error);
+    }
+    return pending.response;
   }
 
   /** Refresh image pixel geometry after a resize, coalescing resize bursts. */
@@ -2108,9 +2158,9 @@ export default class Ink {
     const columns = this.terminalColumns;
     const rows = this.terminalRows;
     void Promise.all([
-      querier.send(terminalCellSizePixels()),
-      querier.send(terminalWindowSizePixels()),
-      querier.flush(),
+      this.sendImageQuery(querier, terminalCellSizePixels()),
+      this.sendImageQuery(querier, terminalWindowSizePixels()),
+      process.env.TMUX === undefined ? querier.flush() : undefined,
     ])
       .then(([cellPixels, windowPixels]) => {
         if (this.isUnmounted) return;
@@ -3067,6 +3117,16 @@ export default class Ink {
     if (this.mainScreenFrameState) {
       migrateScreenPools(this.mainScreenFrameState.frontFrame.screen, this.charPool, this.hyperlinkPool);
     }
+    if (this.stylePool.size >= STYLE_POOL_COMPACT_THRESHOLD) {
+      this.compactStylePool();
+    }
+  }
+
+  private compactStylePool(): void {
+    this.stylePool.compact([
+      this.frontFrame.screen,
+      this.mainScreenFrameState?.frontFrame.screen,
+    ]);
   }
   patchConsole(): () => void {
     // biome-ignore lint/suspicious/noConsole: intentionally patching global console

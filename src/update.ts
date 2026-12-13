@@ -1,26 +1,39 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 // Per-function imports: this file loads before the first frame.
 import gt from 'semver/functions/gt.js'
 import gte from 'semver/functions/gte.js'
 import lt from 'semver/functions/lt.js'
+import satisfies from 'semver/functions/satisfies.js'
 import valid from 'semver/functions/valid.js'
 import validRange from 'semver/ranges/valid.js'
+import { findPackageRoot } from './utils/packageRoot.js'
 import { shellQuote } from './utils/shellQuote.js'
 import { DATA_DIR } from './utils/paths.js'
 import { stripResumeArgs } from './sessionHistory.js'
-import { HOST_ENTRY_PATH_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, hostEntryDisabled, parseBackendId, type KernelBackendId } from './kernelPrefs.js'
+import { flushUsageStats } from './usageStats.js'
+import { HOST_ENTRY_DELEGATED_ENV, HOST_ENTRY_PATH_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, hostEntryDisabled, type KernelBackendId } from './kernelPrefs.js'
+import {
+  LAUNCH_PROMPT_SENT_ENV,
+  beginRestartAttempt,
+  isStandaloneRuntime,
+  logRestartEvent,
+  profileWorkspaceYamlPath,
+  readLastRunRecord,
+  resolveDshProfileName,
+  writeLastRunRecord,
+  type LastRunRecord,
+} from './updateMeta.js'
 import { classifyReplacementOutcome, formatHandoffNotice, handoffEventTag, writeHandoffStage } from './handoffEvents.js'
 import { HANDOFF_ACK_FD_ENV, HANDOFF_ATTEMPT_ENV, HANDOFF_SCREEN_ENV, parseHandoffAckLine } from './handoffAck.js'
 import { DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, DISABLE_WIN32_INPUT_MODE } from './ink/termio/csi.js'
 import { DBP, DFE, DISABLE_MOUSE_TRACKING, EXIT_ALT_SCREEN, SHOW_CURSOR } from './ink/termio/dec.js'
 import { detachHandoffStdin } from './ink/stdin-handoff.js'
 import { runInstallerProcess } from './updateProcess.js'
-import { UPSTREAM_HOST_PACKAGE, UPSTREAM_HOST_PEER_PACKAGE, installedKernelPackageDir, installedKernelVersion } from './dsh-adapter/contract.js'
+import { UPSTREAM_HOST_PACKAGE, UPSTREAM_HOST_PEER_PACKAGE, installedKernelPackageDir, installedKernelVersion, upstreamHostNodeRange } from './dsh-adapter/contract.js'
 import { DSH_PM_ENV, PNPM_RELEASE_AGE_ENV, detectHostInstall, hostCompatibility, hostManualCommands, hostSatisfiesLine, parseHostLineRange, planHostStep, shellEnvPrefix, type HostInstall, type HostStep } from './updateHost.js'
 import { t } from './i18n.js'
 
@@ -86,159 +99,16 @@ export const UPDATE_LAUNCHER_ENV = 'DSH_TUI_UPDATE_LAUNCHER'
  */
 const RESTART_CHILD_ENV = 'DSH_TUI_RESTART_CHILD'
 
-/**
- * env marker on every replacement (/restart, /update, kernel switch): it is
- * started with the original app arguments, so a command-line prompt in them
- * was already sent by the first process and must not be sent again.
- */
-export const LAUNCH_PROMPT_SENT_ENV = 'DSH_TUI_LAUNCH_PROMPT_SENT'
-
-/**
- * Field-diagnosis log for the /restart terminal handoff, appended by BOTH
- * processes: the exiting TUI logs the funnel path, the spawned replacement
- * logs its boot progress, and every line carries pid + timestamp — so a
- * handoff that dies at any stage (loader entry, TTY gate, session resume,
- * even after the parent's survival window) leaves breadcrumbs on disk even
- * when nothing reaches the already-confused terminal. Diagnosis only: every
- * write is best effort and must never break the handoff itself.
- */
-const RESTART_LOG = join(DATA_DIR, 'restart.log')
-/** Cap so a long debugging streak cannot grow the log unbounded. */
-const RESTART_LOG_MAX_BYTES = 256 * 1024
-
-function writeRestartLine(line: string): void {
-  try {
-    mkdirSync(DATA_DIR, { recursive: true })
-    appendFileSync(RESTART_LOG, `${new Date().toISOString()} pid=${process.pid} ${line}\n`)
-  } catch {
-    // Diagnosis only.
-  }
-}
-
-/**
- * Append a /restart handoff event to ~/.dsh-tui/restart.log.
- * @param event - Short stable event name.
- * @param data - Small JSON-safe detail (never credentials or session text).
- */
-export function logRestartEvent(event: string, data?: Record<string, unknown>): void {
-  writeRestartLine(`${event}${data === undefined ? '' : ` ${JSON.stringify(data)}`}`)
-}
-
-/**
- * `~/.dsh-tui/last-run.json`: which kernel and session the most recent TUI
- * instance ran, written at boot (plugin.ts) and refreshed by the exit funnel.
- * The launcher's safe-mode retry reads it. After a kernel switch the
- * launcher's own env still names the original backend, so retrying from that
- * env would reopen the old kernel, or hand a DSH session id to a Claude boot.
- * kernel.json has the backend but not the session or when it was written.
- */
-export interface LastRunRecord {
-  /** The kernel THIS instance ran on (Config domain: KernelBackendId). */
-  readonly backendId: KernelBackendId
-  /** The resumable session id on that backend; '' = nothing resumable (the
-   *  retry cold-starts the backend instead of resuming across domains). */
-  readonly sessionId: string
-  /** The session's working directory (diagnostics; the retry keeps the
-   *  launch cwd, it does not chdir from this field). */
-  readonly cwd: string
-  /** Which boot wrote this record (pid+clock id; diagnostics and
-   *  generation comparisons). */
-  readonly attemptId: string
-  /** epoch-ms stamp (added by writeLastRunRecord): the launcher compares it
-   *  against its own start to tell this-chain records from a previous
-   *  launch's leftovers. */
-  readonly updatedAt: number
-  /** Writer pid (diagnostics). */
-  readonly pid?: number
-}
-
-const LAST_RUN_FILE = join(DATA_DIR, 'last-run.json')
-
-/** Windows rename retry cell (kernelPrefs writeKernelPrefs precedent). */
-const lastRunWaitCell = new Int32Array(new SharedArrayBuffer(4))
-
-/**
- * Stamp the last-run record atomically (tmp + rename, so the launcher's read
- * never sees half a file). Best effort, never throws: a failed stamp only
- * degrades the launcher's retry to its legacy sniffing path.
- * @param record - Identity without updatedAt (stamped here, one clock).
- * @param file - Path override (verify scripts point at a temp dir).
- */
-export function writeLastRunRecord(
-  record: Omit<LastRunRecord, 'updatedAt'>,
-  file: string = LAST_RUN_FILE,
-): void {
-  const temporary = join(dirname(file), `.last-run.${process.pid}.${Date.now()}.tmp`)
-  try {
-    mkdirSync(dirname(file), { recursive: true })
-    const updatedAt = Date.now()
-    writeFileSync(temporary, `${JSON.stringify({ ...record, updatedAt }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    for (let attempt = 0; ; attempt++) {
-      try {
-        renameSync(temporary, file)
-        return
-      } catch (error) {
-        const code = typeof error === 'object' && error !== null ? String((error as NodeJS.ErrnoException).code) : ''
-        if (process.platform !== 'win32' || attempt >= 7 || (code !== 'EPERM' && code !== 'EBUSY')) throw error
-        Atomics.wait(lastRunWaitCell, 0, 0, 2 ** attempt)
-      }
-    }
-  } catch (error) {
-    try {
-      rmSync(temporary, { force: true })
-    } catch {
-      // The previous record stays; no safe remedy.
-    }
-    writeRestartLine(`last-run record write failed (${error instanceof Error ? error.message : String(error)})`)
-  }
-}
-
-/**
- * Read the last-run record; unreadable/invalid/missing yields undefined (the
- * caller falls back to its legacy behavior). Never throws.
- * @param file - Path override (verify scripts point at a temp dir).
- */
-export function readLastRunRecord(file: string = LAST_RUN_FILE): LastRunRecord | undefined {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    const record = parsed as Record<string, unknown>
-    // The syntax gate only: this module is also loaded by the launcher's retry
-    // path, which must not pull the registry (and cannot, without compiled
-    // modules). A record naming an uninstalled plugin reads back fine — the boot
-    // then falls back to dsh with a warning, like any unknown value (P0 D1).
-    const backendId = parseBackendId(record.backendId)
-    if (backendId === undefined) return undefined
-    if (typeof record.sessionId !== 'string' || typeof record.cwd !== 'string' || typeof record.attemptId !== 'string') return undefined
-    if (typeof record.updatedAt !== 'number' || !Number.isFinite(record.updatedAt)) return undefined
-    return {
-      backendId,
-      sessionId: record.sessionId,
-      cwd: record.cwd,
-      attemptId: record.attemptId,
-      updatedAt: record.updatedAt,
-      ...(typeof record.pid === 'number' ? { pid: record.pid } : {}),
-    }
-  } catch {
-    return undefined
-  }
-}
-
-/** Start a fresh, clearly delimited /restart attempt block in the log. */
-export function beginRestartAttempt(sessionId: string): void {
-  try {
-    mkdirSync(DATA_DIR, { recursive: true })
-    let size = 0
-    try {
-      size = statSync(RESTART_LOG).size
-    } catch {
-      size = 0
-    }
-    if (size > RESTART_LOG_MAX_BYTES) writeFileSync(RESTART_LOG, '')
-  } catch {
-    // Diagnosis only.
-  }
-  writeRestartLine(`--- /restart attempt session=${sessionId} ---`)
+export {
+  LAUNCH_PROMPT_SENT_ENV,
+  beginRestartAttempt,
+  isStandaloneRuntime,
+  logRestartEvent,
+  profileWorkspaceYamlPath,
+  readLastRunRecord,
+  resolveDshProfileName,
+  writeLastRunRecord,
+  type LastRunRecord,
 }
 
 /**
@@ -302,45 +172,17 @@ export interface TuiUpdateResult {
   restartCode: number
 }
 
-/** Read the version from either the compiled package or the source checkout. */
+/** Read the version from either the compiled/bundled package or the source checkout. */
 export function installedTuiVersion(): string | undefined {
-  const here = dirname(fileURLToPath(import.meta.url))
-  for (const relativePath of ['../../package.json', '../package.json']) {
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(join(here, relativePath), 'utf8'))
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const packageJson = parsed as Record<string, unknown>
-        const version = packageJson.version
-        if (packageJson.name === PACKAGE_NAME && typeof version === 'string' && valid(version) !== null) {
-          return version
-        }
-      }
-    } catch {
-      // Try the source-layout fallback after the compiled-layout path.
+  const root = findPackageRoot(import.meta.url)
+  if (root === undefined) return undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    if (isRecord(parsed) && parsed.name === PACKAGE_NAME && typeof parsed.version === 'string' && valid(parsed.version) !== null) {
+      return parsed.version
     }
-  }
-  return undefined
-}
-
-/**
- * The profile this TUI was booted with (`dsh --profile <name>`), read from
- * the launcher argv the process inherited. dsh sets no profile env var, and
- * its launcher parses its own flags first, so the first `--profile` token in
- * argv is the launcher's. Undefined for non-profile launches (source
- * checkouts, `--config` overlays) — there is no profile installation for
- * `/update` to act on, so the command must stay disabled there.
- */
-export function resolveDshProfileName(argv: readonly string[] = process.argv): string | undefined {
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]
-    if (arg === '--profile') {
-      const value = argv[i + 1]
-      return value !== undefined && value !== '' && !value.startsWith('-') ? value : undefined
-    }
-    if (arg.startsWith('--profile=')) {
-      const value = arg.slice('--profile='.length)
-      return value !== '' ? value : undefined
-    }
+  } catch {
+    // Unreadable manifest.
   }
   return undefined
 }
@@ -410,19 +252,6 @@ async function fetchLatestVersion(registryBase: string, signal?: AbortSignal): P
   } finally {
     clearTimeout(timeout)
   }
-}
-
-/**
- * Detect whether the current process is running in standalone / portable package mode.
- *
- * @returns `true` when running inside a standalone binary distribution, `false` otherwise.
- */
-export function isStandaloneRuntime(): boolean {
-  return (
-    process.env.DSH_TUI_STANDALONE === '1' ||
-    process.env.DSH_TUI_STANDALONE_BINARY !== undefined ||
-    (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.includes('dsh-tui-standalone'))
-  )
 }
 
 /**
@@ -1053,24 +882,44 @@ export async function resolveTuiUpdateTarget(signal?: AbortSignal): Promise<TuiU
 }
 
 /**
+ * Coalesce concurrent / back-to-back startup update probes (plugin.ts and
+ * Chat.tsx both query during mount) into a single registry request.
+ */
+let inflightTuiUpdateCheck: { readonly key: string; readonly at: number; readonly promise: Promise<TuiUpdateInfo | undefined> } | undefined
+const TUI_UPDATE_CHECK_COALESCE_MS = 30_000
+
+/**
  * Check npm for a newer published TUI version. Network and registry errors
  * are intentionally treated as "no result" so an offline launch never delays
  * or blocks the interactive TUI.
  */
-export async function checkForTuiUpdate(): Promise<TuiUpdateInfo | undefined> {
-  // Callers start this during the first render; the first `fetch()` loads
-  // undici synchronously, so yield first and let that cost land after the frame.
-  await new Promise<void>(resolve => setImmediate(resolve))
-  const target = await resolveTuiUpdateTarget()
-  return target.kind === 'update'
-    ? {
-        current: target.current,
-        latest: target.latest,
-        isStandalone: target.isStandalone,
-        downloadUrl: target.downloadUrl,
-        checksumUrl: target.checksumUrl,
-      }
-    : undefined
+export function checkForTuiUpdate(): Promise<TuiUpdateInfo | undefined> {
+  const key = isStandaloneRuntime() ? 'standalone' : resolveRegistryBase()
+  const now = Date.now()
+  if (
+    inflightTuiUpdateCheck !== undefined
+    && inflightTuiUpdateCheck.key === key
+    && now - inflightTuiUpdateCheck.at < TUI_UPDATE_CHECK_COALESCE_MS
+  ) {
+    return inflightTuiUpdateCheck.promise
+  }
+  const promise = (async (): Promise<TuiUpdateInfo | undefined> => {
+    // Callers start this during the first render; the first `fetch()` loads
+    // undici synchronously, so yield first and let that cost land after the frame.
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const target = await resolveTuiUpdateTarget()
+    return target.kind === 'update'
+      ? {
+          current: target.current,
+          latest: target.latest,
+          isStandalone: target.isStandalone,
+          downloadUrl: target.downloadUrl,
+          checksumUrl: target.checksumUrl,
+        }
+      : undefined
+  })()
+  inflightTuiUpdateCheck = { key, at: now, promise }
+  return promise
 }
 
 interface ProcessOptions {
@@ -1157,12 +1006,6 @@ const PROFILE_ALLOW_BUILDS: Readonly<Record<string, false>> = {
   esbuild: false,
   koffi: false,
   protobufjs: false,
-}
-
-/** The profile's pnpm-workspace.yaml (`$DSH_HOME ?? ~/.dsh` layout). */
-export function profileWorkspaceYamlPath(profile: string): string {
-  const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
-  return join(dshHome, 'profiles', profile, 'pnpm-workspace.yaml')
 }
 
 /** What ensureProfileAllowBuilds did to the profile workspace file. */
@@ -2026,14 +1869,12 @@ export function resolveGlobalLauncherTarget(
 
 /** The launcher package this process was loaded from (undefined in source layouts). */
 function ownLauncherPackageDir(): string | undefined {
-  const here = dirname(fileURLToPath(import.meta.url))
-  for (const relativePath of ['../..', '..']) {
-    try {
-      const candidate = resolve(here, relativePath)
-      if (launcherManifest(candidate) !== undefined) return realpathSync(candidate)
-    } catch {
-      // The compiled-package layout may be missing in a source checkout.
-    }
+  const candidate = findPackageRoot(import.meta.url)
+  if (candidate === undefined) return undefined
+  try {
+    if (launcherManifest(candidate) !== undefined) return realpathSync(candidate)
+  } catch {
+    // Unreadable or removed.
   }
   return undefined
 }
@@ -2054,26 +1895,187 @@ function launcherArgvBin(): string | undefined {
   }
 }
 
+interface OwnLauncherPackage {
+  readonly dir: string
+  readonly bin: Buffer
+  readonly binMtimeMs: number
+  readonly manifest: Buffer
+  readonly manifestMtimeMs: number
+  readonly version: string
+  readonly patches: readonly {
+    readonly rel: string
+    readonly content: Buffer
+    readonly mtimeMs: number
+  }[]
+}
+
+/**
+ * Bundle patch files declared in `dsh.bundle.patch` (relative to `root`).
+ * Returns `[]` when the manifest declares no bundle patch, and `undefined`
+ * when the field is malformed or attempts to escape the package root.
+ */
+function declaredBundlePatchPaths(root: string, parsed: Record<string, unknown>): string[] | undefined {
+  const dsh = parsed.dsh
+  if (dsh === undefined) return []
+  if (!isRecord(dsh)) return undefined
+  const bundle = dsh.bundle
+  if (bundle === undefined) return []
+  if (!isRecord(bundle)) return undefined
+  const raw = bundle.patch
+  if (raw === undefined) return []
+  const list = typeof raw === 'string'
+    ? [raw]
+    : Array.isArray(raw) && raw.every((entry): entry is string => typeof entry === 'string')
+      ? raw
+      : undefined
+  if (list === undefined) return undefined
+  const rootResolved = resolve(root)
+  const rootPrefix = rootResolved.endsWith(sep) ? rootResolved : `${rootResolved}${sep}`
+  const seen = new Set<string>()
+  const paths: string[] = []
+  for (const entry of list) {
+    const trimmed = entry.trim()
+    if (trimmed === '' || isAbsolute(trimmed)) return undefined
+    const resolved = resolve(rootResolved, trimmed)
+    if (!resolved.startsWith(rootPrefix)) return undefined
+    const rel = relative(rootResolved, resolved)
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined
+    if (!seen.has(rel)) {
+      seen.add(rel)
+      paths.push(rel)
+    }
+  }
+  return paths
+}
+
+function readOwnLauncherPackage(): OwnLauncherPackage | undefined {
+  const candidate = findPackageRoot(import.meta.url)
+  if (candidate === undefined) return undefined
+  try {
+    const dir = realpathSync(candidate)
+    const dirPrefix = dir.endsWith(sep) ? dir : `${dir}${sep}`
+    const manifest = readFileSync(join(dir, 'package.json'))
+    const parsed: unknown = JSON.parse(manifest.toString('utf8'))
+    if (!isRecord(parsed) || parsed.name !== PACKAGE_NAME) return undefined
+    const version = typeof parsed.version === 'string' ? valid(parsed.version) : null
+    // Without a comparable version the downgrade rule cannot be honoured.
+    if (version === null) return undefined
+    const manifestMtimeMs = statSync(join(dir, 'package.json')).mtimeMs
+    const bin = readFileSync(join(dir, 'bin', 'dsh-tui.js'))
+    if (bin.length === 0) return undefined
+    const binMtimeMs = statSync(join(dir, 'bin', 'dsh-tui.js')).mtimeMs
+    const patchPaths = declaredBundlePatchPaths(dir, parsed)
+    if (patchPaths === undefined) return undefined
+    const patches: {
+      readonly rel: string
+      readonly content: Buffer
+      readonly mtimeMs: number
+    }[] = []
+    for (const rel of patchPaths) {
+      const full = join(dir, rel)
+      if (!realpathSync(full).startsWith(dirPrefix)) return undefined
+      const content = readFileSync(full)
+      if (content.length === 0) return undefined
+      patches.push({ rel, content, mtimeMs: statSync(full).mtimeMs })
+    }
+    return { dir, bin, binMtimeMs, manifest, manifestMtimeMs, version, patches }
+  } catch {
+    // Missing or invalid package files prevent launcher migration.
+    return undefined
+  }
+}
+
+/**
+ * Whether every file the migration would write already matches byte-for-byte.
+ * Content only: the caller decides whether a mismatch is in the repairable
+ * direction (see `launcherFilesDrifted`).
+ */
+function launcherFilesMatchDestination(own: OwnLauncherPackage, destination: string): boolean {
+  const destPrefix = destination.endsWith(sep) ? destination : `${destination}${sep}`
+  const binPath = resolve(destination, 'bin', 'dsh-tui.js')
+  if (!binPath.startsWith(destPrefix)) return false
+  try {
+    if (lstatSync(binPath).isSymbolicLink()) return false
+    if (!readFileSync(binPath).equals(own.bin)) return false
+  } catch {
+    return false
+  }
+  for (const patch of own.patches) {
+    const destPath = resolve(destination, patch.rel)
+    if (!destPath.startsWith(destPrefix)) return false
+    try {
+      if (lstatSync(destPath).isSymbolicLink()) return false
+      if (!readFileSync(destPath).equals(patch.content)) return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Whether a same-version launcher still carries stale or missing launcher
+ * files (e.g. an older `/update` copied only `bin/dsh-tui.js` and
+ * `package.json`, leaving an older `cordis.patch.yml` behind; issue #2218).
+ * Only compares when our own package on disk is already at `targetVersion` so
+ * pre-update planning never compares an older profile against a newer target.
+ *
+ * A byte difference alone does not prove which side is stale: the profile can
+ * itself be the half-installed copy. Repair only when the destination file is
+ * missing or older than this package's file; an equal or newer destination is
+ * left untouched and reported by the launcher/doctor instead. This is the
+ * direction that #2218 describes (the global copy was written last, with an
+ * older patch); the reverse must never overwrite a current global copy with a
+ * stale profile one.
+ */
+function launcherFilesDrifted(destination: string, targetVersion: string): boolean {
+  const own = readOwnLauncherPackage()
+  if (own === undefined || own.version !== targetVersion) return false
+  if (own.dir === destination) return false
+  const destPrefix = destination.endsWith(sep) ? destination : `${destination}${sep}`
+  const destinationIsStale = (destPath: string, sourceMtimeMs: number, source: Buffer): boolean => {
+    if (!destPath.startsWith(destPrefix)) return false
+    try {
+      if (lstatSync(destPath).isSymbolicLink()) return false
+      const bytes = readFileSync(destPath)
+      // A zero-byte file is a broken write, not a newer copy.
+      if (bytes.length === 0) return true
+      if (bytes.equals(source)) return false
+      return statSync(destPath).mtimeMs < sourceMtimeMs
+    } catch {
+      // Missing destination files are repairable; unreadable ones are not.
+      return !existsSync(destPath)
+    }
+  }
+  if (destinationIsStale(resolve(destination, 'bin', 'dsh-tui.js'), own.binMtimeMs, own.bin)) return true
+  return own.patches.some(patch =>
+    destinationIsStale(resolve(destination, patch.rel), patch.mtimeMs, patch.content))
+}
+
 /**
  * Best-effort migrate the GLOBAL launcher to the delegating shim (0.8.7):
- * after a successful profile update, copy this package's `bin/dsh-tui.js`
- * and `package.json` over the global install so the launcher can never lag
- * the profile again — the shim delegates all logic to the profile copy it
- * just updated. Single-file-safe by contract: the new bin imports nothing
- * from lib/ (see its header), so overwriting it inside an older global
- * install cannot dangle a missing helper.
+ * after a successful profile update, copy this package's `bin/dsh-tui.js`,
+ * declared bundle patch files (`dsh.bundle.patch`, i.e. `cordis.patch.yml`),
+ * and `package.json` (written last) over the global install so the launcher
+ * and the bundle patch surface DSH resolves from a shared global prefix can
+ * never lag the profile again (issue #2218). Single-file-safe by contract:
+ * the new bin imports nothing from lib/ (see its header), so overwriting it
+ * inside an older global install cannot dangle a missing helper.
  *
  * The destination is given explicitly by /update (issue #1844: inside the TUI
  * argv[1] is the profile copy, so the old argv[1] rule could never find the
  * global install). Without an argument the historical argv[1] behaviour is
  * kept for callers that run in the launcher's own process.
  *
- * Never downgrades: a destination at or ahead of this copy stays untouched
- * (only an unreadable version is repaired, since it cannot be proven newer).
- * Source checkouts, `npm link` targets and direct `dsh --profile` boots
- * resolve nothing — the migration is a silent no-op there. Write failures
- * (permissions, locked files) are equally silent: the launcher-alignment
- * warning remains the fallback diagnosis.
+ * Never downgrades: a destination ahead of this copy stays untouched (only an
+ * unreadable version is repaired, since it cannot be proven newer). An install
+ * at the same version is repaired only when a launcher file is missing or
+ * older than this package's file; an equal-or-newer destination is left to the
+ * caller's warning (it may be the more current copy). Source checkouts,
+ * `npm link` targets and direct `dsh --profile` boots resolve nothing — the
+ * migration is a silent no-op there. Write failures (permissions, locked
+ * files) are equally silent: the launcher-alignment warning remains the
+ * fallback diagnosis.
  *
  * @param target - Launcher bin path or package dir; defaults to argv[1].
  * @returns true when the global launcher files were replaced.
@@ -2091,55 +2093,84 @@ export function migrateGlobalLauncher(target?: string): boolean {
   // Reuse the one layout classifier instead of a second copy of its patterns:
   // a layout added to `launcherLayout` must not leave this write guard behind.
   if (launcherLayout(destination, launcherBin).layout !== 'npm') return false
-  const here = dirname(fileURLToPath(import.meta.url))
-  let own: { dir: string; bin: Buffer; manifest: Buffer; version: string } | undefined
-  // These are the same two layouts accepted by installedTuiVersion(). Read
-  // both source files before replacing either destination file.
-  for (const relativePath of ['../..', '..']) {
-    try {
-      const candidate = resolve(here, relativePath)
-      const manifest = readFileSync(join(candidate, 'package.json'))
-      const parsed: unknown = JSON.parse(manifest.toString('utf8'))
-      if (!isRecord(parsed) || parsed.name !== PACKAGE_NAME) continue
-      const version = typeof parsed.version === 'string' ? valid(parsed.version) : null
-      // Without a comparable version the downgrade rule cannot be honoured.
-      if (version === null) continue
-      const bin = readFileSync(join(candidate, 'bin', 'dsh-tui.js'))
-      if (bin.length === 0) continue
-      own = { dir: realpathSync(candidate), bin, manifest, version }
-      break
-    } catch {
-      // A missing or invalid compiled root may still be a source checkout.
-    }
-  }
+  // Read all source files before replacing any destination file.
+  const own = readOwnLauncherPackage()
   if (!own) return false
   // Fail closed when the real paths cannot establish distinct roots.
   if (own.dir === destination) return false
   const destinationVersion = launcherManifest(destination)?.version
-  if (destinationVersion !== undefined && !isVersionNewer(own.version, destinationVersion)) return false
+  if (destinationVersion !== undefined && !isVersionNewer(own.version, destinationVersion)) {
+    if (destinationVersion !== own.version || launcherFilesMatchDestination(own, destination)) return false
+  }
+  const sameVersion = destinationVersion === own.version
   try {
-    // Each rename is atomic, not the pair. A partial migration returns false
-    // and can be retried; the standalone bin is safe in either case. The
+    // Each rename is atomic, not the full set; `package.json` is written last
+    // so an interrupted migration stays detectable and retryable. The
     // destination's mode is carried onto the staged file: a fresh inode would
     // otherwise land as 0644 under the default umask, and the npm bin symlink
     // pointing here would stop being executable (EACCES on the next launch).
     const replace = (path: string, content: Buffer, fallbackMode: number): void => {
-      const staged = `${path}.dsh-tui-migrate`
+      // A normal launch can now repair the same install; a fixed staging name
+      // lets two repairs truncate/rename the same inode. Keep every writer's
+      // staging file private (write with O_EXCL) and clean up only our own.
+      const staged = `${path}.dsh-tui-${process.pid}-${randomUUID()}.migrate`
       let mode = fallbackMode
       try {
-        mode = statSync(path).mode & 0o777
+        const info = lstatSync(path)
+        if (info.isFile()) mode = info.mode & 0o777
       } catch {
         // Missing destination: the caller's fallback is the contract.
       }
-      writeFileSync(staged, content, { mode })
-      // writeFileSync filters the mode through umask; restore the exact bits
-      // before the atomic rename so the executable bit cannot be lost.
-      if (process.platform !== 'win32') chmodSync(staged, mode)
-      renameSync(staged, path)
+      writeFileSync(staged, content, { mode, flag: 'wx' })
+      try {
+        // writeFileSync filters the mode through umask; restore the exact bits
+        // before the atomic rename so the executable bit cannot be lost.
+        if (process.platform !== 'win32') chmodSync(staged, mode)
+        renameSync(staged, path)
+      } catch (error) {
+        try {
+          rmSync(staged, { force: true })
+        } catch {
+          // Best-effort cleanup of the staging file.
+        }
+        throw error
+      }
     }
-    replace(join(destination, 'bin', 'dsh-tui.js'), own.bin, 0o755)
-    replace(join(destination, 'package.json'), own.manifest, 0o644)
-    return true
+    const destPrefix = destination.endsWith(sep) ? destination : `${destination}${sep}`
+    const destinationIsStale = (destPath: string, content: Buffer, sourceMtimeMs: number): boolean => {
+      if (!sameVersion) return true
+      if (!destPath.startsWith(destPrefix)) return false
+      try {
+        if (lstatSync(destPath).isSymbolicLink()) return false
+        const bytes = readFileSync(destPath)
+        // A zero-byte file is a broken write, not a newer copy.
+        if (bytes.length === 0) return true
+        if (bytes.equals(content)) return false
+        return statSync(destPath).mtimeMs < sourceMtimeMs
+      } catch {
+        return !existsSync(destPath)
+      }
+    }
+    let replaced = false
+    const replaceIfStale = (
+      path: string,
+      content: Buffer,
+      fallbackMode: number,
+      sourceMtimeMs: number,
+    ): void => {
+      if (!destinationIsStale(path, content, sourceMtimeMs)) return
+      replace(path, content, fallbackMode)
+      replaced = true
+    }
+    replaceIfStale(join(destination, 'bin', 'dsh-tui.js'), own.bin, 0o755, own.binMtimeMs)
+    for (const patch of own.patches) {
+      const destPath = resolve(destination, patch.rel)
+      if (!destPath.startsWith(destPrefix)) return false
+      mkdirSync(dirname(destPath), { recursive: true })
+      replaceIfStale(destPath, patch.content, 0o644, patch.mtimeMs)
+    }
+    replaceIfStale(join(destination, 'package.json'), own.manifest, 0o644, own.manifestMtimeMs)
+    return replaced
   } catch {
     // Keep the alignment warning as the permission/locked-file fallback.
     return false
@@ -2296,7 +2327,9 @@ function pnpmGroupSpecs(target: GlobalLauncherTarget, version: string): string[]
  * npm layouts get the atomic file overwrite `migrateGlobalLauncher` has always
  * done. pnpm installs are updated with `pnpm add -g`: their bin is a shim over
  * the store, and writing through the store's symlinks would corrupt the next
- * install's bookkeeping.
+ * install's bookkeeping. Same-version file drift (a patch or the bin left
+ * behind by an older `/update`) also reaches the owning package manager; only
+ * a destination file that is missing or older than the profile copy counts.
  *
  * Returns a printable repair command on failure. The caller decides whether
  * restarting is safe: after an engine advance, the old launcher may no longer
@@ -2333,10 +2366,14 @@ export async function alignGlobalLauncher(
   if (target.packageDir !== undefined && target.packageDir === ownLauncherPackageDir()) {
     return { kind: 'none', reason: 'absent' }
   }
-  if (target.version === targetVersion) return { kind: 'none', reason: 'aligned' }
+  const patchDrifted = target.version === targetVersion
+    && (target.layout === 'npm' || target.layout === 'pnpm')
+    && target.packageDir !== undefined
+    && launcherFilesDrifted(target.packageDir, targetVersion)
+  if (target.version === targetVersion && !patchDrifted) return { kind: 'none', reason: 'aligned' }
   // Never downgrade: an install ahead of this copy is the user's explicit
   // choice (a newer line); only report the drift.
-  if (target.version !== undefined && !isVersionNewer(targetVersion, target.version)) {
+  if (target.version !== undefined && !patchDrifted && !isVersionNewer(targetVersion, target.version)) {
     return { kind: 'none', reason: 'newer' }
   }
   // A project-local pnpm (or dlx) install: neither a file copy nor a global
@@ -2447,6 +2484,14 @@ export interface UpdatePlan {
   /** The engine version the plan was computed from. */
   readonly currentHost: string | undefined
   /**
+   * The engine package this plan advances. The profile installer must run
+   * THIS host, not whichever `dsh` PATH happens to resolve: its post-install
+   * validation uses its own runtime version, so a different install would
+   * reject a TUI the planned engine supports. undefined when no host could be
+   * identified (the installer then keeps the PATH lookup).
+   */
+  readonly hostPackageDir?: string
+  /**
    * The TUI would change while the current engine is outside the target's
    * supported line. The official plugin manager validates the new TUI against
    * the RUNNING engine, so the TUI step would be rejected (and restored) before
@@ -2527,19 +2572,40 @@ function sameHostInstall(original: HostInstall, candidate: HostInstall): boolean
   }
 }
 
-/** This package's installed directory (compiled package or source checkout). */
-function installedTuiPackageDir(): string | undefined {
-  const here = dirname(fileURLToPath(import.meta.url))
-  for (const relativePath of ['../..', '..']) {
-    const candidate = resolve(here, relativePath)
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(join(candidate, 'package.json'), 'utf8'))
-      if (isRecord(parsed) && parsed.name === PACKAGE_NAME) return candidate
-    } catch {
-      // Try the next layout.
-    }
+/** Snapshot a direct pnpm boot before its logical group can be pruned. */
+function directPnpmInstall(packageDir: string, env: NodeJS.ProcessEnv, tuiDir?: string): HostInstall | undefined {
+  if (profileHasLocalKernel(tuiDir)) return undefined
+  const hostEntry = env[HOST_ENTRY_PATH_ENV]
+  if (hostEntry !== undefined && hostEntry !== '' && !hostEntryDisabled(env)
+    && env[HOST_ENTRY_DELEGATED_ENV] !== '1') return undefined
+  try {
+    if (process.argv[1] === undefined || realpathSync(process.argv[1]) !== hostPackageEntry(packageDir)) return undefined
+    const install = detectHostInstall(packageDir, env)
+    return install.installer === 'pnpm' ? install : undefined
+  } catch {
+    return undefined
   }
-  return undefined
+}
+
+/** Follow only the original pnpm home's shims, then re-prove singleton ownership. */
+async function ownedPnpmPackageDir(install: HostInstall, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (install.installer !== 'pnpm' || install.pnpmHome === undefined) return undefined
+  const ownerEnv = { ...env, PATH: [join(install.pnpmHome, 'bin'), install.pnpmHome].join(delimiter) }
+  const dir = await findHostDshPackageDir(ownerEnv)
+  if (dir === undefined) return undefined
+  const candidate = detectHostInstall(dir, ownerEnv)
+  return sameHostInstall(install, candidate) ? candidate.packageDir : undefined
+}
+
+/** This package's installed directory (compiled/bundled package or source checkout). */
+function installedTuiPackageDir(): string | undefined {
+  return findPackageRoot(import.meta.url)
+}
+
+/** Explicit profile dependencies are not the shared compatibility fallback. */
+function profileHasLocalKernel(tuiDir: string | undefined = installedTuiPackageDir()): boolean {
+  return tuiDir !== undefined
+    && readPackageVersion(resolve(tuiDir, '..', '..', '@deepseek-ai', 'dsh')) !== undefined
 }
 
 /**
@@ -2622,19 +2688,43 @@ async function fetchPackagePeerRange(
   return typeof range === 'string' ? range : undefined
 }
 
-/** Every published version of a package (abbreviated packument). */
+/**
+ * An `engines.node` range when it excludes the Node running this process,
+ * which is the Node a global `dsh` on the same PATH starts under; undefined
+ * when it admits it or is not a readable range.
+ */
+function unmetNodeRange(range: unknown): string | undefined {
+  if (typeof range !== 'string' || validRange(range) === null) return undefined
+  return satisfies(process.versions.node, range, { includePrerelease: true }) ? undefined : range
+}
+
+/**
+ * Every published version of a package (abbreviated packument), split by
+ * whether it runs on this Node. A release whose `engines.node` excludes the
+ * running Node is never an install target: DSH 0.3.0 needs
+ * `^24.22.3 || >=26.13.1` while its 0.2.2 line runs from 24.9, so an older
+ * Node 24 stays on 0.2.2. The excluded ones keep their range so an empty
+ * selection can say "needs Node <range>" rather than "not published".
+ */
 async function fetchPackageVersions(
   registryBase: string,
   packageName: string,
   signal?: AbortSignal,
-): Promise<string[] | undefined> {
+): Promise<{ versions: string[]; nodeBound: Record<string, string> } | undefined> {
   const payload = await fetchRegistryJson(
     `${registryBase}/${packageName}`,
     'application/vnd.npm.install-v1+json',
     signal,
   )
   if (!isRecord(payload) || !isRecord(payload.versions)) return undefined
-  return Object.keys(payload.versions)
+  const versions: string[] = []
+  const nodeBound: Record<string, string> = {}
+  for (const [version, manifest] of Object.entries(payload.versions)) {
+    const range = unmetNodeRange(isRecord(manifest) && isRecord(manifest.engines) ? manifest.engines.node : undefined)
+    if (range === undefined) versions.push(version)
+    else nodeBound[version] = range
+  }
+  return { versions, nodeBound }
 }
 
 /**
@@ -2655,9 +2745,38 @@ async function readTargetHostRange(
 }
 
 /**
- * The host package dir when module resolution cannot see it (an exotic
- * profile layout). Loaded lazily: a normal profile resolves through
- * `installedKernelPackageDir()` and never pays for the PATH walk.
+ * The engine package this process booted from, read from `argv[1]`.
+ *
+ * A launcher starts `dsh` from PATH, but a direct `dsh --profile` boot may use
+ * an absolute entry while an older or unrelated `dsh` sits earlier on PATH.
+ * Updating that other install would leave the running engine untouched, so the
+ * running package wins over both PATH and module resolution.
+ */
+function runningHostPackageDir(): string | undefined {
+  const entry = process.argv[1]
+  if (entry === undefined || entry === '') return undefined
+  try {
+    let dir = dirname(realpathSync(entry))
+    for (;;) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+        if (isRecord(parsed) && parsed.name === UPSTREAM_HOST_PACKAGE) return dir
+      } catch {
+        // Keep walking: the entry may sit in a nested bin directory.
+      }
+      const parent = dirname(dir)
+      if (parent === dir) return undefined
+      dir = parent
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The host package dir of the first `dsh` on PATH: the engine a default launch
+ * runs. Loaded lazily so a caller that already holds the directory (the
+ * launcher) never pays for the walk.
  */
 async function findHostDshPackageDir(env: NodeJS.ProcessEnv): Promise<string | undefined> {
   try {
@@ -2667,6 +2786,34 @@ async function findHostDshPackageDir(env: NodeJS.ProcessEnv): Promise<string | u
   } catch {
     return undefined
   }
+}
+
+/**
+ * Pick the engine package the update must advance, in the documented order:
+ * an explicit pre-resolved directory, the package this process booted from,
+ * the first `dsh` on PATH, a caller-supplied module-resolution seam (tests),
+ * then module resolution.
+ *
+ * Each source is a thunk so a caller that already holds a directory never pays
+ * for the PATH walk or the module resolution it would not consult, and so the
+ * order itself is exercisable without a real profile.
+ *
+ * @param input - Candidate sources; omitted sources are skipped.
+ * @returns The first source that names a package directory.
+ */
+export async function resolveHostPackageDir(input: {
+  readonly explicit?: string
+  readonly running?: string
+  readonly path?: () => Promise<string | undefined>
+  readonly module?: string
+  readonly installed?: () => string | undefined
+} = {}): Promise<string | undefined> {
+  if (input.explicit !== undefined) return input.explicit
+  if (input.running !== undefined) return input.running
+  const path = input.path === undefined ? undefined : await input.path()
+  if (path !== undefined) return path
+  if (input.module !== undefined) return input.module
+  return input.installed?.()
 }
 
 /** Predict the launcher step with the same resolver the alignment uses. */
@@ -2694,9 +2841,15 @@ function planLauncherStep(input: {
   if (target.packageDir !== undefined && target.packageDir === ownLauncherPackageDir()) {
     return { kind: 'none', reason: 'absent' }
   }
-  if (target.version === input.targetVersion) return { kind: 'none', reason: 'aligned', from: target.version }
+  const patchDrifted = target.version === input.targetVersion
+    && (target.layout === 'npm' || target.layout === 'pnpm')
+    && target.packageDir !== undefined
+    && launcherFilesDrifted(target.packageDir, input.targetVersion)
+  if (target.version === input.targetVersion && !patchDrifted) {
+    return { kind: 'none', reason: 'aligned', from: target.version }
+  }
   // Never downgrade a launcher ahead of this profile (the user chose a newer line).
-  if (target.version !== undefined && !isVersionNewer(input.targetVersion, target.version)) {
+  if (target.version !== undefined && !patchDrifted && !isVersionNewer(input.targetVersion, target.version)) {
     return { kind: 'none', reason: 'newer', from: target.version }
   }
   if (target.packageDir === undefined || target.layout === 'unknown') {
@@ -2728,12 +2881,19 @@ function planLauncherStep(input: {
  * than the network allows and never fabricates a version.
  *
  * @param input - Cancellation, a pre-resolved host package dir (the entry has
- *   one), an override for the installed engine version (tests), and the env.
+ *   one), an override for the installed engine version (tests), a test seam
+ *   for the module-resolution host, and the env.
  */
 export async function resolveUpdatePlan(input: {
   readonly signal?: AbortSignal
   readonly hostPackageDir?: string
   readonly installedHost?: string
+  /**
+   * Test seam: the package directory module resolution would report.
+   * Production omits it; `installedKernelPackageDir()` is then only the last
+   * fallback, when neither the running package nor PATH names a host.
+   */
+  readonly moduleHostPackageDir?: string
   readonly env?: NodeJS.ProcessEnv
 } = {}): Promise<UpdatePlan> {
   const env = input.env ?? process.env
@@ -2753,37 +2913,62 @@ export async function resolveUpdatePlan(input: {
       blocked: false,
     }
   }
+  // The running package is the engine this update must advance. PATH is next:
+  // `dsh --profile` boots its first `dsh`, while `installedKernelPackageDir()`
+  // resolves through module fallback instead — on Windows that can be the
+  // shared `profiles/node_modules` junction, left pointing at an old npx cache
+  // after a global upgrade (issue #2028). Module resolution stays as the last
+  // fallback for a process whose argv does not name a dsh package (a source
+  // driver or an exotic profile layout).
+  const hostPackageDir = await resolveHostPackageDir({
+    explicit: input.hostPackageDir,
+    running: runningHostPackageDir(),
+    path: () => findHostDshPackageDir(env),
+    module: input.moduleHostPackageDir,
+    installed: () => installedKernelPackageDir(),
+  })
   // Without a target TUI version there is no range to plan an engine against;
-  // keep the existing `--latest` fallback instead of guessing a line.
+  // keep the existing `--latest` fallback instead of guessing a line. The
+  // installed TUI can still repair its launcher if that fallback is a no-op.
   if (tui.kind === 'unknown') {
+    const current = installedTuiVersion()
     return {
       tui,
       host: { kind: 'none', reason: 'unknown-range' },
-      launcher: { kind: 'none', reason: 'unresolved' },
+      launcher: current === undefined
+        ? { kind: 'none', reason: 'unresolved' }
+        : planLauncherStep({ env, targetVersion: current }),
       compatible: undefined,
       hostRange: undefined,
       currentHost: input.installedHost,
+      hostPackageDir,
       blocked: false,
     }
   }
   const targetVersion = tui.kind === 'update' ? tui.latest : tui.current
   const registryBase = resolveRegistryBase()
-  const hostPackageDir = input.hostPackageDir ?? installedKernelPackageDir() ?? await findHostDshPackageDir(env)
   const install = hostPackageDir === undefined ? undefined : detectHostInstall(hostPackageDir, env)
   const currentHost = input.installedHost ?? install?.version
-  const [hostRange, available] = await Promise.all([
+  const [hostRange, published] = await Promise.all([
     readTargetHostRange(registryBase, targetVersion, installedTuiVersion(), input.signal),
     fetchPackageVersions(registryBase, UPSTREAM_HOST_PACKAGE, input.signal),
   ])
+  const allowed = parseHostLineRange(hostRange)
   const host = planHostStep({
     current: currentHost,
     range: hostRange,
-    available,
+    available: published?.versions,
+    // Offline the registry cannot say which releases need another Node; the
+    // contract's mirror of the CLI's engines.node keeps the repair command on
+    // an engine that starts here.
+    nodeBound: published?.nodeBound ?? Object.fromEntries(allowed.flatMap(version => {
+      const range = unmetNodeRange(upstreamHostNodeRange(version))
+      return range === undefined ? [] : [[version, range] as const]
+    })),
     install,
     packageName: UPSTREAM_HOST_PACKAGE,
     disabled: env[UPDATE_ENGINE_ENV] === '0',
   })
-  const allowed = parseHostLineRange(hostRange)
   const compatible = hostCompatibility({ current: currentHost, allowed, step: host })
   // The official `dsh plugin update` validates the new TUI against the RUNNING
   // engine (`getDshRuntimeVersion()`), not against the one this plan would
@@ -2800,6 +2985,7 @@ export async function resolveUpdatePlan(input: {
     compatible,
     hostRange,
     currentHost,
+    hostPackageDir,
     blocked: tui.kind === 'update' && currentSupported === false,
   }
 }
@@ -2842,7 +3028,9 @@ export function updatePlanLayers(plan: UpdatePlan): string[] {
   // an engine change (and must not read like the downgrade we never do).
   if (plan.host.kind === 'install') layers.push(`dsh ${plan.host.from ?? '?'} → ${plan.host.to}`)
   if (plan.launcher.kind === 'copy' || plan.launcher.kind === 'install') {
-    layers.push(`launcher ${plan.launcher.from ?? '?'} → ${plan.launcher.version}`)
+    layers.push(plan.launcher.from === plan.launcher.version
+      ? `launcher ${plan.launcher.version}`
+      : `launcher ${plan.launcher.from ?? '?'} → ${plan.launcher.version}`)
   }
   return layers
 }
@@ -2882,6 +3070,7 @@ export function describeHostStepReason(step: HostStep): string {
   switch (step.reason) {
     case 'offline': return t('update-host-offline')
     case 'no-version': return t('update-host-no-version')
+    case 'node-unsupported': return t('update-host-node-unsupported', { node: step.node ?? '?', current: process.versions.node })
     case 'no-installer': return t('update-host-no-installer')
     case 'not-writable': return t('update-host-not-writable')
     case 'group-unproven': return t('update-host-group-unproven')
@@ -2997,9 +3186,9 @@ export interface BlockedUpdateMessages {
 
 /**
  * The next step for a blocked preflight, split by cause so "wait for a
- * release", "wait for a TUI that declares the newer engine", "retry the
- * lookup", "drop the switch", "align the engine first" and "repair the global
- * install" do not read as one generic refusal (#1849 review).
+ * release", "wait for a TUI that declares the newer engine", "upgrade Node",
+ * "retry the lookup", "drop the switch", "align the engine first" and "repair
+ * the global install" do not read as one generic refusal (#1849 review).
  */
 function blockedNextStep(step: HostStep): string {
   if (step.kind === 'install') {
@@ -3009,6 +3198,9 @@ function blockedNextStep(step: HostStep): string {
   }
   if (step.kind === 'unavailable') {
     if (step.reason === 'no-version') return t('update-plan-blocked-next-wait')
+    // Every candidate needs another Node (published, or known offline): no
+    // install command would start, so the step is a Node upgrade.
+    if (step.node !== undefined) return t('update-plan-blocked-next-node', { node: step.node, current: process.versions.node })
     if (step.reason === 'offline') {
       return t('update-plan-blocked-next-retry', { command: hostStepManual(step) })
     }
@@ -3273,7 +3465,7 @@ function hostFallbackLink(
   if (install.installer !== 'pnpm' || install.pnpmHome === undefined
     || install.pnpmHome !== step.command.env?.PNPM_HOME) return undefined
   const nodeModules = resolve(tuiDir, '..', '..')
-  if (readPackageVersion(join(nodeModules, '@deepseek-ai', 'dsh')) !== undefined) return undefined
+  if (profileHasLocalKernel(tuiDir)) return undefined
   const path = resolve(nodeModules, '..', '..', 'node_modules', '@deepseek-ai', 'dsh')
   try {
     if (!lstatSync(path).isSymbolicLink() || realpathSync(path) !== install.packageDir) return undefined
@@ -3283,16 +3475,66 @@ function hostFallbackLink(
   }
 }
 
+/**
+ * Re-point a Windows directory junction without renaming a directory over an
+ * existing one (Windows cannot replace a non-empty directory atomically).
+ * Stage the new junction first, move the old one aside, then rename the staged
+ * link into place. The old link is restored on any failure, and a failed
+ * restore leaves it aside for inspection instead of deleting the only
+ * fallback.
+ *
+ * Exported for the regression: POSIX ignores the `junction` type, so the same
+ * control flow is exercised on every platform.
+ */
+export function replaceWindowsJunction(link: HostFallbackLink, target: string): void {
+  const staged = `${link.path}.dsh-tui-${randomUUID()}`
+  const previous = `${link.path}.dsh-tui-old-${randomUUID()}`
+  let stagedReady = false
+  let moved = false
+  let restored = true
+  try {
+    symlinkSync(target, staged, 'junction')
+    stagedReady = true
+    // The installer or another process may have already replaced the link.
+    // Never remove it first: a failed refresh must leave the old fallback intact.
+    if (!lstatSync(link.path).isSymbolicLink() || readlinkSync(link.path) !== link.target) return
+    renameSync(link.path, previous)
+    moved = true
+    renameSync(staged, link.path)
+    stagedReady = false
+    moved = false
+  } catch {
+    if (moved) {
+      try {
+        renameSync(previous, link.path)
+        moved = false
+      } catch {
+        restored = false
+      }
+    }
+  } finally {
+    if (stagedReady) {
+      // Unlink, never a recursive remove: the staged path is a reparse point,
+      // and Windows may resolve it as a directory and descend into the target.
+      try { unlinkSync(staged) } catch { /* Verification still decides the restart. */ }
+    }
+    if (restored) {
+      try { unlinkSync(previous) } catch { /* A stale backup junction is harmless. */ }
+    }
+  }
+}
+
 /** Refresh only the unchanged runtime link, to a runnable target in the SAME pnpm home. */
-async function refreshHostFallback(link: HostFallbackLink, version: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
-  // Windows cannot atomically rename a junction over an existing directory.
-  // Keep it unverified rather than unlinking the only surviving fallback first.
-  if (process.platform === 'win32') return
-  const dir = await findHostDshPackageDir(env)
+async function refreshHostFallback(link: HostFallbackLink, version: string, env: NodeJS.ProcessEnv, signal?: AbortSignal, packageDir?: string): Promise<void> {
+  const dir = packageDir ?? await findHostDshPackageDir(env)
   if (dir === undefined || signal?.aborted) return
   const install = detectHostInstall(dir, env)
   if (install.installer !== 'pnpm' || install.pnpmHome !== link.pnpmHome
     || install.version !== version || !hostPackageRuns(install.packageDir, env)) return
+  if (process.platform === 'win32') {
+    replaceWindowsJunction(link, install.packageDir)
+    return
+  }
   const staged = `${link.path}.dsh-tui-${randomUUID()}`
   let created = false
   try {
@@ -3350,6 +3592,7 @@ export async function installHostStep(
 ): Promise<HostUpdateOutcome> {
   const manual = step.manual[0] ?? ''
   const command = step.command
+  const direct = directPnpmInstall(step.packageDir, options.env, options.tuiDir)
   const fallback = hostFallbackLink(step, options.env, options.tuiDir ?? installedTuiPackageDir())
   let cancelled = false
   let cleanupUnconfirmed = false
@@ -3368,26 +3611,28 @@ export async function installHostStep(
   })
   const incomplete: HostUpdateOutcome = { from: step.from, to: step.to, code, verified: false, cancelled, manual }
   if (cancelled || options.signal?.aborted || cleanupUnconfirmed) return incomplete
+  const directDir = direct === undefined ? undefined : await ownedPnpmPackageDir(direct, options.env)
   if (code !== 0) {
     // Non-zero does not roll back a changed pnpm group. Keep fresh observations
     // for the launcher-failure gate, never a `verified` success or restart stamp.
     const cli = probePathDsh(options.env)
     const nextDir = options.nextLaunchDir === undefined ? installedKernelDirFresh(options.tuiDir) : options.nextLaunchDir()
-    const installed = readPackageVersion(nextDir ?? step.packageDir)
+    const installed = readPackageVersion(directDir ?? nextDir ?? step.packageDir)
     return {
       ...incomplete,
       ...(installed === undefined ? {} : { installed }),
       ...(cli.kind === 'version' ? { cliVersion: cli.version } : {}),
     }
   }
-  const manifestVersion = readPackageVersion(step.packageDir)
+  const manifestVersion = readPackageVersion(directDir ?? step.packageDir)
   const cli = probePathDsh(options.env)
-  // pnpm may retain the old store tree behind the shared runtime link. Repair
-  // that link only after the actual PATH install proves the intended version;
-  // the normal two-entry verification still runs afterwards (#1849 review R4).
+  // A direct pnpm boot follows its owning home, not an unrelated PATH engine.
+  // Default launches retain the profile/PATH cross-check below.
+  const directVerified = directDir !== undefined
+    && readPackageVersion(directDir) === step.to && hostPackageRuns(directDir, options.env, step.to)
   if (fallback !== undefined && !cancelled && !options.signal?.aborted
-    && cli.kind === 'version' && cli.version === step.to) {
-    await refreshHostFallback(fallback, step.to, options.env, options.signal)
+    && (direct === undefined ? cli.kind === 'version' && cli.version === step.to : directVerified)) {
+    await refreshHostFallback(fallback, step.to, options.env, options.signal, directDir)
   }
   const nextDir = options.nextLaunchDir === undefined ? installedKernelDirFresh(options.tuiDir) : options.nextLaunchDir()
   const resolved = options.resolveInstalled?.()
@@ -3397,16 +3642,32 @@ export async function installHostStep(
   // an installer that exits 0 can still leave a half-written tree behind.
   const nextRuns = nextDir === undefined ? undefined : hostPackageRuns(nextDir, options.env)
   const cliVersion = cli.kind === 'version' ? cli.version : undefined
+  // A shared runtime fallback may point at ANOTHER install (an old npx cache)
+  // rather than at the engine this step replaces (issue #2028): the plan
+  // advances the running/PATH install, but the profile link still resolves the
+  // fossil, so requiring it to match would report a successful install as
+  // unverified and make `dsh-tui update` exit non-zero. npm updates its global
+  // package in place, so its own manifest plus the PATH probe already prove the
+  // next launch runs `step.to`; a broken next entry no longer vetoes a step it
+  // is not the entry for. Default pnpm launches keep two-entry verification;
+  // a direct pnpm boot instead proves its owned replacement above.
+  const installedInPlace = step.command.file === 'npm' && !profileHasLocalKernel(options.tuiDir)
+    && manifestVersion === step.to
+    && cliVersion === step.to
   const gate = resolved ?? cliVersion
-  const verified = nextRuns === false || cli.kind === 'failed'
-    ? false
-    : nextRuns === true
-      ? resolved === step.to && (cliVersion === undefined || cliVersion === step.to)
-      : gate !== undefined
-        ? gate === step.to
-          && (resolved === undefined || resolved === step.to)
-          && (cliVersion === undefined || cliVersion === step.to)
-        : manifestVersion === step.to
+  const verified = direct !== undefined
+    ? directVerified
+    : installedInPlace
+      ? true
+      : nextRuns === false || cli.kind === 'failed'
+        ? false
+        : nextRuns === true
+          ? resolved === step.to && (cliVersion === undefined || cliVersion === step.to)
+          : gate !== undefined
+            ? gate === step.to
+              && (resolved === undefined || resolved === step.to)
+              && (cliVersion === undefined || cliVersion === step.to)
+            : manifestVersion === step.to
   return {
     from: step.from,
     to: step.to,
@@ -3516,8 +3777,18 @@ async function installProfileTui(
   targetVersion: string | undefined,
   signal: AbortSignal | undefined,
   updatedFrom: string,
+  hostPackageDir: string | undefined,
 ): Promise<TuiInstallResult> {
-  const dsh = process.platform === 'win32' ? 'dsh.cmd' : 'dsh'
+  // Run the installer with the SAME host the plan advances. The `dsh` on PATH
+  // can be a different install (a direct absolute boot, issue #2029 review):
+  // its post-install validation uses its own runtime version and would reject
+  // a TUI the planned host supports. The package's own `bin.dsh` entry is what
+  // the shim launches, without the PATH lookup; keep the PATH route only when
+  // the plan could not name a host.
+  const hostEntry = hostPackageDir === undefined ? undefined : hostPackageEntry(hostPackageDir)
+  const dshFile = hostEntry === undefined ? (process.platform === 'win32' ? 'dsh.cmd' : 'dsh') : process.execPath
+  const dshShell = hostEntry === undefined
+  const dshArgs = (args: readonly string[]): string[] => hostEntry === undefined ? [...args] : [hostEntry, ...args]
   const updateArgs = tuiUpdatePluginArgs(profile, targetVersion)
   // pnpm ≥11 hard-fails installs whose dependency tree carries un-allowlisted
   // build scripts (ERR_PNPM_IGNORED_BUILDS). The host's pi-ai adapter pulls in
@@ -3569,8 +3840,8 @@ async function installProfileTui(
   const capture = (chunk: string): void => { updateStderr += chunk }
   let cleanupUnconfirmed = false
   const onCleanupError = (): void => { cleanupUnconfirmed = true }
-  const installerOptions = { shell: true, onStderr: capture, signal, onCleanupError }
-  let updateCode = await runProcess(dsh, updateArgs, installerOptions)
+  const installerOptions = { shell: dshShell, onStderr: capture, signal, onCleanupError }
+  let updateCode = await runProcess(dshFile, dshArgs(updateArgs), installerOptions)
   // Exit codes alone cannot prove ownership cleanup: a supervisor failure can
   // use the same code/stderr as a retryable installer failure. Never overlap
   // a surviving installer with a retry, stale-file removal, repair or restart.
@@ -3582,7 +3853,7 @@ async function installProfileTui(
   if (![0, 124, 129, 130, 143].includes(updateCode) && isTransientUpdateFailure(updateStderr)) {
     process.stderr.write('dsh-tui: transient pnpm failure (Windows tmp-rename race) — retrying once…\n')
     updateStderr = ''
-    updateCode = await runProcess(dsh, updateArgs, installerOptions)
+    updateCode = await runProcess(dshFile, dshArgs(updateArgs), installerOptions)
     if (cleanupUnconfirmed) return { code: updateCode || 1 }
     if (signal?.aborted) return { code: 130 }
   }
@@ -3601,7 +3872,7 @@ async function installProfileTui(
         `(package dir: ${removal.packageDir}${stagingNote}) and rerunning the update…\n`,
     )
     updateStderr = ''
-    updateCode = await runProcess(dsh, updateArgs, installerOptions)
+    updateCode = await runProcess(dshFile, dshArgs(updateArgs), installerOptions)
     if (cleanupUnconfirmed) return { code: updateCode || 1 }
     if (signal?.aborted) return { code: 130 }
   }
@@ -3634,7 +3905,7 @@ async function installProfileTui(
     let installed = installedTuiVersion()
     if (signal?.aborted) return { code: 130 }
     if (installed !== targetVersion) {
-      const repairCode = await runProcess(dsh, ['plugin', '--profile', profile, 'install'], { shell: true, signal, onCleanupError })
+      const repairCode = await runProcess(dshFile, dshArgs(['plugin', '--profile', profile, 'install']), { shell: dshShell, signal, onCleanupError })
       if (cleanupUnconfirmed) return { code: repairCode || 1 }
       if (signal?.aborted) return { code: 130 }
       if (repairCode !== 0) return { code: repairCode }
@@ -3751,7 +4022,7 @@ export async function updateTui(
     // engine and launcher layers.
     process.stderr.write(`${t('update-tui-already-current', { version: updatedFrom || 'unknown' })}\n`)
   } else {
-    const result = await installProfileTui(profile, targetVersion, signal, updatedFrom)
+    const result = await installProfileTui(profile, targetVersion, signal, updatedFrom, plan.hostPackageDir)
     if (result.code !== 0) {
       return {
         code: result.code,
@@ -3782,6 +4053,7 @@ export async function updateTui(
     if (signal?.aborted) return { code: 130, updatedFrom, installed, tuiChanged, compatible: plan.compatible }
     process.stderr.write(`${t('update-engine-starting', { from: plan.host.from ?? 'unknown', to: plan.host.to })}\n`)
     const hadPathDsh = commandOnPath('dsh', process.env)
+    const direct = directPnpmInstall(plan.host.packageDir, process.env)
     host = await installHostStep(plan.host, {
       env: process.env,
       signal,
@@ -3814,7 +4086,11 @@ export async function updateTui(
       // A failed installer may have removed/replaced the global package before
       // exiting (EPERM on a loaded native module, ENOSPC, a killed child). Never
       // restart into an engine that cannot be proven loadable.
-      if (!engineSurvivesFailure(plan.host, process.env, options.nextLaunchDir?.(), hadPathDsh)) {
+      const survivingDirect = direct === undefined ? undefined : await ownedPnpmPackageDir(direct, process.env)
+      const survives = direct === undefined
+        ? engineSurvivesFailure(plan.host, process.env, options.nextLaunchDir?.(), hadPathDsh)
+        : survivingDirect !== undefined && hostPackageRuns(survivingDirect, process.env)
+      if (!survives) {
         // The plan §10 rule for refusal copy: current version, target range,
         // why it cannot be automatic, and the command — all four.
         process.stderr.write(`\n${t('update-engine-unsafe-restart', {
@@ -3972,11 +4248,11 @@ export async function updateTuiAndRestart(
   signal?: AbortSignal,
 ): Promise<TuiUpdateResult> {
   const engineSkip = announceEngineSkip(plan)
-  // Prove the direct DSH entry before pnpm can delete its logical group path.
-  // Source/custom launchers and the package-owned host entry keep their route.
+  // Prove the direct DSH entry before pnpm can delete its logical group path,
+  // including delegated launches that restartTui replays without the host entry.
   let directInstall: HostInstall | undefined
   const hostEntry = process.env[HOST_ENTRY_PATH_ENV]
-  if (plan.host.kind === 'install' && (hostEntry === undefined || hostEntry === '' || hostEntryDisabled())) {
+  if (plan.host.kind === 'install' && (hostEntry === undefined || hostEntry === '' || hostEntryDisabled() || process.env[HOST_ENTRY_DELEGATED_ENV] === '1')) {
     const entry = hostPackageEntry(plan.host.packageDir)
     try {
       if (entry !== undefined && process.argv[1] !== undefined && realpathSync(process.argv[1]) === entry) {
@@ -3993,7 +4269,10 @@ export async function updateTuiAndRestart(
     // npm updates its original package in place; pnpm may rotate the group.
     // PATH can name an unrelated (even older) install, so it is a last resort
     // and must prove the same ownership as the profile/original candidates.
-    const candidates = new Set([plan.host.packageDir, installedKernelDirFresh(), await findHostDshPackageDir(process.env)])
+    const candidates = new Set([
+      await ownedPnpmPackageDir(directInstall, process.env),
+      plan.host.packageDir, installedKernelDirFresh(), await findHostDshPackageDir(process.env),
+    ])
     const allowed = parseHostLineRange(plan.hostRange)
     for (const dir of candidates) {
       if (dir === undefined) continue
@@ -4178,7 +4457,15 @@ export async function cliUpdate(profile: string): Promise<number> {
  * exit funnel's done callback, after finishExit detached the terminal and
  * the readable stdin pump.
  *
- * This waits for the replacement's natural exit: the outer command
+ * On runtimes with POSIX execve, ordinary restarts replace this process so
+ * repeated restarts retain neither its heap nor an extra waiting parent. The
+ * PID and foreground launch chain stay intact. Cleanup must finish first:
+ * execve does not run JavaScript exit handlers, so the usage ledger is flushed
+ * explicitly. The target is preflighted because Node aborts (rather than
+ * throws) when the native execve itself fails. Kernel switches keep their
+ * supervised outcome notices and (in fullscreen) fd 3 ACK protocol.
+ *
+ * Otherwise this waits for the replacement's natural exit: the outer command
  * interpreter that ran `dsh-tui` reclaims the console the moment the
  * launch chain (cmd → wrapper → this process) unwinds, and an orphaned
  * replacement still attached to the console then fights the interpreter's
@@ -4200,8 +4487,9 @@ export async function cliUpdate(profile: string): Promise<number> {
  *   marker and tags restart.log events for the update flow; `env` adds
  *   marker variables for the replacement (e.g. DSH_TUI_UPDATED_FROM);
  *   `backend` switches the replacement onto that kernel.
- * @returns 0 when the replacement ran and exited cleanly, 127 when it
- *   failed to start, otherwise the child's own exit code.
+ * @returns With execve this does not return. The spawn fallback returns 0
+ *   when the replacement exited cleanly, 127 when it failed to start,
+ *   otherwise the child's own exit code.
  */
 export interface TuiRestartOptions {
   /** Exact DSH JS entry re-proven after an engine install rotated its group. */
@@ -4244,7 +4532,7 @@ export interface TuiRestartOptions {
    * (as it does after a kernel switch). Ignored when `backend` is set.
    */
   kernel?: KernelBackendId
-  /** The replacement was spawned (the standalone entry forwards SIGTERM to it). */
+  /** Spawn fallback only: the entry forwards SIGTERM to this replacement. */
   onSpawn?: (child: { kill(signal: NodeJS.Signals): boolean }) => void
   /**
    * The replacement ended by a signal: called before any outcome notice, so a
@@ -4346,19 +4634,39 @@ export function restartArgv(input: {
   return [...input.execArgv, ...args]
 }
 
+/**
+ * Whether the current executable can be handed to a POSIX execve right now.
+ * Node aborts the process when the native execve fails, so an unavailable
+ * target must take the spawn fallback before the call: `accessSync` covers
+ * ENOENT/EACCES and `statSync` rejects a directory (execve would EACCES too).
+ */
+export function restartExecTargetRunnable(path: string = process.execPath): boolean {
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function restartTui(sessionId: string, options: TuiRestartOptions = {}): Promise<number> {
   const kind = options.kind ?? 'restart'
   const tag = options.backend !== undefined ? 'backend-switch' : kind === 'update' ? 'update-restart' : 'restart'
   const hostEntry = process.env[HOST_ENTRY_PATH_ENV]
+  // Re-entering an entry that already delegated to DSH would add another
+  // waiting entry on every restart. Keep that launch path until a kernel
+  // switch explicitly needs the entry again.
+  const delegated = options.backend === undefined && process.env[HOST_ENTRY_DELEGATED_ENV] === '1'
   const argv = restartArgv({
     execArgv: process.execArgv,
     argv: process.argv,
     switching: options.backend !== undefined,
     fresh: sessionId === '',
-    hostEntry: hostEntry === undefined || hostEntry === '' || hostEntryDisabled() ? undefined : hostEntry,
+    hostEntry: delegated || hostEntry === undefined || hostEntry === '' || hostEntryDisabled() ? undefined : hostEntry,
     dshEntry: options.dshEntry,
   })
-  logRestartEvent(`${tag}: spawning replacement`, {
+  logRestartEvent(`${tag}: preparing replacement`, {
     node: process.execPath,
     argv,
     cwd: process.cwd(),
@@ -4388,8 +4696,33 @@ export async function restartTui(sessionId: string, options: TuiRestartOptions =
     )
     logRestartEvent(handoffEventTag('stage-start'), { backend: options.backend, ...(attemptId === undefined ? {} : { attemptId }) })
   }
+  const childEnv = restartChildEnv(process.env, sessionId, kind, options)
+  // Keep the same PID/foreground job instead of retaining another full Node
+  // runtime on each /restart or /update. Kernel switches still need a parent
+  // for their outcome notices and fullscreen ACK pipe. Other runtimes (and
+  // Windows) may not expose execve; an unusable target, an unsupported
+  // implementation or a validation error keeps the console-safe spawn fallback.
+  if (options.backend === undefined && process.platform !== 'win32' && typeof process.execve === 'function') {
+    // Node aborts on a native execve failure, so only a preflighted target may
+    // be attempted; a path that disappears after the check can still abort.
+    if (!restartExecTargetRunnable()) {
+      logRestartEvent(`${tag}: execve target unavailable, falling back to spawn`, { path: process.execPath })
+    } else {
+      const env = Object.fromEntries(Object.entries(childEnv).filter((entry): entry is [string, string] => entry[1] !== undefined))
+      detachHandoffStdin()
+      // execve skips the JS exit hook; persist the usage tail before replacing.
+      flushUsageStats()
+      logRestartEvent(`${tag}: replacing current process`, { pid: process.pid })
+      try {
+        process.execve(process.execPath, [process.execPath, ...argv], env)
+      } catch (error) {
+        // Only argument validation and implementations that throw reach this
+        // catch; the native call aborts in the Node versions we support.
+        logRestartEvent(`${tag}: execve threw, falling back to spawn`, { message: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  }
   return new Promise(resolve => {
-    const childEnv = restartChildEnv(process.env, sessionId, kind, options)
     if (handoff) {
       // stdio[3] is the ACK pipe; the env tells the replacement its fd and the attempt id.
       childEnv[HANDOFF_SCREEN_ENV] = 'alt'

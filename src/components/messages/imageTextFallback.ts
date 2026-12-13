@@ -1,28 +1,28 @@
 /**
- * Character-cell rendering of a decoded image, for surfaces where terminal
- * graphics cannot paint (tmux/screen, the inline main screen, terminals
- * without Kitty or Sixel).
+ * Character-cell rendering of a decoded transcript thumbnail for color
+ * terminals where terminal graphics cannot paint (tmux without explicit Sixel,
+ * screen, the inline main screen, terminals without Kitty or Sixel).
  *
- * Two modes:
- * - `color`: one cell holds two vertically stacked pixels — `▀` with the top
- *   pixel as foreground and the bottom one as background (`▄` / blank when a
- *   half is transparent). The renderer's chalk level downsamples the colours.
- * - `ascii`: one luminance character per cell, contrast-stretched between the
- *   2nd and 98th percentile so a dark-grey scene with grey objects still shows
- *   its outlines. Used when the terminal has no colour (`NO_COLOR`,
- *   `FORCE_COLOR=0`).
+ * One cell holds two vertically stacked pixels: `▀` with the top pixel as
+ * foreground and the bottom pixel as background (`▄` / `▀` when one half is
+ * transparent, a background-filled space when both halves share the same
+ * quantized color, and an unstyled space when both are transparent). Terminals
+ * without color (`chalk.level === 0`) fall back to the plain `[Image · name]`
+ * label without decoding pixels.
  *
- * Every target pixel is the coverage-weighted average of the source pixels
- * it covers; point sampling turns fine detail (viewport grids, noise, text)
- * into flicker-prone high-frequency cells. Pure and allocation-bounded: the
- * output is at most `columns × rows` cells, cached per source buffer.
+ * Every target pixel is the alpha-weighted area average of the source pixels
+ * it covers, quantized onto a fixed 6×6×6 RGB palette (216 colors) so flat
+ * regions merge into long runs and StylePool churn stays low. Pure and
+ * allocation-bounded: the output is at most `columns × rows` cells, cached
+ * per source buffer.
  */
 import chalk from 'chalk'
 import type { TerminalImageSource } from '../../ink/terminal-image.js'
 import type { RGBColor } from '../../ink/styles.js'
+import { getImageTextFallback, isImageTextFallbackDisabledByEnv } from '../../tuiDisplayPrefs.js'
 
 /** How a fallback paints, or `off` when it must not paint pixels at all. */
-export type ImageTextMode = 'color' | 'ascii' | 'off'
+export type ImageTextMode = 'color' | 'off'
 
 /** One horizontal run of identically styled cells. */
 export interface ImageTextRun {
@@ -36,32 +36,19 @@ export interface ImageTextRun {
 /** Exactly `rows` lines, each exactly `columns` cells wide. */
 export type ImageTextGrid = readonly (readonly ImageTextRun[])[]
 
-/** Dark → light. Ten steps read as shape without turning the box into noise. */
-const ASCII_RAMP = ' .:-=+*#%@'
-/** Below this luminance span the stretch would only amplify noise. */
-const MIN_STRETCH_SPAN = 8
 /** A target pixel at or below this mean coverage is treated as transparent. */
 const TRANSPARENT_COVERAGE = 0.5
-/** Colour channels snap to this step so flat regions merge into long runs. */
-const CHANNEL_STEP = 4
+/** Fixed 6×6×6 RGB palette step: levels {0, 51, 102, 153, 204, 255} (216 colors). */
+const PALETTE_STEP = 51
 
 /**
- * The mode for this process: `off` when `DSH_TUI_IMAGE_TEXT_FALLBACK` is set
- * to a false spelling, `ascii` without colour support, `color` otherwise.
- * Read per call so a test (or a future settings bridge) may change the env.
+ * The mode for this process: `off` when disabled via `/settings`, forced off by
+ * `DSH_TUI_IMAGE_TEXT_FALLBACK`, or when the terminal has no color support
+ * (`chalk.level === 0`); `color` otherwise.
  */
-export function imageTextMode(): ImageTextMode {
-  const flag = process.env.DSH_TUI_IMAGE_TEXT_FALLBACK?.trim().toLowerCase()
-  if (flag === '0' || flag === 'false' || flag === 'no' || flag === 'off') return 'off'
-  return chalk.level === 0 ? 'ascii' : 'color'
-}
-
-/** Whether a `#rrggbb` terminal background is light (ASCII ramp inverts). */
-export function isLightBackground(hex: string | undefined): boolean {
-  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/iu.exec(hex ?? '')
-  if (match === null) return false
-  const [r, g, b] = [match[1]!, match[2]!, match[3]!].map(part => Number.parseInt(part, 16))
-  return luminance(r!, g!, b!) > 127.5
+export function imageTextMode(settingEnabled = getImageTextFallback()): ImageTextMode {
+  if (!settingEnabled || isImageTextFallbackDisabledByEnv()) return 'off'
+  return chalk.level === 0 ? 'off' : 'color'
 }
 
 const cache = new WeakMap<Uint8Array, Map<string, ImageTextGrid>>()
@@ -75,18 +62,14 @@ export function buildImageTextGrid(
   source: TerminalImageSource,
   columns: number,
   rows: number,
-  mode: Exclude<ImageTextMode, 'off'>,
-  lightBackground = false,
 ): ImageTextGrid {
   const width = Math.max(1, Math.floor(columns))
   const height = Math.max(1, Math.floor(rows))
-  const key = `${width}x${height}:${mode}:${lightBackground ? 'light' : 'dark'}`
+  const key = `${width}x${height}`
   let entries = cache.get(source.data)
   const hit = entries?.get(key)
   if (hit !== undefined) return hit
-  const grid = mode === 'color'
-    ? colorGrid(source, width, height)
-    : asciiGrid(source, width, height, lightBackground)
+  const grid = colorGrid(source, width, height)
   if (entries === undefined) cache.set(source.data, entries = new Map())
   entries.set(key, grid)
   return grid
@@ -160,7 +143,7 @@ function colorGrid(source: TerminalImageSource, columns: number, rows: number): 
     const py = y - box.top
     if (px < 0 || py < 0 || px >= box.width || py >= box.height) return undefined
     const value = sample(px, py)
-    return value.coverage <= TRANSPARENT_COVERAGE ? undefined : rgb(value)
+    return value.coverage <= TRANSPARENT_COVERAGE ? undefined : quantizeRgb(value)
   }
   const grid: ImageTextRun[][] = []
   for (let row = 0; row < rows; row++) {
@@ -170,6 +153,8 @@ function colorGrid(source: TerminalImageSource, columns: number, rows: number): 
       const bottom = pixel(column, row * 2 + 1)
       if (top === undefined && bottom === undefined) line.push(' ')
       else if (top === undefined) line.push('▄', bottom)
+      else if (bottom === undefined) line.push('▀', top)
+      else if (top === bottom) line.push(' ', undefined, top)
       else line.push('▀', top, bottom)
     }
     grid.push(line.done())
@@ -177,70 +162,9 @@ function colorGrid(source: TerminalImageSource, columns: number, rows: number): 
   return grid
 }
 
-function asciiGrid(
-  source: TerminalImageSource,
-  columns: number,
-  rows: number,
-  lightBackground: boolean,
-): ImageTextGrid {
-  // One character per cell: the cell grid's own aspect is 1:2, so fit the
-  // image into half as many pixel rows as a square grid would use.
-  const square = fitBox(source, columns, rows * 2)
-  const box = {
-    left: square.left,
-    top: Math.floor(square.top / 2),
-    width: square.width,
-    height: Math.max(1, Math.round(square.height / 2)),
-  }
-  const sample = sampler(source, box.width, box.height)
-  const values = new Float32Array(box.width * box.height)
-  const opaque: number[] = []
-  for (let y = 0; y < box.height; y++) {
-    for (let x = 0; x < box.width; x++) {
-      const value = sample(x, y)
-      // NaN marks a transparent cell: it renders blank and stays out of the
-      // percentile window.
-      const lum = value.coverage <= TRANSPARENT_COVERAGE ? Number.NaN : luminance(value.r, value.g, value.b)
-      values[y * box.width + x] = lum
-      if (!Number.isNaN(lum)) opaque.push(lum)
-    }
-  }
-  opaque.sort((a, b) => a - b)
-  const quantile = (q: number): number => opaque[Math.min(opaque.length - 1, Math.max(0, Math.round((opaque.length - 1) * q)))] ?? 0
-  const low = quantile(0.02)
-  const span = quantile(0.98) - low
-  const last = ASCII_RAMP.length - 1
-  const level = (lum: number): number => span >= MIN_STRETCH_SPAN
-    ? Math.round(((lum - low) / span) * last)
-    : Math.floor((lum / 256) * ASCII_RAMP.length)
-  const grid: ImageTextRun[][] = []
-  for (let row = 0; row < rows; row++) {
-    let text = ''
-    for (let column = 0; column < columns; column++) {
-      const x = column - box.left
-      const y = row - box.top
-      const lum = x < 0 || y < 0 || x >= box.width || y >= box.height ? Number.NaN : values[y * box.width + x]!
-      if (Number.isNaN(lum)) {
-        text += ' '
-        continue
-      }
-      const step = Math.max(0, Math.min(last, level(lum)))
-      // Dense glyphs read as ink: on a light terminal they must mark the
-      // dark pixels, so the ramp runs the other way.
-      text += ASCII_RAMP[lightBackground ? last - step : step]
-    }
-    grid.push([{ text }])
-  }
-  return grid
-}
-
-/** Rec. 709 relative luminance on 0..255 channels. */
-function luminance(r: number, g: number, b: number): number {
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
-function rgb(sample: Sample): RGBColor {
-  const snap = (value: number): number => Math.min(255, Math.round(value / CHANNEL_STEP) * CHANNEL_STEP)
+/** Quantize each channel to the fixed 6×6×6 RGB cube ({0, 51, 102, 153, 204, 255}). */
+function quantizeRgb(sample: Sample): RGBColor {
+  const snap = (value: number): number => Math.max(0, Math.min(255, Math.round(value / PALETTE_STEP) * PALETTE_STEP))
   return `rgb(${snap(sample.r)},${snap(sample.g)},${snap(sample.b)})`
 }
 

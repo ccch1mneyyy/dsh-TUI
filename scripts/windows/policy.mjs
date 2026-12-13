@@ -47,6 +47,17 @@ export function compatibleKernelVersions(versions, metadata) {
     && semver.satisfies(value, metadata.kernelPeerRange)).sort(semver.rcompare)
 }
 
+/**
+ * The newest validated RC. The installer bundles RCs only, so its scheduled
+ * drift check anchors here rather than on the contract primary, which may be
+ * an alpha line the installer never ships.
+ */
+export function validatedRcBaseline(metadata) {
+  const baseline = metadata.validatedKernelVersions.filter(value => semver.prerelease(value)?.[0] === 'rc').at(-1)
+  if (baseline === undefined) throw new Error('The upstream contract validates no RC version of DSH')
+  return baseline
+}
+
 /** Published RC versions newer than the validated contract, newest first. */
 export function newerKernelVersions(versions, metadata) {
   if (!Array.isArray(versions)) throw new Error('Invalid registry version list')
@@ -62,6 +73,19 @@ export function assertKernelVersion(candidate, metadata) {
   if (semver.lt(candidate, metadata.kernelMinimum) || semver.gt(candidate, metadata.kernelMaximum)) throw new Error(`DSH ${candidate} is outside the validated range ${metadata.kernelMinimum}..${metadata.kernelMaximum}`)
   if (!semver.satisfies(candidate, metadata.kernelPeerRange)) throw new Error(`DSH ${candidate} does not satisfy the declared peer range`)
   return candidate
+}
+
+/** Whether a DSH release's `engines.node` accepts the Node the payload bundles. */
+export function kernelRunsOn(enginesNode, nodeVersion) {
+  return enginesNode === undefined || semver.satisfies(nodeVersion, enginesNode)
+}
+
+/**
+ * Whether an existing Node can run the installation: the TUI's own range and
+ * the bundled DSH's `engines.node` (recorded by the payload build) both apply.
+ */
+export function supportsRuntime(version, architecture, metadata) {
+  return supportsNode(version, architecture, metadata.nodeRange) && kernelRunsOn(metadata.kernelNodeRange, version)
 }
 
 /** Select the newest published RC inside the contract, never an unrelated alpha channel. */

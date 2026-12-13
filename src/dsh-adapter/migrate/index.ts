@@ -14,7 +14,6 @@
  * @module @deepseek-harness-tui/dsh-tui/migrate
  */
 import { Context } from '@deepseek-ai/cordis'
-import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -100,6 +99,7 @@ export async function importSessions(
   root: string,
   sessions: readonly MigrationSession[],
 ): Promise<ImportRun> {
+  const JsonlSessionPersistence = await import('@deepseek-ai/dsh-session-persistence-jsonl')
   const ctx = new Context()
   const fiber = ctx.plugin(
     ('default' in JsonlSessionPersistence ? JsonlSessionPersistence.default : JsonlSessionPersistence) as Parameters<Context['plugin']>[0],

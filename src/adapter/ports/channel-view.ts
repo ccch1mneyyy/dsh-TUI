@@ -205,11 +205,32 @@ export interface ToolRow {
   liveOutputDropped?: number
 }
 
-/** Pending-call render intent (structural subset of dsh-tools ToolCallView). */
+/**
+ * One file an agent declared as a final deliverable (`present`). `path` is
+ * the path as the model wrote it and is what the card displays; `target`, when
+ * present, is the absolute path the result resolved it to (the click target
+ * and metadata source, so a later working-directory change cannot redirect
+ * it). `description` is the optional note the model attached for the user.
+ */
+export interface ToolPresentedFile {
+  readonly path: string
+  /** Absolute path resolved by the producing tool, when it reported one. */
+  readonly target?: string
+  readonly description?: string
+  /** Size in bytes when the presenter could stat the file. */
+  readonly size?: number
+  /** Last-modified time (Unix epoch ms) when the presenter could stat it. */
+  readonly mtimeMs?: number
+}
+
+/** Pending-call render intent (structural subset of dsh-tools ToolCallView;
+ *  `files` is this app's own card for explicit deliveries, see
+ *  {@link ToolPresentedFile}). */
 export type ToolCallView = ToolViewMeta & (
   | { readonly card: 'generic'; readonly title: string; readonly kind?: string }
   | { readonly card: 'terminal'; readonly title: string; readonly description?: string; readonly cwd?: string }
   | { readonly card: 'diff'; readonly title: string; readonly diffs: readonly ToolFileDiff[] }
+  | { readonly card: 'files'; readonly files: readonly ToolPresentedFile[] }
 )
 
 /**
@@ -220,6 +241,12 @@ export type ToolCallView = ToolViewMeta & (
 export interface ToolViewMeta {
   readonly displayKey?: string
   readonly category?: 'mutate' | 'exec' | 'other'
+  /** The single file this card targets, when its header names one: the card
+   *  underlines that segment and opens the file menu on click. Set only when
+   *  exactly one target exists and the title carries this path (the
+   *  `apply_patch` rewrites in `dsh-adapter/patch-tool.ts`); absent leaves
+   *  the existing `path`/argument resolution in charge. */
+  readonly filePath?: string
 }
 
 /**
@@ -254,12 +281,14 @@ export type ToolFileDiff =
     }
 
 /** Completed-call render intent (structural subset of dsh-tools
- *  ToolResultView). `web` results and unknown shapes fall back to raw text. */
+ *  ToolResultView, plus this app's `files` delivery card). `web` results and
+ *  unknown shapes fall back to raw text. */
 export type ToolResultView = ToolViewMeta & (
   | { readonly card: 'generic'; readonly title?: string; readonly content?: ReadonlyArray<{ readonly type: string; readonly text?: string }> }
   | { readonly card: 'terminal'; readonly title?: string; readonly output?: string; readonly exitCode?: number; readonly signal?: string }
   | { readonly card: 'diff'; readonly title?: string; readonly diffs: readonly ToolFileDiff[] }
   | { readonly card: 'read'; readonly title?: string; readonly path?: string; readonly content?: ReadonlyArray<{ readonly type: string; readonly text?: string }> }
+  | { readonly card: 'files'; readonly files: readonly ToolPresentedFile[] }
   | {
       readonly card: 'search'
       readonly shape: 'matches'
@@ -952,6 +981,14 @@ export interface TranscriptImage {
    * restored from the session log have none.
    */
   readonly path?: string
+  /**
+   * True when `path` holds exactly the bytes `read()` returns — a file-backed
+   * image such as a `present` deliverable. The preview's "open original"
+   * action then opens that file in place instead of exporting a temp copy
+   * under a content hash. Staged attachments leave this unset: their stored
+   * bytes may differ from the source file, so the copy is the honest one.
+   */
+  readonly pathIsOriginal?: boolean
   read(signal?: AbortSignal): Promise<Uint8Array>
 }
 
@@ -990,6 +1027,9 @@ export interface ComposerImageRef {
 
 /** Text plus the image capabilities that belong to that exact draft. */
 export interface ComposerSubmission {
+  /** Only on a queued preview passed back through interruptAndDeliver: a
+   *  backend with targeted withdrawal must confirm this copy before resend. */
+  readonly pendingId?: string
   readonly text: string
   readonly images?: readonly ComposerImageRef[]
   /** "Send to Chat" snapshots the submission carried: a row that is parked
@@ -1053,12 +1093,12 @@ export interface PermissionPresetOption {
   readonly value: string
   readonly name: string
   readonly description?: string
+  /** A runtime stock id whose configured bundle could not be confirmed.
+   *  Preserve the registry's wording for the picker and current selection. */
+  readonly useRegistryText?: true
 }
 
-export interface PermissionPresetCurrent {
-  readonly value: string
-  readonly name: string
-  readonly description?: string
+export interface PermissionPresetCurrent extends PermissionPresetOption {
   readonly kind: 'preset' | 'custom'
 }
 
@@ -1414,4 +1454,150 @@ export interface TeamView {
   /** The first rejected persisted record; members and tasks are then the
    *  last valid state. */
   readonly failure?: string
+}
+
+// ── task timeline (DSH `timeline` session projection) ───────────────────
+
+/** Lifecycle of one task-timeline task. Groups derive theirs from leaves. */
+export type TimelineTaskStatus = 'pending' | 'active' | 'paused' | 'blocked' | 'done' | 'retired'
+
+/** A user-assigned priority; a child without one inherits its parent's. */
+export type TimelinePriority = 'P0' | 'P1' | 'P2' | 'P3'
+
+/** One task (leaf or group) of a task tree, as the backend publishes it. */
+export interface TimelineTask {
+  /** Agent-assigned id, unique within its tree. */
+  readonly id: string
+  /** Parent task id; `null` for a top-level task. */
+  readonly parent: string | null
+  readonly title: string
+  readonly description: string
+  readonly status: TimelineTaskStatus
+  /** Leaf completion units `[completed, total]` (`total > 0`). */
+  readonly done: readonly [number, number]
+  /** Relative effort among siblings (the progress weight). */
+  readonly weight: number
+  /** Estimated remaining minutes, when the agent gave one. */
+  readonly remaining: number | null
+  readonly mode: 'serial' | 'parallel'
+  /** Latest short result or reason the agent recorded. */
+  readonly note: string
+  /** Longer evidence and impact text. */
+  readonly details: string
+  /** The task's own priority; `null` = inherited (or none). */
+  readonly priority: TimelinePriority | null
+  /** Wall clock of the last change. */
+  readonly updatedAt: number
+}
+
+/** One task tree: a goal and its tasks, in the order the agent wrote them. */
+export interface TimelineTree {
+  readonly id: string
+  readonly title: string
+  readonly description: string
+  readonly tasks: readonly TimelineTask[]
+  readonly createdAt: number
+}
+
+/** What a discussion note or a work request addresses. */
+export type TimelineTarget =
+  | { readonly kind: 'tree'; readonly tree: string }
+  | { readonly kind: 'task'; readonly tree: string; readonly task: string }
+  | { readonly kind: 'report'; readonly report: string }
+
+/** A user note (or pause/continue request) and the agent's reply. */
+export interface TimelineAnnotation {
+  readonly id: string
+  readonly target: TimelineTarget
+  readonly text: string
+  readonly createdAt: number
+  readonly reply: { readonly text: string; readonly createdAt: number } | null
+  /** Present on a pause/continue request. `outcome` stays null until the plan confirms it. */
+  readonly control?: {
+    readonly action: 'pause' | 'resume'
+    readonly delivery: 'sending' | 'accepted' | 'unknown'
+    readonly outcome: {
+      readonly status: 'applied' | 'completed' | 'unavailable' | 'answered' | 'superseded'
+      readonly at: number
+    } | null
+  }
+}
+
+/** One timed (level 0) or rollup (level 1+) progress report. */
+export interface TimelineReport {
+  readonly id: string
+  readonly level: number
+  readonly start: number
+  readonly end: number
+  readonly source: 'model' | 'no-activity'
+  readonly summary: {
+    readonly progress: readonly string[]
+    readonly uncertainties: readonly string[]
+    readonly userActions: readonly string[]
+  }
+}
+
+/**
+ * The task timeline of the session on screen. Present only while the backend
+ * publishes one (the optional timeline bundle is on); its task trees replace
+ * the Todo list in that session.
+ */
+export interface TimelineView {
+  readonly trees: readonly TimelineTree[]
+  readonly annotations: readonly TimelineAnnotation[]
+  /** The tree the agent works in; `null` before the first tree. */
+  readonly activeTreeId: string | null
+  /** Newest last. */
+  readonly reports: readonly TimelineReport[]
+  /** The last report failure, cleared by the next saved report. */
+  readonly error: string | null
+}
+
+/** One user edit of the task timeline (`ChannelUi.editTimeline`). */
+export type TimelineEditRequest =
+  /** Set (or clear) a task's priority. */
+  | { readonly kind: 'priority'; readonly tree: string; readonly task: string; readonly priority: TimelinePriority | null }
+  /** Ask the agent to pause or continue a task, or the whole tree when `task` is absent. */
+  | { readonly kind: 'control'; readonly action: 'pause' | 'resume'; readonly tree: string; readonly task?: string }
+  /** Save a discussion note and post it to the agent. */
+  | { readonly kind: 'annotate'; readonly target: TimelineTarget; readonly text: string }
+  /** Remove a task tree and its discussions from the session (idle session only). */
+  | { readonly kind: 'remove'; readonly tree: string }
+
+/**
+ * The result of {@link TimelineEditRequest}. `posted` says whether a message
+ * reached the conversation (a request that is still pending posts nothing).
+ * A refusal never throws: `unavailable` = no timeline service in this session,
+ * `busy` = the edit needs an idle session, `failed` = the backend refused.
+ */
+export type TimelineEditOutcome =
+  | { readonly ok: true; readonly posted: boolean }
+  | { readonly ok: false; readonly reason: 'unavailable' | 'busy' | 'failed'; readonly message?: string }
+
+/** A `timeline_tasks` result receipt: the progress the update moved. */
+export interface TimelineReceipt {
+  readonly tree: string
+  readonly title: string
+  /** The branch the changes share, when they share one. */
+  readonly branch: string | null
+  readonly before: number
+  readonly after: number
+  /** Changed tasks in total; `tasks` lists at most six. */
+  readonly total: number
+  readonly tasks: readonly {
+    readonly id: string
+    readonly title: string
+    readonly note: string
+    readonly status: TimelineTaskStatus
+    readonly before: number
+    readonly after: number
+  }[]
+}
+
+/** The non-local execution host the session's tool calls target. */
+export interface ExecutionHost {
+  /** The host's handle. */
+  readonly id: string
+  /** Absolute working directory on that host. */
+  readonly cwd: string
 }

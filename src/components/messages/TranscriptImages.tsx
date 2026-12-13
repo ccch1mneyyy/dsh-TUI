@@ -7,8 +7,8 @@ import { makeDecodeTier } from './transcriptImageDecode.js'
 import { cleanRenderText } from '../../dsh-adapter/sanitize.js'
 import { getLang, subscribeLang, t } from '../../i18n.js'
 import { useTerminalBackground } from '../design-system/ThemeProvider.js'
-import { getImageBacking, subscribeImageBacking } from '../../tuiDisplayPrefs.js'
-import { buildImageTextGrid, imageTextMode, isLightBackground, type ImageTextMode } from './imageTextFallback.js'
+import { getImageBacking, getImageTextFallback, subscribeImageBacking, subscribeImageTextFallback } from '../../tuiDisplayPrefs.js'
+import { buildImageTextGrid, imageTextMode, type ImageTextMode } from './imageTextFallback.js'
 import { ImageTextCells } from './ImageTextCells.js'
 
 const thumbnailTier = makeDecodeTier(384, 24)
@@ -17,8 +17,10 @@ const fullTier = makeDecodeTier(TERMINAL_IMAGE_PREVIEW_MAX_EDGE, 2, TERMINAL_IMA
 
 /** Full-resolution (bounded) decode for the modal preview overlay. */
 export const loadTranscriptImageFull = fullTier.load
-/** Thumbnail-tier decode, shared by the character-cell fallbacks. */
-export const loadTranscriptImageThumbnail = thumbnailTier.load
+
+/** Thumbnail-tier decode, shared with the present card's inline preview so a
+ *  delivered image and a transcript image cost the same bounds. */
+export const loadTranscriptImageThumb = thumbnailTier.load
 
 /** Display label for one transcript image: sanitized name, or the generic
  *  localized fallback. Shared by thumbnails and the preview overlay. */
@@ -44,9 +46,11 @@ export function TranscriptImages({
 }): React.ReactNode {
   const { columns } = useTerminalSize()
   const graphicsAvailable = useTerminalImages(images.length > 0 && !suppressGraphics)
+  const imageStatus = useTerminalImageStatus()
+  const textFallbackSetting = React.useSyncExternalStore(subscribeImageTextFallback, getImageTextFallback)
   // Where graphics cannot paint for this session, the thumbnail becomes
-  // character cells instead of a bare label.
-  const textMode: ImageTextMode = useTerminalImageStatus() === 'unsupported' ? imageTextMode() : 'off'
+  // colored half-block cells instead of a bare label.
+  const textMode: ImageTextMode = imageStatus === 'unsupported' ? imageTextMode(textFallbackSetting) : 'off'
   React.useSyncExternalStore(subscribeLang, getLang)
   if (images.length === 0) return null
   const available = Math.max(1, columns - indent - 3)
@@ -118,13 +122,12 @@ function TranscriptImagePreview({
   const backing = React.useSyncExternalStore(subscribeImageBacking, getImageBacking)
   const composited = backing === 'terminal'
   const terminalBackground = useTerminalBackground()
-  const lightBackground = isLightBackground(terminalBackground)
   const readySource = state.kind === 'ready' ? state.source : undefined
   const grid = React.useMemo(
     () => textMode === 'off' || readySource === undefined
       ? undefined
-      : buildImageTextGrid(readySource, width, height, textMode, lightBackground),
-    [textMode, readySource, width, height, lightBackground],
+      : buildImageTextGrid(readySource, width, height),
+    [textMode, readySource, width, height],
   )
   const label = transcriptImageLabel(image)
   const fallback = !decode

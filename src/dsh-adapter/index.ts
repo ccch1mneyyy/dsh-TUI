@@ -12,7 +12,7 @@ import type { SessionModeSpec } from '../sessionModes.js'
 import type { NotificationMethod, TaskNotifications } from '../ink/terminal-notification.js'
 import { parseBackendChoice } from './backend-registry.js'
 import { parseBackendId, type KernelBackendId } from '../kernelPrefs.js'
-import { ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_DEFAULT, BTW_CONTEXT_TURNS_DEFAULT, DEFAULT_COMPANION_SKIN, DEFAULT_STATUS_BAR, normalizeBtwContextBudget, normalizeBtwContextTurns, normalizeCompanionSkin, normalizePageMargin, normalizeSidePanelPanels, normalizeSidePanelRatio, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
+import { ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_DEFAULT, BTW_CONTEXT_TURNS_DEFAULT, DEFAULT_COMPANION_SKIN, DEFAULT_STATUS_BAR, normalizeBtwContextBudget, normalizeBtwContextTurns, normalizeCacheScope, normalizeCompanionSkin, normalizePageMargin, normalizeSidePanelPanels, normalizeSidePanelRatio, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
 import { SHORTCUT_ACTIONS, type ShortcutActionId } from '../utils/keymap.js'
 import { normalizeSplashFont, type SplashFontSetting } from '../components/splashFonts.js'
 import { normalizeBrandSetting, type BrandSetting } from '../branding.js'
@@ -83,8 +83,9 @@ export interface Config {
   /** Settings user-layer default for future sessions; when set it outranks
    *  both the persisted `/effort` choice and the `effort` fallback. */
   effortDefault?: string
-  /** Show the header whale and its idle animation. */
+  /** Show header artwork. The chat title can still animate with the art off. */
   whale?: boolean
+  /** Enable idle animations for the header whale or mascot. */
   whaleIdle?: boolean
   /** Big-text face on the header splash (settings `dsh-tui.splashFont`):
    *  `daily` (the default) rotates by local date, any other value is a font
@@ -204,6 +205,11 @@ export interface Config {
    *  than the viewport or of an unsupported type keeps the fenced source.
    *  On by default; off always shows the source. */
   mermaidDiagrams?: boolean
+  /** Nerd Font file icons (settings `dsh-tui.nerdFontIcons`): the `present`
+   *  delivery card renders file-type icons instead of four-cell badges.
+   *  Off by default; requires a Nerd Font Mono, otherwise the glyphs are
+   *  boxes. */
+  nerdFontIcons?: boolean
   /** Code-frame shape (settings `dsh-tui.codeFrameStyle`): `light`
    *  (default) is the open rail frame — corner + language label on top,
    *  a left rail with one padding column per row, no right wall or
@@ -232,6 +238,10 @@ export interface Config {
    *  floats photos and illustrations on whatever the terminal shows;
    *  `terminal` composites them onto the terminal's background colour. */
   imageBacking?: ImageBacking
+  /** Character-cell fallback for transcript thumbnails when terminal graphics
+   *  are unavailable (settings `dsh-tui.imageTextFallback`, default on).
+   *  `DSH_TUI_IMAGE_TEXT_FALLBACK=0` forces it off at runtime. */
+  imageTextFallback?: boolean
   /** @deprecated Use `mathRendering`; `false` still means `source`. */
   latexMath?: boolean
   /** Auto recap on open (settings `dsh-tui.recapOnOpen`): opening or resuming a
@@ -382,11 +392,13 @@ export const Config: Schema<Config, RuntimeConfig<Config>> = editableConfig<Conf
   // config.jumpBack ?? false` at the read site.
   jumpBack: Schema.boolean(),
   mermaidDiagrams: Schema.boolean().default(true),
+  nerdFontIcons: Schema.boolean().default(false),
   codeFrameStyle: Schema.union(['light', 'full']),
   mathRendering: Schema.union(['auto', 'image', 'unicode', 'source']),
   mathImageScale: Schema.union(['auto', 'large', 'xlarge']),
   mathImageBacking: Schema.union(['transparent', 'terminal']),
   imageBacking: Schema.union(['transparent', 'terminal']),
+  imageTextFallback: Schema.boolean().default(true),
   latexMath: Schema.boolean(),
   // No `.default()` on purpose (the volatile wrapper swallows it; same rule as
   // splashFont): an unset key must stay distinguishable from an explicit
@@ -400,6 +412,11 @@ export const Config: Schema<Config, RuntimeConfig<Config>> = editableConfig<Conf
     cwd: Schema.boolean().default(DEFAULT_STATUS_BAR.cwd),
     contextUsage: Schema.boolean().default(DEFAULT_STATUS_BAR.contextUsage),
     cache: Schema.boolean().default(DEFAULT_STATUS_BAR.cache),
+    // Preserve the setting through parsing; unknown strings use the default.
+    cacheScope: Schema.transform(
+      Schema.string().default(DEFAULT_STATUS_BAR.cacheScope),
+      value => normalizeCacheScope(value),
+    ),
     tokens: Schema.boolean().default(DEFAULT_STATUS_BAR.tokens),
     // Session cost estimate (≈¥) beside the token totals; StatusLine gates the
     // chip on it. The slot must be declared here: schemastery drops an

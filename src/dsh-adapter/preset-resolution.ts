@@ -4,10 +4,13 @@
  * Legacy rc.2 exports `resolveSessionPreset` and ships `code`; the 0.1.2 line
  * replaces the helper with a projection definition and renames that preset to `ptc`.
  * Keeping both compatibility decisions here prevents composition and channel
- * code from acquiring prerelease-specific branches.
+ * code from acquiring prerelease-specific branches. The deprecated-preset
+ * read-side fallback (`PRESET_FALLBACKS`) lives here for the same reason: one
+ * exact-first lookup serves startup, resume and `/preset` alike.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { PRESET_FALLBACKS } from '../preset-deprecation.js'
 
 /** One roster entry, as returned by `agentPresets.list()`/`resolve()`. */
 export interface AgentPresetInfo {
@@ -52,20 +55,31 @@ export function resolveRecordedPreset(session: {
 
 /**
  * Resolve an exact roster id first, then bridge the official rename in either
- * direction. A successful list is required before aliasing so roster I/O or
- * a broken exact preset can never be mistaken for an unknown id.
+ * direction and the deprecated-preset migration table. A successful list is
+ * required before aliasing so roster I/O or a broken exact preset can never
+ * be mistaken for an unknown id. Exact hits always win: 0.21 keeps running
+ * `liangshen` while the roster still supplies it, and only a roster without
+ * it falls back to `standard` (0.22, or an older/hand-built roster).
  */
 export async function resolveCompatiblePreset(
   presets: AgentPresetsLike,
   requested?: string,
 ): Promise<AgentPresetInfo> {
-  const fallback = requested === 'code' ? 'ptc' : requested === 'ptc' ? 'code' : undefined
+  const fallback = fallbackPresetId(requested)
   if (fallback === undefined) return presets.resolve(requested)
 
   const roster = await presets.list()
   if (roster.some(preset => preset.id === requested)) return presets.resolve(requested)
   if (roster.some(preset => preset.id === fallback)) return presets.resolve(fallback)
   return presets.resolve(requested)
+}
+
+/** The compatible id to try when `requested` itself is missing from the roster. */
+function fallbackPresetId(requested?: string): string | undefined {
+  if (requested === undefined) return undefined
+  if (requested === 'code') return 'ptc'
+  if (requested === 'ptc') return 'code'
+  return Object.hasOwn(PRESET_FALLBACKS, requested) ? PRESET_FALLBACKS[requested] : undefined
 }
 
 /**

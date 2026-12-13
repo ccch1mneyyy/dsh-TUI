@@ -13,6 +13,7 @@
  *
  * Run: node --import tsx/esm scripts/repro-user-drag-wheel-render.tsx
  */
+import './lib/fake-home.mjs' // must stay first: DATA_DIR resolves at import time
 process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_THEME = 'dark'
 process.env.DSH_TUI_LANG = 'zh'
@@ -269,11 +270,11 @@ async function runScenario(withSelection: boolean, seekTicks?: number): Promise<
 const selected = await runScenario(true)
 const control = await runScenario(false, selected.seekTicks)
 check(
-  '拖动选区时滚轮同时移动 anchor/focus',
+  '拖动选区时滚轮移动 anchor，focus 留在指针处',
   selected.selectionBeforeWheel.anchor !== null && selected.selectionAfterWheel.anchor !== null &&
     selected.selectionBeforeWheel.focus !== null && selected.selectionAfterWheel.focus !== null &&
     selected.selectionBeforeWheel.anchor.row !== selected.selectionAfterWheel.anchor.row &&
-    selected.selectionBeforeWheel.focus.row !== selected.selectionAfterWheel.focus.row,
+    selected.selectionBeforeWheel.focus.row === selected.selectionAfterWheel.focus.row,
   `before=${JSON.stringify(selected.selectionBeforeWheel)} after=${JSON.stringify(selected.selectionAfterWheel)}`,
 )
 

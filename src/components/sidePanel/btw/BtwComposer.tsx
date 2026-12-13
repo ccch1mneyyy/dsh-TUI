@@ -9,10 +9,12 @@
 import React from 'react'
 import { Box, Text, InputCaret, useTerminalSize } from '../../../ui.js'
 import { t } from '../../../i18n.js'
-import { actionMatches } from '../../../utils/keymap.js'
+import { actionMatches, SHORTCUT_ACTIONS } from '../../../utils/keymap.js'
 import { flattenInline, flattenPasteInline } from '../../../channel/sanitize.js'
 import { stringWidth } from '../../../ink/stringWidth.js'
 import { getGraphemeSegmenter } from '../../../utils/intl.js'
+import { wordBoundaryLeft, wordBoundaryRight } from '../../../utils/inputWordBoundary.js'
+import { isMod } from '../../../utils/modifiers.js'
 import type { SidePanelKeyFlags } from '../types.js'
 import { nextCodePoint, previousCodePoint } from '../../AgentMessageComposer.js'
 
@@ -54,7 +56,7 @@ type BtwKeyFlags = SidePanelKeyFlags & {
  * ↑ 让位给列表（选中轮，见 BtwPanelAdapter 的选中态）；↓ 在单行框里没有
  * 语义，吃掉即可，免得漏给主聊天去滚 transcript。
  */
-export function btwComposerKey(state: BtwComposerState, input: string, key: BtwKeyFlags): BtwComposerKeyResult | null {
+export function btwComposerKey(state: BtwComposerState, input: string, key: BtwKeyFlags, surface: 'scene' | 'panel' = 'scene'): BtwComposerKeyResult | null {
   if (key.escape === true) return { exitFocus: true }
   // The caret is per surface while the draft is shared through the store:
   // an edit on the other surface can leave this caret past the end.
@@ -71,9 +73,38 @@ export function btwComposerKey(state: BtwComposerState, input: string, key: BtwK
   // Ctrl+V / Alt+V（keymap 的 paste 动作，可在 /settings 重映射）：读剪贴板
   // 是异步的，纯函数只交出意图，由 surface 侧按实时草稿与 caret 落字。
   if (actionMatches('paste', input, key)) return { paste: true }
+  // Match the main prompt's readline word boundaries. Consume boundary
+  // no-ops too: an empty panel draft must never expose the hidden main one.
+  const primaryOnly = isMod(key) && key.shift !== true && key.meta !== true
+  const altOnly = key.meta === true && key.ctrl !== true && key.super !== true && key.shift !== true
+  const altLetter = altOnly && (input === 'b' || input === 'f')
+  // These aliases were previously available to saved shortcut overrides.
+  // Keep an existing binding authoritative rather than silently taking it.
+  if (altLetter && SHORTCUT_ACTIONS.some(action => actionMatches(action.id, input, key))) return null
+  if ((primaryOnly && input === 'u') || (key.super === true && key.backspace === true)) {
+    return { state: { text: state.text.slice(caret), caret: 0 } }
+  }
+  if (primaryOnly && input === 'k') {
+    return { state: { text: state.text.slice(0, caret), caret } }
+  }
+  if ((primaryOnly && input === 'w') || (altOnly && key.backspace === true)) {
+    const start = wordBoundaryLeft(state.text, caret)
+    return { state: { text: state.text.slice(0, start) + state.text.slice(caret), caret: start } }
+  }
+  if (primaryOnly && input === 'a') return { state: { ...state, caret: 0 } }
+  if (primaryOnly && input === 'e') return { state: { ...state, caret: state.text.length } }
+  if (((primaryOnly || altOnly) && key.leftArrow === true) || (altLetter && input === 'b')) {
+    return { state: { ...state, caret: wordBoundaryLeft(state.text, caret) } }
+  }
+  if (((primaryOnly || altOnly) && key.rightArrow === true) || (altLetter && input === 'f')) {
+    return { state: { ...state, caret: wordBoundaryRight(state.text, caret) } }
+  }
   const plainReturn = (key.return_ === true || key.return === true || /^[\r\n]+$/u.test(input))
     && key.ctrl !== true && key.meta !== true && key.shift !== true
   if (plainReturn) return { submit: true }
+  // The split gives only the editing chords above priority over Chat. The
+  // fullscreen scene owns the remaining navigation keys on its own surface.
+  if (surface === 'panel' && (key.ctrl === true || key.meta === true)) return null
   // Tab 离开编辑层去列表（与 TrajectoryPanel 同款双形态判定）。
   if (key.tab === true || input === '\t') return { exitFocus: true }
   // ↑ 也从编辑层上到列表：光标落在本轮标题上（列表形态默认选中最后一条）。
@@ -100,7 +131,8 @@ export function btwComposerKey(state: BtwComposerState, input: string, key: BtwK
   }
   if (key.home === true) return { state: { ...state, caret: 0 } }
   if (key.end === true) return { state: { ...state, caret: state.text.length } }
-  if (input !== '' && key.ctrl !== true && key.meta !== true) {
+  if (key.ctrl === true || key.meta === true || key.super === true) return null
+  if (input !== '') {
     // 整块文本不一定带 isPasted：忽略 bracketed paste 的终端会把换行原样
     // 送进这里，而单行窗口的 Text 会按 LF 折出第二行（被 overflow 裁掉、
     // caret 与可见文本脱节）。等长压平后再插，caret 偏移保持不变。

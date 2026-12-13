@@ -21,6 +21,8 @@ import { evaluate } from '@deepseek-ai/cordis-plugin-loader'
 import { parse as parseYaml } from 'yaml'
 import { expectedUpstreamSourceVersion, prepareUpstreamSourceResolver } from './upstream-source-baseline.mjs'
 
+import { profileEntryRows } from './profile-entry-rows.mjs'
+
 const root = resolve(import.meta.dirname, '..')
 const tuiPatchPath = join(root, 'cordis.patch.yml')
 const snapshotPath = join(root, 'patch-surface.snapshot.json')
@@ -63,7 +65,7 @@ function parsePatch(text: string): ParsedPatch {
     if (item === null || typeof item !== 'object') continue
     const record = item as Record<string, unknown>
     if (Array.isArray(record.insert)) {
-      for (const row of record.insert) {
+      for (const row of profileEntryRows(record.insert)) {
         if (row !== null && typeof row === 'object' && typeof (row as Record<string, unknown>).id === 'string') {
           inserts.push({ id: (row as Record<string, unknown>).id as string })
         }

@@ -2,15 +2,28 @@
 
 [Documentation index](README.md) · [简体中文](getting-started.md)
 
+## Windows first use
+
+1. Open [Releases](https://github.com/ccch1mneyyy/dsh-TUI/releases) and use assets from the same release. Prefer `dsh-tui-setup-win-x64.exe`: run it and launch from the completion page. Node, pnpm and DSH do not need to be installed beforehand.
+2. If that release has no EXE yet, download `dsh-tui-setup.zip`, choose **Extract All**, and double-click `install.bat` inside the extracted folder. This installation uses the internet. If Node.js is missing, the script tries to install it through `winget`; without `winget`, install [Node.js](https://nodejs.org/en) manually first. The current official DSH CLI requires Node.js `>=24.9.0`; upgrade an older installed Node.js before rerunning the installer. Do not run it from the ZIP preview.
+3. The script can save a DeepSeek API key with hidden input and make it available to this launch immediately. Press Enter to skip the key. When installation completes, press Enter to launch, or enter N to launch later.
+4. In the TUI, use `/provider` to add a model provider or `/login` to sign in to a supported account, then choose an available model with `/model`. Send “Hello, briefly introduce what you can help me with.” Receiving a reply completes first use. Authentication and model requests require a network connection and an appropriate account.
+5. Use the shortcuts created by the EXE installer. For the script bundle, keep the extracted folder and double-click `启动 dsh-tui.bat` to use the version installed by this bundle. To work in a particular project, open PowerShell in that project folder and run this launcher's full path, for example `& 'C:\Tools\dsh-tui-setup\启动 dsh-tui.bat'` (replace it with your extracted path).
+
+**If an error appears**, keep the message. Before the interface opens, run `dsh-tui.cmd doctor` in PowerShell. For the script bundle, use the full command path shown by the installer to avoid selecting an older copy. `/doctor` is a command used inside the TUI. Failed installation checks or first launches stop with an error instead of reporting a successful launch.
+
+The prerequisites below apply to command-line installation. The EXE includes its runtime. The ZIP installation script installs pnpm, DSH and the TUI once the Node.js conditions above are met.
+
 ## Prerequisites
 
-- Node.js `^22.19 || >=24`; CI uses Node 24.
+- Node.js `>=24.9.0` for the official DSH `0.2.2` CLI on npm `latest`; the primary validated DSH `0.3.0-rc.1` (npm `next` tag) needs Node.js `^24.22.3 || >=26.13.1`, and `/update` never moves the engine to a release the current Node cannot run. CI uses Node 24. The TUI package itself retains `^22.19 || >=24` for older supported hosts.
 - The official DeepSeek Harness CLI: `@deepseek-ai/dsh`.
 - `pnpm` **10 or newer** (CI uses 11). `dsh plugin` delegates profile
   installation to pnpm; pnpm 9 hoists transitive dependencies differently,
   leaving `dsh-working-activity` unresolvable inside the profile — the TUI
   then exits right after startup with almost no error output (issue #60, see
   Troubleshooting below).
+  `doctor` flags old or unreadable versions; first-run bootstrap and `install.sh` refuse them before installation and show an upgrade command. Launching an installed profile and reading help/version do not require pnpm.
 - An interactive terminal TTY. `dsh-tui` cannot start with stdout redirected.
 - The `deepseek-official` route needs `DEEPSEEK_API_KEY`; on DSH 0.2.0-rc.1+
   the standard profile can instead sign in to the separate DeepSeek account
@@ -205,6 +218,8 @@ diagnostics, a profile plugin inventory, and repair guidance.
   no extra setup; dsh-TUI reports `idle` / `working` / `blocked` through
   Herdr's local integration API (questionnaires and tool approvals count as
   `blocked`), and stays completely inactive outside Herdr.
+  Extended keys are negotiated inside the pane on macOS; the outer terminal
+  and Herdr keybindings must still pass Cmd chords through.
 - **Any terminal**: dsh-TUI reports `idle` / `working` / `blocked` / `done` /
   `error` over the pty using
   [OSC 7501 (Program Status Protocol)](https://www.superlogical.com/rex/docs/build/program-status),
@@ -230,8 +245,13 @@ aligns — it neither enters nor restarts the TUI:
    installs and unprovable homes are left untouched with `pnpm list -g --depth 0`
    inspection guidance.
 3. **The global `dsh-tui` launcher**: file-by-file atomic replacement for npm
-   layouts (`bin/dsh-tui.js` and `package.json` are separate renames, so a
-   failure between them leaves only the first replaced); `pnpm add -g` for pnpm
+   layouts (`bin/dsh-tui.js`, declared `dsh.bundle.patch` files such as
+   `cordis.patch.yml`, and `package.json` written last, each via its own rename
+   so a mid-step failure leaves `package.json` at the old version for retry;
+   at the same version only a missing or older launcher file is repaired
+   automatically; a newer launcher is reported and left alone; a normal launch
+   applies the same launcher-side repair unless
+   `DSH_TUI_UPDATE_LAUNCHER=0`); `pnpm add -g` for pnpm
    layouts only when the group is proven to contain just the launcher, with
    multi-member or unprovable groups left untouched (details below).
 
@@ -266,14 +286,22 @@ engine is no longer loadable), the new TUI is kept and only the restart is
 refused. "The old engine is still loadable"
 needs positive proof — its `bin.dsh` entry starts in a fresh process and
 `--version` exits 0, or `dsh --version` runs — an existing entry file or a
-readable manifest is not enough. On POSIX, if pnpm keeps the old store tree
-behind a shared runtime fallback link, that link is atomically refreshed only
+readable manifest is not enough. After a pnpm upgrade, a shared runtime
+fallback link that still points at the retained old store is refreshed only
 when the new entry belongs to the same pnpm home, matches the target version
-and passes the startup probe; both the profile link and PATH are then verified.
-The profile's own dependencies, real directories and links to other installs
-are left untouched. Windows does not attempt a non-atomic junction replacement:
-the old link and unverified result remain, requiring manual inspection and
-recreation of the shared fallback link. A preflight refusal writes the current
+and passes the startup probe: POSIX renames atomically, while Windows stages a
+junction, moves the old link aside and renames the staged one into place
+(restoring the old link on failure and keeping the backup when even that
+fails). Default launches still verify the profile link and PATH. A direct or
+delegated DSH launch instead re-resolves the singleton group in its original
+pnpm home and verifies the target manifest and the version reported by its own
+JS entry, without letting an unrelated PATH engine veto it. An in-place npm
+upgrade uses its target manifest and the PATH startup probe. If the profile
+explicitly installs its own host, these shortcuts are disabled and profile-local
+verification is retained. The profile's own dependencies, real directories and
+links to other installs are left untouched; a link that points at another install
+(an old npx cache, say) is never rewritten unconditionally, and the update plan no
+longer treats it as the current engine's source. A preflight refusal writes the current
 version, target range and next step (with the manual command when one can run)
 into the transcript; when the engine step fails only after the TUI was torn
 down, the same details go to the terminal's stderr (`dsh-tui update` writes
@@ -300,11 +328,11 @@ downgrade; for an unpublished release it only asks you to wait):
 ```sh
 # TUI only
 dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest
-# engine
-npm install -g @deepseek-ai/dsh@0.2.2-rc.2
+# engine (on a Node outside ^24.22.3 || >=26.13.1, install the still-supported 0.2.2-rc.5)
+npm install -g @deepseek-ai/dsh@0.3.0-rc.1
 # or, for a pnpm global layout (first confirm the global group holds dsh
 # alone; a one-package install replaces the whole group and its other commands):
-pnpm add -g @deepseek-ai/dsh@0.2.2-rc.2
+pnpm add -g @deepseek-ai/dsh@0.3.0-rc.1
 # global launcher
 npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@latest
 # or, only after confirming the pnpm global group contains this package alone:
@@ -314,10 +342,15 @@ pnpm add -g --config.auto-install-peers=false @deepseek-harness-tui/dsh-tui@late
 When you launch through the global `dsh-tui` command, the launcher is aligned
 automatically after a successful `/update`, and only against a global install it
 can prove: an npm global install is replaced file by file, each write atomic on
-its own (`bin/dsh-tui.js` and `package.json` are separate renames, so a failure
-between them leaves only the first replaced; the launcher step reports that
-failure and blocks the restart if the engine advanced; otherwise it remains
-restartable), and it needs a matching global bin link or shim — project-local
+its own (`bin/dsh-tui.js`, declared `cordis.patch.yml`, and `package.json`
+last — a mid-step failure keeps the old `package.json` for retry, the launcher
+step reports that failure and blocks the restart if the engine advanced, and
+otherwise remains restartable; a half-updated install with matching version but
+stale `cordis.patch.yml` is flagged by `dsh-tui doctor` and self-healed by
+`/update`, `dsh-tui update` or a normal launch when the launcher file is missing
+or older; when the launcher is newer or neither side can be proven newer, it is
+reported and never overwritten. The startup repair also honours
+`DSH_TUI_UPDATE_LAUNCHER=0`), and it needs a matching global bin link or shim — project-local
 npm/npx installs are never overwritten. A pnpm global
 install goes through `pnpm add -g` only when its group is proven to contain just
 the launcher, never through the store's symlinks. pnpm 11+ isolates packages
@@ -334,7 +367,8 @@ install command only when that command is known to be safe.
 
 Escape hatches: `DSH_TUI_UPDATE_ENGINE=0` skips the automatic engine install
 (with a pinned engine, a TUI upgrade that no longer supports it is still
-refused); `DSH_TUI_UPDATE_LAUNCHER=0` skips launcher alignment;
+refused); `DSH_TUI_UPDATE_LAUNCHER=0` skips launcher alignment (including the
+same-version repair on a normal launch);
 `DSH_TUI_DSH_PM=npm|pnpm` overrides package-manager detection (for diagnosing
 an abnormal prefix).
 

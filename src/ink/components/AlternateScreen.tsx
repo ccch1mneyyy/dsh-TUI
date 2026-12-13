@@ -1,5 +1,6 @@
 import React, { type PropsWithChildren, useContext, useInsertionEffect } from 'react'
 import instances from '../instances.js'
+import useApp from '../hooks/use-app.js'
 import { logMouseDebug } from '../../utils/debug.js'
 import { DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ENTER_ALT_SCREEN, EXIT_ALT_SCREEN, HIDE_CURSOR } from '../termio/dec.js'
 import { TerminalWriteContext } from '../useTerminalNotification.js'
@@ -22,13 +23,13 @@ type Props = PropsWithChildren<{ mouseTracking?: boolean }>
  * before it is ready leaves exactly one process to close the bracket.
  */
 export function AlternateScreen({ children, mouseTracking = true }: Props) {
+  const { stdout } = useApp()
   const size = useContext(TerminalSizeContext)
   const write = useContext(TerminalWriteContext)
   const adopting = handoffAckArmed()
   useInsertionEffect(() => {
     if (!write) return
-    // Custom streams are supported only when a single renderer can be identified.
-    const renderer = instances.get(process.stdout) ?? (instances.size === 1 ? instances.values().next().value : undefined)
+    const renderer = instances.get(stdout)
     logMouseDebug('alt-screen enter', { mouseTracking, inkFound: !!renderer, adopting })
     write(HIDE_CURSOR + (adopting ? '' : ENTER_ALT_SCREEN) + '\x1b[2J\x1b[H' + (mouseTracking ? ENABLE_MOUSE_TRACKING : ''))
     renderer?.setAltScreenActive(true, mouseTracking)
@@ -45,6 +46,6 @@ export function AlternateScreen({ children, mouseTracking = true }: Props) {
       write((mouseTracking ? DISABLE_MOUSE_TRACKING : '') + EXIT_ALT_SCREEN)
       logMouseDebug('alt-screen exit', {})
     }
-  }, [write, mouseTracking, adopting])
+  }, [stdout, write, mouseTracking, adopting])
   return <Box flexDirection="column" height={size?.rows ?? 24} width="100%" flexShrink={0}>{children}</Box>
 }

@@ -24,14 +24,18 @@ import { PassThrough, Writable } from 'node:stream'
 mkdirSync(process.env.HOME!, { recursive: true })
 import React from 'react'
 import xterm from '@xterm/headless'
-import { loadSharp } from '../src/dsh-adapter/sharp.js'
-import { stringWidth } from '../src/ink/stringWidth.js'
+import fs from 'node:fs'
+import { mock } from 'node:test'
+import { syncBuiltinESMExports } from 'node:module'
 import type { ChatRow } from '../src/dsh-adapter/channel.js'
 import type { PromptController } from '../src/components/PromptInput.js'
 import type { InjectController } from '../src/dsh-adapter/inject-channel.js'
 import type { TuiStatusViewProps } from '../src/dsh-adapter/status.js'
 import type { TranscriptImage } from '../src/dsh-adapter/transcript-images.js'
-import { settled, sleep, viewportLines } from './lib/term-test.mjs'
+
+const { loadSharp } = await import('../src/dsh-adapter/sharp.js')
+const { stringWidth } = await import('../src/ink/stringWidth.js')
+const { settled, sleep, viewportLines } = await import('./lib/term-test.mjs')
 
 const { Terminal: XTerm } = xterm
 const [
@@ -48,6 +52,7 @@ const [
   { createChannel },
   { transcriptImagesOf },
   { PageMargin },
+  { presentedImageFacade },
 ] = await Promise.all([
   import('../src/ui.js'),
   import('../src/screens/Chat.js'),
@@ -62,6 +67,7 @@ const [
   import('../src/dsh-adapter/channel.js'),
   import('../src/dsh-adapter/transcript-images.js'),
   import('../src/components/PageMargin.js'),
+  import('../src/components/messages/presentedImage.js'),
 ])
 
 const sharp = await loadSharp()
@@ -91,6 +97,9 @@ function check(name: string, ok: boolean, detail = ''): void {
       && chatSource.includes('suppressImageGraphics={activePreview !== null}'))
   check('chat: adapter command outcomes own draft-consumption semantics',
     chatSource.includes('outcome.consumeDraft'))
+  check('chat: modal preview owns o shortcut while caret peek leaves typing to prompt',
+    chatSource.includes("imagePreviewOpenRef.current?.()") &&
+      chatSource.includes('openOriginalRef={activePreview.peek ? undefined : imagePreviewOpenRef}'))
 }
 
 // --- parsePastedImagePath: conservative drop-path recognition --------------
@@ -674,6 +683,40 @@ function screenOf(terminal: InstanceType<typeof XTerm>, rows: number): Screen {
   terminal.dispose()
 }
 {
+  // A `present` deliverable carries a RAW file path: a newline in the name or
+  // path must be folded to one space before it reaches the border, or the
+  // title breaks across two rows and the original row clips at the newline.
+  clearTranscriptImageCacheForTests()
+  const terminal = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
+  const stdout = new FakeStdout(terminal)
+  const evilName = 'line1\nline2-EVIL.png'
+  const evilPath = '/tmp/line1\nline2-EVIL.png'
+  const evil = { ...fakeImage('sha256:newline', evilName), bytes: 174, path: evilPath, pathIsOriginal: true }
+  const app = await render(
+    <Box width={COLS} height={ROWS}>
+      <ImagePreviewOverlay image={evil} onClose={() => {}} />
+    </Box>,
+    { stdin: new FakeStdin() as never, stdout: stdout as never, stderr: new FakeStderr() as never, exitOnCtrlC: false, patchConsole: false },
+  )
+  const screen = screenOf(terminal, ROWS)
+  await settled(() => screen.text().includes('Open original: '))
+  const lines = screen.text().split('\n')
+  const top = lines.findIndex(line => line.includes('╭'))
+  const bottom = lines.findIndex(line => line.includes('╰'))
+  const pathIndex = lines.findIndex(line => line.includes('Open original: '))
+  const pathLine = pathIndex === -1 ? '' : lines[pathIndex]!
+  check('overlay: a newline in the name keeps the border title on one row',
+    top !== -1 && lines[top]!.includes('line1 line2-EVIL.png')
+      && lines[top]!.trimEnd().endsWith('╮'),
+    lines[top] ?? '')
+  check('overlay: a newline in the path keeps the original row complete',
+    pathLine.includes('/tmp/line1 line2-EVIL.png') && pathIndex + 1 === bottom, pathLine)
+  check('overlay: display sanitization leaves the raw path untouched',
+    evil.path === evilPath && pathLine.includes('line2-EVIL.png'), evil.path)
+  await app.unmount()
+  terminal.dispose()
+}
+{
   // A title wider than the whole region: the file name is shortened in its
   // middle (extension kept) and the card stays inside the region.
   clearTranscriptImageCacheForTests()
@@ -871,6 +914,56 @@ function makeChannel() {
       await settled(() => !screen.text().includes(' — PNG · ') && screen.text().includes('[Image #1]') && screen.text().includes('[Image #2]')), screen.text())
     check('draft gallery: disabled graphics never read attachment bytes',
       [...draftGallery.values()].every(image => (readCounts.get(image.id) ?? 0) === 0))
+  } finally { stdout.isTTY = false; await app.unmount(); terminal.dispose() }
+}
+
+// Modal `o` shortcut triggers the open-original path without firing during caret peek.
+{
+  const broken = fakeImage('sha256:open-shortcut', 'shortcut.png', true)
+  const gallery = new Map([
+    ['open-1', broken],
+    ['open-2', fakeImage('sha256:open-shortcut-2', 'other.png', true)],
+  ])
+  let stagedCount = 0
+  const channel = { ...makeChannel(),
+    stageComposerImage: async () => ({ stageId: `open-${++stagedCount}` }),
+    hasStagedImage: (id: string) => gallery.has(id),
+    stagedImage: (id: string) => gallery.get(id),
+  }
+  const imagePath = `${process.env.HOME}/open-shortcut.png`
+  writeFileSync(imagePath, png)
+  const terminal = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
+  const stdout = new FakeStdout(terminal)
+  const stdin = new FakeStdin()
+  const app = await render(<AlternateScreen>
+    <Chat channel={channel as never} questionStore={new QuestionStore()} onExit={() => {}} fullscreen />
+  </AlternateScreen>, { stdin: stdin as never, stdout: stdout as never, stderr: new FakeStderr() as never, exitOnCtrlC: false, patchConsole: false })
+  const screen = screenOf(terminal, ROWS)
+  try {
+    await settled(() => screen.text().includes('model-00'))
+    for (const number of [1, 2]) {
+      stdin.write(`\x1b[200~${imagePath}\x1b[201~`)
+      await settled(() => screen.text().includes(`[Image #${number}]`))
+    }
+    const clickText = (value: string): void => {
+      const point = screen.find(value)
+      assert.ok(point, `${value}: ${screen.text()}`)
+      stdin.write(`\x1b[<0;${point.col + 1};${point.row + 1}M\x1b[<0;${point.col + 1};${point.row + 1}m`)
+    }
+    // Caret peek does not advertise or intercept `o`.
+    clickText('[Image #1]')
+    await settled(() => screen.text().includes('1/2'))
+    check('open shortcut: caret peek does not show [o] hint', !screen.text().includes('[o]'), screen.text())
+    // Promote to modal via next/prev control, then press `o`.
+    clickText('›')
+    await settled(() => screen.text().includes('2/2') && screen.text().includes('[o]'))
+    stdin.write('\x1b[D')
+    await settled(() => screen.text().includes('1/2') && screen.text().includes('shortcut.png'))
+    const readsBefore = readCounts.get(broken.id) ?? 0
+    stdin.write('o')
+    check('open shortcut: modal o triggers original export and surfaces failure state',
+      await settled(() => (readCounts.get(broken.id) ?? 0) === readsBefore + 1 && screen.text().includes('Could not open original; retry')),
+      screen.text())
   } finally { stdout.isTTY = false; await app.unmount(); terminal.dispose() }
 }
 
@@ -1141,6 +1234,207 @@ for (const columns of [32, 80]) {
   channel.rows = originalRows
   channel.version++
   app.rerender(chatTree())
+
+  // A `present` delivery card's image row opens the same overlay. The card
+  // has no attachment behind it, so Chat builds the facade from the file on
+  // disk (dimensions from sharp, bytes from the path).
+  {
+    const presentDir = `${process.env.HOME}/present-preview`
+    mkdirSync(presentDir, { recursive: true })
+    const presentedName = 'kaggle-stable05-verified.png'
+    const presentedPath = `${presentDir}/${presentedName}`
+    writeFileSync(presentedPath, png)
+    const presentFiles = [{ path: presentedPath, target: presentedPath, size: png.byteLength }]
+    const presentRow = (id: number, files: typeof presentFiles): ChatRow => ({
+      id,
+      kind: 'tool',
+      text: '',
+      tool: {
+        callId: `present-${id}`,
+        name: 'present',
+        argsText: JSON.stringify({ files: files.map(file => ({ path: file.path })) }),
+        status: 'ok',
+        startedAt: 0,
+        durationMs: 5,
+        callView: { card: 'files', files },
+        resultView: { card: 'files', files },
+        resultText: 'Presented 1 file',
+      },
+    }) as ChatRow
+    channel.rows = [...originalRows, presentRow(3, presentFiles)]
+    channel.version++
+    app.rerender(chatTree())
+    check('present: the delivery card reaches the transcript',
+      await settled(() => screen.find(presentedName) !== null), screen.text())
+    const facade = await presentedImageFacade(presentedPath)
+    check('present: the facade declares the delivered file as its own original',
+      facade?.path === presentedPath && facade.pathIsOriginal === true
+      && facade.width === 16 && facade.height === 8,
+      JSON.stringify(facade === undefined ? null
+        : { path: facade.path, pathIsOriginal: facade.pathIsOriginal, width: facade.width, height: facade.height }))
+    const delivered = screen.find(presentedName)!
+    click(delivered.col, delivered.row)
+    check('present: clicking the image deliverable opens the shared preview',
+      await settled(() => screen.text().includes('Present — PNG · 16×8') && screen.text().includes(presentedName)),
+      screen.text())
+    stdin.write('\x1b')
+    check('present: Esc closes the deliverable preview',
+      await settled(() => !screen.text().includes('Present — PNG · 16×8')
+        && screen.find(presentedName) !== null), screen.text())
+
+    // A deliverable the preview cannot read falls back to the file-action
+    // menu instead of becoming a dead click.
+    const missingPath = `${presentDir}/missing-shot.png`
+    const missingFiles = [{ path: missingPath, target: missingPath, size: 1024 }]
+    channel.rows = [...originalRows, presentRow(4, missingFiles)]
+    channel.version++
+    app.rerender(chatTree())
+    await settled(() => screen.find('missing-shot.png') !== null)
+    const missing = screen.find('missing-shot.png')!
+    click(missing.col, missing.row)
+    check('present: an unreadable image falls back to the file-action menu',
+      await settled(() => screen.text().includes('File actions')), screen.text())
+    const clipboardWrites: string[] = []
+    const listener = terminal.parser.registerOscHandler(52, data => {
+      clipboardWrites.push(data)
+      return true
+    })
+    const savedEnv = { SSH_CONNECTION: process.env.SSH_CONNECTION, TMUX: process.env.TMUX }
+    try {
+      // Copy through the terminal without touching the host clipboard or tmux buffer.
+      process.env.SSH_CONNECTION = 'fixture'
+      delete process.env.TMUX
+      const copy = screen.find('Copy absolute path')!
+      click(copy.col, copy.row)
+      check('file actions: copy closes the menu and writes the absolute path to the terminal clipboard once',
+        await settled(() => !screen.text().includes('File actions') && clipboardWrites.length > 0)
+          && clipboardWrites.length === 1 && clipboardWrites[0] === `c;${Buffer.from(missingPath).toString('base64')}`,
+        JSON.stringify(clipboardWrites))
+    } finally {
+      listener.dispose()
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+    channel.rows = originalRows
+    channel.version++
+    app.rerender(chatTree())
+  }
+
+  // A delivery preview's probe is async; a result that lands after the user
+  // moved to another overlay must be dropped instead of stealing focus. The
+  // success probe is pre-warmed, so its callback is a microtask that runs
+  // before the menu's first visible frame; the failure probe is parked in
+  // stat so the test controls exactly when its callback lands.
+  {
+    const raceDir = `${process.env.HOME}/present-race`
+    mkdirSync(raceDir, { recursive: true })
+    const raceImage = `${raceDir}/alpha.png`
+    const raceFile = `${raceDir}/notes.txt`
+    writeFileSync(raceImage, png)
+    writeFileSync(raceFile, 'notes')
+    await presentedImageFacade(raceImage)
+    const raceRow = (id: number, files: readonly { path: string; target: string; size: number }[]): ChatRow => ({
+      id,
+      kind: 'tool',
+      text: '',
+      tool: {
+        callId: `present-race-${id}`,
+        name: 'present',
+        argsText: JSON.stringify({ files: files.map(file => ({ path: file.path })) }),
+        status: 'ok',
+        startedAt: 0,
+        durationMs: 5,
+        callView: { card: 'files', files: [...files] },
+        resultView: { card: 'files', files: [...files] },
+        resultText: 'Presented',
+      },
+    }) as ChatRow
+    const files = [
+      { path: raceImage, target: raceImage, size: png.byteLength },
+      { path: raceFile, target: raceFile, size: 5 },
+    ]
+    channel.rows = [...originalRows, raceRow(5, files)]
+    channel.version++
+    app.rerender(chatTree())
+    await settled(() => screen.find('alpha.png') !== null && screen.find('notes.txt') !== null)
+    const alpha = screen.find('alpha.png')!
+    const notes = screen.find('notes.txt')!
+    click(alpha.col, alpha.row)
+    click(notes.col, notes.row)
+    check('present: a late successful probe keeps the overlay the user moved to',
+      await settled(() => screen.text().includes('File actions') && !screen.text().includes('Present — PNG · 16×8'),
+        { timeoutMs: 3000 }),
+      screen.text())
+    stdin.write('\x1b')
+    await settled(() => !screen.text().includes('File actions'))
+
+    // The same guard covers the fallback: a missing deliverable must not
+    // replace the menu the user opened while its probe ran. Relative targets
+    // keep the distinguishing file name inside the menu's path budget.
+    const missingFiles = [
+      { path: 'missing-race.png', target: 'missing-race.png', size: 1024 },
+      { path: 'notes-race.txt', target: 'notes-race.txt', size: 5 },
+    ]
+    channel.rows = [...originalRows, raceRow(6, missingFiles)]
+    channel.version++
+    app.rerender(chatTree())
+    await settled(() => screen.find('missing-race.png') !== null)
+    const missing = screen.find('missing-race.png')!
+    const notes2 = screen.find('notes-race.txt')!
+    const realStat = fs.promises.stat
+    let releaseMissing!: () => void
+    const missingGate = new Promise<void>(resolve => { releaseMissing = resolve })
+    let missingFinished!: () => void
+    const missingStatDone = new Promise<void>(resolve => { missingFinished = resolve })
+    let statStarted = false
+    mock.method(fs.promises, 'stat', async (path: unknown, ...args: unknown[]) => {
+      const target = String(path).endsWith('missing-race.png')
+      if (target) {
+        statStarted = true
+        await missingGate
+      }
+      try {
+        return await (realStat as unknown as (p: unknown, ...a: unknown[]) => Promise<unknown>)(path, ...args)
+      } finally {
+        if (target) missingFinished()
+      }
+    })
+    syncBuiltinESMExports()
+    try {
+      const menuLines = (): string[] => screen.text().split('\n').filter(line => line.includes('File actions'))
+      click(missing.col, missing.row)
+      click(notes2.col, notes2.row)
+      check('present: the notes menu opens while the probe is pending',
+        await settled(() => menuLines().some(line => line.includes('notes-race.txt')), { timeoutMs: 3000 }),
+        menuLines().join(' | '))
+      await settled(() => statStarted, { timeoutMs: 3000 })
+      assert.ok(statStarted, 'the missing probe reached the stat barrier')
+      // Release the parked stat and wait for its rejection to travel through
+      // the facade into the queued (guarded) dispatch before asserting.
+      releaseMissing()
+      await missingStatDone
+      await new Promise<void>(resolve => setImmediate(resolve))
+      // The guarded dispatch changes nothing, so there is no frame to wait
+      // for; force the commit and wait for its queued writes so the stale
+      // (unguarded) dispatch would be visible if it had landed.
+      app.rerender(chatTree())
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await new Promise<void>(resolve => stdout.write('', resolve))
+      check('present: a late failed probe keeps the overlay the user moved to',
+        menuLines().length > 0 && menuLines().every(line => line.includes('notes-race.txt')),
+        menuLines().join(' | '))
+    } finally {
+      mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+    stdin.write('\x1b')
+    await settled(() => !screen.text().includes('File actions'))
+    channel.rows = originalRows
+    channel.version++
+    app.rerender(chatTree())
+  }
 
   // A raw history/rewind-looking token has no capability. Leave it in the
   // draft, then paste a real image: the allocator must skip #1 and bind #2.

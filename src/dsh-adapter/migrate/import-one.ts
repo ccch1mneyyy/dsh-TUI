@@ -59,7 +59,7 @@ export async function writeImportedSession(
   agentId: string,
   session: MigrationSession,
 ): Promise<void> {
-  const { header, events } = sessionize(id, agentId, session)
+  const { header, events } = await sessionize(id, agentId, session)
   const handle = await persistence.create(header)
   try {
     await handle.append(events)
@@ -118,7 +118,7 @@ export async function importForeignSession(
   // concurrent writer (the /migrate batch, another TUI) means the log that is
   // already there is theirs — complete or becoming complete — and never this
   // failure's to delete. Any other create failure wrote nothing at all.
-  const { header, events } = sessionize(id, adapter.id, loaded)
+  const { header, events } = await sessionize(id, adapter.id, loaded)
   let handle: ImportWriteHandle
   try {
     handle = await persistence.create(header)

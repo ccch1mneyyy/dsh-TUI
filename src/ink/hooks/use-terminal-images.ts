@@ -21,8 +21,9 @@ export type TerminalImageProtocolName = 'kitty' | 'sixel'
  * - `pending`: not decided yet (capability probe in flight, first frame not
  *   painted, or a temporary pause such as an external-editor handoff).
  * - `unsupported`: this surface cannot paint graphics for the session —
- *   tmux/screen, `DSH_TUI_IMAGE_PROTOCOL=none`, a probe that found no
- *   protocol, or the inline main screen.
+ *   tmux (unless `DSH_TUI_IMAGE_PROTOCOL=sixel`), screen,
+ *   `DSH_TUI_IMAGE_PROTOCOL=none`, a probe that found no protocol or failed,
+ *   or the inline main screen.
  * - `disabled`: pixel previews are off altogether: turned off
  *   (`terminalImages: false`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`),
  *   accessibility mode, or output that is not a terminal.
@@ -63,6 +64,17 @@ export const TerminalImagesContext = createContext<TerminalImages>({
   getSnapshot: () => false,
   request: () => () => {},
 })
+
+/**
+ * Whether this renderer can paint inline images, without requesting the
+ * capability probe or a frame budget. Use it to decide whether image chrome
+ * exists at all; `useTerminalImages(false)` cannot answer that because it
+ * folds "not requested" (e.g. a modal preview owns the budget) into `false`.
+ */
+export function useTerminalImageCapability(): boolean {
+  const images = useContext(TerminalImagesContext)
+  return useSyncExternalStore(images.subscribe, images.getSnapshot)
+}
 
 /** Request the renderer's capability probe before reading or decoding pixels. */
 export function useTerminalImages(requested = true): boolean {

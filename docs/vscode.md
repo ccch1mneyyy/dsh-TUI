@@ -62,11 +62,20 @@ loopback WebSocket 服务，并写入 lock 文件（目录 0700、文件 0600）
 - 扩展启动的会话：dsh-tui 启动时通过环境变量直连；
 - 手动启动的会话：扫描 lock 自动发现——只连 workspace 覆盖
   当前会话目录的窗口；没有匹配就静默禁用，绝不连别的项目。
+- **连接期重试**：首次连接建立前，TUI 最多尝试 5 次，失败后依次等待
+  0.5s / 1.5s / 3s / 6s 再试；每次尝试的所有候选共享 300ms 握手预算。
+  通常约 11–12.5 秒耗尽，事件循环延迟可能延长这个时间。重试在后台进行，
+  不阻塞 TUI。一旦连接建立，之后的掉线仍按原设计静默降级、**不自动重连**
+  ——重新发现发生在切换会话或改变工作目录时。
 
 此后：
 
 - 编辑器选中代码 → TUI prompt 下方**实时**出现 `⧉ N lines selected`
   徽标（清空选区即消失）；
+- **启动页也显示**：参数行下方那行留白右端也会出现同一个徽标——
+  第一句话提交之前就能确认选区会被带上。徽标只占这行既有空白（不新增
+  行、不给参数行让宽），所以选区来去不会让下面的内容移动；这行留白在
+  矮屏阶梯里会被逐档撤掉，它不在场的档位徽标一并省略，不另起替代位置；
 - 提交消息 → 选中行自动附加进模型上下文，transcript 用户消息上方
   渲染「⧉ Selected N lines from <相对路径>」指示行（重启后 resume
   仍能重建该指示行）；
@@ -76,6 +85,8 @@ loopback WebSocket 服务，并写入 lock 文件（目录 0700、文件 0600）
 - 无 IDE / 断连时静默降级，TUI 其余功能零影响。
 
 ![IDE 选区通道：footer 实时徽标与 transcript 指示行](../screenshots/ide-selection-badge.png)
+
+多个窗口同等匹配当前目录时，TUI 停止自动发现并提示从目标窗口的扩展启动新会话。明确指定的连接和更具体的唯一工作区优先。
 
 **协议与版本**：
 
@@ -155,7 +166,8 @@ npm run package && code --install-extension dsh-tui-vscode-<version>.vsix --forc
   覆盖当前会话目录的窗口；没有匹配就静默禁用，绝不连别的项目。
 - 连接走协议 v2：TUI 先发 `ide/hello`，扩展回 `ide/hello_ack`，
   之后用 `selection_changed` 推送选区。
-- 无 IDE / 断连时静默降级，TUI 其余功能零影响。
+- 首次连接建立前最多尝试 5 次并按退避间隔重试；实在没有 IDE、或连上后
+  掉线时静默降级，TUI 其余功能零影响。
 
 ### 配置
 
@@ -250,9 +262,14 @@ TUI 的 `Ctrl+G` 走 `$VISUAL`/`$EDITOR`。想让它在 VS Code 里编辑，
 | 能力 | 内置终端表现 |
 | --- | --- |
 | 鼠标滚轮/拖选 | 由集成终端处理；“松开即复制”表现为 OS 级复制行为 |
-| 扩展键盘协议 | modifyOtherKeys / win32-input-mode 由 xterm.js 决定，可能与 kitty / WezTerm 不完全一致 |
+| 扩展键盘协议 | 稳定版 VS Code 1.112+ 自动请求扩展键，支持 Shift+Enter 换行及草稿全屏 Ctrl+Enter 发送；原生 Windows 仍优先使用 win32-input-mode |
 | OSC 52 剪贴板 | 首次使用弹出权限提示（VS Code 自身的安全设计） |
 | 图像协议 | 立绘/图片可能**永久空白**：dsh-tui 让 Kitty 图形协议优先于 Sixel，而 VS Code 的 `@xterm/addon-image` 对 Kitty 查询回一个从未经真实绘制验证的 `OK`，图片被擦掉后不再重绘。解决：在 VS Code 设置里打开 `terminal.integrated.enableImages`（默认关闭）并**重载窗口**（图像 addon 只挂在 WebGL 渲染器上，`terminal.integrated.gpuAcceleration` 为 `off` 或旧 `canvas` 时开了也不生效）；必要时设 `DSH_TUI_IMAGE_PROTOCOL=sixel`（需 dsh-tui ≥ 0.10.0）——用 companion 扩展 `dsh-tui-vscode` ≥ 0.7.5 时该变量自动注入，无需手动设置 |
+
+保留 VS Code 设置 `terminal.integrated.enableKittyKeyboardProtocol: true`；Remote-WSL、Remote-SSH 与本地非 ConPTY 路径（进程能看到 `TERM_PROGRAM=vscode` 与稳定 `1.x` 的 `TERM_PROGRAM_VERSION`）会自动发起协商，区分带修饰键的 Enter；普通 `ssh` 或未透传环境变量的 `wsl.exe` 默认不转发 `TERM_PROGRAM*`，需手动设 `DSH_TUI_FORCE_EXTENDED_KEYS=1`。
+旧版、Insiders、嵌套编辑器（`NVIM` / `VIM_TERMINAL`）或没有应用版本信息的嵌入终端维持原行为：可用 `Ctrl+J` 换行（`Alt+Enter` / `Option+Enter` 也可，但 macOS 上需开启 `terminal.integrated.macOptionIsMeta`），草稿全屏先按 `Esc` 收起再按 `Enter` 发送。
+确认终端支持后可设 `DSH_TUI_FORCE_EXTENDED_KEYS=1` 手动请求扩展键；若出现输入异常，设 `DSH_TUI_DISABLE_EXTENDED_KEYS=1` 关闭，关闭选项优先。
+版本下限保守避开了早期 Kitty 键盘实现的问题（[上游默认启用](https://github.com/microsoft/vscode/pull/294651)、[1.112 修复说明](https://code.visualstudio.com/updates/v1_112)）。
 
 需要完全对齐独立终端行为时，请使用独立终端窗口
 （Windows Terminal / kitty / WezTerm / iTerm2 / tmux）。

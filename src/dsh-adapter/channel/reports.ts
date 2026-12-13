@@ -14,8 +14,12 @@ import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
 import { getHostGrantStore } from '../host-grants.js'
 import { getHostFacade } from '../plugin-host.js'
 import { pluginDeclarationOf } from '../plugin-declaration.js'
-import { pluginManagerOf } from '../plugin-manager.js'
+import { isExtraBundle, pluginManagerOf, localizedPluginText } from '../plugin-manager.js'
 import { pluginReport } from '../plugins-info.js'
+import { TUI_EXPERIMENTAL_BUNDLES } from '../experimental-bundles.js'
+import { cleanScalarText } from '../sanitize.js'
+import { registeredTools } from '../tool-scope.js'
+import type { PluginPanelBundle } from '../../adapter/ports/channel-ui.js'
 import type { ChannelOwner } from './owner.js'
 import { toolResultText } from './transcript.js'
 
@@ -46,9 +50,19 @@ export function createReportActions(ctx: Context, deps: {
   }
 
   const mcpStatus = (): string[] => {
-    const runtime = ctx.get('tools') as { schemas(scope?: unknown): readonly { name: string; description: string }[] } | undefined
+    const runtime = ctx.get('tools') as {
+      schemas?(scope?: unknown): readonly { name: string }[]
+      getAll?(scope?: unknown): readonly { name: string }[]
+    } | undefined
+    const listed = (): readonly { name: string }[] => {
+      if (typeof runtime?.schemas === 'function') return runtime.schemas()
+      // 0.2.3+ reads the registrations, which a PTC root binds instead of
+      // listing; without that read, the entries of the root the unscoped
+      // context selects (a throw while none is selected lists nothing).
+      try { return registeredTools(runtime) ?? runtime?.getAll?.() ?? [] } catch { return [] }
+    }
     const byServer = new Map<string, string[]>()
-    for (const schema of runtime?.schemas() ?? []) {
+    for (const schema of listed()) {
       const match = schema.name.match(/^mcp__([a-z0-9-]+)__(.+)$/)
       if (!match) continue
       const tools = byServer.get(match[1]) ?? []
@@ -173,5 +187,39 @@ export function createReportActions(ctx: Context, deps: {
     }, pluginManagerOf(ctx))
   }
 
-  return { balanceInfo, mcpStatus, exportSession, initWorkspace, doctorInfo, pluginsInfo }
+  const experimentalOrder = new Map(TUI_EXPERIMENTAL_BUNDLES.map((entry, index) => [entry.name, index]))
+
+  const pluginPanelBundles = async (): Promise<readonly PluginPanelBundle[]> => {
+    const manager = pluginManagerOf(ctx)
+    if (manager === undefined) return []
+    const bundles = await manager.listBundles()
+    const projected = bundles.map(bundle => {
+      const isExtra = isExtraBundle(bundle)
+      const isExperimental = !isExtra && bundle.optional && !bundle.installed && experimentalOrder.has(bundle.name)
+      const group: PluginPanelBundle['group'] = isExtra ? 'extra' : isExperimental ? 'experimental' : 'base'
+      return {
+        name: cleanScalarText(bundle.name, 256),
+        title: cleanScalarText(localizedPluginText(bundle, bundle.name), 200),
+        version: bundle.version === undefined ? undefined : cleanScalarText(bundle.version, 64),
+        enabled: bundle.enabled,
+        installed: bundle.installed,
+        removable: bundle.removable,
+        optional: bundle.optional,
+        readOnlyReason: bundle.readOnlyReason === undefined ? undefined : cleanScalarText(bundle.readOnlyReason, 200),
+        error: bundle.error === undefined ? undefined : { code: cleanScalarText(bundle.error.code, 100) },
+        group,
+        rows: bundle.rows.length,
+        overrides: bundle.overrides.length,
+      }
+    })
+    // Keep experimental entries in the TUI's curated product order, matching `/plugin list`.
+    const rank = (b: PluginPanelBundle): number => experimentalOrder.get(b.name) ?? 0
+    const sortedExperimental = projected
+      .filter(b => b.group === 'experimental')
+      .sort((a, b) => rank(a) - rank(b))
+    let expIndex = 0
+    return projected.map(b => b.group === 'experimental' ? sortedExperimental[expIndex++]! : b)
+  }
+
+  return { balanceInfo, mcpStatus, exportSession, initWorkspace, doctorInfo, pluginsInfo, pluginPanelBundles }
 }

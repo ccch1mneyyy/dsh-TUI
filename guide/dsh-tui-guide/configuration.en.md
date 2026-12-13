@@ -28,17 +28,25 @@ only for a genuinely new service.
 
 ## Web search and fetch (DSH 0.2.1-rc.5)
 
-The standard DSH profile loads the new DeepSeek Search / Fetch API providers,
-while Messages search and local HTTP fetch remain the defaults. In `/settings`,
-use the arrow keys in **Web search** to select **Search API** and **Fetch API**.
-Each selection saves immediately and applies to the next operation. Choose
-**Messages** / **HTTP** to restore the original providers. Enter accepts a custom
-provider ID. Sections use the plugin's actual Loader entry ID, including custom IDs.
+The standard DSH profile loads the new DeepSeek Search / Fetch API providers. From
+DSH `0.2.2-rc.5` search defaults to **Automatic**: a conversation on a DeepSeek
+model route runs Messages search (no per-search charge), while every other route
+and a search outside a model request runs the Search API. Fetch still defaults to
+local HTTP. In `/settings`, use the arrow keys in **Web search** to select
+**Automatic**, **Search API**, or **Messages** under Search and **Fetch API** or
+**HTTP** under Fetch. Each selection saves immediately and applies to the next
+operation. **Automatic** clears the user-layer provider so the per-route choice
+applies again. Enter accepts a custom provider ID. Sections use the plugin's
+actual Loader entry ID, including custom IDs.
 
-**Web search** has one **API key** input. Paste the key for the selected search API;
-typing is masked and confirmation saves it in DSH's credential store, outside
+The **API key** input follows the selected provider's credential reference:
+under Automatic the Messages search key serves a DeepSeek model route, and the
+Search API gets its own input when the reference it follows differs (a pinned
+`searchApiKeyEnv`, or the model route's own `apiKeyEnv`). One shared reference
+keeps one input.
+Typing is masked and confirmation saves it in DSH's credential store, outside
 profile configuration. Reopening shows only whether a key is configured. Blank
-input preserves the saved key, and switching APIs selects that API's credential.
+input preserves the saved key.
 
 The **DeepSeek Search / Fetch API** section edits the API base URL,
 result count (1–50), and **Send original question**. The base URL
@@ -48,7 +56,11 @@ Search sends the first 128 characters of the latest user prompt by default;
 the section can disable this. Messages search has its own endpoint and maximum
 search count section.
 
-The user profile patch can also select both providers:
+A user profile patch can also pin both providers. It only writes the user
+layer, so **Automatic** stays available afterwards and selecting it clears
+this override back to the per-route choice. Only a lower composition layer
+(an older `dsh-base`, or a deployment's own base-layer patch) that pins
+`searchProvider` removes **Automatic**, as in the official Web menu:
 
 ```yaml
 - id: web
@@ -153,18 +165,19 @@ A complete common override looks like this:
 | `workspace` | unset | Startup workspace target: a local path, `file://` URL, or plugin-provided URI; takes precedence over `cwd` |
 | `effort` | normally `max` in the bundle | Reasoning effort applied to every request (validated against the runtime model's levels; unsupported preferences fall back to a lower offered tier or the model default, with a notice), also shown in the header at startup. Precedence: /settings `effortDefault` (`auto` defers) > the persisted `/effort` choice (`~/.dsh-tui/effort.json`, the level the last session ran on) > this field (deployment default) > the model default |
 | `effortDefault` | unset | Default reasoning effort (`/settings` user layer). On DSH, an explicit value outranks persisted `/effort`; `auto` defers to that choice and `effort`. Claude/Codex apply changes through their own controls and backend preferences; Auto at startup and resumed sessions retain those preferences, and explicitly choosing Auto resets the model default. `/settings` offers the current backend/model's actual effort catalog, including custom IDs. An unsupported saved value remains readable and stored; during loading/failure only Auto is selectable. Explicit changes reach the next request; resuming a session preserves its own effort |
-| `whale` / `whaleIdle` | `true` / `true` | Header whale and welcome-page idle animation |
+| `whale` / `whaleIdle` | `true` / `true` | Turning off header art in `/settings` hides the artwork. The chat title can still animate. `whaleIdle` controls idle animations for the header whale or mascot. To hide the whole header, enable `minimal` below. |
 | `splashFont` | `daily` | Big-text face on the header splash: `daily` rotates by local date (the default), any other value is a face id (`bold` / `square` / `bevel` / `wide` / `dot` / `stencil` / `classic` / `slab`) pinning that one; an unknown value falls back to `daily`. Also editable through `/settings` |
 | `whaleGirl` | `false` | Maid-portrait toggle: For the DeepSeek brand, Companion skins deepy and whaleGirl take the splash art slot; choose whale and enable Maid portrait to show the maid. Claude uses its own artwork; Codex uses its own raster portrait or the maid character-art fallback. Both brands ignore these settings for splash artwork. "Companion skin" is `companion.skin`; when the toggle does apply, the portrait renders the real raster through the terminal image protocols (Kitty/Sixel) and falls back to the character-art maid without them. See the precedence table below |
-| `minimal` | `false` | Minimal UI (极简界面): reduce header decoration and colors. **A display switch only** — a different thing from the kernel's `minimal` agent preset under `preset` below (that one decides which tools the model can use) |
+| `minimal` | `false` | Minimal UI skips the launchpad, hides the entire chat header, and simplifies colors and the footer. The kernel's `minimal` agent preset under `preset` below controls which tools the model can use. |
 | `sidePanel.splitEnabled` | `true` (boolean) | Master switch of the split layout: on, `Ctrl+B` and `/panel` open the side column next to the chat; off, neither splits and `/jobs` & co. keep their full-screen panels. Applies immediately |
 | `sidePanel.open` | `false` (boolean) | Whether a session opens with the sidebar already expanded; off by default, so the upgrade leaves the layout as it was. An in-session `Ctrl+B` / `/panel toggle` is not written back here. Applies immediately |
 | `sidePanel.ratio` | `0.68` (number, 0.1–0.95) | Chat column as a fraction of the content width; while the panel has focus, `+`/`-` nudge it live for the current session (not written back). Applies immediately |
-| `sidePanel.panels` | `*` (`*` or comma-separated text) | `*` (the default) enables every registered panel — the eight built-ins in their default order, then plugin panels in registry order; registering or unregistering a panel never rewrites this value. An explicit comma list enables **exactly** those ids, in PanelBar order: a registered panel it does not name (including one registered later) stays off, shown unchecked in `/settings` and one tick away; a well-formed id nothing claims yet stays in the tab bar as a checked placeholder for a plugin to register later. A malformed entry is refused (the store is tolerant: bad tokens are dropped, and a value with no usable id falls back to `*`). The `⤢` on the right edge of the bar blows the active panel up to full screen (drawn only for panels that declare a fullscreen form). Applies immediately. Temporary plugin panels show their titles and distinct run-local numbers; their toggles affect only this run and are never saved, and a legacy `actN:panel` placeholder never claims a panel — remove it and reselect. A verified Component named `actN` keeps its runtime address and is recorded as `component:actN:panel` only in saved preferences. |
+| `sidePanel.panels` | `*` (`*` or comma-separated text) | `*` (the default) enables every registered panel — the nine built-ins in their default order, then plugin panels in registry order; registering or unregistering a panel never rewrites this value. An explicit comma list enables **exactly** those ids, in PanelBar order: a registered panel it does not name (including one registered later) stays off, shown unchecked in `/settings` and one tick away; a well-formed id nothing claims yet stays in the tab bar as a checked placeholder for a plugin to register later. A malformed entry is refused (the store is tolerant: bad tokens are dropped, and a value with no usable id falls back to `*`). The `⤢` on the right edge of the bar blows the active panel up to full screen (drawn only for panels that declare a fullscreen form). Applies immediately. Temporary plugin panels show their titles and distinct run-local numbers; their toggles affect only this run and are never saved, and a legacy `actN:panel` placeholder never claims a panel — remove it and reselect. A verified Component named `actN` keeps its runtime address and is recorded as `component:actN:panel` only in saved preferences. |
 | `companion.skin` | `deepy` | Skin of the companion-panel pet: `deepy` (default, the deepy whale kit), `whaleGirl` (the whale-girl sticker pack, 22 animations incl. interaction reactions) or `whale` (the splash's layered pixel whale); the panel is enabled by default and can be changed in `sidePanel.panels`. **For the DeepSeek brand it also picks the splash (header) art slot**: while Companion skin is deepy or whaleGirl, that mascot takes the slot (neither the pixel whale nor the maid portrait is drawn) and the Maid-portrait toggle (`whaleGirl`) has no effect; set Companion skin to whale to get the original path back (the pixel whale, or the maid portrait once the toggle is on). Applies immediately; see the precedence table below |
 | `btw.contextTurns` | `4` (number, 1–8) | Completed Q/A pairs a `/btw` follow-up carries; older pairs stay in the thread and panel but are not sent. Applies immediately |
 | `btw.contextBudget` | `24000` (number, 1000–200000) | Character budget for the recent Q/A pairs a `/btw` follow-up carries; the oldest pairs drop first. Applies immediately |
 | `codeFrameStyle` | `light` | Frame of fenced code blocks in replies: `light` is a top label plus a left rail and costs no extra rows; `full` closes the box. Very narrow terminals always use a plain fence. Applies immediately |
+| `nerdFontIcons` | `false` | The `present` delivery card uses Nerd Font file-type icons instead of four-cell badges; requires a Nerd Font Mono, otherwise the glyphs render as boxes. Off by default, keeping the card font-independent. Applies immediately |
 | `turnUsageRow` | `false` (boolean) | Show a right-aligned usage row at the end of each turn (tokens in/out, cache, duration, retries); `/tokens`, `/status` and the footer hover report the same numbers either way |
 | `modes` | built-in trio | Shift+Tab session-mode cycle (plan/sandbox/approval atom bundles); defaults to default → plan → full-access |
 | `upstreamRetry` | `true` | Seed a retry policy (5 attempts, transport-drop-aware failure codes including `STREAM_CLOSED`) on the `llm-pi-ai` provider route the bound session actually uses, whenever it declares no `retryPolicy` — at every bind (boot, `/model` switch, resume), through the official `llm-pi-ai` settings section (the policy the kernel's `llm-retry` plugin executes). Dormant channels are never written; routes with an explicit `retryPolicy` (cordis.yml or hand-edited settings) are never overwritten; `false` opts out entirely |
@@ -255,7 +268,7 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 | `ptc` (0.1.2) / `code` (legacy 0.1.1) | PTC | Standard plus the PTC SDK presentation for composing operations in TypeScript; both names resolve compatibly across versions |
 | `minimal` | Minimal | Kernel agent preset: a single persistent-shell tool (bash on POSIX, pwsh on Windows), with no compaction, no plan mode and no runtime context. `str_replace_editor` has been opt-in since 0.1.3-alpha.2, so this preset does not include it. The cost is stated up front: no compaction and no tool-result pruning (a long session can hit the context limit, oversized tool output stays in full), and `/compact` plus the questionnaire are unavailable — Help and `/` completion mark the entry, and entering/resuming the preset says so once |
 | `cordis` | Creation | Standard plus runtime inspection and plugin-experimentation tools |
-| `liangshen` | Liangshen mode | Minimal's minimal tool surface first for root and delegated agents, the full catalog after the first tool call, and a fresh anchor after compaction |
+| `liangshen` | Liangshen mode (deprecated, removed in 0.22.0) | Minimal's minimal tool surface first for root and delegated agents, the full catalog after the first tool call, and a fresh anchor after compaction |
 
 > ⚠️ Do not confuse the 「极简模式」 (Minimal) preset here with `/settings → Appearance → 极简界面`
 > (Minimal UI, config key `dsh-tui.minimal`): the preset is a **kernel agent preset** and changes
@@ -270,8 +283,13 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
   `preset.yml` on older hosts).
 - Under the `en` UI language (`/lang en`), the built-in presets show localized
   English names and descriptions.
-- Built-in presets: `standard` / `minimal` / `ptc` (legacy `code`) / `cordis` / `liangshen`;
-  custom presets are shown as-is.
+- Built-in presets: `standard` / `minimal` / `ptc` (legacy `code`) / `cordis`;
+  `liangshen` still ships but is deprecated and will be removed in 0.22.0.
+  Custom presets are shown as-is.
+- Once the roster no longer supplies `liangshen`, a stored preference,
+  `DSH_TUI_PRESET` and old session logs all resolve to `standard` (an exact
+  roster hit still wins, so 0.21 behavior is unchanged); session logs are
+  never rewritten.
 - A blank session can switch in place. Once a conversation has started, the
   official blank-only rule stores the choice as the new default for `/new` or
   the next launch.
@@ -289,6 +307,22 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
   does not overwrite it with the current default.
 
 ### Liangshen mode
+
+> ⚠️ **Deprecation notice**: Liangshen mode (`liangshen`) is deprecated as of
+> 0.21.0 and will be **removed in 0.22.0**. Use `standard` (full catalog) or
+> `minimal` (less context) for new sessions; once the roster no longer supplies
+> it, a stored preference, `DSH_TUI_PRESET` and old session logs all resolve to
+> `standard` without rewriting the logs. To keep using it, copy
+> `presets/liangshen/` outside the package before 0.22.0: on 0.1.7+ hosts,
+> declare `@deepseek-ai/dsh-agent-preset` in your profile pointing to the copied
+> `agent.cordis.yml` (see "Custom presets" below; a new id is recommended since
+> reusing `liangshen` still shows the 0.21 deprecation notice); on legacy
+> directory-discovery hosts (`< 0.1.7`), place it under
+> `~/.dsh/.agent-presets/<your-name>/` (the directory name is the preset id; the
+> marker file can be removed, and legacy managed copies are planned to back up
+> under `~/.dsh/.dsh-tui-retired-presets/` during the 0.22.0 upgrade). The
+> removal is verifiable: with `package.json` at 0.22.0 and `liangshen` still
+> registered in the package, `pnpm verify:preset-deprecation` fails.
 
 - Liangshen mode ships with dsh-tui. On 0.1.7 it registers with the official
   registry; an existing profile declaration with the same id takes precedence.
@@ -398,6 +432,7 @@ for the complete field reference.
 | Variable | Purpose |
 | --- | --- |
 | `VISUAL` / `EDITOR` | External editor opened by `Ctrl+G` (`VISUAL` wins; arguments like `code --wait` are allowed; with neither set the TUI prompts you to configure one — no `vi` fallback) |
+| `TERMINAL` | Linux: terminal command used to run a `Terminal=true` default handler (e.g. `vim.desktop`), optionally with arguments (e.g. `kitty -1`); when unset, the TUI falls back to KDE's `kdeglobals` `TerminalApplication`, `xdg-terminal-exec`, then a known terminal. Non-empty `Path=` is not supported by this wrapper: those entries remain with `xdg-open`, whose generic path can still lack a TTY and ignore the working directory |
 | `DEEPSEEK_API_KEY` | Required DeepSeek credential |
 | `DEEPSEEK_BASE_URL` | Override the compatible DeepSeek API endpoint |
 | `DSH_HOME` | Harness home (profiles, sessions, credentials, attachments); falls back to the upstream default `~/.dsh` |
@@ -409,15 +444,15 @@ for the complete field reference.
 | `DSH_TUI_DISABLE_TERMINAL_IMAGES` | Set to `1` to force Kitty/Sixel probing, preview reads/decoding, and terminal image rendering off, overriding config and /settings; text metadata remains visible |
 | `DSH_TUI_FORCE_EXTENDED_KEYS` | Set to `1` (or `true`/`yes`/`on`) to send the extended-key enable sequence (`CSI >1u` / `CSI >4;2m`) for a terminal missing from the built-in allowlist. Only useful for a terminal that actually implements the protocol: one that ignores the sequence is unchanged, while one that honors the enable but emits codepoints the parser does not handle turns keys into unbound forms — turn it back off if keys stop working |
 | `DSH_TUI_DISABLE_EXTENDED_KEYS` | Set to `1` (or `true`/`yes`/`on`) to skip extended keys even for an allowlisted terminal, for SSH or nested xterm.js hosts that rewrite input; wins when both switches are set |
-| `DSH_TUI_IMAGE_PROTOCOL` | `auto` (default), `kitty`, `sixel`, or `none`; override protocol selection without bypassing the preview preference, disable switch, non-fullscreen, accessibility or multiplexer guards |
-| `DSH_TUI_IMAGE_TEXT_FALLBACK` | Set to `0` (or `false`/`no`/`off`) to keep image thumbnails and the preview card as a name-only label where graphics cannot paint (tmux/screen, inline layout, no Kitty/Sixel, `DSH_TUI_IMAGE_PROTOCOL=none`); by default they are drawn as colored half-block cells, or an ASCII ramp without color support |
+| `DSH_TUI_IMAGE_PROTOCOL` | `auto` (default), `kitty`, `sixel`, or `none`; override protocol selection. In tmux, only explicit `sixel` enables previews when both tmux and the outer terminal support Sixel (`kitty` remains disabled); still does not bypass the preview preference, disable switch, non-fullscreen, accessibility, or GNU screen guards |
+| `DSH_TUI_IMAGE_TEXT_FALLBACK` | Set to `0` (or `false`/`no`/`off`) to force colored half-block transcript thumbnails off when terminal graphics are unavailable, overriding `/settings` `imageTextFallback` and keeping only `[Image · name]` without decoding pixels; terminals without color (`NO_COLOR`, `FORCE_COLOR=0`) always stay label-only |
 | `DSH_TUI_RESUME_SESSION` | Resume a session at startup, normally set by a launcher |
 | `DSH_TUI_RESUME_BACKEND` | The backend `DSH_TUI_RESUME_SESSION` was read from; set only when the launcher **derived** the target (a bare `--resume` reading that backend's last session, or the safe-mode retry following the last-run record). When the boot lands on another backend — an uninstalled id falling back to `dsh`, or the remembered kernel when `DSH_TUI_BACKEND` is absent — that target **refuses with a non-zero exit**: never carried across, never a silent cold start, never a new session (the safe-mode retry is the one exception, degrading to a warning plus a cold start). An id the user passed explicitly carries no mark and is handed over as it is |
 | `DSH_TUI_RESUME_RETRY` | One-shot marker: this boot is safe mode's "retry normal startup". A retry derives its target from the last-run record, whose backend may no longer be registered, so a launch carrying this marker degrades a revoked resume target to a warning plus a cold start instead of failing. The boot deletes it from `process.env` as soon as it reads it |
 | `DSH_TUI_HELD_INPUTS` | The queued-message file a `/restart` hands its replacement (`~/.dsh-tui/held-inputs-<pid>-<random>.json`); the replacement removes the variable from `process.env` at boot and deletes the file once the texts and their images are back as held messages (a replacement that exits before that leaves it). It appears in the printed resume command when a restart stalls or fails to start (on Windows in the PowerShell form `$env:DSH_TUI_HELD_INPUTS='…'; …`); a file nobody resumed within 7 days is removed at a later launch |
 | `DSH_TUI_BACKEND` | Session backend (built-in `dsh` / `claude` / `codex`, or an installed plugin backend), normally set by `dsh-tui --backend`; an uninstalled or misspelled id starts on `dsh` with a warning (with a resume request in play it refuses instead, see above) |
 | `DSH_TUI_HOST_ENTRY` | Set to `0` to start both kernels through `dsh --profile` (by default both start from the package's own entry). When the entry cannot use the installed dsh (the `dsh` on `PATH` is not `@deepseek-ai/dsh`, its launcher script cannot be followed, or a module or export it needs is missing), a DSH launch falls back to `dsh --profile` by itself and says why in the terminal and on screen |
-| `DSH_TUI_UPDATE_LAUNCHER` | Set to `0` to skip global-launcher alignment in `/update` and `dsh-tui update` (pinned launchers, or when diagnosing an alignment failure); enabled by default |
+| `DSH_TUI_UPDATE_LAUNCHER` | Set to `0` to skip global-launcher alignment in `/update`, `dsh-tui update` and the same-version repair on a normal launch (pinned launchers, or when diagnosing an alignment failure); enabled by default |
 | `DSH_TUI_UPDATE_ENGINE` | Set to `0` to skip the automatic global dsh engine install/upgrade in `/update` and `dsh-tui update` (pinned engines). A TUI upgrade whose peer range does not support the current engine is still refused: a below-range engine with a proven install gets the upgrade-first command (an unavailable install gets repair guidance instead), while an above-range engine waits for a dsh-tui release that declares it (no downgrade, no install command) |
 | `DSH_TUI_DSH_PM` | `npm` or `pnpm`, overriding how the global dsh install is classified (abnormal prefixes, diagnosis). A layout that is not recognized is still never written to by guesswork. A pnpm layout must also prove that its install group contains only `dsh`; otherwise it gets `pnpm list -g --depth 0` inspection guidance instead of a one-package command that would replace the whole group |
 | `DSH_TUI_CLAUDE_PERMISSION_MODE` | Start permission mode of the Claude backend (`default`/`acceptEdits`/`plan`/`dontAsk`/`bypassPermissions`); wins over the mode `/permission` remembered |
@@ -483,8 +518,8 @@ The `/provider` add branch signs in to ChatGPT/Codex (`openai-codex`), Claude
 (`anthropic`), or Grok (`xai`) subscriptions. When the installed host's pi-ai
 catalog ships the corresponding flows, it also offers OpenAI direct ChatGPT sign-in
 (`openai`, using the OpenAI API rather than the legacy Codex backend) and Meta
-Muse (`meta`). The primary validated DSH `0.2.2-rc.2` development fixture resolves pi-ai
-`1.2.0`, which includes Meta Muse and OpenAI direct sign-in.
+Muse (`meta`). The primary validated DSH `0.3.0-rc.1` development fixture resolves pi-ai
+`1.9.0`, which includes Meta Muse and OpenAI direct sign-in.
 `/auth status`, `/auth login [provider]`, and `/auth logout <provider>` use
 that credential store for these pi-ai routes. Browser authorization tries to open the page
 automatically and offers the authorization link and manual callback URL/code
@@ -559,6 +594,19 @@ unstartable callback listeners fail sign-in clearly without affecting the
 other pi-ai OAuth routes.
 
 ## Composition constraints
+
+For a TUI-only profile, configure the existing settings row in its `cordis.patch.yml` to allow selected models for subagents. Use the provider and model IDs from your own configuration:
+
+```yaml
+- id: dsh-tui-subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: deepseek-official
+        model: deepseek-flash
+```
+
+In the same Host service scope, a profile can also insert the official `subagent-model-selection-settings` row. While that row is enabled, it supplies the settings. Removing it, or setting its `disabled` condition to true, restores the current configuration of the scoped row. The host records the policy when an agent is created and preserves a policy already recorded in a session.
 
 - `user-interaction` normally comes from `dsh-base`. The plugin creates a
   fallback in a bare composition, but the profile patch must not insert a

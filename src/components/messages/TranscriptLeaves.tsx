@@ -150,9 +150,11 @@ export function ToolLeafRow({
   smoothReveal,
   fresh,
   revealVersion,
+  revealOwner,
   foldTerminalCommand,
   onClick,
   onOpenFile,
+  onPreviewFile,
   images,
   onPreviewImage,
   suppressImageGraphics,
@@ -170,9 +172,12 @@ export function ToolLeafRow({
   smoothReveal?: boolean
   fresh?: boolean
   revealVersion?: number
+  revealOwner?: object
   foldTerminalCommand?: boolean
   onClick?(event: ClickEvent): void
   onOpenFile?: (path: string) => void
+  /** 交付卡图片行：点击打开共享大图预览（缺省时回落 onOpenFile）。 */
+  onPreviewFile?: (path: string) => void
   images?: readonly TranscriptImage[]
   onPreviewImage?(image: TranscriptImage): void
   suppressImageGraphics?: boolean
@@ -195,9 +200,12 @@ export function ToolLeafRow({
         smoothReveal={smoothReveal}
         fresh={fresh}
         revealVersion={revealVersion}
+        revealOwner={revealOwner}
         foldTerminalCommand={foldTerminalCommand}
         onClick={onClick}
         onOpenFile={onOpenFile}
+        onPreviewFile={onPreviewFile}
+        suppressImageGraphics={suppressImageGraphics}
         sourceFolded={sourceFolded}
         fullscreen={fullscreen}
       />

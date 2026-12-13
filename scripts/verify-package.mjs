@@ -102,17 +102,32 @@ if ([...packed].some(path => path.startsWith('lib/types/backends/codex/protocol/
 if ([...packed].some(path => path.startsWith('skills/') || path.startsWith('.agents/skills/'))) {
   throw new Error('npm package unexpectedly contains developer skills')
 }
+// Only the 6 legacy re-export shim paths under lib/types/**/*.js should ship;
+// all runtime code ships bundled under lib/bundle/.
+const ALLOWED_LIB_TYPES_JS = new Set([
+  'lib/types/index.js',
+  'lib/types/update.js',
+  'lib/types/dsh-adapter/host-entry.js',
+  'lib/types/dsh-adapter/invariant.js',
+  'lib/types/dsh-adapter/migrate/entry.js',
+  'lib/types/dsh-adapter/migrate/cli.js',
+])
+const strayTypesJs = [...packed].filter(path => path.startsWith('lib/types/') && path.endsWith('.js') && !ALLOWED_LIB_TYPES_JS.has(path))
+if (strayTypesJs.length > 0) {
+  throw new Error(`npm package contains unbundled lib/types/*.js files (${strayTypesJs.length}, e.g. ${strayTypesJs.slice(0, 5).join(', ')})`)
+}
+if (![...packed].some(path => path.startsWith('lib/bundle/'))) {
+  throw new Error('npm package is missing lib/bundle/ runtime outputs')
+}
 if (packed.has('lib/invariant.js')) {
   throw new Error('npm package contains the obsolete hand-built invariant entry')
 }
 
-// The manifest ships verbatim (publish goes through npm, which rewrites no
-// workspace protocols), so a `workspace:` range on a NON-BUNDLED name lands
-// in the tarball and kills `dsh plugin add` in the profile workspace
-// (ERR_PNPM_WORKSPACE_PKG_NOT_FOUND). Bundled names are fine — npm packs
-// their physical copies into the tarball, so the range never resolves for a
-// consumer. Workspace helpers (e.g. vendor/sqlite-island) are reached by
-// relative import instead of a manifest entry.
+// This dry run reads the source workspace manifest. Only bundled names may
+// use workspace: there; with-publish-manifest replaces them and their internal
+// runtime references with exact shipped versions. npm upgrades parse bundled
+// manifests too, even when a first install simply unpacks their physical files.
+// Workspace helpers (e.g. vendor/sqlite-island) use relative imports instead.
 const bundled = new Set(manifest.bundledDependencies ?? manifest.bundleDependencies ?? [])
 for (const section of ['dependencies', 'optionalDependencies', 'devDependencies', 'peerDependencies']) {
   for (const [name, range] of Object.entries(manifest[section] ?? {})) {
@@ -133,7 +148,7 @@ const settingsCheck = spawnSync(process.execPath, [fileURLToPath(new URL('./gen-
 if (settingsCheck.status !== 0) throw new Error(settingsCheck.stderr.trim() || 'lib/settings.json check failed')
 
 await import(new URL(`../${manifest.main}`, import.meta.url))
-const invariant = await import(new URL('../lib/types/dsh-adapter/invariant.js', import.meta.url))
+const invariant = await import(new URL('../lib/bundle/dsh-adapter/invariant.js', import.meta.url))
 if (invariant.name !== 'dsh-tui-invariant' || typeof invariant.apply !== 'function') {
   throw new Error('compiled invariant entry does not expose the expected contract')
 }

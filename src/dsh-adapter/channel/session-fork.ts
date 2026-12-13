@@ -9,7 +9,7 @@ import { appendSessionTitle, liveSessionCreateOptions, sliceLiveSessionSeed, sna
 import { createFreshAgent, isUnstoredFreshSession } from '../fresh-agent.js'
 import { composePreset, runningPresetOf } from '../presets.js'
 import { holdsNoConversation, latestPolicyFacts, replayPolicyFacts } from '../session-seed.js'
-import { attachSessionToWorkspace } from '../workspace.js'
+import { attachForkToWorkspace } from '../workspace.js'
 import { reserveMount, type MountReservation } from '../../sessionMounts.js'
 import { mountFailureText } from '../../sessions/resumeFailure.js'
 import type { ChannelOwner } from './owner.js'
@@ -97,7 +97,7 @@ export function createForkSessionAction(
     if (cutHoldsNoConversation) replayPolicyFacts(detached.handle.agent.session, policyFacts)
     if (!deps.owner.current()) { await detached.release(); reservation.abandon(); return false }
     try {
-      await attachSessionToWorkspace(ctx, state.cwd, childId)
+      await attachForkToWorkspace(ctx, state.cwd, detached.handle.agent.session)
     } catch (error) {
       deps.notify(t('fork-attach-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'warning', timeoutMs: 8000 })
     }

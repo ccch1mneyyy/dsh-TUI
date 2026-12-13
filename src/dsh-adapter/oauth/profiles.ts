@@ -57,6 +57,12 @@ const REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
  */
 const MAX_REQUEST_IMAGES = 50
 const IMAGE_OFFLOAD_COUNT_QUANTUM = 10
+/**
+ * llm-pi-ai's default `requestImageBudgetCount` (20): 0.2.3+ splits
+ * {@link MAX_REQUEST_IMAGE_BYTES} by it into the per-image byte budget, so a
+ * profile without it divides by undefined. Older adapters never read it.
+ */
+const REQUEST_IMAGE_BUDGET_COUNT = 20
 /** llm-pi-ai `DEFAULT_STREAM_IDLE_TIMEOUT_MS` (5 minutes). */
 const STREAM_IDLE_TIMEOUT_MS = 300_000
 
@@ -157,6 +163,7 @@ export function buildOAuthProfile(
     maxRequestImageBytes: MAX_REQUEST_IMAGE_BYTES,
     maxRequestImages: MAX_REQUEST_IMAGES,
     imageOffloadCountQuantum: IMAGE_OFFLOAD_COUNT_QUANTUM,
+    requestImageBudgetCount: REQUEST_IMAGE_BUDGET_COUNT,
     requestImagePixelBudget: REQUEST_IMAGE_PIXEL_BUDGET,
     requestImageMaxBytes: REQUEST_IMAGE_MAX_BYTES,
   }

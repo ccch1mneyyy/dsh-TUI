@@ -6,7 +6,9 @@ import { isUserInvocable, renderSkillContent, type SkillSummary } from '@deepsee
 import { HIDDEN_COMMAND_NAMES, isLocalCommandName, parseCommandName, LOCAL_COMMANDS, type LocalCommand, type LocalizedDescriptions } from '../../commands.js'
 import { t } from '../../i18n.js'
 import { serviceForAgent } from '../presets.js'
+import { toolOffered } from '../tool-scope.js'
 import { hasCommandErrorCode, mapCommandError } from '../command-errors.js'
+import { concreteService, outsideActivation } from '../host-access.js'
 import type { ChannelOwner } from './owner.js'
 import type { SkillRegistry } from './loaded-context.js'
 
@@ -43,6 +45,11 @@ export function createSkillCatalog(
   let retry: ReturnType<typeof setTimeout> | undefined
   let retryAttempts = 0
   let released = false
+  type SnapshotResult = { skills: readonly SkillSummary[]; complete: boolean }
+  type SnapshotConsumer = 'commands' | 'skillCommands' | 'shared'
+  let snapshotSeq = 0
+  let inflightSnapshot: { registryKey: unknown; agent: Agent; cwd: string; consumers: Set<SnapshotConsumer>; promise: Promise<SnapshotResult> } | undefined
+  let lastCompleteSnapshot: { registryKey: unknown; agent: Agent; cwd: string; observation: SnapshotResult } | undefined
 
   const resetRetry = (): void => {
     if (retry !== undefined) clearTimeout(retry)
@@ -52,6 +59,75 @@ export function createSkillCatalog(
 
   const viewOptions = (agent: Agent): { scope: Agent; cwd: string } => ({ scope: agent, cwd: deps.cwd() })
   const registryFor = (agent: Agent): SkillRegistry | undefined => serviceForAgent<SkillRegistry>(ctx, agent, 'skills')
+  const keyOf = (registry: SkillRegistry): unknown =>
+    registry !== null && (typeof registry === 'object' || typeof registry === 'function')
+      ? concreteService(registry as object)
+      : registry
+
+  const readSnapshot = (target: Agent, consumer: SnapshotConsumer): Promise<SnapshotResult> | undefined => {
+    const registry = registryFor(target)
+    if (registry === undefined) return undefined
+    const options = viewOptions(target)
+    const registryKey = keyOf(registry)
+    if (
+      inflightSnapshot !== undefined
+      && inflightSnapshot.registryKey === registryKey
+      && inflightSnapshot.agent === target
+      && inflightSnapshot.cwd === options.cwd
+      && !inflightSnapshot.consumers.has(consumer)
+    ) {
+      inflightSnapshot.consumers.add(consumer)
+      return inflightSnapshot.promise
+    }
+    const seq = ++snapshotSeq
+    const promise = registry.snapshot(options).then(observation => {
+      if (observation.complete && !released && deps.owner.current() && seq === snapshotSeq) {
+        lastCompleteSnapshot = { registryKey, agent: target, cwd: options.cwd, observation }
+      }
+      return observation
+    })
+    const entry = { registryKey, agent: target, cwd: options.cwd, consumers: new Set<SnapshotConsumer>([consumer]), promise }
+    inflightSnapshot = entry
+    const clearInflight = (): void => {
+      if (inflightSnapshot === entry) inflightSnapshot = undefined
+    }
+    promise.then(clearInflight, clearInflight)
+    return promise
+  }
+
+  /** Skill registry view for read-only consumers (`/context`) that reuses the catalog's in-flight or latest complete snapshot. */
+  const sharedRegistryFor = (target: Agent): SkillRegistry | undefined => {
+    const registry = registryFor(target)
+    if (registry === undefined) return undefined
+    const registryKey = keyOf(registry)
+    return {
+      snapshot(options) {
+        const cwd = options?.cwd ?? deps.cwd()
+        const scope = (options?.scope as Agent | undefined) ?? target
+        if (
+          inflightSnapshot !== undefined
+          && inflightSnapshot.registryKey === registryKey
+          && inflightSnapshot.agent === scope
+          && inflightSnapshot.cwd === cwd
+        ) {
+          inflightSnapshot.consumers.add('shared')
+          return inflightSnapshot.promise
+        }
+        if (
+          lastCompleteSnapshot !== undefined
+          && lastCompleteSnapshot.registryKey === registryKey
+          && lastCompleteSnapshot.agent === scope
+          && lastCompleteSnapshot.cwd === cwd
+        ) {
+          return Promise.resolve(lastCompleteSnapshot.observation)
+        }
+        return scope === target && cwd === deps.cwd()
+          ? (readSnapshot(target, 'shared') ?? registry.snapshot(options))
+          : registry.snapshot(options)
+      },
+      get: (name, options) => registry.get(name, options),
+    }
+  }
 
   const refreshCommands = (): void => {
     if (!deps.owner.current()) return
@@ -72,15 +148,15 @@ export function createSkillCatalog(
     if (!deps.owner.current() || target !== deps.agent()) return
     deps.setCommands(merged)
     if (!deps.owner.current() || target !== deps.agent()) return
-    const registry = registryFor(target)
-    if (registry === undefined) return
+    const snapshot = readSnapshot(target, 'commands')
+    if (snapshot === undefined) return
     const restore = (): void => {
       if (!deps.owner.current() || target !== deps.agent()) return
       const fallback = lastGoodSkills?.agent === target ? lastGoodSkills.commands : []
       const entries = fallback.filter(entry => !merged.some(command => command.name === entry.name))
       if (entries.length > 0) deps.setCommands([...merged, ...entries])
     }
-    void registry.snapshot(viewOptions(target)).then(observation => {
+    void snapshot.then(observation => {
       if (!deps.owner.current() || token !== commandListSeq || target !== deps.agent()) return
       if (!observation.complete) {
         ctx.logger.warn('skill command merge: incomplete catalog observation, keeping last-good skills')
@@ -107,15 +183,16 @@ export function createSkillCatalog(
 
   const refreshSkillCommands = async (fromRetry = false): Promise<void> => {
     if (released || !deps.owner.current() || deps.commandService === undefined) return
+    const commands = deps.commandService
     // Explicit refreshes (including skills/change and agent swaps) supersede
     // the old ladder. Only the timer continuation consumes the same budget.
     if (!fromRetry) resetRetry()
     const token = ++skillCommandSeq
     const target = deps.agent()
-    const registry = registryFor(target)
-    if (registry === undefined) return
+    const snapshot = readSnapshot(target, 'skillCommands')
+    if (snapshot === undefined) return
     let observation
-    try { observation = await registry.snapshot(viewOptions(target)) } catch (error) {
+    try { observation = await snapshot } catch (error) {
       if (deps.owner.current() && token === skillCommandSeq && target === deps.agent()) ctx.logger.warn('skill commands: catalog read failed: %o', error)
       return
     }
@@ -145,16 +222,20 @@ export function createSkillCatalog(
       registrations.delete(name)
     }
     for (const [name, description] of wanted) {
-      if (registrations.has(name) || refused.has(name) || deps.commandService.find(target, name) !== undefined) continue
+      if (registrations.has(name) || refused.has(name) || commands.find(target, name) !== undefined) continue
       try {
-        const dispose = deps.commandService.register({
+        // The channel owns this registration; a row only triggers the refresh.
+        // Keep its root effect outside that row's activation, while retaining
+        // the disposer in the channel's existing lifetime ledger.
+        const dispose = outsideActivation(() => commands.register({
           name, description, recordInput: false,
           handler: async ({ agent: invoker, rawInput, signal }) => {
             // This registration is bound to this Channel; retained handlers
             // must never redirect another agent into its current session.
             if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
-            const tools = ctx.get('tools') as { get(name: string, scope?: unknown): unknown } | undefined
-            if (tools?.get('skill', invoker) !== undefined) {
+            // The `skill` tool's package also owns the `/name` gesture boundary;
+            // under a 0.2.3+ program root it counts only while its programs bind it.
+            if (toolOffered(ctx.get('tools'), 'skill', invoker)) {
               if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
               deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup')
               return { kind: 'success' }
@@ -170,7 +251,7 @@ export function createSkillCatalog(
             deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup', bodyMessage)
             return { kind: 'success' }
           },
-        })
+        }))
         registrations.set(name, { dispose, description })
         ctx.get('tuiEffectLedger')?.record({ operation: 'create', resource: { kind: 'command', id: name }, result: 'applied' }, ctx)
       } catch (error) {
@@ -185,6 +266,8 @@ export function createSkillCatalog(
     if (released) return
     released = true
     skillCommandSeq += 1
+    inflightSnapshot = undefined
+    lastCompleteSnapshot = undefined
     resetRetry()
     for (const entry of registrations.values()) entry.dispose()
     registrations.clear()
@@ -196,7 +279,12 @@ export function createSkillCatalog(
     const owned: Array<() => void> = [deps.owner.own(release)]
     try {
       owned.push(deps.owner.own(ctx.on('commands/change', refreshCommands)))
-      owned.push(deps.owner.own(ctx.on('skills/change', () => { refreshCommands(); void refreshSkillCommands() })))
+      owned.push(deps.owner.own(ctx.on('skills/change', () => {
+        inflightSnapshot = undefined
+        lastCompleteSnapshot = undefined
+        refreshCommands()
+        void refreshSkillCommands()
+      })))
       if (!deps.owner.current()) {
         for (const dispose of owned.reverse()) dispose()
         return
@@ -208,5 +296,5 @@ export function createSkillCatalog(
       throw error
     }
   }
-  return { start, release, refreshCommands, refreshSkillCommands, registryFor, viewOptions }
+  return { start, release, refreshCommands, refreshSkillCommands, registryFor, sharedRegistryFor, viewOptions }
 }

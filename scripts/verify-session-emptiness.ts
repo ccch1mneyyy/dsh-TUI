@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId } from '@deepseek-ai/dsh-session'
+import { createSession, freshHeader } from './lib/dsh-runtime.mjs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import * as JsonlSessionPersistenceModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { settled } from './lib/term-test.mjs'
@@ -175,7 +176,7 @@ try {
       const id = SessionId(`persisted-${compression}`)
       try {
         assert.ok(await settled(() => ctx.get('sessionPersistence') !== undefined))
-        const session = Session.create(id, [], { ...Session.create(id).header, createdAt: 1, cwd })
+        const session = createSession(id, [], { ...freshHeader(id), createdAt: 1, cwd })
         session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'durable input' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
         const writer = await ctx.sessionPersistence.create(session.header)
         try { await writer.append(session.snapshotEvents()); await writer.flush() }

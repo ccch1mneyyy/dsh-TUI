@@ -149,6 +149,7 @@ export function createCoreChannel(
   let started = false
   /** One hook may extend the core during the first adoption; extend throws otherwise. */
   let adoptHook: ((session: AgentSession) => void) | undefined
+  let adoptPrepareHook: ((session: AgentSession) => Promise<void>) | undefined
   let adoptWindow = false
 
   const emitter = createChannelEmitter(() => state, () => extension.flushDeferred?.() ?? false, {
@@ -250,12 +251,22 @@ export function createCoreChannel(
   // direct-connect does not). start() never throws and degrades on its
   // own, so a missing IDE costs nothing and startup never waits on the
   // loopback dial.
-  const ideChannel = new IdeChannel()
+  const ideChannel = new IdeChannel(async current => {
+    if (!owner.current()) return
+    notify(t('ide-discovery-ambiguous'), { color: 'warning', timeoutMs: 8000 })
+    // An embedder may still be loading history. Local output must follow it
+    // without reserving the transcript ahead of a genuine live event.
+    const history = feed.historyReplay
+    if (history !== undefined) await history
+    if (!owner.current() || !current()) return
+    channelCommands(state).pushLocal(t('ide-discovery-ambiguous'), [
+      t('ide-discovery-ambiguous-reason'), t('ide-discovery-ambiguous-recovery'),
+    ])
+  })
   // The loopback link lives outside every other owner: own its stop at once
   // so a construction failure past this line releases it (`stop` is
   // idempotent; `releaseContributions` stops it again in its finally).
   owner.own(() => { ideChannel.stop() })
-  void ideChannel.start(process.env, ideLockDir(), options.cwd).catch(() => {})
   let currentSelection: SelectionSnapshot | undefined
   ideChannel.onSelection(snapshot => {
     // The channel already clears empty snapshots internally; mirror that here
@@ -372,6 +383,8 @@ export function createCoreChannel(
   // the accessor on the state below stays cheap.
   const contextPressure = options.contextPressure
   const team = options.team
+  const timeline = options.timeline
+  const executionHost = options.executionHost
 
   /**
    * The subagent control for `session`: interrupt always; the transcript read
@@ -438,7 +451,8 @@ export function createCoreChannel(
       composer,
       (text, placement, images, attach, contexts) => dispatchUserText(text, placement, images, attach, contexts),
       (command, includeInContext) => getReadyActions().runLocalCommand(command, includeInContext),
-      sessionId => { extension.touchSession?.(sessionId) }),
+      sessionId => { extension.touchSession?.(sessionId) },
+      session => feed.watchCancellation(session)),
     subscribe: emitter.subscribe,
     emit: emitter.emit,
     emitStream: emitter.emitStream,
@@ -490,6 +504,33 @@ export function createCoreChannel(
     /** The bound session's Agent Team, a cached read of the team source. */
     get team() {
       return team?.teamOf(state.sessionId)
+    },
+    /** The bound session's task timeline, a cached read of the timeline source. */
+    get timeline() {
+      return timeline?.timelineOf(state.sessionId)
+    },
+    /** The bound session's execution host (absent while it runs locally). */
+    get executionHost() {
+      return executionHost?.hostOf(state.sessionId)
+    },
+    editTimeline: async request => {
+      if (!owner.current() || timeline === undefined) return { ok: false, reason: 'unavailable' }
+      // The edit and the message it posts belong to the session that asked:
+      // a switch while the service call is in flight must not post the
+      // request into the next session.
+      const sessionId = state.sessionId
+      return await timeline.edit(sessionId, request, {
+        working: () => state.working,
+        post: text => {
+          if (!owner.current() || state.sessionId !== sessionId) return Promise.resolve(false)
+          // The web client's rule: steer into a running turn, otherwise queue.
+          // Through the generated-text entry, not the composer's submit: a plan
+          // title never reads as a `!` shell route, the chat draft's staged
+          // attachments stay for the user's own next submit, and the result is
+          // the real admission (a cancelled or refused message is not posted).
+          return inputDelivery.deliverGeneratedText(text, state.working ? 'steer' : 'followup')
+        },
+      })
     },
     commandList: localCommandsFor(initialCapabilities.commands),
     backendCapabilities: initialCapabilities,
@@ -766,6 +807,14 @@ export function createCoreChannel(
       if (owner.current()) state.emit()
     }))
   }
+  // And the timeline and execution host: service edits and plugin toggles
+  // move them without a transcript event.
+  for (const source of [timeline, executionHost]) {
+    if (source === undefined) continue
+    owner.own(source.subscribe(() => {
+      if (owner.current()) state.emit()
+    }))
+  }
 
   const controls = createSessionControls({ state: () => state, backendLabel: () => state.backendCapabilities.backendLabel })
   const feed = createBindingFeed(ctx, {
@@ -961,7 +1010,11 @@ export function createCoreChannel(
       return opened.session
     }).then(async candidate => {
       try {
-        const previousCwd = state.cwd
+        if (adoptPrepareHook !== undefined) {
+          const prepare = adoptPrepareHook
+          adoptPrepareHook = undefined
+          await prepare(candidate)
+        }
         binding.adopt(candidate, adoption, (_previous, disposePrevious) => {
           feed.resetProjection()
           if (activityOwned()) {
@@ -989,8 +1042,11 @@ export function createCoreChannel(
           disposePrevious('dispose')
           state.emit()
         })
-        if (state.cwd !== previousCwd) resetIdeSelection()
-        refreshGitBranch()
+        // The placeholder's cwd is provisional, even when it happens to match.
+        resetIdeSelection()
+        // Deferred startup runs `refreshGitBranch()` right after adoption; probing
+      // the placeholder session before the real host shell mounts only wastes I/O.
+      if (options.startup === undefined) refreshGitBranch()
         scheduleSessionPreload()
         markBoot('startup-adopted')
       } catch (error) {
@@ -1137,10 +1193,14 @@ export function createCoreChannel(
       }
     },
     /** Register (before `start`) the adoption-window hook (see `adoptHook`). */
-    extendOnAdopt(hook: (session: AgentSession) => void): void {
+    extendOnAdopt(
+      hook: (session: AgentSession) => void,
+      prepare?: (session: AgentSession) => Promise<void>,
+    ): void {
       if (started) throw new Error('dsh-tui: Channel adoption extensions must register before the channel starts')
       if (adoptHook !== undefined) throw new Error('dsh-tui: Channel adoption extension already registered')
       adoptHook = hook
+      adoptPrepareHook = prepare
     },
     /** Install the actions, start the runtime, bind the session. */
     start(): ChannelState {
@@ -1165,9 +1225,12 @@ export function createCoreChannel(
         // IDE-link teardown in the same finally funnel.
         state.releaseContributions()
       }, 'dsh-tui channel lifecycle')
-      refreshGitBranch()
+      // Deferred startup runs `refreshGitBranch()` right after adoption; probing
+      // the placeholder session before the real host shell mounts only wastes I/O.
+      if (options.startup === undefined) refreshGitBranch()
       if (extension.bind?.ownsSessionFacts !== true) state.emit()
       if (options.startup !== undefined) adoptStartup(options.startup)
+      else void ideChannel.start(process.env, ideLockDir(), state.cwd).catch(() => {})
       return state
     },
   }

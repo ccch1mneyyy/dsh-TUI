@@ -223,8 +223,8 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'keys-image-preview',
     group: 'keys',
-    zh: '大图预览：←/→ 换张，缩放走底部按钮（适应/100%/200%/400%/800%），拖动或滚轮平移',
-    en: 'Image preview: ←/→ switch, zoom via bottom buttons (fit/100/200/400/800%), drag or wheel to pan',
+    zh: '大图预览：←/→ 换张，按 o 用系统看图器打开，缩放走底部按钮（适应/100%/200%/400%/800%），拖动或滚轮平移',
+    en: 'Image preview: ←/→ switch, o opens in system viewer, zoom via bottom buttons (fit/100/200/400/800%), drag or wheel to pan',
   },
 
   // ── 命令 ──────────────────────────────────────────────────
@@ -358,13 +358,7 @@ export const TIPS: readonly Tip[] = [
     id: 'cmd-preset',
     group: 'commands',
     zh: '/preset 切换内核 Agent 预设（standard/ptc 等）',
-    en: '/preset switches the kernel agent preset: standard/ptc/minimal/cordis/liangshen',
-  },
-  {
-    id: 'cmd-preset-liangshen',
-    group: 'commands',
-    zh: '/preset liangshen 梁神模式：首轮最小工具，之后全开',
-    en: '/preset liangshen starts minimal, then opens up',
+    en: '/preset switches the kernel agent preset: standard/ptc/minimal/cordis',
   },
   {
     id: 'cmd-settings',

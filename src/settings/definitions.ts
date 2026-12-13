@@ -127,6 +127,14 @@ export const SETTING_DEFINITIONS = {
       { value: 'terminal', label: 'Terminal colour', descriptions: { zh: '合成到终端底色' } },
     ],
   },
+  'imageTextFallback': {
+    label: 'Character-cell image thumbnails',
+    descriptions: { zh: '无图形协议缩略图' },
+    group: 'rendering',
+    hint: 'Render transcript image thumbnails as colored half-block characters when terminal graphics are unavailable (tmux, inline mode, or terminals without Kitty/Sixel). Off shows only [Image · name] without decoding pixels. Applies immediately.',
+    hintDescriptions: { zh: '终端不支持图形协议时（tmux、内联模式或无 Kitty/Sixel），用彩色半块字符绘制对话流图片缩略图。关闭后只显示 [Image · name] 占位符且不解码像素。立即生效。' },
+    kind: 'boolean',
+  },
   'jobGroupFold': {
     label: 'Job card groups',
     descriptions: { zh: '后台任务分组' },
@@ -142,10 +150,10 @@ export const SETTING_DEFINITIONS = {
   },
   'jumpBack': {
     label: 'Jump back from notifications',
-    descriptions: { zh: '点击通知跳回窗格' },
+    descriptions: { zh: '从通知跳回' },
     group: 'conversation',
-    hint: 'On: the pane title gains a ` [dsh-tui:<16 hex>]` suffix, so clicking a completion, waiting-approval, waiting-question or plan-review notification for this session returns to exactly this pane; the first toast that can promise a jump also registers a per-user HKCU protocol key, and layouts it cannot verify fall back to a plain toast. Off (default): the title stays unchanged and nothing is registered. Windows only; applies immediately.',
-    hintDescriptions: { zh: '开启后会改标题：窗格标题末尾追加 ` [dsh-tui:<16 位十六进制>]` 标记，点击本会话的完成、等待授权、等待回答或计划评审通知即可回到这个窗格；第一条能承诺跳回的 toast 还会注册当前用户的 HKCU 协议键，无法核验的布局降级为普通通知。关闭（默认）：标题保持原样，也不注册任何东西。仅 Windows；立即生效。' },
+    hint: 'On: the pane title gains a ` [dsh-tui:<16 hex>]` suffix, so clicking a completion, waiting-approval, waiting-question or plan-review notification for this session jumps per host — Windows Terminal returns to that pane with the keyboard focus, ready to type; the VS Code integrated terminal only brings its window to the front (restored first if minimized), without selecting a terminal — the terminal inside the window is left as it was; other hosts get a plain toast whose click does nothing. The first toast that can promise a jump also registers a per-user HKCU protocol key, and targets it cannot verify fall back to a plain toast. Off (default): the title stays unchanged and nothing is registered. Windows only; applies immediately.',
+    hintDescriptions: { zh: '开启后会改标题：窗格标题末尾追加 ` [dsh-tui:<16 位十六进制>]` 标记，点击本会话的完成、等待授权、等待回答或计划评审通知按宿主跳回——Windows Terminal 回到对应窗格并可直接键入；VS Code 集成终端只把窗口带到前台（先还原最小化），不选中终端——窗口里当前显示的终端保持不变；其它宿主发的是普通 toast、点击不动作。第一条能承诺跳回的 toast 还会注册当前用户的 HKCU 协议键，无法核验的目标降级为普通通知。关闭（默认）：标题保持原样，也不注册任何东西。仅 Windows；立即生效。' },
     kind: 'boolean',
   },
   'lang': {
@@ -221,6 +229,14 @@ export const SETTING_DEFINITIONS = {
     group: 'appearance',
     hint: 'Interface only: hide the header splash, emoji glyphs and decorative colors, and trim the status bar to model + cwd; code highlight and tool colors stay. NOT the agent preset — the kernel\'s own `minimal` preset is a separate, model-facing choice that decides which tools the model can use (see /preset).',
     hintDescriptions: { zh: '只精简界面：隐藏开屏头部、emoji 状态符与装饰性配色，底栏只留模型与目录；代码高亮与工具配色保留。这是界面开关，不是 Agent 预设——模型能用哪些工具由内核预设决定（见 /preset）。' },
+    kind: 'boolean',
+  },
+  'nerdFontIcons': {
+    label: 'Nerd Font file icons',
+    descriptions: { zh: 'Nerd Font 文件图标' },
+    group: 'appearance',
+    hint: 'Show file-type icons in the `present` delivery card instead of four-cell type badges (PDF, XLS, PPT…). Requires a Nerd Font Mono in the terminal: without one the glyphs render as boxes. Off by default; the card keeps the font-safe badges. Applies immediately.',
+    hintDescriptions: { zh: '在 `present` 交付卡里用文件类型图标代替四格徽章（PDF、XLS、PPT…）。需要终端使用 Nerd Font Mono；没装时图标会变成方框。默认关闭，卡片继续用与字体无关的徽章。立即生效。' },
     kind: 'boolean',
   },
   'notificationMethod': {
@@ -343,6 +359,19 @@ export const SETTING_DEFINITIONS = {
     hint: 'Show prompt-cache hit information.',
     hintDescriptions: { zh: '显示提示词缓存命中信息。' },
     kind: 'boolean',
+    group: 'status-bar',
+  },
+  'statusBar.cacheScope': {
+    label: 'Cache scope',
+    descriptions: { zh: '缓存口径' },
+    hint: 'Show this request, the session total, or both as request/session (default). Both shows only the session rate below 80 available footer columns, after page margins and the side panel. The info panel keeps the selected scope at any width. Applies immediately.',
+    hintDescriptions: { zh: '显示本次请求、会话累计，或本次/累计（默认）。选择都显示时，扣除页边距和侧栏后的底栏可用宽度不足 80 列会只显示累计；信息面板始终保留所选口径。立即生效。' },
+    kind: 'select',
+    options: [
+      { value: 'request', label: 'This request', descriptions: { zh: '本次' } },
+      { value: 'session', label: 'Session', descriptions: { zh: '累计' } },
+      { value: 'both', label: 'Both', descriptions: { zh: '都显示' } },
+    ],
     group: 'status-bar',
   },
   'statusBar.compact': {
@@ -526,8 +555,8 @@ export const SETTING_DEFINITIONS = {
     label: 'Tool background',
     descriptions: { zh: '工具卡背景' },
     group: 'appearance',
-    hint: 'Choose whether tool-call cards add no, subtle, or strong background emphasis; also applies when expanded.',
-    hintDescriptions: { zh: '选择工具调用卡片不添加、轻微或明显的背景强调；展开后也生效。' },
+    hint: 'Choose whether tool-call cards add no, subtle, or strong background emphasis; also applies when expanded. A `present` delivery card always keeps its own face — warm when None, violet when Subtle/Strong — except in the Minimal UI.',
+    hintDescriptions: { zh: '选择工具调用卡片不添加、轻微或明显的背景强调；展开后也生效。`present` 交付卡始终保留自己的底色——无背景时暖橙，轻微/明显时紫罗兰——极简界面除外。' },
     kind: 'select',
     options: [
       { value: 'none', label: 'None', descriptions: { zh: '无' } },
@@ -547,8 +576,8 @@ export const SETTING_DEFINITIONS = {
     label: 'Header art',
     descriptions: { zh: '标题图形 logo' },
     group: 'splash',
-    hint: 'Header art. DeepSeek follows Companion skin and the maid toggle; Claude uses its own art; Codex uses its own raster portrait or maid character-art fallback. Off leaves a text-only header.',
-    hintDescriptions: { zh: '标题图形：DeepSeek 品牌随宠物皮肤与女仆娘开关，Claude 使用自己的图案；Codex 优先显示自己的真图，不可用时回落女仆娘字符画。关闭则只留文字标题。' },
+    hint: 'Off keeps the text intro. Minimal UI hides the whole header. DeepSeek follows Companion skin and the maid toggle. Claude uses its own art. Codex uses its own raster portrait or maid character-art fallback.',
+    hintDescriptions: { zh: '关闭后保留文字动画。开启极简界面可隐藏整个标题区。DeepSeek 品牌随宠物皮肤与女仆娘开关，Claude 使用自己的图案，Codex 优先显示自己的真图，不可用时回落女仆娘字符画。' },
     kind: 'boolean',
   },
   'whaleGirl': {

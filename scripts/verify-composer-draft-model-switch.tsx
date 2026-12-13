@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { PromptController } from '../src/components/PromptInput.js'
-import { settled, viewportLines, screenHas } from './lib/term-test.mjs'
 
 process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_THEME = 'dark'
@@ -19,6 +18,8 @@ process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES = '1'
 // Preference paths are resolved when the application modules are evaluated.
 const home = mkdtempSync(join(tmpdir(), 'dsh-tui-draft-model-switch-'))
 process.env.HOME = process.env.USERPROFILE = home
+
+const { settled, viewportLines, screenHas } = await import('./lib/term-test.mjs')
 process.env.DSH_HOME = join(home, 'dsh')
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
 const imagePath = join(home, 'draft.png')

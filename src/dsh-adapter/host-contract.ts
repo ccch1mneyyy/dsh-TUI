@@ -9,7 +9,7 @@
 export const HOST_PACKAGE = '@deepseek-ai/dsh'
 
 /** The host line the reproduced pieces were checked against (host-replica.snapshot.json). */
-export const HOST_REPLICA_VERSION = '0.2.2-rc.2'
+export const HOST_REPLICA_VERSION = '0.3.0-rc.1'
 
 /** Where the entry resolves a host module from. */
 export type HostModuleVia =
@@ -90,9 +90,9 @@ export const HOST_REPLICAS: readonly HostReplica[] = [
   { id: 'process-shutdown', package: HOST_PACKAGE, symbol: 'createProcessShutdown', kind: 'function', local: 'createProcessShutdown: the `shutdown` half only (`interrupt` is replaced by process-exit.ts, see HOST_DEVIATIONS)' },
   { id: 'process-shutdown-timeout', package: HOST_PACKAGE, symbol: 'PROCESS_SHUTDOWN_TIMEOUT_MS', kind: 'const', local: 'process-exit.ts PROCESS_SHUTDOWN_TIMEOUT_MS' },
   { id: 'app-ready', package: HOST_PACKAGE, symbol: 'createAppReady', kind: 'function', local: 'createAppReady' },
-  { id: 'compose-profile', package: HOST_PACKAGE, symbol: 'composeProfile', kind: 'function', local: 'prepareHostRoot steps 1–2 (no overlays, no resolvedProfile)' },
+  { id: 'compose-profile', package: HOST_PACKAGE, symbol: 'composeProfile', kind: 'function', local: 'prepareHostRoot steps 1–2 (no overlay paths, no resolvedProfile; reportBundlePluginWarnings when the host exports it, 0.2.3+)' },
   { id: 'run-profile', package: HOST_PACKAGE, symbol: 'runProfile', kind: 'function', local: 'prepareHostRoot (DSH_USER_AGENT_SUFFIX from its first line only when the selected host exports userAgentProfile, PluginPackages), HostRoot.selectKernel (proxy, fail-loud, profileContext, launch environment, provideCmdline) and HostRoot.compose\'s appReady.commit' },
-  { id: 'boot', package: '@deepseek-ai/dsh-app-boot', symbol: 'boot', kind: 'function', local: 'prepareHostRoot step 4 (baseUrl, dshHomePath, Loader — the pre-0.2.2 internal/update hook is version-gated) and HostRoot.compose (startup-log exporter, mountRootInclude, loader.await, auditStartupEntries, StartupError.startup)' },
+  { id: 'boot', package: '@deepseek-ai/dsh-app-boot', symbol: 'boot', kind: 'function', local: 'prepareHostRoot step 4 (baseUrl, dshHomePath, dshPath when home-paths exports it (0.2.3+), Loader — the pre-0.2.2 internal/update hook is version-gated) and HostRoot.compose (startup-log exporter, mountRootInclude, loader.await, auditStartupEntries, StartupError.startup)' },
   { id: 'startup-report', package: HOST_PACKAGE, symbol: 'reportStartupFailure', kind: 'function', local: 'writeStartupReport: the file half' },
   { id: 'run-cli', package: HOST_PACKAGE, symbol: 'runCli', kind: 'function', local: 'prepareHostRoot\'s loadLayeredEnv call before the profile; the StartupError-only report' },
 ]
@@ -111,4 +111,7 @@ export const HOST_DEVIATIONS: readonly { readonly id: string; readonly what: str
   { id: 'process-name', what: 'host-entry.ts names the process dsh-tui right after start (#1831) by writing /proc/self/comm on Linux: Node leaves the thread group leader as "MainThread", which is what ps -o comm, top and desktop process monitors show, while `dsh --profile` keeps the inherited name; argv is left alone, so cmdline still names the entry script (verify-entry-process-exit)' },
   { id: 'hijack-before-tui', what: 'the host\'s PluginPackages resolution is installed before any TUI module loads, for both kernels; runProfile installs it inside boot()\'s prepare' },
   { id: 'kernel-after-discovery', what: 'prepareHostRoot first supplies only the neutral Loader/resolution root; after backend assembly, HostRoot.selectKernel prepares DSH-only proxy, failure handlers and services from the same final kernel the entry uses for its slot and composition' },
+  { id: 'time-sliced-compose', what: 'during HostRoot.compose only, loader.builtins.include is wrapped with a time-sliced, wave-chunked Include subclass (18 ms budget, 8-entry initial waves, restored in finally) so composing ~90+ plugins does not starve stdin keypresses and Ink paints (#2197) while stopping() cleanly aborts remaining waves' },
+  { id: 'initial-hmr-guard', what: 'right before appReady.commit(), a one-shot fingerprint guard on hmr.reconcileProfile skips the no-op initial recompose triggered by dsh-hmr ignoreInitial:false + uninitialized lastInputs (#2196) when profile config files are byte-identical to boot, letting upstream populate lastInputs while any real config edit or explicit requiredIds still runs HMR normally' },
+  { id: 'host-dsh-cache', what: 'findHostDsh caches resolved link/shim/beside host locations in ~/.dsh-tui/host-dsh-cache.json keyed by PATH+PATHEXT hash, validated against candidate/manifest mtimes and ancestor PATH directory mtimes, falling back to full PATH discovery on any mismatch' },
 ]

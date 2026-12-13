@@ -269,6 +269,7 @@ function insertAtDefaultPosition(
  * plugin id; unclaimed rows show the waiting hint). */
 const PANEL_DESCRIPTION_KEYS: Readonly<Record<string, I18nKey>> = {
   todo: 'panel-desc-todo',
+  'task-timeline': 'panel-desc-task-timeline',
   info: 'panel-desc-info',
   trajectory: 'panel-desc-trajectory',
   jobs: 'panel-desc-jobs',
@@ -276,6 +277,7 @@ const PANEL_DESCRIPTION_KEYS: Readonly<Record<string, I18nKey>> = {
   workspace: 'panel-desc-workspace',
   btw: 'panel-desc-btw',
   companion: 'panel-desc-companion',
+  plugins: 'panel-desc-plugins',
 }
 
 /**

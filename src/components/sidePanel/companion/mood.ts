@@ -373,6 +373,7 @@ export function notificationReactionKind(color: string | undefined): CompanionRe
 }
 
 export interface CompanionNotification {
+  readonly timeoutMs?: number
   readonly text: string
   readonly color?: string
 }
@@ -403,7 +404,8 @@ export function stepNotificationTracker(
     scanned += 1
     if (tracker.seen.has(item)) break
     tracker.seen.add(item)
-    newest = newest ?? item
+    // Sticky status belongs to the composer until its owner dismisses it.
+    if (item.timeoutMs !== 0) newest ??= item
   }
   if (tracker.seen.size > notifications.length + 8) {
     const live = new Set(notifications as readonly object[])

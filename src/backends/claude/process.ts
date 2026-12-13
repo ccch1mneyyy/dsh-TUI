@@ -14,7 +14,7 @@
  *   goes to the debug log and to the host's deduplicated notice reporter.
  */
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize, sep } from 'node:path'
 
@@ -77,10 +77,18 @@ const RUNTIME_PROGRAMS = ['node', 'node.exe', 'bun', 'bun.exe']
  */
 function shimTarget(shim: string): string | undefined {
   let text: string
+  let fd: number | undefined
   try {
-    text = readFileSync(shim, 'latin1').slice(0, 64 * 1024)
+    fd = openSync(shim, 'r')
+    const buffer = Buffer.allocUnsafe(64 * 1024)
+    const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
+    text = buffer.toString('latin1', 0, bytesRead)
   } catch {
     return undefined
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch {}
+    }
   }
   const dir = dirname(shim)
   const expanded = text

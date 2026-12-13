@@ -11,6 +11,7 @@
  *
  * active 一般传 focused && visible（PanelProps 直接给），这样
  * mountPolicy=enabled 的面板在非 active 时保留注册但收不到键。
+ * editsText 为编辑层争取组合键；需要反映同批按键的焦点变化时传实时谓词。
  */
 import React from 'react'
 import { useInput } from '../../ui.js'
@@ -27,11 +28,12 @@ function normalizeKey(key: SidePanelKeyFlags & { readonly return?: boolean }): S
 
 export function usePanelInput(
   handler: PanelKeyHandler,
-  opts?: { readonly active?: boolean },
+  opts?: { readonly active?: boolean; readonly editsText?: boolean | (() => boolean) },
 ): void {
   const panelCtx = React.useContext(PanelContext)
   const runtimeCtx = React.useContext(SidePanelRuntimeContext)
   const active = opts?.active ?? true
+  const editsText = opts?.editsText ?? false
   const inPanel = panelCtx !== null && runtimeCtx !== null
 
   // Trampoline：handler 不必是稳定引用（内联书写也安全），注册只随
@@ -39,14 +41,17 @@ export function usePanelInput(
   const handlerRef = React.useRef(handler)
   handlerRef.current = handler
 
-  React.useEffect(() => {
+  // The focus hint can paint before passive effects run. Publish the new
+  // input owner in the same commit, before the first key can reach it.
+  React.useLayoutEffect(() => {
     if (!inPanel) return undefined
     return runtimeCtx.runtime.registerInput(
       panelCtx.panelId,
       (input, key) => handlerRef.current(input, normalizeKey(key)),
       active,
+      editsText,
     )
-  }, [inPanel, runtimeCtx, panelCtx, active])
+  }, [inPanel, runtimeCtx, panelCtx, active, editsText])
 
   // 整屏回退路径。面板形态下也挂着（isActive=false），保证 hook 顺序稳定。
   useInput((input, key) => {

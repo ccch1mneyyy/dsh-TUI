@@ -1,10 +1,11 @@
 import React from 'react'
 import { getLang, t as tr, tOr } from '../i18n.js'
 import { pickRandomTip, type Tip } from '../tips.js'
-import { upstreamDriftSummary, UPSTREAM_VALIDATED_VERSION, type UpstreamDriftSummary } from '../dsh-adapter/contract.js'
+import { upstreamDriftSummary, upstreamHostNodeRange, UPSTREAM_VALIDATED_NODE_RANGE, UPSTREAM_VALIDATED_VERSION, UPSTREAM_VALIDATED_VERSIONS, type UpstreamDriftSummary } from '../dsh-adapter/contract.js'
+import satisfies from 'semver/functions/satisfies.js'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { findPackageRoot } from '../utils/packageRoot.js'
 import { Box, Text, useAnimationFrame, useTerminalImages, useTerminalSize } from '../ui.js'
 import { getTheme, isLightThemeActive } from '../theme.js'
 import { BRAND_SPLASH_WORDS, BRAND_TAGLINE, type Brand } from '../branding.js'
@@ -44,8 +45,9 @@ const INTRO_HEART_PASS: readonly number[] = [
  */
 const VERSION = (() => {
   try {
-    const pkgPath = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'package.json')
-    return (JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string }).version ?? '0.1.0'
+    const root = findPackageRoot(import.meta.url)
+    if (root === undefined) return '0.1.0'
+    return (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: string }).version ?? '0.1.0'
   } catch {
     return '0.1.0'
   }
@@ -493,6 +495,13 @@ export function LogoV2({
   const [driftLine] = React.useState<UpstreamDriftSummary | null | undefined>(() =>
     drift === undefined ? upstreamDriftSummary() : drift,
   )
+  // The notice's reinstall command names the newest validated engine whose
+  // host CLI starts on this Node (the list is oldest first) — not the primary
+  // when this Node is too old for it; none → ask for a Node upgrade instead.
+  const driftRepair = React.useMemo(() => driftLine == null ? undefined : UPSTREAM_VALIDATED_VERSIONS.findLast(version => {
+    const range = upstreamHostNodeRange(version)
+    return range === undefined || satisfies(process.versions.node, range, { includePrerelease: true })
+  }), [driftLine])
   // Indent that centers the tagline under the whale art's bounding box, from
   // the width the line ACTUALLY shows: the star easter egg renders a longer
   // line than `logo-tagline`, so reusing the tagline's width would push it
@@ -736,15 +745,22 @@ export function LogoV2({
             {chrome !== 'minimal' && driftLine != null && (
               <Text color="warning" wrap="wrap">
                 ⚠{' '}
-                {tOr(
-                  `logo-drift-${driftLine.kind}`,
-                  `The dsh engine (${driftLine.versions.join(' / ')}) does not match the validated ${UPSTREAM_VALIDATED_VERSION}; reinstall via npm i -g @deepseek-ai/dsh@${UPSTREAM_VALIDATED_VERSION}.`,
-                  {
+                {driftRepair === undefined
+                  ? tr('logo-drift-node', {
                     installed: driftLine.versions.join(' / '),
                     validated: UPSTREAM_VALIDATED_VERSION,
-                    primary: UPSTREAM_VALIDATED_VERSION,
-                  },
-                )}
+                    node: UPSTREAM_VALIDATED_NODE_RANGE,
+                    current: process.versions.node,
+                  })
+                  : tOr(
+                    `logo-drift-${driftLine.kind}`,
+                    `The dsh engine (${driftLine.versions.join(' / ')}) does not match the validated ${UPSTREAM_VALIDATED_VERSION}; reinstall via npm i -g @deepseek-ai/dsh@${driftRepair}.`,
+                    {
+                      installed: driftLine.versions.join(' / '),
+                      validated: UPSTREAM_VALIDATED_VERSION,
+                      primary: driftRepair,
+                    },
+                  )}
               </Text>
             )}
           </Box>

@@ -67,10 +67,13 @@ const GATES = [
   'verify:plugin-guard',
   'verify:plugin-lifecycle',
   'verify:root-guard-events',
+  'verify:fresh-agent-activation',
   'verify:runtime-themes',
   'verify:theme-hotswap',
   'verify:theme-preview',
   'verify:packaged-presets',
+  'verify:publish-bundles',
+  'verify:preset-deprecation',
   'verify:history-search',
   'verify:initial-prompt',
   'verify:minimal-preset-tools',
@@ -146,6 +149,7 @@ const GATES = [
   'verify:status-fields',
   'verify:plugin-field-order',
   'verify:plugin-field-picker',
+  'verify:mention-providers',
 ]
 
 // The longest gates start first so none of them is left running alone at the

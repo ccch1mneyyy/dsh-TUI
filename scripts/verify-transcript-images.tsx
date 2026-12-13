@@ -13,6 +13,7 @@ import { devNull } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import React from 'react'
+import chalk from 'chalk'
 import xterm from '@xterm/headless'
 import type { ChatRow } from '../src/dsh-adapter/channel.js'
 import { loadSharp, sharpCandidatePaths } from '../src/dsh-adapter/sharp.js'
@@ -595,12 +596,19 @@ await withTerminal(
   true,
 )
 
-// Disabled previews, and the character fallback switched off on the inline
-// main screen, stay metadata-only: no pixel read, no probe.
-for (const [graphics, terminalImages, textFallback] of [[false, true, '0'], [true, false, undefined]] as const) {
+// Disabled previews, no-colour terminals (chalk.level === 0), and the
+// character fallback switched off on the inline main screen all stay
+// metadata-only: no pixel read, no probe.
+for (const [graphics, terminalImages, textFallback, colorLevel] of [
+  [false, true, '0', 3],
+  [false, true, undefined, 0],
+  [true, false, undefined, 3],
+] as const) {
   clearTranscriptImageCacheForTests()
   let fallbackReads = 0
   const previousTextFallback = process.env.DSH_TUI_IMAGE_TEXT_FALLBACK
+  const previousLevel = chalk.level
+  chalk.level = colorLevel
   if (textFallback === undefined) delete process.env.DSH_TUI_IMAGE_TEXT_FALLBACK
   else process.env.DSH_TUI_IMAGE_TEXT_FALLBACK = textFallback
   try {
@@ -611,36 +619,43 @@ for (const [graphics, terminalImages, textFallback] of [[false, true, '0'], [tru
       }]} indent={0} />,
       async (screen, _rerender, rawOutput) => {
         assert.equal(await settled(() => screen().includes('Image · metadata.png')), true)
-        assert.equal(fallbackReads, 0, 'disabled previews and a disabled text fallback never read attachment pixels')
+        assert.equal(fallbackReads, 0, 'disabled previews, no-colour terminals, and a disabled text fallback never read attachment pixels')
         assert.doesNotMatch(rawOutput(), /\x1b_G/u, 'metadata fallback does not probe or render images')
       },
       graphics,
       terminalImages,
     )
   } finally {
+    chalk.level = previousLevel
     if (previousTextFallback === undefined) delete process.env.DSH_TUI_IMAGE_TEXT_FALLBACK
     else process.env.DSH_TUI_IMAGE_TEXT_FALLBACK = previousTextFallback
   }
 }
 
-// The inline main screen cannot paint graphics, so it reads the pixels once
-// and paints character cells (ASCII here: FORCE_COLOR=0) above the label.
+// The inline main screen cannot paint graphics, so in a colour terminal it
+// reads the pixels once and paints coloured character cells above the label.
 {
   clearTranscriptImageCacheForTests()
   let fallbackReads = 0
-  await withTerminal(
-    <TranscriptImages images={[{
-      ...image('inline-cells', 'cells.png'),
-      async read() { fallbackReads += 1; return png },
-    }]} indent={0} />,
-    async (screen, _rerender, rawOutput) => {
-      assert.equal(await settled(() => screen().split('\n')[0]!.includes('-'.repeat(24))), true,
-        `inline thumbnails paint the decoded image as character cells\n${screen()}`)
-      assert.equal(fallbackReads, 1, 'the character fallback decodes once')
-      assert.match(screen(), /Image · cells\.png/u, 'the label stays readable under the cells')
-      assert.doesNotMatch(rawOutput(), /\x1b_G/u, 'the inline fallback never probes or emits graphics')
-    },
-  )
+  const previousLevel = chalk.level
+  chalk.level = 3
+  try {
+    await withTerminal(
+      <TranscriptImages images={[{
+        ...image('inline-cells', 'cells.png'),
+        async read() { fallbackReads += 1; return png },
+      }]} indent={0} />,
+      async (screen, _rerender, rawOutput) => {
+        assert.equal(await settled(() => fallbackReads === 1 && rawOutput().includes('48;2;')), true,
+          `inline thumbnails paint the decoded image as coloured cells\n${screen()}`)
+        assert.equal(fallbackReads, 1, 'the character fallback decodes once')
+        assert.match(screen(), /Image · cells\.png/u, 'the label stays readable under the cells')
+        assert.doesNotMatch(rawOutput(), /\x1b_G/u, 'the inline fallback never probes or emits graphics')
+      },
+    )
+  } finally {
+    chalk.level = previousLevel
+  }
 }
 
 clearTranscriptImageCacheForTests()
@@ -678,6 +693,8 @@ await withTerminal(
 for (const textFallback of ['0', undefined] as const) {
   clearTranscriptImageCacheForTests()
   const previousTextFallback = process.env.DSH_TUI_IMAGE_TEXT_FALLBACK
+  const previousLevel = chalk.level
+  chalk.level = 3
   if (textFallback === undefined) delete process.env.DSH_TUI_IMAGE_TEXT_FALLBACK
   else process.env.DSH_TUI_IMAGE_TEXT_FALLBACK = textFallback
   try {
@@ -703,6 +720,7 @@ for (const textFallback of ['0', undefined] as const) {
       },
     )
   } finally {
+    chalk.level = previousLevel
     if (previousTextFallback === undefined) delete process.env.DSH_TUI_IMAGE_TEXT_FALLBACK
     else process.env.DSH_TUI_IMAGE_TEXT_FALLBACK = previousTextFallback
   }

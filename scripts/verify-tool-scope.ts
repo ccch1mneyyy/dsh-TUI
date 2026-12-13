@@ -9,11 +9,16 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { AGENT_LOOP_CONFIG, NativeTools, sessionLayer } from './lib/dsh-runtime.mjs'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { createToolScope, type ScopedAgentLike } from '../src/dsh-adapter/tool-scope.js'
+import { createToolScope, toolOffered, type ScopedAgentLike } from '../src/dsh-adapter/tool-scope.js'
+import { createReportActions } from '../src/dsh-adapter/channel/reports.js'
+import { createSkillCatalog } from '../src/dsh-adapter/channel/skill-catalog.js'
+import { createChannelOwner } from '../src/dsh-adapter/channel/owner.js'
+import { t } from '../src/i18n.js'
 import * as presets from '../src/dsh-adapter/presets.js'
 import * as teams from '../src/dsh-adapter/team-mode.js'
 
@@ -22,7 +27,62 @@ const definition = (name: string): ToolDefinition => ({
   output: { schema: { type: 'object', properties: {} }, render: () => [] },
   async execute() { return {} },
 })
-const names = (root: Context, scope?: object): string[] => root.tools.definitions(scope).map(tool => tool.name).sort()
+type ToolSource = { get(name: string, scope?: object): ToolDefinition | undefined; getAll(scope?: object): readonly ToolDefinition[] }
+/**
+ * Shaped like 0.3.0 `dsh-tool-registry-ptc`'s PtcToolRegistry: `get`/`getAll`
+ * offer only the `run_code` entry; its registrations and inclusions (the
+ * source `ctx.tools.setRoot()` hands it) are program bindings.
+ */
+const ptcRegistry = () => {
+  const entry = definition('run_code')
+  const own: ToolDefinition[] = []
+  const sources: ToolSource[] = []
+  const remove = <T>(list: T[], item: T) => () => { if (list.includes(item)) list.splice(list.indexOf(item), 1) }
+  return {
+    register(tool: ToolDefinition) { own.push(tool); return remove(own, tool) },
+    include(source: ToolSource) { sources.push(source); return remove(sources, source) },
+    get: (name: string) => name === entry.name ? entry : undefined,
+    getAll: () => [entry],
+    bindings: (scope?: object): readonly ToolDefinition[] => [...own, ...sources.flatMap(source => source.getAll(scope))],
+  }
+}
+const canSetRoot = (root: Context): boolean => typeof (root.tools as unknown as { setRoot?: unknown }).setRoot === 'function'
+
+type SkillHandler = (input: { agent: unknown; rawInput: string }) => Promise<{ kind: string }>
+/** Run one `/skill-x now` gesture through the channel's skill command for `agent`. */
+async function skillGesture(root: Context, agent: object) {
+  const skill = { name: 'skill-x', description: 'skill', provider: 'fixture', invocation: { userInvocable: true }, content: 'BODY' }
+  let reads = 0
+  const delivered: Array<{ text: string; attach?: { source?: unknown } }> = []
+  const handlers: SkillHandler[] = []
+  const owner = createChannelOwner()
+  const ctx = {
+    on: () => () => undefined,
+    get: (name: string) => name === 'skills'
+      ? { snapshot: async () => ({ skills: [skill], complete: true }), get: async () => { reads++; return skill } }
+      : (root as unknown as { get(name: string): unknown }).get(name),
+    logger: { warn() {} },
+  }
+  createSkillCatalog(ctx as never, {
+    owner, agent: () => agent as never, cwd: () => '/tmp', working: () => false,
+    setCommands: () => undefined, commandDescriptions: () => undefined,
+    commandService: { list: () => [], find: () => undefined, register: (entry: { handler: SkillHandler }) => { handlers.push(entry.handler); return () => undefined } } as never,
+    deliverUserText: (text, _placement, attach) => { delivered.push({ text, attach: attach as { source?: unknown } | undefined }) },
+  }).start()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  try {
+    assert.equal(handlers.length, 1, 'the catalog registers the skill command')
+    assert.equal((await handlers[0]!({ agent, rawInput: ' now' })).kind, 'success')
+    return { reads, delivered }
+  } finally {
+    owner.dispose()
+  }
+}
+// 0.2.2 lists a scope's definitions; 0.2.3+ the entries of the root it selects.
+const names = (root: Context, scope?: object): string[] => {
+  const tools = root.tools as unknown as { definitions?(scope?: object): readonly ToolDefinition[]; getAll(scope?: object): readonly ToolDefinition[] }
+  return (tools.definitions?.(scope) ?? tools.getAll(scope)).map(tool => tool.name).sort()
+}
 const owner = () => {
   const releases: Array<() => void> = []
   return {
@@ -30,10 +90,10 @@ const owner = () => {
     dispose() { for (const release of releases.splice(0).reverse()) release() },
   }
 }
-async function toolsRoot(): Promise<Context> {
+async function toolsRoot(nativeRoot = true): Promise<Context> {
   const root = new Context()
-  await root.plugin(SystemPrompt)
-  await root.plugin(ToolsService)
+  // 0.2.3+ SystemPrompt waits on sessionProjections, which waits on sessionData.
+  for (const plugin of [...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolsService, ...nativeRoot ? [NativeTools] : []]) await root.plugin(plugin)
   return root
 }
 let failures = 0
@@ -117,8 +177,8 @@ await check('real created, child, background and parked agents receive restricti
   const root = new Context()
   const lifetime = owner()
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolsService, AgentRegistry]) await root.plugin(plugin)
-    await root.plugin(AgentLoop, { agents: [] })
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolsService, NativeTools, AgentRegistry]) await root.plugin(plugin)
+    await root.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     root.tools.register(definition('create_worktree'))
     let current: ScopedAgentLike | undefined
     createToolScope(root, lifetime.own, () => current)
@@ -150,6 +210,74 @@ await check('real created, child, background and parked agents receive restricti
     assert.deepEqual(names(root, parent.agent), ['another_tool', 'ask_user_question', 'create_worktree'], 'owner cleanup lifts all live masks')
   } finally {
     lifetime.dispose()
+    await root.fiber.dispose()
+  }
+})
+
+await check('a program root offers exactly what its programs bind; a native root only what it lists', async () => {
+  const root = await toolsRoot()
+  // The standard PTC preset loads `dsh-tool-skill`; a custom one keeps only the catalog.
+  const standard = {}
+  const custom = {}
+  const standardScope = createScope(root, standard)
+  const customScope = createScope(root, custom)
+  const withSkill = {}
+  const withoutSkill = {}
+  const withSkillScope = createScope(root, withSkill, { parent: standard })
+  const withoutSkillScope = createScope(root, withoutSkill, { parent: custom })
+  try {
+    standardScope.ctx.get('tools')!.register(definition('skill'))
+    assert.equal(toolOffered(root.tools, 'skill', withSkill), true, 'the native root lists the registration')
+    assert.equal(toolOffered(root.tools, 'skill', withoutSkill), false, 'a native root offers only what it lists')
+    if (!canSetRoot(root)) return
+    const standardRoot = ptcRegistry()
+    const customRoot = ptcRegistry()
+    standardScope.ctx.get('tools')!.setRoot(standardRoot as never)
+    customScope.ctx.get('tools')!.setRoot(customRoot as never)
+    const bound = (registry: ReturnType<typeof ptcRegistry>, scope: object, name: string) => registry.bindings(scope).some(tool => tool.name === name)
+    assert.deepEqual(names(root, withSkill), ['run_code'], 'a program root lists only its entry')
+    assert.equal(bound(standardRoot, withSkill, 'skill'), true)
+    assert.equal(toolOffered(root.tools, 'skill', withSkill), true, 'a program root offers its bound skill')
+    assert.equal(bound(customRoot, withoutSkill, 'skill'), false)
+    assert.equal(toolOffered(root.tools, 'skill', withoutSkill), false, 'a program root without the binding offers no skill')
+    assert.equal(toolOffered(root.tools, 'run_code', withoutSkill), true, 'the program entry itself is offered')
+    // dsh-tool-skill injects the body for a bound skill; otherwise the channel attaches it, once either way.
+    const owned = await skillGesture(root, withSkill)
+    assert.deepEqual(owned.delivered, [{ text: '/skill-x now', attach: undefined }], 'a bound skill tool owns the gesture')
+    assert.equal(owned.reads, 0, 'a bound skill tool needs no local read')
+    const local = await skillGesture(root, withoutSkill)
+    assert.equal(local.delivered.length, 1)
+    assert.equal(local.delivered[0]!.text, '/skill-x now')
+    assert.deepEqual(local.delivered[0]!.attach?.source, { kind: 'skill-invocation', name: 'skill-x', form: 'instructions' }, 'an unbound skill tool keeps the local body fallback')
+    assert.equal(local.reads, 1)
+    const deny = withSkillScope.ctx.get('tools')!.restrict({ deny: ['skill'] })
+    assert.equal(bound(standardRoot, withSkill, 'skill'), false)
+    assert.equal(toolOffered(root.tools, 'skill', withSkill), false, 'a restricted binding is not offered')
+    deny()
+    assert.equal(toolOffered(root.tools, 'skill', withSkill), true, 'lifting the restriction binds it again')
+    assert.equal(toolOffered(root.tools, 'skill', undefined), false, 'the unscoped native root sees no preset registration')
+    assert.equal(toolOffered(undefined, 'skill', withSkill), false, 'no registry offers nothing')
+  } finally {
+    await withSkillScope.dispose()
+    await withoutSkillScope.dispose()
+    await standardScope.dispose()
+    await customScope.dispose()
+    await root.fiber.dispose()
+  }
+})
+
+await check('/mcp lists the MCP tools a program root binds', async () => {
+  const root = await toolsRoot(false)
+  try {
+    if (!canSetRoot(root)) return
+    const program = ptcRegistry()
+    root.tools.setRoot(program as never)
+    root.tools.register(definition('mcp__x__y'))
+    assert.deepEqual(names(root), ['run_code'], 'the unscoped program root lists only its entry')
+    assert.equal(program.bindings().some(tool => tool.name === 'mcp__x__y'), true)
+    const reports = createReportActions(root, {} as never)
+    assert.deepEqual(reports.mcpStatus(), [t('mcp-server-tools', { server: 'x', count: 1, tools: 'y' })])
+  } finally {
     await root.fiber.dispose()
   }
 })
@@ -187,4 +315,4 @@ await check('legacy assembly filtering preserves sections, tool safety and unrel
 })
 
 if (failures > 0) process.exitCode = 1
-console.log(`tool-scope: ${4 - failures}/4 scenarios passed`)
+console.log(`tool-scope: ${6 - failures}/6 scenarios passed`)

@@ -15,7 +15,7 @@
  * 运行：node scripts/verify-cli-subcommands.mjs（不依赖 lib/ 构建产物）
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -173,7 +173,7 @@ for (const alias of ['version', '--version', '-v']) {
       '  printf \'export async function cliUpdate(profile) { console.log(`boot-cli-update profile=${profile}`); return 0 }\' > "$d/lib/types/update.js"\n' +
       'fi\nexit 0\n',
   )
-  writeFileSync(join(bootStub, 'pnpm'), '#!/bin/sh\nexit 0\n')
+  writeFileSync(join(bootStub, 'pnpm'), '#!/bin/sh\nprintf "11.21.0\\n"\n')
   ;(await import('node:fs')).chmodSync(join(bootStub, 'dsh'), 0o755)
   ;(await import('node:fs')).chmodSync(join(bootStub, 'pnpm'), 0o755)
   const r = run(['update'], { PATH: bootStub, DSH_HOME: bootHome })
@@ -198,6 +198,7 @@ for (const alias of ['version', '--version', '-v']) {
   const SECRET = 'sk-hunt-secret-marker'
   const r = run(['doctor'], { PATH: stubDir, DEEPSEEK_API_KEY: SECRET })
   check('doctor 有 dsh/pnpm 时退出 0 并打印版本', r.status === 0 && r.stdout.includes('9.9.9-dsh-stub') && r.stdout.includes('9.9.9-pnpm-stub'), `status=${r.status}`)
+  check('doctor 将 pnpm9 标为不满足安装要求并提示升级', r.stdout.includes('✗ pnpm:') && r.stdout.includes('npm install -g pnpm'))
   check('doctor 报告 profile 版本', r.stdout.includes('1.2.3-stub'))
   check('doctor 报告密钥已设置', r.stdout.includes('已设置'))
   check('doctor 绝不输出密钥值（红线）', !r.stdout.includes(SECRET) && !r.stderr.includes(SECRET))
@@ -219,6 +220,194 @@ for (const alias of ['version', '--version', '-v']) {
   check(
     'doctor 探针输出非版本形状时不转印（wrapper 泄密场景）',
     !r4.stdout.includes(SECRET) && !r4.stderr.includes(SECRET) && r4.stdout.includes('(version unreadable)'),
+  )
+
+  // #2218: same-version launcher/profile drift (stale cordis.patch.yml, stale
+  // bin/dsh-tui.js, or missing profile cordis.patch.yml) must not falsely
+  // report `✓ launcher ↔ profile: aligned`.
+  const syncHome = join(tmp, 'doctor-sync-home')
+  const syncProfilePkg = join(syncHome, 'profiles', 'dsh-tui', 'node_modules', '@deepseek-harness-tui', 'dsh-tui')
+  const syncLauncherPkg = join(tmp, 'doctor-sync-launcher', 'lib', 'node_modules', '@deepseek-harness-tui', 'dsh-tui')
+  mkdirSync(join(syncProfilePkg, 'bin'), { recursive: true })
+  mkdirSync(join(syncLauncherPkg, 'bin'), { recursive: true })
+  const ownPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const syncManifest = JSON.stringify({
+    name: '@deepseek-harness-tui/dsh-tui',
+    version: ownVersion,
+    type: 'module',
+    engines: ownPkg.engines,
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  const launcherBinCopy = join(syncLauncherPkg, 'bin', 'dsh-tui.js')
+  const currentBinBytes = readFileSync(bin)
+  const currentPatchBytes = readFileSync(join(root, 'cordis.patch.yml'))
+  const stalePatchBytes = Buffer.from('- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
+  const age = file => {
+    const old = new Date('2020-01-01T00:00:00Z')
+    utimesSync(file, old, old)
+  }
+  writeFileSync(join(syncLauncherPkg, 'package.json'), syncManifest)
+  writeFileSync(launcherBinCopy, currentBinBytes)
+  writeFileSync(join(syncLauncherPkg, 'cordis.patch.yml'), currentPatchBytes)
+  writeFileSync(join(syncProfilePkg, 'package.json'), syncManifest)
+  writeFileSync(join(syncProfilePkg, 'bin', 'dsh-tui.js'), currentBinBytes)
+  writeFileSync(join(syncProfilePkg, 'cordis.patch.yml'), currentPatchBytes)
+  const runDoctorCopy = (extraEnv = {}) =>
+    spawnSync(process.execPath, [launcherBinCopy, 'doctor'], {
+      encoding: 'utf8',
+      env: {
+        PATH: stubDir,
+        DSH_HOME: syncHome,
+        HOME: fakeUserHome,
+        USERPROFILE: fakeUserHome,
+        DSH_TUI_LANG: 'zh',
+        ...extraEnv,
+      },
+    })
+
+  const syncedZh = runDoctorCopy()
+  const syncedEn = runDoctorCopy({ DSH_TUI_LANG: 'en' })
+  check('doctor (#2218): 同版本且 patch/bin 均一致时报告已对齐 (zh)', syncedZh.status === 0 && syncedZh.stdout.includes('✓ launcher ↔ profile: 已对齐'), syncedZh.stdout)
+  check('doctor (#2218): 同版本且 patch/bin 均一致时报告 aligned (en)', syncedEn.status === 0 && syncedEn.stdout.includes('✓ launcher ↔ profile: aligned') && !/[\u4e00-\u9fff]/.test(syncedEn.stdout), syncedEn.stdout)
+
+  writeFileSync(join(syncLauncherPkg, 'cordis.patch.yml'), stalePatchBytes)
+  age(join(syncLauncherPkg, 'cordis.patch.yml'))
+  const stalePatchZh = runDoctorCopy()
+  const stalePatchEn = runDoctorCopy({ DSH_TUI_LANG: 'en' })
+  check(
+    'doctor (#2218): 同版本但启动器 cordis.patch.yml 滞后时标 ✗ 并给修复指引 (zh)',
+    stalePatchZh.status === 0
+      && stalePatchZh.stdout.includes('✗ launcher ↔ profile:')
+      && stalePatchZh.stdout.includes('cordis.patch.yml')
+      && stalePatchZh.stdout.includes('dsh-tui update')
+      && stalePatchZh.stdout.includes(`npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@${ownVersion}`),
+    stalePatchZh.stdout,
+  )
+  check(
+    'doctor (#2218): 同版本但启动器 cordis.patch.yml 滞后时标 ✗ 且英文无 CJK (en)',
+    stalePatchEn.status === 0
+      && stalePatchEn.stdout.includes('✗ launcher ↔ profile:')
+      && stalePatchEn.stdout.includes('cordis.patch.yml')
+      && stalePatchEn.stdout.includes('dsh-tui update')
+      && stalePatchEn.stdout.includes(`npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@${ownVersion}`)
+      && !/[\u4e00-\u9fff]/.test(stalePatchEn.stdout),
+    stalePatchEn.stdout,
+  )
+  // doctor must stay strictly read-only even when drift is detected.
+  check(
+    'doctor (#2218): 诊断只读，不自动改写滞后的 cordis.patch.yml',
+    readFileSync(join(syncLauncherPkg, 'cordis.patch.yml')).equals(stalePatchBytes),
+  )
+
+  writeFileSync(join(syncLauncherPkg, 'cordis.patch.yml'), currentPatchBytes)
+
+  // Reverse direction: a newer launcher must not be reported as the stale
+  // side; the doctor sends the user to the profile reinstall instead.
+  writeFileSync(join(syncProfilePkg, 'cordis.patch.yml'), stalePatchBytes)
+  age(join(syncProfilePkg, 'cordis.patch.yml'))
+  const reverseStale = runDoctorCopy({ DSH_TUI_LANG: 'en' })
+  check(
+    'doctor (#2218): 启动器较新、profile patch 较旧时指向 profile 重装且不误报 launcher',
+    reverseStale.status === 0
+      && reverseStale.stdout.includes('older than the launcher copy')
+      && reverseStale.stdout.includes(`dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@${ownVersion}`)
+      && !reverseStale.stdout.includes(`npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@${ownVersion}`),
+    reverseStale.stdout,
+  )
+  writeFileSync(join(syncProfilePkg, 'cordis.patch.yml'), currentPatchBytes)
+
+  // pnpm global layouts must get a pnpm repair command (an npm reinstall does
+  // not repair that installation).
+  const pnpmLauncherPkg = join(tmp, 'doctor-sync-pnpm', 'global', '5', 'node_modules', '@deepseek-harness-tui', 'dsh-tui')
+  mkdirSync(join(pnpmLauncherPkg, 'bin'), { recursive: true })
+  writeFileSync(join(pnpmLauncherPkg, 'package.json'), syncManifest)
+  writeFileSync(join(pnpmLauncherPkg, 'bin', 'dsh-tui.js'), currentBinBytes)
+  writeFileSync(join(pnpmLauncherPkg, 'cordis.patch.yml'), stalePatchBytes)
+  age(join(pnpmLauncherPkg, 'cordis.patch.yml'))
+  const pnpmDoctor = spawnSync(process.execPath, [join(pnpmLauncherPkg, 'bin', 'dsh-tui.js'), 'doctor'], {
+    encoding: 'utf8',
+    env: {
+      PATH: stubDir,
+      DSH_HOME: syncHome,
+      HOME: fakeUserHome,
+      USERPROFILE: fakeUserHome,
+      DSH_TUI_LANG: 'en',
+    },
+  })
+  check(
+    'doctor (#2218): pnpm 启动器漂移给出 pnpm 修复命令',
+    pnpmDoctor.status === 0
+      && pnpmDoctor.stdout.includes('✗ launcher ↔ profile:')
+      && pnpmDoctor.stdout.includes(`pnpm add -g --config.auto-install-peers=false @deepseek-harness-tui/dsh-tui@${ownVersion}`)
+      && !pnpmDoctor.stdout.includes('npm install -g --legacy-peer-deps'),
+    pnpmDoctor.stdout,
+  )
+
+  writeFileSync(join(syncProfilePkg, 'bin', 'dsh-tui.js'), '#!/usr/bin/env node\n// newer profile bin\n')
+  const staleBin = runDoctorCopy({ DSH_TUI_LANG: 'en' })
+  check(
+    'doctor (#2218): 同版本但 bin/dsh-tui.js 不一致时标 ✗',
+    staleBin.status === 0
+      && staleBin.stdout.includes('✗ launcher ↔ profile:')
+      && staleBin.stdout.includes('bin/dsh-tui.js'),
+    staleBin.stdout,
+  )
+  writeFileSync(join(syncProfilePkg, 'bin', 'dsh-tui.js'), currentBinBytes)
+
+  rmSync(join(syncProfilePkg, 'cordis.patch.yml'))
+  const missingProfilePatch = runDoctorCopy({ DSH_TUI_LANG: 'en' })
+  check(
+    'doctor (#2218): profile 缺失声明的 cordis.patch.yml 时标 ✗ 并指引 dsh plugin add',
+    missingProfilePatch.status === 0
+      && missingProfilePatch.stdout.includes('✗ launcher ↔ profile:')
+      && missingProfilePatch.stdout.includes('cordis.patch.yml')
+      && missingProfilePatch.stdout.includes(`dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@${ownVersion}`)
+      && !/[\u4e00-\u9fff]/.test(missingProfilePatch.stdout),
+    missingProfilePatch.stdout,
+  )
+}
+
+// --- migrate（顶层分发：profile 的 entry/cli 二选一，不委托）--------------------
+{
+  // `migrate` 与 `update` 一样在角色分支之前处理，import 的是 **profile 的**
+  // 编译产物。entry.js 会先装宿主解析（冷 profile 的框架包解析）；旧 profile
+  // 只有 cli.js，它必须继续可用——升级启动器不等于要求先更新 profile。
+  const migrateHome = join(tmp, 'migrate-home')
+  const pkgDir = join(migrateHome, 'profiles', 'dsh-tui', 'node_modules', '@deepseek-harness-tui', 'dsh-tui')
+  const migrateLib = join(pkgDir, 'lib', 'types', 'dsh-adapter', 'migrate')
+  mkdirSync(migrateLib, { recursive: true })
+  writeFileSync(join(pkgDir, 'package.json'), '{"name":"@deepseek-harness-tui/dsh-tui","version":"9.9.9","type":"module"}')
+  writeFileSync(
+    join(migrateLib, 'cli.js'),
+    'export async function cliMigrate(argv) { console.log(`stub-cli-migrate ${argv.join(",")}`); return 7 }\n',
+  )
+  const legacy = run(['migrate', 'claude-code', '--dry-run'], { DSH_HOME: migrateHome })
+  check(
+    '旧 profile 只有 cli.js 时 migrate 仍直接执行（不要求升级）',
+    legacy.status === 7 && legacy.stdout.includes('stub-cli-migrate claude-code,--dry-run'),
+    `status=${legacy.status}`,
+  )
+  writeFileSync(
+    join(migrateLib, 'entry.js'),
+    'export async function cliMigrate(argv) { console.log(`stub-entry-migrate ${argv.join(",")}`); return 9 }\n',
+  )
+  const withEntry = run(['migrate'], { DSH_HOME: migrateHome })
+  check(
+    '有 entry.js 时 migrate 交给 entry（宿主解析入口）',
+    withEntry.status === 9 && withEntry.stdout.includes('stub-entry-migrate'),
+    `status=${withEntry.status}`,
+  )
+  // 入口存在但加载失败：是依赖/运行问题而不是产物缺失——给净化后的具体原因、
+  // 退出 1，且不再指向 `dsh-tui update`。
+  writeFileSync(join(migrateLib, 'entry.js'), 'throw new Error("stub entry load failure")\n')
+  const broken = run(['migrate'], { DSH_HOME: migrateHome })
+  check(
+    'entry 加载失败时区分于产物缺失（migrate 无法运行 + exit 1）',
+    broken.status === 1
+      && broken.stderr.includes('无法运行')
+      && broken.stderr.includes('stub entry load failure')
+      && !broken.stderr.includes('dsh-tui update'),
+    `status=${broken.status}`,
   )
 }
 

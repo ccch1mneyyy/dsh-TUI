@@ -11,6 +11,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findPackageRoot } from '../utils/packageRoot.js'
 
 const OWNER = '@deepseek-harness-tui/dsh-tui'
 const MARKER = '.dsh-tui-managed.json'
@@ -49,10 +50,15 @@ function readMarker(directory: string): ManagedMarker | undefined {
   return undefined
 }
 
-/** Resolve the package asset in both src/tsx and compiled npm layouts. */
+/** Resolve the package asset in src/tsx, compiled tsc, and bundled ESM layouts. */
 export function packagedPresetRoot(moduleUrl: string = import.meta.url): string {
   const directory = dirname(fileURLToPath(moduleUrl))
-  const candidates = [join(directory, '../../presets'), join(directory, '../../../presets')]
+  const root = findPackageRoot(moduleUrl)
+  const candidates = [
+    join(directory, '../../presets'),
+    join(directory, '../../../presets'),
+    ...(root === undefined ? [] : [join(root, 'presets')]),
+  ]
   const found = candidates.find(candidate => existsSync(candidate))
   if (found === undefined) {
     throw new Error(`dsh-tui: packaged preset root is missing (checked ${candidates.join(', ')})`)

@@ -1,5 +1,5 @@
 /** Host-owned in-process Channel contract. No runtime or upstream imports. */
-import type { ChatRow, AgentStatus, TokenUsage, TurnUsageSummary, TurnOutcome, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, PendingMessage, ChannelSceneMetadata, SubagentState, SubagentControl, BackgroundJobState, JobControl, StagedImageInput, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PresetOption, LlmModelInfo, LlmProviderInfo, SkillInfo, CredentialStatus, AgentViewRow, AgentViewDispatchResult, BackgroundResult, RawTrajEvent, TrajectoryLane, TrajectorySource, ChannelSelection, AttachedContext, CompactionStatus, ContextOccupancy, ContextBreakdown, TeamView, ChannelCapabilities, ChannelCostReport, ChannelRateLimit, ChannelSessionRef, BackendModeOption, BackendChannelOption, BackendChannelInput } from './channel-view.js'
+import type { ChatRow, AgentStatus, TokenUsage, TurnUsageSummary, TurnOutcome, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, PendingMessage, ChannelSceneMetadata, SubagentState, SubagentControl, BackgroundJobState, JobControl, StagedImageInput, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PresetOption, LlmModelInfo, LlmProviderInfo, SkillInfo, CredentialStatus, AgentViewRow, AgentViewDispatchResult, BackgroundResult, RawTrajEvent, TrajectoryLane, TrajectorySource, ChannelSelection, AttachedContext, CompactionStatus, ContextOccupancy, ContextBreakdown, TeamView, TimelineView, TimelineEditRequest, TimelineEditOutcome, ExecutionHost, ChannelCapabilities, ChannelCostReport, ChannelRateLimit, ChannelSessionRef, BackendModeOption, BackendChannelOption, BackendChannelInput } from './channel-view.js'
 import type { SpinnerMode, ToolBackground, ScrollGutterMode, PageMarginSetting, StatusBarConfig, SessionModeSpec, SplashFontSetting, JobGroupFoldMode, BrandSetting } from './channel-display.js'
 import type { LocalCommand, CommandCompletion, BalanceResult, FileCandidate, RecapOutcome } from './channel-catalog.js'
 import type { AgentCapabilities } from './channel-capabilities.js'
@@ -13,6 +13,28 @@ export interface BackendAuthHost {
   login(present: (oauth: OAuthSetupHost, provider: string) => Promise<'added' | 'updated' | 'deleted' | 'signed-out' | 'cancelled' | 'failed'>): Promise<void>
   /** Remove only this backend's host OAuth credential, never its native login. */
   logout?(): Promise<boolean>
+}
+
+/** A bundle entry projected for the plugins side panel. Backend-neutral:
+ *  only scalar fields the panel renders, no host-package types. */
+export interface PluginPanelBundle {
+  readonly name: string
+  readonly title: string
+  readonly version: string | undefined
+  readonly enabled: boolean
+  /** True when the bundle was installed by the user (not composition-owned). */
+  readonly installed: boolean
+  readonly removable: boolean
+  /** True when the bundle is an optional feature the installation supplies. */
+  readonly optional: boolean
+  readonly readOnlyReason: string | undefined
+  readonly error: { readonly code: string } | undefined
+  /** UI grouping hint. */
+  readonly group: 'extra' | 'experimental' | 'base'
+  /** Number of loader entries this bundle contributes. */
+  readonly rows: number
+  /** Number of patch overrides this bundle applies. */
+  readonly overrides: number
 }
 
 /** Relay profile management for the bound backend session. */
@@ -234,6 +256,18 @@ export interface ChannelUi {
    * backend has no teams, or the team is only its implicit Lead.
    */
   readonly team: TeamView | undefined
+  /**
+   * The task timeline of the session on screen (DSH: the optional timeline
+   * bundle's `timeline` session projection). `undefined` when the backend
+   * publishes none — the bundle is off, or the backend has no timeline.
+   * Required-and-undefined for the same inventory reason as `team`.
+   */
+  readonly timeline: TimelineView | undefined
+  /**
+   * The non-local execution host the session's tool calls target (DSH: the
+   * `workingDirectoryHost` projection). `undefined` while they run locally.
+   */
+  readonly executionHost: ExecutionHost | undefined
   /** Output tokens per second of the current/last turn's response, when known. */
   readonly tps: number | undefined
   /** Per-turn tps samples (sparkline history), oldest first. */
@@ -634,6 +668,14 @@ export interface ChannelUi {
   /** `/goal` on a session with the typed `goals` capability; undefined
    *  otherwise (DSH's /goal is its command registry row). */
   backendGoals(): BackendGoalsHost | undefined
+  /**
+   * Apply one user edit to the session's task timeline (priority, pause or
+   * continue request, discussion note, tree removal) through the backend's
+   * own timeline service. A request or note is also posted to the
+   * conversation, as the web client does. Never throws: a missing service,
+   * a busy session or a backend refusal resolves `{ ok: false }`.
+   */
+  editTimeline(request: TimelineEditRequest): Promise<TimelineEditOutcome>
   /** Read the official permission preset roster and current identity. */
   permissionPresets(): PermissionPresetSnapshot
   /**
@@ -786,6 +828,17 @@ export interface ChannelUi {
    *  the profile's bundles and rows from the host plugin service. The service
    *  is optional: an absent one answers with the diagnostics and a reason. */
   pluginsInfo(args: string): Promise<string[]>
+  /** Structured bundle data for the plugins side panel. Each entry carries
+   *  only the scalar fields the panel needs; the service is optional — an
+   *  absent one answers with an empty array. */
+  pluginPanelBundles(): Promise<readonly PluginPanelBundle[]>
+  /** Whether this launch has the optional profile plugin service. The panel
+   *  uses this to distinguish "service absent" from "service present, no
+   *  bundles": `pluginPanelBundles()` answers `[]` for both. */
+  pluginPanelAvailable(): boolean
+  /** Subscribe to host plugin-manager bundle changes (`plugin-manager/changed`).
+   *  Returns an unsubscribe function. */
+  subscribePluginBundles(listener: () => void): () => void
   /** Subagent rows for `/agents` (DSH subagent service; empty message when
    *  the service is absent). */
   listSubagents(): Promise<string[]>

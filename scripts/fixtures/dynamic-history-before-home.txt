@@ -1,0 +1,4 @@
+await import('../src/history.js')
+process.env.HOME = 'fixture-home'
+process.env.USERPROFILE = 'fixture-home'
+const { Chat } = await import('../src/screens/Chat.js')
