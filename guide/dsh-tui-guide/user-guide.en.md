@@ -384,6 +384,7 @@ The command menu = built-in commands (aliases included) + DSH registry commands 
 | `/clear` | none | clear the current session view (reset expand/selection state) |
 | `/compact` | none | compact session history (prompts when nothing to compact) |
 | `/export` | none | export the session as Markdown to the project the session opened in (an Agent `working_directory` cd does not move it) |
+| `/copy` | `[N]` | copy the latest assistant reply (raw Markdown) to the clipboard; `N` = Nth-latest reply (1 = latest, default 1); refused while the reply is still streaming, and asks for `/export` when a folded reply cannot be restored |
 | `/btw` | `<问题>` | side question: single turn, no tools, doesn't interrupt the main turn, not written to history |
 | `/trace` | none | open the trace scene (same as `Ctrl+T`) |
 | `/rewind` | none | rewind selector (same as double-press Esc on empty input); **a running turn is cancelled first** |

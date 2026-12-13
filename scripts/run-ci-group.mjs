@@ -969,6 +969,14 @@ const GROUPS = {
 // （门禁必须全部走表，提示与标注才不会漂移；新增门禁不得自带字面量 key）。
 // 浏览型命令（`/resume`）保留 key 但走 GRAY_ZONE_EXEMPT_COMMANDS 留在正常区。
     ["verify-command-hold", ['node', '--import', 'tsx/esm', 'scripts/verify-command-hold.ts']],
+// `/copy [N]` 回归：参数只收正整数；一条回复 = 一个回合的最后一段非空
+// assistant 文本（工具调用分隔不另算一条）；流式回复拒绝；折叠回复先从
+// durable record 恢复再复制，仍折叠则拒绝而不是复制 200 字预览；历史前插
+// 不改变「倒数第 N 条」。
+    ["verify-copy-command", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command.ts']],
+// `/copy` 端到端：真实 Chat + 假 channel，输入 `/copy` 后 OSC 52 携带
+// 原始 Markdown、toast 报告字符数、回复仍留在转录。
+    ["verify-copy-command-chat", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command-chat.tsx']],
     ['verify-shell-compat', ['node', 'scripts/verify-shell-compat.mjs']],
 // 底栏 git 分支跟随工作区 HEAD（真实 channel + 假 shell + 自造 .git）：HEAD 改写后
 // 不重建 channel 即跟随、detached 清空而非留旧值、HEAD 未变不重探不重绘、
