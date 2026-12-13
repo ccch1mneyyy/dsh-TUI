@@ -1898,9 +1898,15 @@ function launcherArgvBin(): string | undefined {
 interface OwnLauncherPackage {
   readonly dir: string
   readonly bin: Buffer
+  readonly binMtimeMs: number
   readonly manifest: Buffer
+  readonly manifestMtimeMs: number
   readonly version: string
-  readonly patches: readonly { readonly rel: string; readonly content: Buffer }[]
+  readonly patches: readonly {
+    readonly rel: string
+    readonly content: Buffer
+    readonly mtimeMs: number
+  }[]
 }
 
 /**
@@ -1954,27 +1960,46 @@ function readOwnLauncherPackage(): OwnLauncherPackage | undefined {
     const version = typeof parsed.version === 'string' ? valid(parsed.version) : null
     // Without a comparable version the downgrade rule cannot be honoured.
     if (version === null) return undefined
+    const manifestMtimeMs = statSync(join(dir, 'package.json')).mtimeMs
     const bin = readFileSync(join(dir, 'bin', 'dsh-tui.js'))
     if (bin.length === 0) return undefined
+    const binMtimeMs = statSync(join(dir, 'bin', 'dsh-tui.js')).mtimeMs
     const patchPaths = declaredBundlePatchPaths(dir, parsed)
     if (patchPaths === undefined) return undefined
-    const patches: { readonly rel: string; readonly content: Buffer }[] = []
+    const patches: {
+      readonly rel: string
+      readonly content: Buffer
+      readonly mtimeMs: number
+    }[] = []
     for (const rel of patchPaths) {
       const full = join(dir, rel)
       if (!realpathSync(full).startsWith(dirPrefix)) return undefined
       const content = readFileSync(full)
       if (content.length === 0) return undefined
-      patches.push({ rel, content })
+      patches.push({ rel, content, mtimeMs: statSync(full).mtimeMs })
     }
-    return { dir, bin, manifest, version, patches }
+    return { dir, bin, binMtimeMs, manifest, manifestMtimeMs, version, patches }
   } catch {
     // Missing or invalid package files prevent launcher migration.
     return undefined
   }
 }
 
-function bundlePatchesMatchDestination(own: OwnLauncherPackage, destination: string): boolean {
+/**
+ * Whether every file the migration would write already matches byte-for-byte.
+ * Content only: the caller decides whether a mismatch is in the repairable
+ * direction (see `launcherFilesDrifted`).
+ */
+function launcherFilesMatchDestination(own: OwnLauncherPackage, destination: string): boolean {
   const destPrefix = destination.endsWith(sep) ? destination : `${destination}${sep}`
+  const binPath = resolve(destination, 'bin', 'dsh-tui.js')
+  if (!binPath.startsWith(destPrefix)) return false
+  try {
+    if (lstatSync(binPath).isSymbolicLink()) return false
+    if (!readFileSync(binPath).equals(own.bin)) return false
+  } catch {
+    return false
+  }
   for (const patch of own.patches) {
     const destPath = resolve(destination, patch.rel)
     if (!destPath.startsWith(destPrefix)) return false
@@ -1989,17 +2014,42 @@ function bundlePatchesMatchDestination(own: OwnLauncherPackage, destination: str
 }
 
 /**
- * Whether a same-version npm global launcher still carries stale or missing
- * bundle patch files (e.g. an older `/update` copied only `bin/dsh-tui.js`
- * and `package.json`, leaving an older `cordis.patch.yml` behind; issue #2218).
+ * Whether a same-version launcher still carries stale or missing launcher
+ * files (e.g. an older `/update` copied only `bin/dsh-tui.js` and
+ * `package.json`, leaving an older `cordis.patch.yml` behind; issue #2218).
  * Only compares when our own package on disk is already at `targetVersion` so
  * pre-update planning never compares an older profile against a newer target.
+ *
+ * A byte difference alone does not prove which side is stale: the profile can
+ * itself be the half-installed copy. Repair only when the destination file is
+ * missing or older than this package's file; an equal or newer destination is
+ * left untouched and reported by the launcher/doctor instead. This is the
+ * direction that #2218 describes (the global copy was written last, with an
+ * older patch); the reverse must never overwrite a current global copy with a
+ * stale profile one.
  */
-function launcherBundlePatchDrifted(destination: string, targetVersion: string): boolean {
+function launcherFilesDrifted(destination: string, targetVersion: string): boolean {
   const own = readOwnLauncherPackage()
-  if (own === undefined || own.version !== targetVersion || own.patches.length === 0) return false
+  if (own === undefined || own.version !== targetVersion) return false
   if (own.dir === destination) return false
-  return !bundlePatchesMatchDestination(own, destination)
+  const destPrefix = destination.endsWith(sep) ? destination : `${destination}${sep}`
+  const destinationIsStale = (destPath: string, sourceMtimeMs: number, source: Buffer): boolean => {
+    if (!destPath.startsWith(destPrefix)) return false
+    try {
+      if (lstatSync(destPath).isSymbolicLink()) return false
+      const bytes = readFileSync(destPath)
+      // A zero-byte file is a broken write, not a newer copy.
+      if (bytes.length === 0) return true
+      if (bytes.equals(source)) return false
+      return statSync(destPath).mtimeMs < sourceMtimeMs
+    } catch {
+      // Missing destination files are repairable; unreadable ones are not.
+      return !existsSync(destPath)
+    }
+  }
+  if (destinationIsStale(resolve(destination, 'bin', 'dsh-tui.js'), own.binMtimeMs, own.bin)) return true
+  return own.patches.some(patch =>
+    destinationIsStale(resolve(destination, patch.rel), patch.mtimeMs, patch.content))
 }
 
 /**
@@ -2019,11 +2069,13 @@ function launcherBundlePatchDrifted(destination: string, targetVersion: string):
  *
  * Never downgrades: a destination ahead of this copy stays untouched (only an
  * unreadable version is repaired, since it cannot be proven newer). An install
- * at the same version is repaired only when a declared bundle patch file is
- * missing or differs from this package. Source checkouts, `npm link` targets
- * and direct `dsh --profile` boots resolve nothing — the migration is a silent
- * no-op there. Write failures (permissions, locked files) are equally silent:
- * the launcher-alignment warning remains the fallback diagnosis.
+ * at the same version is repaired only when a launcher file is missing or
+ * older than this package's file; an equal-or-newer destination is left to the
+ * caller's warning (it may be the more current copy). Source checkouts,
+ * `npm link` targets and direct `dsh --profile` boots resolve nothing — the
+ * migration is a silent no-op there. Write failures (permissions, locked
+ * files) are equally silent: the launcher-alignment warning remains the
+ * fallback diagnosis.
  *
  * @param target - Launcher bin path or package dir; defaults to argv[1].
  * @returns true when the global launcher files were replaced.
@@ -2048,8 +2100,9 @@ export function migrateGlobalLauncher(target?: string): boolean {
   if (own.dir === destination) return false
   const destinationVersion = launcherManifest(destination)?.version
   if (destinationVersion !== undefined && !isVersionNewer(own.version, destinationVersion)) {
-    if (destinationVersion !== own.version || bundlePatchesMatchDestination(own, destination)) return false
+    if (destinationVersion !== own.version || launcherFilesMatchDestination(own, destination)) return false
   }
+  const sameVersion = destinationVersion === own.version
   try {
     // Each rename is atomic, not the full set; `package.json` is written last
     // so an interrupted migration stays detectable and retryable. The
@@ -2057,7 +2110,10 @@ export function migrateGlobalLauncher(target?: string): boolean {
     // otherwise land as 0644 under the default umask, and the npm bin symlink
     // pointing here would stop being executable (EACCES on the next launch).
     const replace = (path: string, content: Buffer, fallbackMode: number): void => {
-      const staged = `${path}.dsh-tui-migrate`
+      // A normal launch can now repair the same install; a fixed staging name
+      // lets two repairs truncate/rename the same inode. Keep every writer's
+      // staging file private (write with O_EXCL) and clean up only our own.
+      const staged = `${path}.dsh-tui-${process.pid}-${randomUUID()}.migrate`
       let mode = fallbackMode
       try {
         const info = lstatSync(path)
@@ -2065,7 +2121,7 @@ export function migrateGlobalLauncher(target?: string): boolean {
       } catch {
         // Missing destination: the caller's fallback is the contract.
       }
-      writeFileSync(staged, content, { mode })
+      writeFileSync(staged, content, { mode, flag: 'wx' })
       try {
         // writeFileSync filters the mode through umask; restore the exact bits
         // before the atomic rename so the executable bit cannot be lost.
@@ -2081,15 +2137,40 @@ export function migrateGlobalLauncher(target?: string): boolean {
       }
     }
     const destPrefix = destination.endsWith(sep) ? destination : `${destination}${sep}`
-    replace(join(destination, 'bin', 'dsh-tui.js'), own.bin, 0o755)
+    const destinationIsStale = (destPath: string, content: Buffer, sourceMtimeMs: number): boolean => {
+      if (!sameVersion) return true
+      if (!destPath.startsWith(destPrefix)) return false
+      try {
+        if (lstatSync(destPath).isSymbolicLink()) return false
+        const bytes = readFileSync(destPath)
+        // A zero-byte file is a broken write, not a newer copy.
+        if (bytes.length === 0) return true
+        if (bytes.equals(content)) return false
+        return statSync(destPath).mtimeMs < sourceMtimeMs
+      } catch {
+        return !existsSync(destPath)
+      }
+    }
+    let replaced = false
+    const replaceIfStale = (
+      path: string,
+      content: Buffer,
+      fallbackMode: number,
+      sourceMtimeMs: number,
+    ): void => {
+      if (!destinationIsStale(path, content, sourceMtimeMs)) return
+      replace(path, content, fallbackMode)
+      replaced = true
+    }
+    replaceIfStale(join(destination, 'bin', 'dsh-tui.js'), own.bin, 0o755, own.binMtimeMs)
     for (const patch of own.patches) {
       const destPath = resolve(destination, patch.rel)
       if (!destPath.startsWith(destPrefix)) return false
       mkdirSync(dirname(destPath), { recursive: true })
-      replace(destPath, patch.content, 0o644)
+      replaceIfStale(destPath, patch.content, 0o644, patch.mtimeMs)
     }
-    replace(join(destination, 'package.json'), own.manifest, 0o644)
-    return true
+    replaceIfStale(join(destination, 'package.json'), own.manifest, 0o644, own.manifestMtimeMs)
+    return replaced
   } catch {
     // Keep the alignment warning as the permission/locked-file fallback.
     return false
@@ -2246,7 +2327,9 @@ function pnpmGroupSpecs(target: GlobalLauncherTarget, version: string): string[]
  * npm layouts get the atomic file overwrite `migrateGlobalLauncher` has always
  * done. pnpm installs are updated with `pnpm add -g`: their bin is a shim over
  * the store, and writing through the store's symlinks would corrupt the next
- * install's bookkeeping.
+ * install's bookkeeping. Same-version file drift (a patch or the bin left
+ * behind by an older `/update`) also reaches the owning package manager; only
+ * a destination file that is missing or older than the profile copy counts.
  *
  * Returns a printable repair command on failure. The caller decides whether
  * restarting is safe: after an engine advance, the old launcher may no longer
@@ -2284,9 +2367,9 @@ export async function alignGlobalLauncher(
     return { kind: 'none', reason: 'absent' }
   }
   const patchDrifted = target.version === targetVersion
-    && target.layout === 'npm'
+    && (target.layout === 'npm' || target.layout === 'pnpm')
     && target.packageDir !== undefined
-    && launcherBundlePatchDrifted(target.packageDir, targetVersion)
+    && launcherFilesDrifted(target.packageDir, targetVersion)
   if (target.version === targetVersion && !patchDrifted) return { kind: 'none', reason: 'aligned' }
   // Never downgrade: an install ahead of this copy is the user's explicit
   // choice (a newer line); only report the drift.
@@ -2759,9 +2842,9 @@ function planLauncherStep(input: {
     return { kind: 'none', reason: 'absent' }
   }
   const patchDrifted = target.version === input.targetVersion
-    && target.layout === 'npm'
+    && (target.layout === 'npm' || target.layout === 'pnpm')
     && target.packageDir !== undefined
-    && launcherBundlePatchDrifted(target.packageDir, input.targetVersion)
+    && launcherFilesDrifted(target.packageDir, input.targetVersion)
   if (target.version === input.targetVersion && !patchDrifted) {
     return { kind: 'none', reason: 'aligned', from: target.version }
   }

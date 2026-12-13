@@ -32,7 +32,7 @@
  * 零 lib/ 依赖；改 lang 判定时两边一起改。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -530,10 +530,14 @@ const MSG = {
       aligned: 'aligned',
       profileNewer: v => `profile is newer — align the launcher:  npm install -g ${PACKAGE}@${v}`,
       profileOlder: v => `profile is older — align it:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
-      launcherFilesOutOfSync: (file, v) =>
-        `launcher file ${file} is out of sync — run \`dsh-tui update\` (or \`npm install -g --legacy-peer-deps ${PACKAGE}@${v}\`)`,
+      launcherFilesOutOfSync: (file, v, pm) =>
+        `launcher file ${file} is out of sync — run \`dsh-tui update\` (or \`${launchInstallCommand(pm, v)}\`)`,
       profileFileMissing: (file, v) =>
         `profile file ${file} is missing — align it:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      profileFileStale: (file, v) =>
+        `profile file ${file} is older than the launcher copy — reinstall the profile:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      filesDifferUnknown: (file, v) =>
+        `launcher and profile file ${file} differ and neither is provably newer — reinstall the profile:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}  (or \`dsh-tui update\`)`,
       keySet: 'set',
       keySetEnv: 'set (environment)',
       keySetStore: 'set (DSH credential store)',
@@ -549,10 +553,14 @@ const MSG = {
       aligned: '已对齐',
       profileNewer: v => `profile 较新——对齐启动器：  npm install -g ${PACKAGE}@${v}`,
       profileOlder: v => `profile 较旧——对齐它：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
-      launcherFilesOutOfSync: (file, v) =>
-        `启动器文件 ${file} 未同步——运行 \`dsh-tui update\`（或 \`npm install -g --legacy-peer-deps ${PACKAGE}@${v}\`）`,
+      launcherFilesOutOfSync: (file, v, pm) =>
+        `启动器文件 ${file} 未同步——运行 \`dsh-tui update\`（或 \`${launchInstallCommand(pm, v)}\`）`,
       profileFileMissing: (file, v) =>
         `profile 文件 ${file} 缺失——修复它：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      profileFileStale: (file, v) =>
+        `profile 文件 ${file} 比启动器副本旧——重装 profile：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      filesDifferUnknown: (file, v) =>
+        `启动器与 profile 的文件 ${file} 不一致，且无法证明哪一侧更新——请重装 profile：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}（或 \`dsh-tui update\`）`,
       keySet: '已设置',
       keySetEnv: '已设置（环境变量）',
       keySetStore: '已设置（DSH 凭据库）',
@@ -775,6 +783,11 @@ const readPnpmStatus = () => {
   return { supported, detail }
 }
 
+const launchInstallCommand = (pm, v) => pm === 'pnpm'
+  ? `pnpm add -g --config.auto-install-peers=false ${PACKAGE}@${v}`
+  : `npm install -g --legacy-peer-deps ${PACKAGE}@${v}`
+const launcherPackageManager = root => /[\\/]global[\\/](?:v?\d+)[\\/]/u.test(root) ? 'pnpm' : 'npm'
+const isInstalledLauncher = root => /[\\/]node_modules[\\/]/u.test(root)
 const declaredBundlePatches = (pkgRoot, pkg) => {
   const raw = pkg?.dsh?.bundle?.patch
   if (raw === undefined) return []
@@ -802,9 +815,9 @@ const declaredBundlePatches = (pkgRoot, pkg) => {
   }
   return paths
 }
-const readFileBytes = file => {
+const readFileInfo = file => {
   try {
-    return readFileSync(file)
+    return { bytes: readFileSync(file), mtimeMs: statSync(file).mtimeMs }
   } catch {
     return undefined
   }
@@ -814,12 +827,17 @@ const readFileBytes = file => {
  * version: an older npm `/update` replaced only `bin/dsh-tui.js` and
  * `package.json`, leaving `cordis.patch.yml` stale (issue #2218).
  *
+ * Equal versions do not prove which copy is stale. Only report the launcher
+ * as the stale side when its file is missing or older; a newer/equal launcher
+ * file is reported as a profile-side issue so the startup bridge never
+ * overwrites a current global copy with a stale profile one.
+ *
  * @param {string} ownRoot - Launcher package root.
  * @param {any} ownPkg - Parsed launcher package.json.
  * @param {string} profileRoot - Profile package root.
  * @param {any} profilePkg - Parsed profile package.json.
  * @param {{ checkBin?: boolean }} [options] - Whether to compare bin/dsh-tui.js.
- * @returns {{ side: 'launcher' | 'profile', file: string } | undefined}
+ * @returns {{ side: 'launcher' | 'profile', reason: 'missing' | 'stale' | 'unknown', file: string } | undefined}
  */
 const findLauncherSyncIssue = (ownRoot, ownPkg, profileRoot, profilePkg, { checkBin = true } = {}) => {
   const profilePatches = declaredBundlePatches(profileRoot, profilePkg)
@@ -830,28 +848,38 @@ const findLauncherSyncIssue = (ownRoot, ownPkg, profileRoot, profilePkg, { check
       ? ['cordis.patch.yml']
       : []
   for (const rel of patchList) {
-    const profileBytes = readFileBytes(join(profileRoot, rel))
-    if (profileBytes === undefined || profileBytes.length === 0) {
-      return { side: 'profile', file: rel.replaceAll('\\', '/') }
+    const file = rel.replaceAll('\\', '/')
+    const profile = readFileInfo(join(profileRoot, rel))
+    if (profile === undefined || profile.bytes.length === 0) {
+      return { side: 'profile', reason: 'missing', file }
     }
-    const ownBytes = readFileBytes(join(ownRoot, rel))
-    if (ownBytes === undefined || !ownBytes.equals(profileBytes)) {
-      return { side: 'launcher', file: rel.replaceAll('\\', '/') }
-    }
+    const own = readFileInfo(join(ownRoot, rel))
+    if (own === undefined || own.bytes.length === 0) return { side: 'launcher', reason: 'missing', file }
+    if (own.bytes.equals(profile.bytes)) continue
+    if (own.mtimeMs > profile.mtimeMs) return { side: 'profile', reason: 'stale', file }
+    if (own.mtimeMs < profile.mtimeMs) return { side: 'launcher', reason: 'stale', file }
+    return { side: 'profile', reason: 'unknown', file }
   }
   if (ownPatches !== undefined) {
     for (const rel of ownPatches) {
-      const ownBytes = readFileBytes(join(ownRoot, rel))
-      if (ownBytes === undefined || ownBytes.length === 0) {
-        return { side: 'launcher', file: rel.replaceAll('\\', '/') }
+      const own = readFileInfo(join(ownRoot, rel))
+      if (own === undefined || own.bytes.length === 0) {
+        return { side: 'launcher', reason: 'missing', file: rel.replaceAll('\\', '/') }
       }
     }
   }
   if (checkBin) {
-    const profileBinBytes = readFileBytes(join(profileRoot, 'bin', 'dsh-tui.js'))
-    const ownBinBytes = readFileBytes(join(ownRoot, 'bin', 'dsh-tui.js'))
-    if (profileBinBytes !== undefined && (ownBinBytes === undefined || !ownBinBytes.equals(profileBinBytes))) {
-      return { side: 'launcher', file: 'bin/dsh-tui.js' }
+    const file = 'bin/dsh-tui.js'
+    const profile = readFileInfo(join(profileRoot, file))
+    if (profile !== undefined) {
+      if (profile.bytes.length === 0) return { side: 'profile', reason: 'missing', file }
+      const own = readFileInfo(join(ownRoot, file))
+      if (own === undefined || own.bytes.length === 0) return { side: 'launcher', reason: 'missing', file }
+      if (!own.bytes.equals(profile.bytes)) {
+        if (own.mtimeMs > profile.mtimeMs) return { side: 'profile', reason: 'stale', file }
+        if (own.mtimeMs < profile.mtimeMs) return { side: 'launcher', reason: 'stale', file }
+        return { side: 'profile', reason: 'unknown', file }
+      }
     }
   }
   return undefined
@@ -887,13 +915,22 @@ const runDoctorChecks = () => {
     report(true, 'profile', `${profileVersion}  (${profileDir})`)
     if (ownVersion !== undefined && !runningInsideProfile) {
       if (profileVersion === ownVersion) {
-        const syncIssue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, profilePkg)
-        if (syncIssue === undefined) {
+        if (!isInstalledLauncher(ownDir)) {
           report(true, 'launcher ↔ profile', L.aligned)
-        } else if (syncIssue.side === 'profile') {
-          report(false, 'launcher ↔ profile', L.profileFileMissing(syncIssue.file, profileVersion))
         } else {
-          report(false, 'launcher ↔ profile', L.launcherFilesOutOfSync(syncIssue.file, profileVersion))
+          const syncIssue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, profilePkg)
+          if (syncIssue === undefined) {
+            report(true, 'launcher ↔ profile', L.aligned)
+          } else if (syncIssue.side === 'profile') {
+            report(false, 'launcher ↔ profile', syncIssue.reason === 'missing'
+              ? L.profileFileMissing(syncIssue.file, profileVersion)
+              : syncIssue.reason === 'stale'
+                ? L.profileFileStale(syncIssue.file, profileVersion)
+                : L.filesDifferUnknown(syncIssue.file, profileVersion))
+          } else {
+            report(false, 'launcher ↔ profile', L.launcherFilesOutOfSync(
+              syncIssue.file, profileVersion, launcherPackageManager(ownDir)))
+          }
         }
       } else if (isVersionNewer(profileVersion, ownVersion)) {
         report(false, 'launcher ↔ profile', L.profileNewer(profileVersion))
@@ -1603,7 +1640,11 @@ const repairLauncherBundlePatch = async () => {
 const checkProfileAlignment = async installedVersion => {
   if (installedVersion === undefined || ownVersion === undefined) return
   if (installedVersion === ownVersion) {
+    // A source checkout is not an installed launcher; comparing its files
+    // with the profile would only produce a misleading repair command.
+    if (!isInstalledLauncher(ownDir)) return
     const installedPkg = readJson(installedPkgPath)
+    const pm = launcherPackageManager(ownDir)
     let issue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, installedPkg, { checkBin: false })
     if (issue === undefined) return
     if (issue.side === 'launcher' && await repairLauncherBundlePatch()) {
@@ -1611,15 +1652,19 @@ const checkProfileAlignment = async installedVersion => {
       if (issue === undefined) return
     }
     if (issue.side === 'profile') {
+      const command = `dsh plugin --profile ${PROFILE} add ${PACKAGE}@${installedVersion}`
       console.error(
-        `[dsh-tui] note: profile file ${issue.file} is missing for v${installedVersion}.\n` +
-          `  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${installedVersion}`,
+        issue.reason === 'missing'
+          ? `[dsh-tui] note: profile file ${issue.file} is missing for v${installedVersion}.\n  ${command}`
+          : issue.reason === 'stale'
+            ? `[dsh-tui] note: profile file ${issue.file} is older than the launcher copy for v${installedVersion}.\n  ${command}`
+            : `[dsh-tui] note: launcher and profile file ${issue.file} differ for v${installedVersion} and neither is provably newer.\n  ${command}`,
       )
     } else {
       console.error(
         `[dsh-tui] note: launcher file ${issue.file} is out of sync with profile v${installedVersion}.\n` +
           `  dsh-tui update\n` +
-          `  (or: npm install -g --legacy-peer-deps ${PACKAGE}@${installedVersion})`,
+          `  (or: ${launchInstallCommand(pm, installedVersion)})`,
       )
     }
     return

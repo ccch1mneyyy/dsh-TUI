@@ -229,8 +229,9 @@ dsh 意外结束时，安全模式提供只读的环境诊断、profile 插件�
    的检查与保留指引。
 3. **全局 `dsh-tui` 启动器**：npm 布局逐文件原子替换（依次替换 `bin/dsh-tui.js`、
    `dsh.bundle.patch` 声明的 `cordis.patch.yml`，最后替换 `package.json`；中途
-   失败时 `package.json` 保持旧版本，可重试；同版本但 `cordis.patch.yml` 漂移的
-   半更新安装也会被自动补齐），pnpm 布局仅在
+   失败时 `package.json` 保持旧版本，可重试；同版本下只有启动器文件缺失或比
+   profile 旧时才自动补齐，启动器更新时只提示重装 profile、不覆盖；普通启动
+   也做同样的启动器侧自愈，受 `DSH_TUI_UPDATE_LAUNCHER=0` 控制），pnpm 布局仅在
    确认组内只有启动器时走 `pnpm add -g`，多成员组或无法确定的组保持原样（细节见下）。
 
 执行顺序固定为 TUI → 引擎 → 启动器：TUI 安装失败时引擎原样未动，旧组合通常仍
@@ -298,7 +299,9 @@ pnpm add -g --config.auto-install-peers=false @deepseek-harness-tui/dsh-tui@late
 `cordis.patch.yml`，最后 rename `package.json`；中途失败则保持旧 `package.json`
 以便重试，启动器步骤按失败报告；引擎已推进时拒绝重启，未推进时仍可重启；若历史更新
 留下了版本号相同但 `cordis.patch.yml` 滞后的半更新状态，`dsh-tui doctor` 会标出
-差异，`/update` 与 `dsh-tui update` 也会自动补齐），并且需要匹配的全局 bin 链接或 shim——项目内 npm/npx 安装不会被覆写。
+差异，`/update`、`dsh-tui update` 与普通启动都会在启动器文件缺失或较旧时自动
+补齐；启动器更新或无法判断哪一侧更新时只提示，不覆盖。该启动期自愈同样受
+`DSH_TUI_UPDATE_LAUNCHER=0` 控制），并且需要匹配的全局 bin 链接或 shim——项目内 npm/npx 安装不会被覆写。
 pnpm 布局仅在确认组内只有启动器时走 `pnpm add -g`，不穿过 store 的符号链接。
 pnpm 11+ 把一起安装的包隔离成组；重建多成员组可能丢失其他工具的必需 peer，
 即使它们的直接版本没有变化，因此多成员组或无法确定的组保持原样，只打印检查与
@@ -309,7 +312,8 @@ pnpm 11+ 把一起安装的包隔离成组；重建多成员组可能丢失其�
 
 逃生开关：`DSH_TUI_UPDATE_ENGINE=0` 跳过引擎自动安装（钉死引擎时，若新 TUI
 不再支持当前引擎，升级仍会被拒绝）；`DSH_TUI_UPDATE_LAUNCHER=0` 跳过启动器
-对齐；`DSH_TUI_DSH_PM=npm|pnpm` 覆盖包管理器判定（诊断异常前缀用）。
+对齐（含普通启动时的同版本自愈）；`DSH_TUI_DSH_PM=npm|pnpm` 覆盖包管理器判定
+（诊断异常前缀用）。
 
 - 不带 `@latest` 时 pnpm 会按 profile `package.json` 里已记录的版本范围
   （如 `^0.1.4`）就地解析，可能停留在旧的主线上——这是"重复执行安装命令

@@ -29,7 +29,7 @@
  * Run: node scripts/verify-update.mjs
  */
 import './lib/fake-home.mjs'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -42,6 +42,17 @@ let failed = 0
 function check(name, ok, extra = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${name}${extra ? `  (${extra})` : ''}`)
   if (!ok) failed += 1
+}
+const stagingFiles = dir => {
+  try {
+    return fs.readdirSync(dir).filter(name => name.includes('.dsh-tui-') && name.endsWith('.migrate'))
+  } catch {
+    return []
+  }
+}
+const ageFile = file => {
+  const old = new Date('2020-01-01T00:00:00Z')
+  fs.utimesSync(file, old, old)
 }
 
 // A test launched from a TUI tool shell must not inherit its real launcher.
@@ -292,7 +303,7 @@ try {
       symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
       process.argv[1] = join(alias, 'bin', 'dsh-tui.js')
       check(`${layout} migration refuses its own realpath`, mod.migrateGlobalLauncher() === false)
-      check(`${layout} self migration creates no staging file`, !existsSync(`${process.argv[1]}.dsh-tui-migrate`))
+      check(`${layout} self migration creates no staging file`, stagingFiles(dirname(process.argv[1])).length === 0)
     }
     process.argv[1] = join(oldRoot, 'bin', 'dsh-tui.js')
     const sourceManifestPath = join(pkgRoot, 'package.json')
@@ -313,7 +324,7 @@ try {
     const savedWrite = fs.writeFileSync
     try {
       fs.writeFileSync = (target, ...args) => {
-        if (String(target).startsWith(oldRoot) && String(target).endsWith('.dsh-tui-migrate')) {
+        if (String(target).startsWith(oldRoot) && String(target).includes('.dsh-tui-') && String(target).endsWith('.migrate')) {
           throw Object.assign(new Error('fixture permission failure'), { code: 'EACCES' })
         }
         return savedWrite(target, ...args)
@@ -366,16 +377,32 @@ try {
       JSON.stringify(explicitTarget),
     )
 
-    // Never downgrade: an install at or ahead of the profile copy stays put.
-    for (const [label, version] of [['equal', '0.9.9'], ['newer', '9.9.9']]) {
-      resetGlobal()
-      writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: PKG_NAME, version }))
-      check(
-        `launcher copy: an install at ${label} version is left alone`,
-        pkgMod.migrateGlobalLauncher(join(oldRoot, 'bin', 'dsh-tui.js')) === false
-          && readFileSync(join(oldRoot, 'bin', 'dsh-tui.js'), 'utf8') === oldBin,
-      )
-    }
+    // Never downgrade a newer install. An equal version is a no-op only when
+    // the launcher files already match; a stale bin/patch is repaired (the
+    // source is newer than the half-updated global copy).
+    resetGlobal()
+    writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: PKG_NAME, version: '0.9.9' }))
+    writeFileSync(join(oldRoot, 'bin', 'dsh-tui.js'), readFileSync(join(pkgRoot, 'bin', 'dsh-tui.js')))
+    check(
+      'launcher copy: an equal-version install with matching files is a no-op',
+      pkgMod.migrateGlobalLauncher(join(oldRoot, 'bin', 'dsh-tui.js')) === false
+        && readFileSync(join(oldRoot, 'bin', 'dsh-tui.js'), 'utf8') === readFileSync(join(pkgRoot, 'bin', 'dsh-tui.js'), 'utf8'),
+    )
+    resetGlobal()
+    writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: PKG_NAME, version: '0.9.9' }))
+    ageFile(join(oldRoot, 'bin', 'dsh-tui.js'))
+    check(
+      'launcher copy: an equal-version install with an older bin is repaired',
+      pkgMod.migrateGlobalLauncher(join(oldRoot, 'bin', 'dsh-tui.js')) === true
+        && readFileSync(join(oldRoot, 'bin', 'dsh-tui.js'), 'utf8') === readFileSync(join(pkgRoot, 'bin', 'dsh-tui.js'), 'utf8'),
+    )
+    resetGlobal()
+    writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: PKG_NAME, version: '9.9.9' }))
+    check(
+      'launcher copy: a newer install is left alone',
+      pkgMod.migrateGlobalLauncher(join(oldRoot, 'bin', 'dsh-tui.js')) === false
+        && readFileSync(join(oldRoot, 'bin', 'dsh-tui.js'), 'utf8') === oldBin,
+    )
     resetGlobal()
     check(
       'launcher copy: accepts the package directory directly (#1844 caller)',
@@ -539,6 +566,7 @@ try {
     // Half-updated same-version install: package.json already says 0.9.9, but
     // cordis.patch.yml was left stale by an older `/update`.
     resetPatchDest('0.9.9', oldPatchYml)
+    ageFile(join(patchDest, 'cordis.patch.yml'))
     writeFileSync(join(patchDest, 'bin', 'dsh-tui.js'), newPatchBin)
     check(
       'launcher bundle patch (#2218): same-version install with stale cordis.patch.yml is repaired',
@@ -549,9 +577,24 @@ try {
       'launcher bundle patch (#2218): once cordis.patch.yml matches, equal-version migration is a no-op',
       patchMod.migrateGlobalLauncher(patchDest) === false,
     )
+    // The old fixed staging name must not be used: concurrent launches may
+    // repair the same install, so a pre-existing legacy staging file is not
+    // ours to consume.
+    resetPatchDest('0.9.9', oldPatchYml)
+    ageFile(join(patchDest, 'cordis.patch.yml'))
+    const legacyStaging = join(patchDest, 'cordis.patch.yml.dsh-tui-migrate')
+    writeFileSync(legacyStaging, 'legacy sentinel')
+    check(
+      'launcher bundle patch (#2218): repair uses a private staging file, not the shared name',
+      patchMod.migrateGlobalLauncher(patchDest) === true
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml
+        && readFileSync(legacyStaging, 'utf8') === 'legacy sentinel',
+    )
+    rmSync(legacyStaging, { force: true })
 
     const patchAlignEnv = { PATH: patchBinDir, [GLOBAL_LAUNCHER_PATH_ENV]: patchShim }
     resetPatchDest('0.9.9', oldPatchYml)
+    ageFile(join(patchDest, 'cordis.patch.yml'))
     const repairedStale = await patchMod.alignGlobalLauncher('0.9.9', { env: patchAlignEnv })
     check(
       'launcher bundle patch (#2218): alignGlobalLauncher repairs same-version stale cordis.patch.yml',
@@ -573,6 +616,83 @@ try {
         && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml,
       JSON.stringify(repairedMissing),
     )
+
+    // Same-version bin drift: doctor flags it, so `/update` must repair it too.
+    resetPatchDest('0.9.9', newPatchYml)
+    ageFile(join(patchDest, 'bin', 'dsh-tui.js'))
+    const repairedBin = await patchMod.alignGlobalLauncher('0.9.9', { env: patchAlignEnv })
+    check(
+      'launcher bundle patch (#2218): alignGlobalLauncher repairs same-version stale bin/dsh-tui.js',
+      repairedBin.kind === 'copied'
+        && readFileSync(join(patchDest, 'bin', 'dsh-tui.js'), 'utf8') === newPatchBin,
+      JSON.stringify(repairedBin),
+    )
+
+    // Reverse direction: a newer launcher copy must not be overwritten by a
+    // stale profile patch (the profile is the half-installed side).
+    writeFileSync(join(patchPkgRoot, 'cordis.patch.yml'), oldPatchYml)
+    ageFile(join(patchPkgRoot, 'cordis.patch.yml'))
+    resetPatchDest('0.9.9', newPatchYml)
+    const reverseDrift = await patchMod.alignGlobalLauncher('0.9.9', { env: patchAlignEnv })
+    check(
+      'launcher bundle patch (#2218): a newer launcher file is never overwritten by a stale profile',
+      reverseDrift.kind === 'none' && reverseDrift.reason === 'aligned'
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml,
+      JSON.stringify(reverseDrift),
+    )
+    // Mixed direction: the bin is stale but the destination patch is newer.
+    // Repair only the stale file; the newer patch must survive.
+    writeFileSync(join(patchPkgRoot, 'cordis.patch.yml'), oldPatchYml)
+    ageFile(join(patchPkgRoot, 'cordis.patch.yml'))
+    resetPatchDest('0.9.9', newPatchYml)
+    ageFile(join(patchDest, 'bin', 'dsh-tui.js'))
+    check(
+      'launcher bundle patch (#2218): mixed drift repairs only the older file',
+      patchMod.migrateGlobalLauncher(patchDest) === true
+        && readFileSync(join(patchDest, 'bin', 'dsh-tui.js'), 'utf8') === newPatchBin
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml,
+    )
+    writeFileSync(join(patchPkgRoot, 'cordis.patch.yml'), newPatchYml)
+
+    // Two normal launches may repair the same global install concurrently.
+    // Each writer must use its own staging file, or one rename removes the
+    // other's and a successful repair is reported as a failure.
+    const largePatch = `# ${'x'.repeat(4 * 1024 * 1024)}\n`
+    writeFileSync(join(patchPkgRoot, 'cordis.patch.yml'), largePatch)
+    resetPatchDest('0.9.9', oldPatchYml)
+    ageFile(join(patchDest, 'cordis.patch.yml'))
+    ageFile(join(patchDest, 'bin', 'dsh-tui.js'))
+    const raceModule = pathToFileURL(join(patchPkgRoot, 'lib', 'types', 'update.js')).href
+    const raceChild = `
+const { readFileSync } = await import('node:fs')
+const { migrateGlobalLauncher } = await import(process.env.RACE_MODULE)
+migrateGlobalLauncher(process.env.RACE_DEST)
+// A no-op is success when the other writer already completed the repair.
+process.exit(readFileSync(process.env.RACE_DEST_PATCH).equals(readFileSync(process.env.RACE_SOURCE_PATCH)) ? 0 : 1)
+`
+    const runRace = () => new Promise(resolve => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', raceChild], {
+        env: {
+          ...process.env,
+          RACE_MODULE: raceModule,
+          RACE_DEST: patchDest,
+          RACE_DEST_PATCH: join(patchDest, 'cordis.patch.yml'),
+          RACE_SOURCE_PATCH: join(patchPkgRoot, 'cordis.patch.yml'),
+        },
+        stdio: 'ignore',
+      })
+      child.on('error', () => resolve(1))
+      child.on('exit', code => resolve(code ?? 1))
+    })
+    const [raceA, raceB] = await Promise.all([runRace(), runRace()])
+    check(
+      'launcher bundle patch (#2218): concurrent same-version repairs leave a complete file',
+      raceA === 0 && raceB === 0
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === largePatch
+        && stagingFiles(patchDest).length === 0,
+      JSON.stringify({ raceA, raceB }),
+    )
+    writeFileSync(join(patchPkgRoot, 'cordis.patch.yml'), newPatchYml)
 
     // Never downgrade: a genuinely newer install stays untouched even if its patch differs.
     resetPatchDest('9.9.9', oldPatchYml)
@@ -618,7 +738,7 @@ try {
       'launcher bundle patch (#2218): patch replace failure leaves package.json at old version and cleans staging file',
       patchMod.migrateGlobalLauncher(patchDest) === false
         && launcherVersionAt(patchDest) === '0.1.0'
-        && !existsSync(join(patchDest, 'cordis.patch.yml.dsh-tui-migrate')),
+        && stagingFiles(patchDest).length === 0,
     )
     rmSync(join(patchDest, 'cordis.patch.yml'), { recursive: true, force: true })
 

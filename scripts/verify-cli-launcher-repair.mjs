@@ -2,7 +2,7 @@
 import './lib/fake-home.mjs'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
-import {chmodSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs'
+import {chmodSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,statSync,symlinkSync,utimesSync,writeFileSync} from 'node:fs'
 import {delimiter,dirname,join,resolve,sep} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 
@@ -21,6 +21,7 @@ if(process.argv[2]==='--child'){
  const originalPatch=Buffer.from('# old launcher patch fixture\n- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
  writeFileSync(join(target,'package.json'),JSON.stringify({name,version:old,bin:{'dsh-tui':'bin/dsh-tui.js'},dsh:{bundle:{patch:'./cordis.patch.yml'}}}))
  writeFileSync(join(target,'cordis.patch.yml'),originalPatch)
+ if(mode==='stale-patch'){const oldTime=new Date('2020-01-01T00:00:00Z');utimesSync(join(target,'cordis.patch.yml'),oldTime,oldTime)}
  if(mode==='copy-failed')mkdirSync(join(target,'bin','dsh-tui.js'))
  else writeFileSync(join(target,'bin','dsh-tui.js'),originalBin,{mode:0o755})
  if(mode!=='unproven'){

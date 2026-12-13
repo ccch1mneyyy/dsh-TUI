@@ -25,7 +25,7 @@
  * 运行：pnpm build && node scripts/verify-launcher.mjs
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -485,6 +485,10 @@ check('shim: reinstall hint names the npm command', r.stderr.includes(`npm insta
   mkdirSync(join(npmLauncherPkg, 'bin'), { recursive: true })
   const currentPatch = readFileSync(join(root, 'cordis.patch.yml'))
   const stalePatch = Buffer.from('- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
+  const age = file => {
+    const old = new Date('2020-01-01T00:00:00Z')
+    utimesSync(file, old, old)
+  }
   const manifest = JSON.stringify({
     name: PACKAGE,
     version: ownVersion,
@@ -532,6 +536,7 @@ check('shim: reinstall hint names the npm command', r.stderr.includes(`npm insta
 
   // 2. Drift with DSH_TUI_UPDATE_LAUNCHER=0 warns and does not mutate.
   writeFileSync(join(npmLauncherPkg, 'cordis.patch.yml'), stalePatch)
+  age(join(npmLauncherPkg, 'cordis.patch.yml'))
   resetStubLog()
   const warnedOnly = runCopiedLauncher({ DSH_TUI_UPDATE_LAUNCHER: '0' })
   check('patch sync (#2218): warns and leaves file untouched when DSH_TUI_UPDATE_LAUNCHER=0',
@@ -548,6 +553,20 @@ check('shim: reinstall hint names the npm command', r.stderr.includes(`npm insta
     selfHealed.status === 0
       && selfHealed.stderr.trim() === ''
       && readFileSync(join(npmLauncherPkg, 'cordis.patch.yml')).equals(currentPatch))
+
+  // 4. A newer launcher copy is not overwritten by a stale profile patch;
+  // the reverse of #2218 is reported as a profile-side problem instead.
+  writeFileSync(join(npmLauncherPkg, 'cordis.patch.yml'), currentPatch)
+  writeFileSync(join(patchProfilePkg, 'cordis.patch.yml'), stalePatch)
+  age(join(patchProfilePkg, 'cordis.patch.yml'))
+  resetStubLog()
+  const reverseDrift = runCopiedLauncher()
+  check('patch sync (#2218): newer launcher is not overwritten by a stale profile patch',
+    reverseDrift.status === 0
+      && reverseDrift.stderr.includes('older than the launcher copy')
+      && reverseDrift.stderr.includes(`dsh plugin --profile ${PROFILE} add ${PACKAGE}@${ownVersion}`)
+      && readFileSync(join(npmLauncherPkg, 'cordis.patch.yml')).equals(currentPatch))
+  writeFileSync(join(patchProfilePkg, 'cordis.patch.yml'), currentPatch)
 }
 
 
