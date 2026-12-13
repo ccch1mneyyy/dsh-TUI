@@ -2440,6 +2440,9 @@ export function Chat({
     ?? channel.stagedImageGeneration?.()
     ?? 0
   const previewGenerationRef = React.useRef(previewBindingGeneration)
+  // Modal preview registers its deduplicated open-original action here so
+  // Chat's `o` shortcut shares loading/error state with the link click.
+  const imagePreviewOpenRef = React.useRef<(() => void) | null>(null)
   // Monotonic click token for `openPresentedImage`: only the newest pending
   // probe may open, so a slow image A cannot land on top of a later image B.
   const presentedImageRequestRef = React.useRef(0)
@@ -5550,18 +5553,28 @@ export function Chat({
     // 回退键（←/→ 切面板、z、+/-、Esc 回聊天）兜底。
     // 插件确认浮层（plugin-manage / plugin-install）可从侧栏触发并保持
     // sidePanel.focus === 'panel'，模态期间先让位给浮层自己的 Enter/Esc。
-    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install' && sidePanel.handleKey(input, key, event)) return
+    // 图片预览同样是顶层模态：侧栏已聚焦时它仍覆盖在画面上，o / ← / → /
+    // Esc 必须先归预览卡，否则会被侧栏当成面板键吞掉或切换焦点。侧栏的
+    // 全局快捷键（Ctrl+B / Alt+Z）仍先由侧栏处理，否则模态打开时无法开栏。
+    const previewOwnsKeys = overlay.kind === 'image-preview'
+      && !actionMatches('sidePanel', input, key)
+      && !actionMatches('sidePanelZoom', input, key)
+    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install'
+      && !previewOwnsKeys && sidePanel.handleKey(input, key, event)) return
     const returnCandidate = isPlainReturnInput(input, key)
     const returnNow = Date.now()
     const plainReturn = returnCandidate && returnNow - lastModalEnterAtRef.current >= 80
     if (plainReturn) lastModalEnterAtRef.current = returnNow
     if (overlay.kind === 'image-preview') {
-      // Modal gallery owns plain left/right. Caret peeks below still leave
-      // navigation with PromptInput. Esc/Ctrl+C/Enter keep their close semantics.
+      // Modal gallery owns plain left/right and `o` (open original in system
+      // viewer). Caret peeks below still leave navigation and typing with
+      // PromptInput. Esc/Ctrl+C/Enter keep their close semantics.
       if (key.escape || (key.ctrl && input === 'c') || plainReturn) {
         dispatchOverlay({ type: 'close' })
       } else if (!key.ctrl && !key.meta && !key.shift && (key.leftArrow || key.rightArrow)) {
         dispatchOverlay({ type: 'image-step', delta: key.leftArrow ? -1 : 1 })
+      } else if (!key.ctrl && !key.meta && (input === 'o' || input === 'O')) {
+        imagePreviewOpenRef.current?.()
       }
       event.stopImmediatePropagation()
       return
@@ -7589,6 +7602,7 @@ export function Chat({
           index: previewIndex, total: previewGallery.length,
           onPrevious: () => stepPreview(-1), onNext: () => stepPreview(1),
         } : undefined}
+        openOriginalRef={activePreview.peek ? undefined : imagePreviewOpenRef}
         onClose={activePreview.peek
           ? () => setPeekSuppressed(peekKey(activePreview.image, activePreview.title))
           : () => dispatchOverlay({ type: 'close-if', kind: 'image-preview' })}

@@ -230,7 +230,7 @@ A "History only" row offers edit and new here; rename and remove apply only to r
 - `←/→` previous / next; bottom-button zoom: `适应`/`100%`/`200%`/`400%`/`800%`;
   drag or wheel to pan.
 - `Esc`/`Ctrl+C`/`Enter` or click outside to close.
-- The bottom 「打开原图」opens the original file in the system viewer.
+- Press `o` or click the bottom "Open original" row to open the original file in the system viewer. When terminal graphics are unavailable, the preview stays compact with the local path and `o` shortcut.
 
 **IDE selection** (VS Code companion extension `dsh-tui-vscode`, needs ≥ 0.7.0)
 
@@ -670,6 +670,7 @@ Common items below, full list on the /settings screen. Most topics (**Appearance
 | minimal | Minimal UI (default off): hide the header splash, emoji glyphs and decorative colors, and trim the footer to model + cwd; code highlight and tool colors stay. **An interface switch** with no effect on model capability — do not confuse it with the kernel Minimal agent preset in `/preset` |
 | terminalImages | terminal image preview (default on, needs terminal support); takes effect after `/restart`. Off shows text only and skips preview decode, sending images to the model is unaffected |
 | imageBacking | image backing (default `transparent`, same **Rendering** topic as the row above): what sits behind chat photos and illustrations. Transparent paints only the pixels of the image itself — the terminal background or wallpaper shows at anti-aliased edges and transparent corners; Terminal colour composites onto the terminal background for smooth soft edges. Applies immediately |
+| imageTextFallback | character-cell image thumbnails (default on, same **Rendering** topic): render transcript thumbnails as colored half-block characters when terminal graphics are unavailable (default tmux, inline layout, or terminals without Kitty/Sixel). Off shows only `[Image · name]` without decoding pixels; colorless terminals stay label-only and `DSH_TUI_IMAGE_TEXT_FALLBACK=0` forces it off. Applies immediately |
 | codeFrameStyle | code-frame shape (default `light`): `light` uses an open left rail; `full` adds a continuous right wall and bottom edge. Very narrow terminals show a plain code fence. Applies immediately |
 | whale | Header artwork (default on). With the artwork off, the chat title can still animate. To hide the whole header, enable `minimal` above. |
 | whaleIdle | whale welcome idle animation (default on): fin/tail/blink, sleeps with Z after 10 s idle; click for a heart. Freezes after the first task |
@@ -721,10 +722,12 @@ plus the startup-level `effort` key.
 - Terminal.app: use Ctrl.
 - VS Code: install the companion extension `dsh-tui-vscode` (gets the **IDE selection channel**, needs ≥ 0.7.0).
 - Or run `dsh-tui` directly in the integrated terminal.
-- **Images**: thumbnails and full preview need Kitty graphics or Sixel (auto-detected, Kitty preferred).
+- **Images**: thumbnails and full preview use Kitty graphics or Sixel (auto-detected, Kitty preferred).
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` overrides the protocol.
-  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces preview off.
-  - tmux shows text by default. If both tmux and the outer terminal support Sixel, set `DSH_TUI_IMAGE_PROTOCOL=sixel` to enable previews. GNU screen, non-TTY sessions, and accessibility mode show text only. Images can still be sent to the model.
+  - In color terminals where graphics cannot paint (default tmux, GNU screen, the inline layout, terminals without Kitty/Sixel, or `DSH_TUI_IMAGE_PROTOCOL=none`), transcript thumbnails render as colored half-block cells (`▀`, two pixels per cell) with the image name below; colorless terminals (`FORCE_COLOR=0`, `TERM=dumb`) keep the plain `[Image · name]` label without decoding pixels. The modal preview card stays compact with the path and an `o` shortcut to open in the system viewer. Turn off via `/settings` (`imageTextFallback`) or force off with `DSH_TUI_IMAGE_TEXT_FALLBACK=0`.
+  - If both tmux and the outer terminal support Sixel, set `DSH_TUI_IMAGE_PROTOCOL=sixel` to enable Sixel previews.
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces previews off, half-block cells included.
+  - Non-TTY sessions and accessibility mode show text only; sending images to the model is unaffected.
 - **Pasting clipboard images (Ctrl+V / Alt+V)**: on Linux one of `wl-paste` (wl-clipboard), `xclip` or `xsel` is required.
   - WSL: WSLg exposes a Windows bitmap as `image/bmp`; dsh-tui converts it to PNG before attaching.
   - When those tools find nothing, it falls back to `powershell.exe` (needs Windows interop) to read the
@@ -769,7 +772,7 @@ When dsh exits unexpectedly, safe mode gives a **read-only** environment diagnos
 **Common environment variables**:
 
 - `DSH_TUI_LANG`, `DSH_TUI_THEME`, `DSH_TUI_PRESET`, `DSH_TUI_PERSONA`
-- `DSH_TUI_DISABLE_MOUSE`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`, `DSH_TUI_IMAGE_PROTOCOL`,
+- `DSH_TUI_DISABLE_MOUSE`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`, `DSH_TUI_IMAGE_PROTOCOL`, `DSH_TUI_IMAGE_TEXT_FALLBACK`,
   `DSH_TUI_ACCESSIBILITY` (accessibility: no animation/graphics preview)
 - `DSH_TUI_RESUME_SESSION`, `DSH_TUI_WORKSPACE_TARGET`, `DSH_TUI_SESSION_ROOT`, `DSH_TUI_DEBUG`,
   `DSH_TUI_RENDER_LOG` (frame capture)

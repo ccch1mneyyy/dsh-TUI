@@ -292,8 +292,8 @@ Click a staged `[Image #N]` token or a transcript thumbnail to open one shared, 
 
 - Esc or a click outside the card dismisses the preview until the caret leaves and returns; a click on the token always shows it.
 - The prompt, status rows and sticky header stay visible.
-- Open original opens the unchanged bytes in the system viewer and preserves colors and animation.
-- Without Kitty/Sixel graphics, the preview falls back to a metadata-only card; narrow terminals get the same.
+- Press `o` (when opened as a modal) or click Open original to open the unchanged bytes in the system viewer and preserve colors and animation.
+- Without Kitty/Sixel graphics, the preview card stays compact with the local path and `o` shortcut (no empty image box or disabled zoom controls); narrow terminals keep a metadata-only card. Transcript thumbnails in color terminals without graphics fall back to colored half-block cells (toggleable via `/settings` `imageTextFallback` or `DSH_TUI_IMAGE_TEXT_FALLBACK=0`), while colorless terminals, disabled previews, accessibility mode, and failed reads stay label-only.
 
 ### Zoom, pan, and switching
 

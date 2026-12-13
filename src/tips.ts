@@ -223,8 +223,8 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'keys-image-preview',
     group: 'keys',
-    zh: '大图预览：←/→ 换张，缩放走底部按钮（适应/100%/200%/400%/800%），拖动或滚轮平移',
-    en: 'Image preview: ←/→ switch, zoom via bottom buttons (fit/100/200/400/800%), drag or wheel to pan',
+    zh: '大图预览：←/→ 换张，按 o 用系统看图器打开，缩放走底部按钮（适应/100%/200%/400%/800%），拖动或滚轮平移',
+    en: 'Image preview: ←/→ switch, o opens in system viewer, zoom via bottom buttons (fit/100/200/400/800%), drag or wheel to pan',
   },
 
   // ── 命令 ──────────────────────────────────────────────────

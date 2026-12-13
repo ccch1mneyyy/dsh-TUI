@@ -238,6 +238,10 @@ export interface Config {
    *  floats photos and illustrations on whatever the terminal shows;
    *  `terminal` composites them onto the terminal's background colour. */
   imageBacking?: ImageBacking
+  /** Character-cell fallback for transcript thumbnails when terminal graphics
+   *  are unavailable (settings `dsh-tui.imageTextFallback`, default on).
+   *  `DSH_TUI_IMAGE_TEXT_FALLBACK=0` forces it off at runtime. */
+  imageTextFallback?: boolean
   /** @deprecated Use `mathRendering`; `false` still means `source`. */
   latexMath?: boolean
   /** Auto recap on open (settings `dsh-tui.recapOnOpen`): opening or resuming a
@@ -394,6 +398,7 @@ export const Config: Schema<Config, RuntimeConfig<Config>> = editableConfig<Conf
   mathImageScale: Schema.union(['auto', 'large', 'xlarge']),
   mathImageBacking: Schema.union(['transparent', 'terminal']),
   imageBacking: Schema.union(['transparent', 'terminal']),
+  imageTextFallback: Schema.boolean().default(true),
   latexMath: Schema.boolean(),
   // No `.default()` on purpose (the volatile wrapper swallows it; same rule as
   // splashFont): an unset key must stay distinguishable from an explicit

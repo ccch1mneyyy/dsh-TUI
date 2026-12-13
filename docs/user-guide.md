@@ -209,7 +209,7 @@ dsh-tui
 **大图预览**（点输入框里的 `[Image #N]` 或转录缩略图打开）
 
 - `←/→` 上/下一张；底部按钮缩放：`适应`/`100%`/`200%`/`400%`/`800%`；拖动、滚轮平移。
-- `Esc`/`Ctrl+C`/`Enter` 或点卡片外关闭；底部「打开原图」用系统看图程序打开。
+- `Esc`/`Ctrl+C`/`Enter` 或点卡片外关闭；按 `o` 或点底部「打开原图」用系统看图程序打开。无图形协议时浮层改为紧凑卡片，直接提示本地路径与快捷键。
 
 **IDE 选区**（VS Code companion 扩展 `dsh-tui-vscode`，需 ≥ 0.7.0）
 
@@ -603,6 +603,7 @@ dsh-tui 自身区块在 0.1.7 写入当前 profile 的 `cordis.patch.yml`，旧�
 | minimal | 极简界面 Minimal UI（默认关）：隐藏开屏头部、emoji 状态符与装饰性配色，底栏只留模型与目录；代码高亮与工具配色保留。**这是界面开关**，对模型能力没有任何影响——别和 `/preset` 的内核「极简模式」预设搞混 |
 | terminalImages | 终端图片预览（默认开，需终端支持）；保存后用 `/restart` 生效。关闭后只显示文字信息并跳过预览解码，不影响向模型发送图片 |
 | imageBacking | 图片底色（默认 `transparent`，与上一条同在**图表与图片**主题下）：聊天照片/插图背后垫什么。透明：只画图片自己的像素，抗锯齿边缘和透明圆角透出终端底色或壁纸；终端底色：先合成到终端背景色，柔和边缘更平滑。立即生效 |
+| imageTextFallback | 无图形协议缩略图（默认开，同在**图表与图片**主题下）：终端不支持图形协议时（tmux、内联模式或无 Kitty/Sixel），用彩色半块字符绘制对话流图片缩略图；关闭后只显示 `[Image · name]` 占位符且不解码像素。无色彩终端始终保持文字占位符；`DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。立即生效 |
 | codeFrameStyle | 代码框样式（默认 `light`）：`light` 左侧开放栏杆；`full` 带连续右边框和底边的封闭边框。终端太窄时显示纯代码围栏。立即生效 |
 | whale | 标题图形（默认开）。关闭后，聊天页的文字标题仍可播放开场动画。要隐藏整个标题区，可开启上面的 `minimal`。 |
 | whaleIdle | 鲸鱼娘欢迎期闲置动画（默认开）：定格后摆鱼鳍/拍尾巴/眨眼，空闲 10 秒入睡冒 Z；点击冒爱心。开始第一个任务后定格 |
@@ -654,10 +655,12 @@ provider / model / cwd / preset / workspace / sessionId / modes，
 - Terminal.app 用 Ctrl。
 - VS Code：装 companion 扩展 `dsh-tui-vscode`（拿到 **IDE 选区通道**，需 ≥ 0.7.0）。
 - 或直接在集成终端运行 `dsh-tui`。
-- **图片**：缩略图与大图预览需要 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
+- **图片**：缩略图与大图预览走 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` 覆盖协议。
-  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭。
-  - tmux 默认只显示文字。如果 tmux 和外层终端都支持 Sixel，可设置 `DSH_TUI_IMAGE_PROTOCOL=sixel` 开启预览。GNU screen、非 TTY 和无障碍模式仍显示文字。图片照常发送给模型。
+  - 在画不出图形的彩色终端下（默认 tmux、GNU screen、内联布局、不支持 Kitty/Sixel 或 `DSH_TUI_IMAGE_PROTOCOL=none`），对话流缩略图改用彩色半块字符（`▀`，一格两像素）绘制，图片名在下一行；无色彩支持（`FORCE_COLOR=0`、`TERM=dumb`）时直接回退到 `[Image · name]`。预览浮层不画半块马赛克，改为紧凑卡片提示本地路径并支持按 `o` 调用系统默认看图器。可在 `/settings` 关闭 `imageTextFallback` 或设 `DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。
+  - 如果 tmux 和外层终端都支持 Sixel，可设置 `DSH_TUI_IMAGE_PROTOCOL=sixel` 开启 Sixel 预览。
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭预览，字符格也不画。
+  - 非 TTY 输出与无障碍模式下只显示文字，不影响把图片发给模型。
 - **粘贴剪贴板图片（Ctrl+V / Alt+V）**：Linux 需要 `wl-paste`（wl-clipboard）、`xclip` 或 `xsel` 之一。
   - WSL：WSLg 把 Windows 位图暴露为 `image/bmp`，dsh-tui 会转成 PNG 再附加。
   - 上面的工具读不到时，回退到 `powershell.exe`（需要 Windows interop）读取 Windows 剪贴板，
@@ -701,7 +704,7 @@ dsh 意外退出时，安全模式给出**只读**的环境诊断、profile 插�
 **常用环境变量**：
 
 - `DSH_TUI_LANG`、`DSH_TUI_THEME`、`DSH_TUI_PRESET`、`DSH_TUI_PERSONA`
-- `DSH_TUI_DISABLE_MOUSE`、`DSH_TUI_DISABLE_TERMINAL_IMAGES`、`DSH_TUI_IMAGE_PROTOCOL`、
+- `DSH_TUI_DISABLE_MOUSE`、`DSH_TUI_DISABLE_TERMINAL_IMAGES`、`DSH_TUI_IMAGE_PROTOCOL`、`DSH_TUI_IMAGE_TEXT_FALLBACK`、
   `DSH_TUI_ACCESSIBILITY`（无障碍：关动画/图形预览）
 - `DSH_TUI_RESUME_SESSION`、`DSH_TUI_WORKSPACE_TARGET`、`DSH_TUI_SESSION_ROOT`、`DSH_TUI_DEBUG`、
   `DSH_TUI_RENDER_LOG`（帧取证）

@@ -554,6 +554,26 @@ export const subscribeImageBacking = imageBackingStore.subscribe
 export const getImageBacking = imageBackingStore.get
 export const applyImageBacking = imageBackingStore.apply
 
+/**
+ * Whether `DSH_TUI_IMAGE_TEXT_FALLBACK` forces character-cell transcript
+ * thumbnails off for this process (`0`, `false`, `no`, `off`).
+ */
+export function isImageTextFallbackDisabledByEnv(): boolean {
+  const flag = process.env.DSH_TUI_IMAGE_TEXT_FALLBACK?.trim().toLowerCase()
+  return flag === '0' || flag === 'false' || flag === 'no' || flag === 'off'
+}
+
+/**
+ * Character-cell fallback for transcript image thumbnails when terminal
+ * graphics cannot paint (settings `dsh-tui.imageTextFallback`, default on).
+ * Only an explicit `false` disables it; `DSH_TUI_IMAGE_TEXT_FALLBACK=0`
+ * (or `false`/`no`/`off`) forces it off regardless of the persisted setting.
+ */
+const imageTextFallbackStore = createLiveSetting<boolean>(true, value => value !== false)
+export const subscribeImageTextFallback = imageTextFallbackStore.subscribe
+export const getImageTextFallback = imageTextFallbackStore.get
+export const applyImageTextFallback = imageTextFallbackStore.apply
+
 // ── Side panel (侧栏) ────────────────────────────────────────────────
 // Settings `dsh-tui.sidePanel.*`. These are module-level live stores (not
 // channel state): the layout needs them above the channel's version bump —

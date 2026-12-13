@@ -53,6 +53,7 @@ const [
   { transcriptImagesOf },
   { PageMargin },
   { presentedImageFacade },
+  { applySidePanelOpen, getSidePanelOpen },
 ] = await Promise.all([
   import('../src/ui.js'),
   import('../src/screens/Chat.js'),
@@ -68,6 +69,7 @@ const [
   import('../src/dsh-adapter/transcript-images.js'),
   import('../src/components/PageMargin.js'),
   import('../src/components/messages/presentedImage.js'),
+  import('../src/tuiDisplayPrefs.js'),
 ])
 
 const sharp = await loadSharp()
@@ -97,6 +99,14 @@ function check(name: string, ok: boolean, detail = ''): void {
       && chatSource.includes('suppressImageGraphics={activePreview !== null}'))
   check('chat: adapter command outcomes own draft-consumption semantics',
     chatSource.includes('outcome.consumeDraft'))
+  check('chat: modal preview owns o shortcut while caret peek leaves typing to prompt',
+    chatSource.includes("imagePreviewOpenRef.current?.()") &&
+      chatSource.includes('openOriginalRef={activePreview.peek ? undefined : imagePreviewOpenRef}'))
+  const previewGuard = chatSource.indexOf('const previewOwnsKeys')
+  const sidePanelCall = chatSource.indexOf('&& sidePanel.handleKey(input, key, event)', previewGuard)
+  check('chat: modal preview bypasses side-panel key capture before its own handler',
+    previewGuard !== -1 && sidePanelCall > previewGuard,
+    `preview=${previewGuard}, panel=${sidePanelCall}`)
 }
 
 // --- parsePastedImagePath: conservative drop-path recognition --------------
@@ -912,6 +922,118 @@ function makeChannel() {
     check('draft gallery: disabled graphics never read attachment bytes',
       [...draftGallery.values()].every(image => (readCounts.get(image.id) ?? 0) === 0))
   } finally { stdout.isTTY = false; await app.unmount(); terminal.dispose() }
+}
+
+// Modal `o` shortcut triggers the open-original path without firing during caret peek.
+{
+  const broken = fakeImage('sha256:open-shortcut', 'shortcut.png', true)
+  const gallery = new Map([
+    ['open-1', broken],
+    ['open-2', fakeImage('sha256:open-shortcut-2', 'other.png', true)],
+  ])
+  let stagedCount = 0
+  const channel = { ...makeChannel(),
+    stageComposerImage: async () => ({ stageId: `open-${++stagedCount}` }),
+    hasStagedImage: (id: string) => gallery.has(id),
+    stagedImage: (id: string) => gallery.get(id),
+  }
+  const imagePath = `${process.env.HOME}/open-shortcut.png`
+  writeFileSync(imagePath, png)
+  const terminal = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
+  const stdout = new FakeStdout(terminal)
+  const stdin = new FakeStdin()
+  const app = await render(<AlternateScreen>
+    <Chat channel={channel as never} questionStore={new QuestionStore()} onExit={() => {}} fullscreen />
+  </AlternateScreen>, { stdin: stdin as never, stdout: stdout as never, stderr: new FakeStderr() as never, exitOnCtrlC: false, patchConsole: false })
+  const screen = screenOf(terminal, ROWS)
+  try {
+    await settled(() => screen.text().includes('model-00'))
+    for (const number of [1, 2]) {
+      stdin.write(`\x1b[200~${imagePath}\x1b[201~`)
+      await settled(() => screen.text().includes(`[Image #${number}]`))
+    }
+    const clickText = (value: string): void => {
+      const point = screen.find(value)
+      assert.ok(point, `${value}: ${screen.text()}`)
+      stdin.write(`\x1b[<0;${point.col + 1};${point.row + 1}M\x1b[<0;${point.col + 1};${point.row + 1}m`)
+    }
+    // Caret peek does not advertise or intercept `o`.
+    clickText('[Image #1]')
+    await settled(() => screen.text().includes('1/2'))
+    check('open shortcut: caret peek does not show [o] hint', !screen.text().includes('[o]'), screen.text())
+    // Promote to modal via next/prev control, then press `o`.
+    clickText('›')
+    await settled(() => screen.text().includes('2/2') && screen.text().includes('[o]'))
+    stdin.write('\x1b[D')
+    await settled(() => screen.text().includes('1/2') && screen.text().includes('shortcut.png'))
+    const readsBefore = readCounts.get(broken.id) ?? 0
+    stdin.write('o')
+    check('open shortcut: modal o triggers original export and surfaces failure state',
+      await settled(() => (readCounts.get(broken.id) ?? 0) === readsBefore + 1 && screen.text().includes('Could not open original; retry')),
+      screen.text())
+  } finally { stdout.isTTY = false; await app.unmount(); terminal.dispose() }
+}
+
+// R4: split side panel focused while the image modal is still on top. The
+// modal owns o / Esc even though sidePanel.focus === 'panel'.
+{
+  const broken = fakeImage('sha256:split-preview', 'split.png', true)
+  const gallery = new Map([
+    ['split-1', broken],
+    ['split-2', fakeImage('sha256:split-preview-2', 'split-other.png', true)],
+  ])
+  let stagedCount = 0
+  const channel = { ...makeChannel(),
+    stageComposerImage: async () => ({ stageId: `split-${++stagedCount}` }),
+    hasStagedImage: (id: string) => gallery.has(id),
+    stagedImage: (id: string) => gallery.get(id),
+  }
+  const imagePath = `${process.env.HOME}/split-preview.png`
+  writeFileSync(imagePath, png)
+  const previousSidePanelOpen = getSidePanelOpen()
+  applySidePanelOpen(false)
+  const terminal = new XTerm({ cols: 120, rows: ROWS, scrollback: 0, allowProposedApi: true })
+  const stdout = new FakeStdout(terminal)
+  stdout.columns = 120
+  const stdin = new FakeStdin()
+  const app = await render(<AlternateScreen>
+    <Chat channel={channel as never} questionStore={new QuestionStore()} onExit={() => {}} fullscreen />
+  </AlternateScreen>, { stdin: stdin as never, stdout: stdout as never, stderr: new FakeStderr() as never, exitOnCtrlC: false, patchConsole: false })
+  const screen = screenOf(terminal, ROWS)
+  try {
+    await settled(() => screen.text().includes('model-00'))
+    for (const number of [1, 2]) {
+      stdin.write(`\x1b[200~${imagePath}\x1b[201~`)
+      await settled(() => screen.text().includes(`[Image #${number}]`))
+    }
+    const clickText = (value: string): void => {
+      const point = screen.find(value)
+      assert.ok(point, `${value}: ${screen.text()}`)
+      stdin.write(`\x1b[<0;${point.col + 1};${point.row + 1}M\x1b[<0;${point.col + 1};${point.row + 1}m`)
+    }
+    clickText('[Image #1]')
+    await settled(() => screen.text().includes('1/2'))
+    clickText('›')
+    await settled(() => screen.text().includes('2/2') && screen.text().includes('[o]'))
+    stdin.write('\x1b[D')
+    await settled(() => screen.text().includes('1/2') && screen.text().includes('split.png'))
+    stdin.write('\x02')
+    check('side panel: Ctrl+B opens and focuses the split while the preview stays modal',
+      await settled(() => getSidePanelOpen() && screen.text().includes(' — PNG · ')), screen.text())
+    const readsBefore = readCounts.get(broken.id) ?? 0
+    stdin.write('o')
+    check('side panel: modal o still opens the original after the panel takes focus',
+      await settled(() => (readCounts.get(broken.id) ?? 0) === readsBefore + 1
+        && screen.text().includes('Could not open original; retry')), screen.text())
+    stdin.write('\x1b')
+    check('side panel: modal Esc still closes the preview instead of only returning focus',
+      await settled(() => !screen.text().includes(' — PNG · ')), screen.text())
+  } finally {
+    stdout.isTTY = false
+    await app.unmount()
+    applySidePanelOpen(previousSidePanelOpen)
+    terminal.dispose()
+  }
 }
 
 // #885: a channel whose `stagedImage()` hands out a FRESH facade for the same

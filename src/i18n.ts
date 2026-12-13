@@ -190,6 +190,8 @@ const dict = {
   'image-preview-open-original': { zh: '打开原图', en: 'Open original' },
   'image-preview-opening': { zh: '正在打开原图…', en: 'Opening original...' },
   'image-preview-open-failed': { zh: '原图打开失败，点击重试', en: 'Could not open original; retry' },
+  'image-preview-unsupported': { zh: '当前终端不支持图形预览 — 按 o 用系统看图器打开', en: 'Graphics preview unavailable here — press o to open in system viewer' },
+  'image-preview-unsupported-peek': { zh: '当前终端不支持图形预览 — 点击下方路径用系统看图器打开', en: 'Graphics preview unavailable here — click below to open in system viewer' },
   'image-preview-fit': { zh: '适应', en: 'Fit' },
   'image-preview-actual': { zh: '100% 原像素', en: 'Actual pixels (100%)' },
   'image-preview-no-metrics': { zh: '终端未报告字符格像素尺寸', en: 'Terminal cell pixel size unavailable' },
