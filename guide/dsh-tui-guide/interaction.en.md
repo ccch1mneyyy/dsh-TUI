@@ -269,6 +269,9 @@ On `Ctrl+V`, files copied from a file manager insert as paths.
 - If staging fails, the token falls back to an `@` reference.
 - Submitting the prompt sends a real image block.
 - The prompt never contains base64.
+- A skill gesture (`/skill …`) is a model message, so a pasted image ships with
+  that message; a local command that takes no attachments (e.g. `/model`) still
+  refuses and keeps the draft.
 
 - A terminal that forwards a drop as pasted text (Ghostty sends a shell-escaped path
   through the PTY) stages it only when it is exactly one existing local image path —

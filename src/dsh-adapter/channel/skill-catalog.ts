@@ -11,7 +11,8 @@ import { hasCommandErrorCode, mapCommandError } from '../command-errors.js'
 import { concreteService, outsideActivation } from '../host-access.js'
 import type { ChannelOwner } from './owner.js'
 import type { SkillRegistry } from './loaded-context.js'
-import type { ChannelImageBlock } from './types.js'
+import type { AdmittedImageBinding } from './composer-images.js'
+import type { ChannelImageBlock, ComposerImageRef } from './types.js'
 
 const SKILL_COMMAND_RETRY_MS = 800
 const MAX_SKILL_RETRY_ATTEMPTS = 3
@@ -35,17 +36,23 @@ export function createSkillCatalog(
      *  rendered body, so the line stays a plain user message (fence, pending
      *  preview and `@` expansion included) and the body is appended to that
      *  message's step batch — never a turn of its own.
-     *  `admittedImages` are the durable references the command registry
-     *  admitted for a gesture that carried composer images; the channel binds
-     *  them to the line's own `[Image #N]` placeholders so the model receives
-     *  them as blocks of that message. */
-    deliverUserText(text: string, placement: 'steer' | 'followup', attach?: UserMessage, admittedImages?: readonly ChannelImageBlock['attachment'][]): void
+     *  `images` are the draft capabilities bound to the line's own
+     *  `[Image #N]` placeholders, so the model receives them as blocks of
+     *  that message. */
+    deliverUserText(text: string, placement: 'steer' | 'followup', attach?: UserMessage, images?: readonly ComposerImageRef[]): void
+    /** Bind the registry's admitted blocks to the tokens this invocation
+     *  actually submitted; `unbound` reports blocks the line cannot carry. */
+    bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][]): AdmittedImageBinding
   },
 ) {
   let commandListSeq = 0
   let skillCommandSeq = 0
   let lastGoodSkills: { agent: Agent; commands: LocalCommand[] } | undefined
   const registrations = new Map<string, { dispose: () => void; description: string }>()
+  /** Names whose `commands.register` call is in flight: the registry fires
+   *  `commands/change` synchronously before that call returns, so the first
+   *  merge must recognize the skill before its disposer is recorded. */
+  const registering = new Set<string>()
   const refused = new Set<string>()
   let retry: ReturnType<typeof setTimeout> | undefined
   let retryAttempts = 0
@@ -149,7 +156,7 @@ export function createSkillCatalog(
         const input = descriptor.input as { hint?: string; attachments?: boolean; images?: boolean } | undefined
         // A skill's registration hint exists only because the descriptor shape
         // requires one; the palette row is the skill's own description.
-        const skill = registrations.has(descriptor.name)
+        const skill = registrations.has(descriptor.name) || registering.has(descriptor.name)
         merged.push({ name: descriptor.name, description: descriptor.description, ...(descriptions === undefined ? {} : { descriptions }), ...(skill || input?.hint === undefined ? {} : { tag: input.hint }), external: true, acceptsImages: input?.attachments ?? input?.images === true, ...(skill ? { skill: true } : {}) })
       }
     }
@@ -229,9 +236,9 @@ export function createSkillCatalog(
       entry.dispose()
       registrations.delete(name)
     }
-    let registeredAny = false
     for (const [name, description] of wanted) {
       if (registrations.has(name) || refused.has(name) || commands.find(target, name) !== undefined) continue
+      registering.add(name)
       try {
         // The channel owns this registration; a row only triggers the refresh.
         // Keep its root effect outside that row's activation, while retaining
@@ -247,9 +254,21 @@ export function createSkillCatalog(
           input: { hint: t('skill-command-input-hint'), attachments: true },
           handler: async ({ agent: invoker, rawInput, attachments = [], signal }) => {
             // They arrive admitted (durable references); the channel rebinds
-            // them to the line's `[Image #N]` placeholders, so nothing is
-            // stored twice. Older runtimes or direct callers pass none.
-            const images = attachments.flatMap(entry => entry.type === 'image' ? [entry.attachment] : [])
+            // them to the tokens THIS invocation submitted, so nothing is
+            // stored twice and a stale `[Image #99]` cannot steal `#1`'s
+            // bytes. Older runtimes or direct callers pass none.
+            const imageAttachments = attachments.flatMap(entry => entry.type === 'image' ? [entry.attachment] : [])
+            const gestureText = `/${name}${rawInput}`
+            const deliver = (attach?: UserMessage): boolean => {
+              // A file block or an image the line cannot place has no
+              // model-visible use here: report an error so the dispatching
+              // composer keeps the draft instead of silently dropping it.
+              if (imageAttachments.length !== attachments.length) return false
+              const binding = deps.bindAdmittedImages(gestureText, imageAttachments)
+              if (binding.unbound.length > 0) return false
+              deps.deliverUserText(gestureText, deps.working() ? 'steer' : 'followup', attach, binding.images)
+              return true
+            }
             // This registration is bound to this Channel; retained handlers
             // must never redirect another agent into its current session.
             if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
@@ -257,7 +276,7 @@ export function createSkillCatalog(
             // under a 0.2.3+ program root it counts only while its programs bind it.
             if (toolOffered(ctx.get('tools'), 'skill', invoker)) {
               if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
-              deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup', undefined, images)
+              if (!deliver()) return { kind: 'error', text: t('skill-command-attachment-unsupported', { name }) }
               return { kind: 'success' }
             }
             const skill = await registryFor(invoker)?.get(name, { ...viewOptions(invoker), signal })
@@ -268,26 +287,21 @@ export function createSkillCatalog(
             // listener appends the body AFTER the admitted batch — the same
             // shape/order as dsh-tool-skill's gesture boundary (#842).
             const bodyMessage = createUserMessage({ content: [{ type: 'text', text: renderSkillContent(skill as never) }], source: { kind: 'skill-invocation', name, form: 'instructions' } })
-            deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup', bodyMessage, images)
+            if (!deliver(bodyMessage)) return { kind: 'error', text: t('skill-command-attachment-unsupported', { name }) }
             return { kind: 'success' }
           },
         }))
         registrations.set(name, { dispose, description })
-        registeredAny = true
         ctx.get('tuiEffectLedger')?.record({ operation: 'create', resource: { kind: 'command', id: name }, result: 'applied' }, ctx)
       } catch (error) {
         const mapped = mapCommandError(error)
         refused.add(name)
         ctx.logger.warn(`skill commands: "${name}" not registrable%s: %o`, hasCommandErrorCode(mapped, 'DUPLICATE_CONTRIBUTION_ID') ? ' (DUPLICATE_CONTRIBUTION_ID)' : '', mapped)
         ctx.get('tuiEffectLedger')?.record({ operation: 'create', resource: { kind: 'command', id: name }, result: 'failed', errorCode: hasCommandErrorCode(mapped, 'DUPLICATE_CONTRIBUTION_ID') ? 'DUPLICATE_CONTRIBUTION_ID' : 'COMMAND_FAILED' }, ctx)
+      } finally {
+        registering.delete(name)
       }
     }
-    // `commands.register` fires `commands/change` BEFORE the disposer is in
-    // `registrations`, so that first merge cannot yet recognize a skill. Merge
-    // once more after the loop: otherwise the required input hint would stay
-    // visible as a palette tag (and `skill` would stay unset) until some
-    // unrelated registry change — or never, with a single skill.
-    if (registeredAny) refreshCommands()
   }
   const release = (): void => {
     if (released) return

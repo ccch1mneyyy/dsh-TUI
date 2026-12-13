@@ -503,6 +503,7 @@ const dict = {
 
   // ── screens/Chat.tsx ────────────────────────────────────────────────
   'skill-unavailable': { zh: '技能 {{name}} 已不可用或未开放用户直调', en: 'Skill {{name}} is gone or not user-invocable' },
+  'skill-command-attachment-unsupported': { zh: '技能 {{name}} 无法接收此附件', en: 'Skill {{name}} cannot accept this attachment' },
   // Required by the command descriptor shape (a non-empty hint). Skill rows
   // never render it as a tag: their description is the palette text.
   'skill-command-input-hint': { zh: '技能输入', en: 'skill input' },
