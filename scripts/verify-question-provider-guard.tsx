@@ -196,6 +196,9 @@ const waterfallRegistration = prepareQuestionAnswerer(waterfallCtx, {}, {
 })
 assert.equal(waterfallRegistration.kind, 'waterfall')
 if (waterfallRegistration.kind !== 'waterfall') throw new Error('expected waterfall registration')
+// #2151: the Web forwarder registers first and claims without calling next().
+const remoteAnswer = { answers: [{ id: 'route', selected: ['web'] }] }
+const disposeForwarder = waterfallCtx.on('user-questions/request', async () => remoteAnswer)
 const disposeAnswerer = waterfallRegistration.register(owner)
 
 interface QuestionRequest {
@@ -241,6 +244,18 @@ assert.equal(
 assert.equal(nextCalls, 0, 'claiming the current agent must not enter the downstream chain')
 
 const otherAgent = { id: 'agent-other' }
+assert.equal(
+  await dispatchQuestion(
+    scopeTarget(otherAgent, otherAgent),
+    'user-questions/request',
+    { questions: [question], agent: otherAgent },
+    next,
+  ),
+  remoteAnswer,
+  'the earlier Web forwarder must still receive foreign requests',
+)
+disposeForwarder()
+
 assert.equal(
   await dispatchQuestion(
     scopeTarget(otherAgent, otherAgent),
