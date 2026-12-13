@@ -493,6 +493,135 @@ try {
       JSON.stringify(absent),
     )
 
+    // ---- #2218: npm global launcher migration syncs declared bundle patches
+    // (dsh.bundle.patch → cordis.patch.yml), writes package.json last, fails
+    // closed on missing/invalid source patches, and self-heals same-version
+    // half-updated installs without downgrading newer versions.
+    const patchPkgRoot = join(scratch, 'patch-pkg', 'node_modules', PKG_NAME)
+    copyUpdateModule(join(patchPkgRoot, 'lib', 'types'))
+    mkdirSync(join(patchPkgRoot, 'bin'), { recursive: true })
+    const newPatchBin = '#!/usr/bin/env node\n// patched launcher\n'
+    const newPatchYml = '- name: "@deepseek-ai/dsh-agent-loop"\n  config: {}\n'
+    const oldPatchYml = '- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n'
+    const patchPkgManifest = JSON.stringify({
+      name: PKG_NAME,
+      version: '0.9.9',
+      type: 'module',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    })
+    writeFileSync(join(patchPkgRoot, 'package.json'), patchPkgManifest)
+    writeFileSync(join(patchPkgRoot, 'bin', 'dsh-tui.js'), newPatchBin)
+    writeFileSync(join(patchPkgRoot, 'cordis.patch.yml'), newPatchYml)
+    const patchMod = await import(`${pathToFileURL(join(patchPkgRoot, 'lib', 'types', 'update.js'))}?probe=patch-2218`)
+    const { packageDir: patchDest, binDir: patchBinDir } = npmGlobal(join(scratch, 'patch-global'))
+    const patchShim = join(patchBinDir, process.platform === 'win32' ? 'dsh-tui.cmd' : 'dsh-tui')
+    const resetPatchDest = (version = '0.1.0', patchContent = oldPatchYml) => {
+      rmSync(join(patchDest, 'cordis.patch.yml'), { recursive: true, force: true })
+      writeFileSync(join(patchDest, 'package.json'), JSON.stringify({
+        name: PKG_NAME,
+        version,
+        dsh: { bundle: { patch: './cordis.patch.yml' } },
+      }))
+      writeFileSync(join(patchDest, 'bin', 'dsh-tui.js'), oldBin)
+      chmodSync(join(patchDest, 'bin', 'dsh-tui.js'), 0o755)
+      if (patchContent !== null) writeFileSync(join(patchDest, 'cordis.patch.yml'), patchContent)
+    }
+
+    resetPatchDest('0.1.0', oldPatchYml)
+    check(
+      'launcher bundle patch (#2218): migration copies bin, cordis.patch.yml, and package.json',
+      patchMod.migrateGlobalLauncher(patchDest) === true
+        && readFileSync(join(patchDest, 'bin', 'dsh-tui.js'), 'utf8') === newPatchBin
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml
+        && launcherVersionAt(patchDest) === '0.9.9',
+    )
+
+    // Half-updated same-version install: package.json already says 0.9.9, but
+    // cordis.patch.yml was left stale by an older `/update`.
+    resetPatchDest('0.9.9', oldPatchYml)
+    writeFileSync(join(patchDest, 'bin', 'dsh-tui.js'), newPatchBin)
+    check(
+      'launcher bundle patch (#2218): same-version install with stale cordis.patch.yml is repaired',
+      patchMod.migrateGlobalLauncher(patchDest) === true
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml,
+    )
+    check(
+      'launcher bundle patch (#2218): once cordis.patch.yml matches, equal-version migration is a no-op',
+      patchMod.migrateGlobalLauncher(patchDest) === false,
+    )
+
+    const patchAlignEnv = { PATH: patchBinDir, [GLOBAL_LAUNCHER_PATH_ENV]: patchShim }
+    resetPatchDest('0.9.9', oldPatchYml)
+    const repairedStale = await patchMod.alignGlobalLauncher('0.9.9', { env: patchAlignEnv })
+    check(
+      'launcher bundle patch (#2218): alignGlobalLauncher repairs same-version stale cordis.patch.yml',
+      repairedStale.kind === 'copied'
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml,
+      JSON.stringify(repairedStale),
+    )
+    const afterRepair = await patchMod.alignGlobalLauncher('0.9.9', { env: patchAlignEnv })
+    check(
+      'launcher bundle patch (#2218): alignGlobalLauncher settles to aligned after patch sync',
+      afterRepair.kind === 'none' && afterRepair.reason === 'aligned',
+      JSON.stringify(afterRepair),
+    )
+    resetPatchDest('0.9.9', null)
+    const repairedMissing = await patchMod.alignGlobalLauncher('0.9.9', { env: patchAlignEnv })
+    check(
+      'launcher bundle patch (#2218): alignGlobalLauncher restores same-version missing cordis.patch.yml',
+      repairedMissing.kind === 'copied'
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === newPatchYml,
+      JSON.stringify(repairedMissing),
+    )
+
+    // Never downgrade: a genuinely newer install stays untouched even if its patch differs.
+    resetPatchDest('9.9.9', oldPatchYml)
+    const newerDrifted = await patchMod.alignGlobalLauncher('0.9.9', { env: patchAlignEnv })
+    check(
+      'launcher bundle patch (#2218): never downgrades a newer launcher even when cordis.patch.yml differs',
+      patchMod.migrateGlobalLauncher(patchDest) === false
+        && newerDrifted.kind === 'none' && newerDrifted.reason === 'newer'
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === oldPatchYml
+        && launcherVersionAt(patchDest) === '9.9.9',
+      JSON.stringify(newerDrifted),
+    )
+
+    // Fail closed when declared source bundle patch is missing or escapes package root.
+    resetPatchDest('0.1.0', oldPatchYml)
+    rmSync(join(patchPkgRoot, 'cordis.patch.yml'))
+    check(
+      'launcher bundle patch (#2218): missing declared source patch prevents any destination write',
+      patchMod.migrateGlobalLauncher(patchDest) === false
+        && readFileSync(join(patchDest, 'bin', 'dsh-tui.js'), 'utf8') === oldBin
+        && readFileSync(join(patchDest, 'cordis.patch.yml'), 'utf8') === oldPatchYml
+        && launcherVersionAt(patchDest) === '0.1.0',
+    )
+    writeFileSync(join(patchPkgRoot, 'cordis.patch.yml'), newPatchYml)
+    writeFileSync(join(patchPkgRoot, 'package.json'), JSON.stringify({
+      name: PKG_NAME,
+      version: '0.9.9',
+      type: 'module',
+      dsh: { bundle: { patch: '../escape.yml' } },
+    }))
+    check(
+      'launcher bundle patch (#2218): escaping dsh.bundle.patch path fails closed',
+      patchMod.migrateGlobalLauncher(patchDest) === false
+        && launcherVersionAt(patchDest) === '0.1.0',
+    )
+    writeFileSync(join(patchPkgRoot, 'package.json'), patchPkgManifest)
+
+    // package.json is written last: failure replacing cordis.patch.yml leaves
+    // destination package.json at the old version and cleans up staging files.
+    resetPatchDest('0.1.0', null)
+    mkdirSync(join(patchDest, 'cordis.patch.yml'))
+    check(
+      'launcher bundle patch (#2218): patch replace failure leaves package.json at old version and cleans staging file',
+      patchMod.migrateGlobalLauncher(patchDest) === false
+        && launcherVersionAt(patchDest) === '0.1.0'
+        && !existsSync(join(patchDest, 'cordis.patch.yml.dsh-tui-migrate')),
+    )
+    rmSync(join(patchDest, 'cordis.patch.yml'), { recursive: true, force: true })
+
     // A source checkout is not an installation: it must never be rewritten,
     // however the path is reached (#1844 review R1).
     const checkout = join(scratch, 'checkout')

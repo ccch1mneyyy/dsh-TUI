@@ -227,8 +227,10 @@ dsh 意外结束时，安全模式提供只读的环境诊断、profile 插件�
    自动安装：单包 `pnpm add -g` 会替换整组并移除同组其他命令，所以多成员组、
    共享 store 或无法确定所属 home 的安装保持原样，只打印 `pnpm list -g --depth 0`
    的检查与保留指引。
-3. **全局 `dsh-tui` 启动器**：npm 布局逐文件原子替换（`bin/dsh-tui.js` 与
-   `package.json` 各一次 rename，两次之间失败就只换了前一个文件），pnpm 布局仅在
+3. **全局 `dsh-tui` 启动器**：npm 布局逐文件原子替换（依次替换 `bin/dsh-tui.js`、
+   `dsh.bundle.patch` 声明的 `cordis.patch.yml`，最后替换 `package.json`；中途
+   失败时 `package.json` 保持旧版本，可重试；同版本但 `cordis.patch.yml` 漂移的
+   半更新安装也会被自动补齐），pnpm 布局仅在
    确认组内只有启动器时走 `pnpm add -g`，多成员组或无法确定的组保持原样（细节见下）。
 
 执行顺序固定为 TUI → 引擎 → 启动器：TUI 安装失败时引擎原样未动，旧组合通常仍
@@ -292,9 +294,11 @@ pnpm add -g --config.auto-install-peers=false @deepseek-harness-tui/dsh-tui@late
 ```
 
 通过全局 `dsh-tui` 命令启动时，Launcher 会在 `/update` 成功后自动对齐，且只操作
-可证明的全局安装：npm 布局逐文件原子替换（`bin/dsh-tui.js` 与 `package.json` 各
-一次 rename，两次之间失败就只换了前一个文件，启动器步骤按失败报告；引擎已推进时
-拒绝重启，未推进时仍可重启），并且需要匹配的全局 bin 链接或 shim——项目内 npm/npx 安装不会被覆写。
+可证明的全局安装：npm 布局逐文件原子替换（依次 rename `bin/dsh-tui.js`、声明的
+`cordis.patch.yml`，最后 rename `package.json`；中途失败则保持旧 `package.json`
+以便重试，启动器步骤按失败报告；引擎已推进时拒绝重启，未推进时仍可重启；若历史更新
+留下了版本号相同但 `cordis.patch.yml` 滞后的半更新状态，`dsh-tui doctor` 会标出
+差异，`/update` 与 `dsh-tui update` 也会自动补齐），并且需要匹配的全局 bin 链接或 shim——项目内 npm/npx 安装不会被覆写。
 pnpm 布局仅在确认组内只有启动器时走 `pnpm add -g`，不穿过 store 的符号链接。
 pnpm 11+ 把一起安装的包隔离成组；重建多成员组可能丢失其他工具的必需 peer，
 即使它们的直接版本没有变化，因此多成员组或无法确定的组保持原样，只打印检查与

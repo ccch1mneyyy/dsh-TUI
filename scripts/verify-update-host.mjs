@@ -1003,6 +1003,39 @@ try {
       !existsSync(fakeDsh.marker) && readCalls(npmOk.calls).length === callsBeforeLauncher)
     check('execute: the global launcher manifest now matches the profile',
       JSON.parse(readFileSync(join(launcherDir, 'package.json'), 'utf8')).version === repoVersion)
+    const repoPatchBytes = readFileSync(new URL('../cordis.patch.yml', import.meta.url))
+    check('execute: the global launcher cordis.patch.yml now matches the profile (#2218)',
+      readFileSync(join(launcherDir, 'cordis.patch.yml')).equals(repoPatchBytes))
+
+    // #2218: a half-updated npm global launcher (same version as profile, stale
+    // cordis.patch.yml) is planned for copy and self-healed by updateTui.
+    const stalePatchBytes = Buffer.from('- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
+    writeFileSync(join(launcherDir, 'cordis.patch.yml'), stalePatchBytes)
+    const staleLauncherEnv = { ...launcherEnv, DSH_TUI_LAUNCHER_VERSION: repoVersion }
+    const stalePlan = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: staleLauncherEnv,
+    })
+    check('plan (#2218): same-version npm launcher with stale cordis.patch.yml plans copy',
+      stalePlan.tui.kind === 'latest'
+        && stalePlan.launcher.kind === 'copy'
+        && stalePlan.launcher.from === repoVersion
+        && stalePlan.launcher.version === repoVersion
+        && update.updatePlanState(stalePlan) === 'ready'
+        && update.updatePlanLayers(stalePlan).includes(`launcher ${repoVersion}`),
+      JSON.stringify({ launcher: stalePlan.launcher, state: update.updatePlanState(stalePlan), layers: update.updatePlanLayers(stalePlan) }))
+    process.env.DSH_TUI_LAUNCHER_VERSION = repoVersion
+    const stalePatchOutcome = await update.updateTui('fixture-profile', stalePlan)
+    check('execute (#2218): same-version stale cordis.patch.yml is repaired without reinstalling TUI or host',
+      stalePatchOutcome.code === 0
+        && stalePatchOutcome.launcher?.kind === 'copied'
+        && readFileSync(join(launcherDir, 'cordis.patch.yml')).equals(repoPatchBytes),
+      JSON.stringify(stalePatchOutcome))
+    const settledAfterStale = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: staleLauncherEnv,
+    })
+    check('plan (#2218): once cordis.patch.yml is synced, launcher plan settles to aligned',
+      settledAfterStale.launcher.kind === 'none' && settledAfterStale.launcher.reason === 'aligned',
+      JSON.stringify(settledAfterStale.launcher))
     delete process.env.DSH_TUI_LAUNCHER_PATH
     delete process.env.DSH_TUI_LAUNCHER_VERSION
 
@@ -1104,9 +1137,12 @@ try {
       process.env.PATH = `${r5HostBin}${delimiter}${npmOk.bin}${delimiter}${dirname(process.execPath)}`
       rmSync(r5LauncherBin, { recursive: true })
       writeFileSync(r5LauncherBin, '// old launcher\n')
+      writeFileSync(join(r5LauncherDir, 'cordis.patch.yml'), stalePatchBytes)
       const aligned = await update.updateTui('fixture-profile', r5Plan)
       check('R5: a successfully aligned launcher keeps an engine advance restartable',
         aligned.code === 0 && aligned.host?.verified === true && aligned.launcher?.kind === 'copied', JSON.stringify(aligned))
+      check('R5 (#2218): shared-prefix engine advance also syncs global cordis.patch.yml',
+        readFileSync(join(r5LauncherDir, 'cordis.patch.yml')).equals(repoPatchBytes))
     })
 
     // ---- 7. TUI update whose engine line cannot be installed is blocked ----

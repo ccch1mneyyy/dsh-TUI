@@ -15,10 +15,12 @@ if(process.argv[2]==='--child'){
  const profile=join(root,'profile',...name.split('/'))
  const prefix=join(root,mode,'npm-prefix')
  const target=join(prefix,...(process.platform==='win32'?[]:['lib']),'node_modules',...name.split('/'))
- const old=mode==='ahead'?'99.0.0':'0.16.1'
+ const old=mode==='ahead'?'99.0.0':mode==='stale-patch'?version:'0.16.1'
  mkdirSync(join(target,'bin'),{recursive:true})
- const originalBin=Buffer.from('#!/usr/bin/env node\n// old launcher fixture\n')
- writeFileSync(join(target,'package.json'),JSON.stringify({name,version:old,bin:{'dsh-tui':'bin/dsh-tui.js'}}))
+ const originalBin=mode==='stale-patch'?readFileSync(join(profile,'bin','dsh-tui.js')):Buffer.from('#!/usr/bin/env node\n// old launcher fixture\n')
+ const originalPatch=Buffer.from('# old launcher patch fixture\n- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
+ writeFileSync(join(target,'package.json'),JSON.stringify({name,version:old,bin:{'dsh-tui':'bin/dsh-tui.js'},dsh:{bundle:{patch:'./cordis.patch.yml'}}}))
+ writeFileSync(join(target,'cordis.patch.yml'),originalPatch)
  if(mode==='copy-failed')mkdirSync(join(target,'bin','dsh-tui.js'))
  else writeFileSync(join(target,'bin','dsh-tui.js'),originalBin,{mode:0o755})
  if(mode!=='unproven'){
@@ -49,7 +51,7 @@ if(process.argv[2]==='--child'){
  const urls=[]
  globalThis.fetch=async url=>{
   const value=String(url);urls.push(value)
-  if(mode!=='latest')throw Error('fixture offline')
+  if(mode!=='latest'&&mode!=='stale-patch')throw Error('fixture offline')
   if(value.includes('@deepseek-harness-tui/dsh-tui'))return Response.json({version,peerDependencies:{'@deepseek-ai/dsh-agent':'0.2.2-rc.2'}})
   if(value.includes('@deepseek-ai/dsh'))return Response.json({versions:{'0.2.2-rc.2':{}}})
   throw Error('unexpected fixture URL '+value)
@@ -62,19 +64,24 @@ if(process.argv[2]==='--child'){
  process.stderr.write=chunk=>{err+=String(chunk);return true}
  try{code=await update.cliUpdate('fixture-profile')}finally{process.stdout.write=stdout;process.stderr.write=stderr}
  const after=JSON.parse(readFileSync(join(target,'package.json'),'utf8'))
- const repaired=mode==='latest'||mode==='fallback'||mode==='fallback-argv'
+ const repaired=mode==='latest'||mode==='stale-patch'||mode==='fallback'||mode==='fallback-argv'
  const called=existsSync(calls)?readFileSync(calls,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line)):[]
  console.log(JSON.stringify({mode,code,tui:plan.tui.kind,launcher:plan.launcher.kind,launcherReason:plan.launcher.reason,sourceVersion:version,targetBefore:old,targetAfter:after.version,stdout:out,stderr:err,calls:called,urls}))
  assert.equal(code,mode==='copy-failed'?1:0,'the owned CLI reports actual launcher alignment success or failure')
  assert.equal(after.version,repaired?version:old,'launcher alignment follows the proven plan, including a no-op fallback')
+ if(mode==='stale-patch')assert.equal(plan.tui.kind==='latest'&&plan.launcher.kind==='copy',true,'same-version stale bundle patch plans a copy repair')
  if(mode==='copy-failed'){
   assert.equal(statSync(join(target,'bin','dsh-tui.js')).isDirectory(),true,'the failed destination is preserved')
+  assert.equal(readFileSync(join(target,'cordis.patch.yml')).equals(originalPatch),true,'a failed bin copy leaves the old bundle patch untouched')
   assert.ok(err.includes('global launcher could not be aligned automatically (copy)'),'stderr explains the migration failure reason')
   assert.ok(err.includes('launcher not aligned'),'the CLI reports the failed layer on stderr')
- }else assert.equal(readFileSync(join(target,'bin','dsh-tui.js')).equals(repaired?readFileSync(join(profile,'bin','dsh-tui.js')):originalBin),true,'the actual launcher bytes are repaired or preserved')
+ }else{
+  assert.equal(readFileSync(join(target,'bin','dsh-tui.js')).equals(repaired?readFileSync(join(profile,'bin','dsh-tui.js')):originalBin),true,'the actual launcher bytes are repaired or preserved')
+  assert.equal(readFileSync(join(target,'cordis.patch.yml')).equals(repaired?readFileSync(join(profile,'cordis.patch.yml')):originalPatch),true,'the declared bundle patch is repaired or preserved alongside the launcher')
+ }
  assert.equal(called.some(call=>call.tool!=='dsh'),false,'no real or fake npm/pnpm installer runs')
- assert.equal(called.filter(call=>call.args.includes('--latest')).length,mode==='latest'?0:1,'only the unknown TUI uses the no-op --latest installer')
- if(mode!=='latest')assert.ok(out.includes('version did not advance'),'a no-op fallback remains reported truthfully')
+ assert.equal(called.filter(call=>call.args.includes('--latest')).length,mode==='latest'||mode==='stale-patch'?0:1,'only the unknown TUI uses the no-op --latest installer')
+ if(mode!=='latest'&&mode!=='stale-patch')assert.ok(out.includes('version did not advance'),'a no-op fallback remains reported truthfully')
 }else{
  const local=join(repo,'.local');mkdirSync(local,{recursive:true})
  const root=realpathSync(mkdtempSync(join(local,'verify-cli-launcher-repair-')))
@@ -83,11 +90,12 @@ if(process.argv[2]==='--child'){
   mkdirSync(profile,{recursive:true})
   cpSync(join(repo,'lib','types'),join(profile,'lib','types'),{recursive:true,dereference:true})
   cpSync(join(repo,'package.json'),join(profile,'package.json'))
+  cpSync(join(repo,'cordis.patch.yml'),join(profile,'cordis.patch.yml'))
   mkdirSync(join(profile,'bin'),{recursive:true});cpSync(join(repo,'bin','dsh-tui.js'),join(profile,'bin','dsh-tui.js'))
   mkdirSync(join(profile,'assets'),{recursive:true})
   for(const file of ['windows-installer.ps1','windows-installer.cs'])cpSync(join(repo,'assets',file),join(profile,'assets',file))
   let failures=0
-  const modes=['latest','fallback','fallback-argv','disabled','ahead','absent','unproven','copy-failed']
+  const modes=['latest','stale-patch','fallback','fallback-argv','disabled','ahead','absent','unproven','copy-failed']
   for(const mode of modes){
    const env={...process.env};delete env.Path;env.PATH=process.env.PATH??process.env.Path??''
    const result=spawnSync(process.execPath,[fileURLToPath(import.meta.url),'--child',mode,root],{env,encoding:'utf8',windowsHide:true})
