@@ -1076,8 +1076,15 @@ appendFileSync(join(${JSON.stringify(noopBin)}, 'calls.jsonl'), JSON.stringify({
         writeFileSync(join(noopBin, 'pnpm'), `#!/bin/sh\nexec node ${JSON.stringify(join(noopBin, 'fake-pnpm.mjs'))} "$@"\n`)
         chmodSync(join(noopBin, 'pnpm'), 0o755)
       }
+      // Override only the pnpm resolution: the fake pnpm must be first in PATH
+      // and PNPM_HOME must name its home. Everything else stays inherited
+      // because the Windows installer supervisor starts PowerShell and
+      // compiles its C# helper on the way in; a hand-picked minimal env made
+      // that startup miss the 30s job-ownership deadline on windows-latest.
+      const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
       const pnpmLauncherEnv = {
-        PATH: `${noopBin}${delimiter}${PATH_BACKUP}`,
+        ...process.env,
+        [pathKey]: `${noopBin}${delimiter}${PATH_BACKUP}`,
         PNPM_HOME: pnpmHome,
         DSH_TUI_LAUNCHER_PATH: join(pnpmLauncherPkg, 'bin', 'dsh-tui.js'),
         DSH_TUI_LAUNCHER_VERSION: repoVersion,
