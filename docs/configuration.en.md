@@ -185,6 +185,7 @@ A complete common override looks like this:
 | `activityFrames` | `moon8` | Activity animation preset; `/activity` changes it at runtime. A legacy saved value of `claude` is read as `moon8`, and the picker no longer offers that legacy preset |
 | `contextBar` | `true` | Segmented context-usage bar below the input box; `false` hides the row. Both this and `/settings → statusBar.contextBar` (also on by default) must be on for it to render |
 | `fullscreen` | `true` (factory default since 0.9.0) | `true` uses the alternate screen, app scrolling, and mouse selection; `false` uses inline mode |
+| `scrollGutter` | `timeline` | Right gutter of the fullscreen transcript: `timeline` (per-turn timeline ticks, default), `scrollbar` (a proportional scrollbar whose track is a click/drag scrub target — an unmodified left drag there scrubs instead of selecting, so hold `Shift`/`Alt`/`Ctrl` to select text on the track), or `hidden` (no gutter). Also editable through `/settings` |
 | `terminalImages` | `true` | Allow previews in supported terminals; `false` keeps text metadata and skips image probing and preview decoding. Restart to apply changes |
 | `preset` | roster default `standard` | Agent preset for new sessions; precedence: `DSH_TUI_PRESET` (this run) > the persisted `/preset` choice > this field (deployment default) > the roster default |
 | `sessionId` | unset | Session to resume, normally injected by the Windows `--resume` launcher |

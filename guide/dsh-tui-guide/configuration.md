@@ -163,6 +163,7 @@ TUI bundle 继承已安装 DSH 官方组合的上报配置；上游未提供的�
 | `activityFrames` | `moon8` | 工作状态动画预设；也可通过 `/activity` 修改。旧配置值 `claude` 读取时映射为 `moon8`，选择器不再显示该旧预设 |
 | `contextBar` | `true` | 输入框下方的分段上下文进度条；`false` 隐藏该行。与 `/settings → statusBar.contextBar`（默认开）同时为开才显示 |
 | `fullscreen` | `true`（0.9.0 起出厂默认） | `true` 使用 alternate screen、应用内滚动和鼠标选区；`false` 使用 inline 模式 |
+| `scrollGutter` | `timeline` | 全屏转录区右侧边栏：`timeline`（按轮次的时间线节点，默认）、`scrollbar`（比例滚动条，轨道可单击/拖动定位；未加修饰键的左键拖动在轨道上用于定位而不是选区，要选择轨道上的文本需按住 `Shift`/`Alt`/`Ctrl`）或 `hidden`（不显示边栏）。也可在 `/settings` 中修改 |
 | `terminalImages` | `true` | 允许在支持的终端预览图片；`false` 保留文字信息，跳过图片探测与预览解码。修改后重启生效 |
 | `preset` | 名册默认 `standard` | 新会话 Agent preset；优先级：`DSH_TUI_PRESET`（本次运行）> `/preset` 持久化选择 > 本字段（部署默认值）> 名册默认 |
 | `sessionId` | 未设置 | 要恢复的会话 ID，通常由 Windows `--resume` 启动器注入 |
