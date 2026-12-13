@@ -241,6 +241,12 @@ export type ToolCallView = ToolViewMeta & (
 export interface ToolViewMeta {
   readonly displayKey?: string
   readonly category?: 'mutate' | 'exec' | 'other'
+  /** The single file this card targets, when its header names one: the card
+   *  underlines that segment and opens the file menu on click. Set only when
+   *  exactly one target exists and the title carries this path (the
+   *  `apply_patch` rewrites in `dsh-adapter/patch-tool.ts`); absent leaves
+   *  the existing `path`/argument resolution in charge. */
+  readonly filePath?: string
 }
 
 /**

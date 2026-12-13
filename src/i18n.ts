@@ -1188,6 +1188,10 @@ const dict = {
   'tool-name-glob': { zh: '文件搜索', en: 'Glob' },
   'tool-name-grep': { zh: '内容搜索', en: 'Grep' },
   'tool-name-write': { zh: '写入', en: 'Write' },
+  // `apply_patch` 的卡头是 `Patch(<目标>)`（dsh-adapter/patch-tool.ts）：
+  // 与 Bash 一样按工具名保留英文，未命中标题的回退卡也用它，避免露出
+  // 带下划线的 `Apply_patch`。
+  'tool-name-apply_patch': { zh: 'Patch', en: 'Patch' },
   'tool-name-todo_write': { zh: '待办清单', en: 'TodoWrite' },
   'tool-name-subagent': { zh: '子代理', en: 'Task' },
   // `present` 的交付卡：工具名 + 文件计数标题（卡头 `交付(2 个文件)`）。
