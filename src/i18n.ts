@@ -503,6 +503,9 @@ const dict = {
 
   // ── screens/Chat.tsx ────────────────────────────────────────────────
   'skill-unavailable': { zh: '技能 {{name}} 已不可用或未开放用户直调', en: 'Skill {{name}} is gone or not user-invocable' },
+  // Required by the command descriptor shape (a non-empty hint). Skill rows
+  // never render it as a tag: their description is the palette text.
+  'skill-command-input-hint': { zh: '技能输入', en: 'skill input' },
   'context-loaded': { zh: '已加载上下文', en: 'Context loaded' },
   'context-panel-expand': { zh: ' 展开', en: ' to expand' },
   'context-panel-collapse': { zh: ' 折叠', en: ' to collapse' },
