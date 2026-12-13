@@ -4311,9 +4311,19 @@ export function Chat({
         try {
           // The restore callback is the channel's existing "load earlier"
           // path: DSH pulls the durable session log back into the folded rows,
-          // other backends replay their transcript record. It only runs when
-          // the target reply is folded, so a normal copy never touches the view.
-          result = resolveCopyReply(channel.rows, index, () => { channel.loadOlder() })
+          // other backends replay their transcript record. `channel.rows` is a
+          // detached frozen snapshot on ChannelUi, so the callback returns a
+          // fresh read after `loadOlder()`. It only runs when the target reply
+          // is folded, so a normal copy never touches the view.
+          result = resolveCopyReply(
+            channel.rows,
+            index,
+            () => {
+              channel.loadOlder()
+              return channel.rows
+            },
+            { working: channel.working },
+          )
         } catch (error) {
           channel.notify(t('copy-restore-failed', { err: cleanCommandError(error) }), { color: 'error', timeoutMs: 8000 })
           return true
@@ -4337,11 +4347,12 @@ export function Chat({
         const text = result.text
         // Native clipboard tools plus OSC 52; the returned sequence must
         // reach stdout or terminals without a native helper copy nothing
-        // (issue #2080).
+        // (issue #2080). Absorb a late ChannelUi lifetime-ended throw if the
+        // TUI exits while Windows PowerShell or tmux load-buffer is in flight.
         void setClipboard(text).then(raw => {
           if (raw) writeRaw?.(raw)
           channel.notify(t('copied-chars', { n: text.length }), { timeoutMs: 1500 })
-        })
+        }).catch(() => undefined)
         return true
       }
       case 'init': {
