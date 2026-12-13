@@ -12,7 +12,6 @@ process.env.FORCE_COLOR = '0'
 import assert from 'node:assert/strict'
 import { PassThrough, Writable } from 'node:stream'
 import React from 'react'
-import chalk from 'chalk'
 import xterm from '@xterm/headless'
 import type { TerminalImageSource } from '../src/ink/terminal-image.js'
 import type { TranscriptImage } from '../src/dsh-adapter/transcript-images.js'
@@ -36,18 +35,21 @@ import { settled, viewportLines } from './lib/term-test.mjs'
 
 const { Terminal: XTerm } = xterm
 const [
+  { default: chalk },
   { render, AlternateScreen, Box, Text, useTerminalImages, useTerminalImageStatus },
   { buildImageTextGrid, imageTextMode },
   { ImageTextCells },
   { clearTranscriptImageCacheForTests, TranscriptImages },
   { ImagePreviewOverlay },
 ] = await Promise.all([
+  import('chalk'),
   import('../src/ui.js'),
   import('../src/components/messages/imageTextFallback.js'),
   import('../src/components/messages/ImageTextCells.js'),
   import('../src/components/messages/TranscriptImages.js'),
   import('../src/components/ImagePreviewOverlay.js'),
 ])
+assert.equal(chalk.level, 0, 'FORCE_COLOR=0 must apply before chalk is evaluated')
 
 let passed = 0
 function check(name: string, ok: boolean, detail = ''): void {
@@ -169,6 +171,7 @@ const rowWidth = (grid: Grid, row: number): number => stringWidth(rowText(grid, 
     { type: 'ansi', code: '\x1b[38;2;200;100;50m', endCode: '\x1b[39m' },
   ])
   const shaded = pool.withDim(baseForShade)
+  const dimNoneBefore = pool.withDim(pool.none)
   setCellAt(screen, 0, 0, { char: '▀', styleId: kept, width: CellWidth.Narrow, hyperlink: undefined })
   setCellAt(screen, 1, 0, { char: 'A', styleId: shaded, width: CellWidth.Narrow, hyperlink: undefined })
 
@@ -182,6 +185,11 @@ const rowWidth = (grid: Grid, row: number): number => stringWidth(rowText(grid, 
   check('StylePool: size never exceeds MAX_STYLE_POOL_SIZE and overflow does not wrap',
     pool.size === MAX_STYLE_POOL_SIZE && overflowId === pool.none,
     JSON.stringify({ size: pool.size, overflowId }))
+  const overflowDim = pool.withDim(kept)
+  const dimNoneAfter = pool.withDim(pool.none)
+  check('StylePool: withDim overflow does not poison the cached default dim style',
+    overflowDim === pool.none && dimNoneAfter === dimNoneBefore && dimNoneBefore !== pool.none,
+    JSON.stringify({ dimNoneBefore, overflowDim, dimNoneAfter }))
 
   const beforeGen = pool.generation
   pool.compact([screen])
@@ -243,6 +251,8 @@ async function withTerminal(
   options: {
     readonly env?: Readonly<Record<string, string>>
     readonly altScreen?: boolean
+    readonly columns?: number
+    readonly rows?: number
     readonly terminalImages?: boolean
     /** Terminal reply to the capability probe; omitted = never answered. */
     readonly reply?: string
@@ -262,8 +272,12 @@ async function withTerminal(
   const previous = GRAPHICS_ENV.map(name => process.env[name])
   for (const name of GRAPHICS_ENV) delete process.env[name]
   Object.assign(process.env, options.env ?? {})
-  const terminal = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
+  const columns = options.columns ?? COLS
+  const rows = options.rows ?? ROWS
+  const terminal = new XTerm({ cols: columns, rows, scrollback: 0, allowProposedApi: true })
   const stdout = new FakeStdout(terminal, options.failWrite)
+  stdout.columns = columns
+  stdout.rows = rows
   const stdin = new FakeStdin()
   const wrap = (node: React.ReactElement) => options.altScreen === true ? <AlternateScreen>{node}</AlternateScreen> : node
   const app = await render(wrap(tree), {
@@ -279,7 +293,7 @@ async function withTerminal(
       assert.ok(await settled(() => stdout.output.includes(kittyGraphics(31).request)), 'the capability probe starts')
       stdin.write(options.reply)
     }
-    await body(() => viewportLines(terminal, ROWS).join('\n'), () => stdout.output, {
+    await body(() => viewportLines(terminal, rows).join('\n'), () => stdout.output, {
       rerender: node => app.rerender(wrap(node)),
       stdout,
       terminal,
@@ -527,6 +541,26 @@ try {
           screen())
         check('preview: unsupported card never decodes pixels just to open', fixture.reads === 0, String(fixture.reads))
         check('preview: openOriginalRef is registered for modal o shortcut', typeof openRef.current === 'function')
+      },
+    )
+  }
+  {
+    // Narrow + unsupported: the card is metadata-only (three body rows plus the
+    // path row), so the long compact notice would truncate away the only copy of
+    // the file name. The body must stay on `{label}` and never read pixels.
+    clearTranscriptImageCacheForTests()
+    const fixture = image('preview-card-narrow', 'card.png', '/tmp/shots/card.png')
+    const openRef: React.MutableRefObject<(() => void) | null> = { current: null }
+    await withTerminal(
+      <Box width={30} height={10}>
+        <ImagePreviewOverlay image={fixture} openOriginalRef={openRef} onClose={() => {}} />
+      </Box>,
+      { altScreen: true, env: TMUX, columns: 30, rows: 10 },
+      async screen => {
+        check('preview: narrow unsupported card keeps the file label instead of the truncated notice',
+          await settled(() => screen().includes('card.png') && !screen().includes('Graphics preview')),
+          screen())
+        check('preview: narrow unsupported card never decodes pixels', fixture.reads === 0, String(fixture.reads))
       },
     )
   }

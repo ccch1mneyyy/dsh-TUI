@@ -292,6 +292,7 @@ if (modernSchema) for (const registry of ['service', 'local']) for (const entryI
       // format callbacks validate/canonicalize through these two helpers.
       parsePluginFieldsOrder, normalizePluginFieldsOrder,
       bootedFullscreen: true, terminalImagesDisabledByEnv: false,
+      imageTextFallbackDisabledByEnv: false,
       readEffortPref: () => undefined, // Do not read the developer's persisted preferences.
     })
     root.effect(() => unregister)

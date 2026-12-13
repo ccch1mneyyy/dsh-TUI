@@ -5553,7 +5553,14 @@ export function Chat({
     // 回退键（←/→ 切面板、z、+/-、Esc 回聊天）兜底。
     // 插件确认浮层（plugin-manage / plugin-install）可从侧栏触发并保持
     // sidePanel.focus === 'panel'，模态期间先让位给浮层自己的 Enter/Esc。
-    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install' && sidePanel.handleKey(input, key, event)) return
+    // 图片预览同样是顶层模态：侧栏已聚焦时它仍覆盖在画面上，o / ← / → /
+    // Esc 必须先归预览卡，否则会被侧栏当成面板键吞掉或切换焦点。侧栏的
+    // 全局快捷键（Ctrl+B / Alt+Z）仍先由侧栏处理，否则模态打开时无法开栏。
+    const previewOwnsKeys = overlay.kind === 'image-preview'
+      && !actionMatches('sidePanel', input, key)
+      && !actionMatches('sidePanelZoom', input, key)
+    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install'
+      && !previewOwnsKeys && sidePanel.handleKey(input, key, event)) return
     const returnCandidate = isPlainReturnInput(input, key)
     const returnNow = Date.now()
     const plainReturn = returnCandidate && returnNow - lastModalEnterAtRef.current >= 80

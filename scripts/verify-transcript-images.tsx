@@ -13,7 +13,6 @@ import { devNull } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import React from 'react'
-import chalk from 'chalk'
 import xterm from '@xterm/headless'
 import type { ChatRow } from '../src/dsh-adapter/channel.js'
 import { loadSharp, sharpCandidatePaths } from '../src/dsh-adapter/sharp.js'
@@ -28,6 +27,7 @@ import { makeDecodeTier } from '../src/components/messages/transcriptImageDecode
 
 const { Terminal: XTerm } = xterm
 const [
+  { default: chalk },
   { render, AlternateScreen, Box, Text },
   { MessageList },
   { clearTranscriptImageCacheForTests, TranscriptImages },
@@ -35,6 +35,7 @@ const [
   { createChannel },
   { setLang },
 ] = await Promise.all([
+  import('chalk'),
   import('../src/ui.js'),
   import('../src/components/MessageList.js'),
   import('../src/components/messages/TranscriptImages.js'),
@@ -42,6 +43,7 @@ const [
   import('../src/dsh-adapter/channel.js'),
   import('../src/i18n.js'),
 ])
+assert.equal(chalk.level, 0, 'FORCE_COLOR=0 must apply before chalk is evaluated')
 
 const sharp = await loadSharp()
 if (sharp === undefined) {
@@ -346,9 +348,15 @@ async function withTerminal(
   graphics = false,
   terminalImages = true,
 ): Promise<void> {
-  const graphicsEnv = ['TMUX', 'STY', 'DSH_TUI_ACCESSIBILITY', 'DSH_TUI_DISABLE_TERMINAL_IMAGES']
-  const previousEnv = graphicsEnv.map(name => process.env[name])
-  if (graphics) for (const name of graphicsEnv) delete process.env[name]
+  // Always isolate capability overrides: the inline (graphics=false) cases
+  // still decode pixels, so a host DISABLE/ACCESSIBILITY/PROTOCOL setting must
+  // not leak into them. TMUX/STY stay only for the inline path's own semantics.
+  const isolatedEnv = ['TMUX', 'STY', 'DSH_TUI_ACCESSIBILITY', 'DSH_TUI_DISABLE_TERMINAL_IMAGES', 'DSH_TUI_IMAGE_PROTOCOL']
+  const previousEnv = isolatedEnv.map(name => process.env[name])
+  for (const name of ['DSH_TUI_ACCESSIBILITY', 'DSH_TUI_DISABLE_TERMINAL_IMAGES', 'DSH_TUI_IMAGE_PROTOCOL']) {
+    delete process.env[name]
+  }
+  if (graphics) for (const name of ['TMUX', 'STY']) delete process.env[name]
   const terminal = new XTerm({ cols: COLS, rows: ROWS, scrollback: 0, allowProposedApi: true })
   const stdout = new FakeStdout(terminal)
   const stdin = new FakeStdin()
@@ -378,7 +386,7 @@ async function withTerminal(
   } finally {
     await app.unmount()
     terminal.dispose()
-    if (graphics) graphicsEnv.forEach((name, index) => {
+    isolatedEnv.forEach((name, index) => {
       if (previousEnv[index] === undefined) delete process.env[name]
       else process.env[name] = previousEnv[index]
     })
@@ -704,15 +712,20 @@ for (const textFallback of ['0', undefined] as const) {
         <Text>image-sentinel</Text>
       </Box>,
       async screen => {
+        const expectedRow = textFallback === '0' ? 6 : 7
+        const sentinelRow = (): number => screen().split('\n')
+          .findIndex(line => line.includes('image-sentinel'))
+        // #561: the pending frame already shows the label (as a plain
+        // placeholder), so waiting only for the text would occasionally assert
+        // the 6-row geometry before the fallback's extra label row lands.
         assert.equal(
-          await settled(() => screen().includes('Image · wide.png')),
+          await settled(() => screen().includes('Image · wide.png') && sentinelRow() === expectedRow),
           true,
-          'an image keeps a readable label',
+          `an image keeps a readable label at the expected row\n${screen()}`,
         )
-        const lines = screen().split('\n')
         assert.equal(
-          lines.findIndex(line => line.includes('image-sentinel')),
-          textFallback === '0' ? 6 : 7,
+          sentinelRow(),
+          expectedRow,
           textFallback === '0'
             ? 'a 2:1 image reserves a 24×6 terminal-cell preview box'
             : 'the character fallback keeps the 24×6 box and adds one label row',

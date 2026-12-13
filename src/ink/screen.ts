@@ -541,8 +541,13 @@ export class StylePool {
       // rgb(200,200,200) and independently painted rgb(100,100,100).
       // Including the source also preserves it when two shades coincide.
       id = this.internWithKey(codes, `shade:${baseId}:${codes.map(c => c.code).join('\0')}`)
-      this.shadedBaseIds.set(id, baseId)
-      this.dimCache.set(baseId, id)
+      // An overflowed intern returns `none` without registering a style.
+      // Recording that as 0's shade would rewrite every subsequent
+      // withDim(0) to the overflowing source and lose the cached faint.
+      if (id !== this.none) {
+        this.shadedBaseIds.set(id, baseId)
+        this.dimCache.set(baseId, id)
+      }
     }
     return id
   }

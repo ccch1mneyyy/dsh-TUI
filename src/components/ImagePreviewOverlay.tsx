@@ -200,7 +200,10 @@ export function ImagePreviewOverlay({
       : t('transcript-image-loading', { name: label })
 
   const pathRows = 1 + navigationRows
-  const unsupportedNotice = unsupported
+  // The compact notice needs the graphics box's five rows to stay readable.
+  // Below the fit thresholds the card is metadata-only, so the body must keep
+  // the file label instead of truncating the long notice (and hiding the name).
+  const unsupportedNotice = unsupported && graphicsFit
     ? t(openOriginalRef !== undefined ? 'image-preview-unsupported' : 'image-preview-unsupported-peek')
     : undefined
   const pathLabel = t('image-preview-open-original')

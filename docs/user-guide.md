@@ -657,7 +657,7 @@ provider / model / cwd / preset / workspace / sessionId / modes，
 - 或直接在集成终端运行 `dsh-tui`。
 - **图片**：缩略图与大图预览走 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` 覆盖协议。
-  - 在画不出图形的彩色终端下（默认 tmux、GNU screen、内联布局、不支持 Kitty/Sixel 或 `DSH_TUI_IMAGE_PROTOCOL=none`），对话流缩略图改用彩色半块字符（`▀`，一格两像素）绘制，图片名在下一行；无色彩支持（`NO_COLOR`、`FORCE_COLOR=0`）时直接回退到 `[Image · name]`。预览浮层不画半块马赛克，改为紧凑卡片提示本地路径并支持按 `o` 调用系统默认看图器。可在 `/settings` 关闭 `imageTextFallback` 或设 `DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。
+  - 在画不出图形的彩色终端下（默认 tmux、GNU screen、内联布局、不支持 Kitty/Sixel 或 `DSH_TUI_IMAGE_PROTOCOL=none`），对话流缩略图改用彩色半块字符（`▀`，一格两像素）绘制，图片名在下一行；无色彩支持（`FORCE_COLOR=0`、`TERM=dumb`）时直接回退到 `[Image · name]`。预览浮层不画半块马赛克，改为紧凑卡片提示本地路径并支持按 `o` 调用系统默认看图器。可在 `/settings` 关闭 `imageTextFallback` 或设 `DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。
   - 如果 tmux 和外层终端都支持 Sixel，可设置 `DSH_TUI_IMAGE_PROTOCOL=sixel` 开启 Sixel 预览。
   - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭预览，字符格也不画。
   - 非 TTY 输出与无障碍模式下只显示文字，不影响把图片发给模型。

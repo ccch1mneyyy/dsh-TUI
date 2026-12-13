@@ -724,7 +724,7 @@ plus the startup-level `effort` key.
 - Or run `dsh-tui` directly in the integrated terminal.
 - **Images**: thumbnails and full preview use Kitty graphics or Sixel (auto-detected, Kitty preferred).
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` overrides the protocol.
-  - In color terminals where graphics cannot paint (default tmux, GNU screen, the inline layout, terminals without Kitty/Sixel, or `DSH_TUI_IMAGE_PROTOCOL=none`), transcript thumbnails render as colored half-block cells (`▀`, two pixels per cell) with the image name below; colorless terminals (`NO_COLOR`, `FORCE_COLOR=0`) keep the plain `[Image · name]` label without decoding pixels. The modal preview card stays compact with the path and an `o` shortcut to open in the system viewer. Turn off via `/settings` (`imageTextFallback`) or force off with `DSH_TUI_IMAGE_TEXT_FALLBACK=0`.
+  - In color terminals where graphics cannot paint (default tmux, GNU screen, the inline layout, terminals without Kitty/Sixel, or `DSH_TUI_IMAGE_PROTOCOL=none`), transcript thumbnails render as colored half-block cells (`▀`, two pixels per cell) with the image name below; colorless terminals (`FORCE_COLOR=0`, `TERM=dumb`) keep the plain `[Image · name]` label without decoding pixels. The modal preview card stays compact with the path and an `o` shortcut to open in the system viewer. Turn off via `/settings` (`imageTextFallback`) or force off with `DSH_TUI_IMAGE_TEXT_FALLBACK=0`.
   - If both tmux and the outer terminal support Sixel, set `DSH_TUI_IMAGE_PROTOCOL=sixel` to enable Sixel previews.
   - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces previews off, half-block cells included.
   - Non-TTY sessions and accessibility mode show text only; sending images to the model is unaffected.
