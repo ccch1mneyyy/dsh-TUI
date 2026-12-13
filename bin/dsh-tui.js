@@ -20,9 +20,9 @@
  * `pnpm run dev` 源码运行都会折叠成同一物理目录 → 走完整逻辑，不会
  * 自己委托自己形成循环。
  *
- * 本文件必须保持零 lib/ 依赖：/update 的启动器迁移只覆写这一个文件
- * （外加 package.json 的版本号），旧全局安装里不存在新 lib 助手时同样
- * 可用。shellQuote 等小工具在此内联。
+ * 本文件必须保持零 lib/ 依赖：/update 的 npm 全局启动器迁移会覆写本文件、
+ * 声明的 bundle patch（cordis.patch.yml）与 package.json（最后落盘），旧全局
+ * 安装里不存在新 lib 助手时同样可用。shellQuote 等小工具在此内联。
  *
  * 面向用户的消息走 MSG 双语表：判定顺序与 src/i18n.ts 的
  * resolveStartupLang() 完全一致——`DSH_TUI_LANG` → 已持久化的 `/lang`
@@ -32,9 +32,9 @@
  * 零 lib/ 依赖；改 lang 判定时两边一起改。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 // 进程名（issue #1831）：Linux 的 ps/top/桌面进程监视器显示的是主线程名
@@ -530,6 +530,14 @@ const MSG = {
       aligned: 'aligned',
       profileNewer: v => `profile is newer — align the launcher:  npm install -g ${PACKAGE}@${v}`,
       profileOlder: v => `profile is older — align it:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      launcherFilesOutOfSync: (file, v, pm) =>
+        `launcher file ${file} is out of sync — run \`dsh-tui update\` (or \`${launchInstallCommand(pm, v)}\`)`,
+      profileFileMissing: (file, v) =>
+        `profile file ${file} is missing — align it:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      profileFileStale: (file, v) =>
+        `profile file ${file} is older than the launcher copy — reinstall the profile:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      filesDifferUnknown: (file, v) =>
+        `launcher and profile file ${file} differ and neither is provably newer — reinstall the profile:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}  (or \`dsh-tui update\`)`,
       keySet: 'set',
       keySetEnv: 'set (environment)',
       keySetStore: 'set (DSH credential store)',
@@ -545,6 +553,14 @@ const MSG = {
       aligned: '已对齐',
       profileNewer: v => `profile 较新——对齐启动器：  npm install -g ${PACKAGE}@${v}`,
       profileOlder: v => `profile 较旧——对齐它：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      launcherFilesOutOfSync: (file, v, pm) =>
+        `启动器文件 ${file} 未同步——运行 \`dsh-tui update\`（或 \`${launchInstallCommand(pm, v)}\`）`,
+      profileFileMissing: (file, v) =>
+        `profile 文件 ${file} 缺失——修复它：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      profileFileStale: (file, v) =>
+        `profile 文件 ${file} 比启动器副本旧——重装 profile：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      filesDifferUnknown: (file, v) =>
+        `启动器与 profile 的文件 ${file} 不一致，且无法证明哪一侧更新——请重装 profile：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}（或 \`dsh-tui update\`）`,
       keySet: '已设置',
       keySetEnv: '已设置（环境变量）',
       keySetStore: '已设置（DSH 凭据库）',
@@ -767,6 +783,108 @@ const readPnpmStatus = () => {
   return { supported, detail }
 }
 
+const launchInstallCommand = (pm, v) => pm === 'pnpm'
+  ? `pnpm add -g --config.auto-install-peers=false ${PACKAGE}@${v}`
+  : `npm install -g --legacy-peer-deps ${PACKAGE}@${v}`
+const launcherPackageManager = root => /[\\/]global[\\/](?:v?\d+)[\\/]/u.test(root) ? 'pnpm' : 'npm'
+const isInstalledLauncher = root => /[\\/]node_modules[\\/]/u.test(root)
+const declaredBundlePatches = (pkgRoot, pkg) => {
+  const raw = pkg?.dsh?.bundle?.patch
+  if (raw === undefined) return []
+  const list = typeof raw === 'string'
+    ? [raw]
+    : Array.isArray(raw) && raw.every(entry => typeof entry === 'string')
+      ? raw
+      : undefined
+  if (list === undefined) return undefined
+  const rootResolved = resolve(pkgRoot)
+  const rootPrefix = rootResolved.endsWith(sep) ? rootResolved : `${rootResolved}${sep}`
+  const seen = new Set()
+  const paths = []
+  for (const entry of list) {
+    const trimmed = entry.trim()
+    if (trimmed === '' || isAbsolute(trimmed)) return undefined
+    const resolved = resolve(rootResolved, trimmed)
+    if (!resolved.startsWith(rootPrefix)) return undefined
+    const rel = relative(rootResolved, resolved)
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined
+    if (!seen.has(rel)) {
+      seen.add(rel)
+      paths.push(rel)
+    }
+  }
+  return paths
+}
+const readFileInfo = file => {
+  try {
+    return { bytes: readFileSync(file), mtimeMs: statSync(file).mtimeMs }
+  } catch {
+    return undefined
+  }
+}
+/**
+ * Compare launcher and profile files when both manifests report the same
+ * version: an older npm `/update` replaced only `bin/dsh-tui.js` and
+ * `package.json`, leaving `cordis.patch.yml` stale (issue #2218).
+ *
+ * Equal versions do not prove which copy is stale. Only report the launcher
+ * as the stale side when its file is missing or older; a newer/equal launcher
+ * file is reported as a profile-side issue so the startup bridge never
+ * overwrites a current global copy with a stale profile one.
+ *
+ * @param {string} ownRoot - Launcher package root.
+ * @param {any} ownPkg - Parsed launcher package.json.
+ * @param {string} profileRoot - Profile package root.
+ * @param {any} profilePkg - Parsed profile package.json.
+ * @param {{ checkBin?: boolean }} [options] - Whether to compare bin/dsh-tui.js.
+ * @returns {{ side: 'launcher' | 'profile', reason: 'missing' | 'stale' | 'unknown', file: string } | undefined}
+ */
+const findLauncherSyncIssue = (ownRoot, ownPkg, profileRoot, profilePkg, { checkBin = true } = {}) => {
+  const profilePatches = declaredBundlePatches(profileRoot, profilePkg)
+  const ownPatches = declaredBundlePatches(ownRoot, ownPkg)
+  const patchList = profilePatches !== undefined && profilePatches.length > 0
+    ? profilePatches
+    : existsSync(join(profileRoot, 'cordis.patch.yml'))
+      ? ['cordis.patch.yml']
+      : []
+  for (const rel of patchList) {
+    const file = rel.replaceAll('\\', '/')
+    const profile = readFileInfo(join(profileRoot, rel))
+    if (profile === undefined || profile.bytes.length === 0) {
+      return { side: 'profile', reason: 'missing', file }
+    }
+    const own = readFileInfo(join(ownRoot, rel))
+    if (own === undefined || own.bytes.length === 0) return { side: 'launcher', reason: 'missing', file }
+    if (own.bytes.equals(profile.bytes)) continue
+    if (own.mtimeMs > profile.mtimeMs) return { side: 'profile', reason: 'stale', file }
+    if (own.mtimeMs < profile.mtimeMs) return { side: 'launcher', reason: 'stale', file }
+    return { side: 'profile', reason: 'unknown', file }
+  }
+  if (ownPatches !== undefined) {
+    for (const rel of ownPatches) {
+      const own = readFileInfo(join(ownRoot, rel))
+      if (own === undefined || own.bytes.length === 0) {
+        return { side: 'launcher', reason: 'missing', file: rel.replaceAll('\\', '/') }
+      }
+    }
+  }
+  if (checkBin) {
+    const file = 'bin/dsh-tui.js'
+    const profile = readFileInfo(join(profileRoot, file))
+    if (profile !== undefined) {
+      if (profile.bytes.length === 0) return { side: 'profile', reason: 'missing', file }
+      const own = readFileInfo(join(ownRoot, file))
+      if (own === undefined || own.bytes.length === 0) return { side: 'launcher', reason: 'missing', file }
+      if (!own.bytes.equals(profile.bytes)) {
+        if (own.mtimeMs > profile.mtimeMs) return { side: 'profile', reason: 'stale', file }
+        if (own.mtimeMs < profile.mtimeMs) return { side: 'launcher', reason: 'stale', file }
+        return { side: 'profile', reason: 'unknown', file }
+      }
+    }
+  }
+  return undefined
+}
+
 // ─── doctor 检查逻辑（doctor 子命令与 safe 会话共用）──────────────────────────
 // 版本探针白名单回显、密钥只报状态；Node/dsh 的硬失败语义保持。
 // pnpm 行报告安装能力，不能阻止已安装的会话运行。safe 复用同一检查。
@@ -789,14 +907,31 @@ const runDoctorChecks = () => {
   }
   const pnpm = readPnpmStatus()
   report(pnpm.supported, 'pnpm', pnpm.detail)
-  const profileVersion = readJson(installedPkgPath)?.version
+  const profilePkg = readJson(installedPkgPath)
+  const profileVersion = profilePkg?.version
   if (profileVersion === undefined) {
     report(false, 'profile', `${L.profileMissing}  (${profileDir})`)
   } else {
     report(true, 'profile', `${profileVersion}  (${profileDir})`)
     if (ownVersion !== undefined && !runningInsideProfile) {
       if (profileVersion === ownVersion) {
-        report(true, 'launcher ↔ profile', L.aligned)
+        if (!isInstalledLauncher(ownDir)) {
+          report(true, 'launcher ↔ profile', L.aligned)
+        } else {
+          const syncIssue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, profilePkg)
+          if (syncIssue === undefined) {
+            report(true, 'launcher ↔ profile', L.aligned)
+          } else if (syncIssue.side === 'profile') {
+            report(false, 'launcher ↔ profile', syncIssue.reason === 'missing'
+              ? L.profileFileMissing(syncIssue.file, profileVersion)
+              : syncIssue.reason === 'stale'
+                ? L.profileFileStale(syncIssue.file, profileVersion)
+                : L.filesDifferUnknown(syncIssue.file, profileVersion))
+          } else {
+            report(false, 'launcher ↔ profile', L.launcherFilesOutOfSync(
+              syncIssue.file, profileVersion, launcherPackageManager(ownDir)))
+          }
+        }
       } else if (isVersionNewer(profileVersion, ownVersion)) {
         report(false, 'launcher ↔ profile', L.profileNewer(profileVersion))
       } else {
@@ -1490,8 +1625,50 @@ const profileVersion = () => {
  * is itself the profile copy and can no longer see the outer launcher.
  * @param installedVersion - The profile copy's version.
  */
-const checkProfileAlignment = installedVersion => {
-  if (installedVersion === undefined || ownVersion === undefined || installedVersion === ownVersion) return
+const repairLauncherBundlePatch = async () => {
+  if (process.env.DSH_TUI_UPDATE_LAUNCHER === '0') return false
+  try {
+    const { migrateGlobalLauncher } = await import(pathToFileURL(resolvePkgEntry(profilePkgDir, 'update.js')).href)
+    if (typeof migrateGlobalLauncher !== 'function') return false
+    const target = process.argv[1] !== undefined && process.argv[1] !== '' ? resolve(process.argv[1]) : ownDir
+    return migrateGlobalLauncher(target) === true
+  } catch {
+    return false
+  }
+}
+
+const checkProfileAlignment = async installedVersion => {
+  if (installedVersion === undefined || ownVersion === undefined) return
+  if (installedVersion === ownVersion) {
+    // A source checkout is not an installed launcher; comparing its files
+    // with the profile would only produce a misleading repair command.
+    if (!isInstalledLauncher(ownDir)) return
+    const installedPkg = readJson(installedPkgPath)
+    const pm = launcherPackageManager(ownDir)
+    let issue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, installedPkg, { checkBin: false })
+    if (issue === undefined) return
+    if (issue.side === 'launcher' && await repairLauncherBundlePatch()) {
+      issue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, installedPkg, { checkBin: false })
+      if (issue === undefined) return
+    }
+    if (issue.side === 'profile') {
+      const command = `dsh plugin --profile ${PROFILE} add ${PACKAGE}@${installedVersion}`
+      console.error(
+        issue.reason === 'missing'
+          ? `[dsh-tui] note: profile file ${issue.file} is missing for v${installedVersion}.\n  ${command}`
+          : issue.reason === 'stale'
+            ? `[dsh-tui] note: profile file ${issue.file} is older than the launcher copy for v${installedVersion}.\n  ${command}`
+            : `[dsh-tui] note: launcher and profile file ${issue.file} differ for v${installedVersion} and neither is provably newer.\n  ${command}`,
+      )
+    } else {
+      console.error(
+        `[dsh-tui] note: launcher file ${issue.file} is out of sync with profile v${installedVersion}.\n` +
+          `  dsh-tui update\n` +
+          `  (or: ${launchInstallCommand(pm, installedVersion)})`,
+      )
+    }
+    return
+  }
   const majorMinor = v => v.split('-')[0].split('.').slice(0, 2).map(Number)
   const [installedMajor, installedMinor] = majorMinor(installedVersion)
   const [ownMajor, ownMinor] = majorMinor(ownVersion)
@@ -1637,7 +1814,7 @@ if (subcommand === 'update') {
     // Refuse to delegate into a profile from an older release line: the profile
     // copy would launch `dsh --profile dsh-tui` against a composition built from
     // this launcher's patch surface and fail inside the loader.
-    checkProfileAlignment(installed)
+    await checkProfileAlignment(installed)
     // 保持既有契约：profile 的 bin 不可读时（半损坏安装）必须显式给出重装指引。
     try {
       accessSync(profileBin, constants.R_OK)
@@ -1687,7 +1864,7 @@ if (subcommand === 'update') {
       // `!runningInsideProfile` 只在 DSH_TUI_NO_DELEGATE=1 的调试口下成立，因此
       // 该判定不能只留在这里——委派出去的子进程就是 profile 副本，看不到外层
       // 启动器版本。
-      if (!runningInsideProfile) checkProfileAlignment(installedVersion)
+      if (!runningInsideProfile) await checkProfileAlignment(installedVersion)
     }
 
   // --resume / 工作区目标拦截（launcher 契约，见 src/sessionHistory.ts）。

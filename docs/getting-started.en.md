@@ -245,8 +245,13 @@ aligns — it neither enters nor restarts the TUI:
    installs and unprovable homes are left untouched with `pnpm list -g --depth 0`
    inspection guidance.
 3. **The global `dsh-tui` launcher**: file-by-file atomic replacement for npm
-   layouts (`bin/dsh-tui.js` and `package.json` are separate renames, so a
-   failure between them leaves only the first replaced); `pnpm add -g` for pnpm
+   layouts (`bin/dsh-tui.js`, declared `dsh.bundle.patch` files such as
+   `cordis.patch.yml`, and `package.json` written last, each via its own rename
+   so a mid-step failure leaves `package.json` at the old version for retry;
+   at the same version only a missing or older launcher file is repaired
+   automatically; a newer launcher is reported and left alone; a normal launch
+   applies the same launcher-side repair unless
+   `DSH_TUI_UPDATE_LAUNCHER=0`); `pnpm add -g` for pnpm
    layouts only when the group is proven to contain just the launcher, with
    multi-member or unprovable groups left untouched (details below).
 
@@ -337,10 +342,15 @@ pnpm add -g --config.auto-install-peers=false @deepseek-harness-tui/dsh-tui@late
 When you launch through the global `dsh-tui` command, the launcher is aligned
 automatically after a successful `/update`, and only against a global install it
 can prove: an npm global install is replaced file by file, each write atomic on
-its own (`bin/dsh-tui.js` and `package.json` are separate renames, so a failure
-between them leaves only the first replaced; the launcher step reports that
-failure and blocks the restart if the engine advanced; otherwise it remains
-restartable), and it needs a matching global bin link or shim — project-local
+its own (`bin/dsh-tui.js`, declared `cordis.patch.yml`, and `package.json`
+last — a mid-step failure keeps the old `package.json` for retry, the launcher
+step reports that failure and blocks the restart if the engine advanced, and
+otherwise remains restartable; a half-updated install with matching version but
+stale `cordis.patch.yml` is flagged by `dsh-tui doctor` and self-healed by
+`/update`, `dsh-tui update` or a normal launch when the launcher file is missing
+or older; when the launcher is newer or neither side can be proven newer, it is
+reported and never overwritten. The startup repair also honours
+`DSH_TUI_UPDATE_LAUNCHER=0`), and it needs a matching global bin link or shim — project-local
 npm/npx installs are never overwritten. A pnpm global
 install goes through `pnpm add -g` only when its group is proven to contain just
 the launcher, never through the store's symlinks. pnpm 11+ isolates packages
@@ -357,7 +367,8 @@ install command only when that command is known to be safe.
 
 Escape hatches: `DSH_TUI_UPDATE_ENGINE=0` skips the automatic engine install
 (with a pinned engine, a TUI upgrade that no longer supports it is still
-refused); `DSH_TUI_UPDATE_LAUNCHER=0` skips launcher alignment;
+refused); `DSH_TUI_UPDATE_LAUNCHER=0` skips launcher alignment (including the
+same-version repair on a normal launch);
 `DSH_TUI_DSH_PM=npm|pnpm` overrides package-manager detection (for diagnosing
 an abnormal prefix).
 

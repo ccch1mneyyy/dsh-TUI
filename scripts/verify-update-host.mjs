@@ -23,7 +23,7 @@
  * No network, no real profile, no real global prefix.
  */
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1003,6 +1003,105 @@ try {
       !existsSync(fakeDsh.marker) && readCalls(npmOk.calls).length === callsBeforeLauncher)
     check('execute: the global launcher manifest now matches the profile',
       JSON.parse(readFileSync(join(launcherDir, 'package.json'), 'utf8')).version === repoVersion)
+    const repoPatchBytes = readFileSync(new URL('../cordis.patch.yml', import.meta.url))
+    check('execute: the global launcher cordis.patch.yml now matches the profile (#2218)',
+      readFileSync(join(launcherDir, 'cordis.patch.yml')).equals(repoPatchBytes))
+
+    // #2218: a half-updated npm global launcher (same version as profile, stale
+    // cordis.patch.yml) is planned for copy and self-healed by updateTui.
+    const stalePatchBytes = Buffer.from('- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
+    writeFileSync(join(launcherDir, 'cordis.patch.yml'), stalePatchBytes)
+    const oldTime = new Date('2020-01-01T00:00:00Z')
+    utimesSync(join(launcherDir, 'cordis.patch.yml'), oldTime, oldTime)
+    const staleLauncherEnv = { ...launcherEnv, DSH_TUI_LAUNCHER_VERSION: repoVersion }
+    const stalePlan = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: staleLauncherEnv,
+    })
+    check('plan (#2218): same-version npm launcher with stale cordis.patch.yml plans copy',
+      stalePlan.tui.kind === 'latest'
+        && stalePlan.launcher.kind === 'copy'
+        && stalePlan.launcher.from === repoVersion
+        && stalePlan.launcher.version === repoVersion
+        && update.updatePlanState(stalePlan) === 'ready'
+        && update.updatePlanLayers(stalePlan).includes(`launcher ${repoVersion}`),
+      JSON.stringify({ launcher: stalePlan.launcher, state: update.updatePlanState(stalePlan), layers: update.updatePlanLayers(stalePlan) }))
+    process.env.DSH_TUI_LAUNCHER_VERSION = repoVersion
+    const stalePatchOutcome = await update.updateTui('fixture-profile', stalePlan)
+    check('execute (#2218): same-version stale cordis.patch.yml is repaired without reinstalling TUI or host',
+      stalePatchOutcome.code === 0
+        && stalePatchOutcome.launcher?.kind === 'copied'
+        && readFileSync(join(launcherDir, 'cordis.patch.yml')).equals(repoPatchBytes),
+      JSON.stringify(stalePatchOutcome))
+    const settledAfterStale = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: staleLauncherEnv,
+    })
+    check('plan (#2218): once cordis.patch.yml is synced, launcher plan settles to aligned',
+      settledAfterStale.launcher.kind === 'none' && settledAfterStale.launcher.reason === 'aligned',
+      JSON.stringify(settledAfterStale.launcher))
+
+    // #2218: a same-version pnpm global launcher has the same stale-patch
+    // problem, but its store files must only be repaired by pnpm itself.
+    {
+      const tuiPackageName = '@deepseek-harness-tui/dsh-tui'
+      const pnpmHome = join(root, 'pnpm-launcher-home')
+      const pnpmGroup = join(pnpmHome, 'global', '5')
+      const pnpmLauncherPkg = join(pnpmGroup, 'node_modules', ...tuiPackageName.split('/'))
+      mkdirSync(join(pnpmLauncherPkg, 'bin'), { recursive: true })
+      writeFileSync(join(pnpmGroup, 'package.json'), JSON.stringify({
+        dependencies: { [tuiPackageName]: repoVersion },
+      }))
+      writeFileSync(join(pnpmLauncherPkg, 'package.json'), JSON.stringify({
+        name: tuiPackageName,
+        version: repoVersion,
+        type: 'module',
+        dsh: { bundle: { patch: './cordis.patch.yml' } },
+      }))
+      writeFileSync(join(pnpmLauncherPkg, 'bin', 'dsh-tui.js'), readFileSync(new URL('../bin/dsh-tui.js', import.meta.url)))
+      writeFileSync(join(pnpmLauncherPkg, 'cordis.patch.yml'), stalePatchBytes)
+      utimesSync(join(pnpmLauncherPkg, 'cordis.patch.yml'), oldTime, oldTime)
+      const noopBin = join(root, 'pnpm-launcher-noop')
+      mkdirSync(noopBin, { recursive: true })
+      const noopCalls = join(noopBin, 'calls.jsonl')
+      writeFileSync(join(noopBin, 'fake-pnpm.mjs'), `
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+appendFileSync(join(${JSON.stringify(noopBin)}, 'calls.jsonl'), JSON.stringify({
+  args: process.argv.slice(2),
+  pnpmHome: process.env.PNPM_HOME ?? null,
+}) + '\\n')
+`)
+      if (process.platform === 'win32') {
+        writeFileSync(join(noopBin, 'pnpm.cmd'), '@echo off\r\nnode "%~dp0fake-pnpm.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n')
+      } else {
+        writeFileSync(join(noopBin, 'pnpm'), `#!/bin/sh\nexec node ${JSON.stringify(join(noopBin, 'fake-pnpm.mjs'))} "$@"\n`)
+        chmodSync(join(noopBin, 'pnpm'), 0o755)
+      }
+      const pnpmLauncherEnv = {
+        PATH: `${noopBin}${delimiter}${PATH_BACKUP}`,
+        PNPM_HOME: pnpmHome,
+        DSH_TUI_LAUNCHER_PATH: join(pnpmLauncherPkg, 'bin', 'dsh-tui.js'),
+        DSH_TUI_LAUNCHER_VERSION: repoVersion,
+      }
+      const pnpmLauncherPlan = await update.resolveUpdatePlan({
+        hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: pnpmLauncherEnv,
+      })
+      check('plan (#2218): same-version pnpm stale patch plans pnpm add -g, not aligned',
+        pnpmLauncherPlan.tui.kind === 'latest'
+          && pnpmLauncherPlan.launcher.kind === 'install'
+          && pnpmLauncherPlan.launcher.from === repoVersion
+          && pnpmLauncherPlan.launcher.command.file === 'pnpm'
+          && pnpmLauncherPlan.launcher.command.args.includes(`${tuiPackageName}@${repoVersion}`),
+        JSON.stringify(pnpmLauncherPlan.launcher))
+      const pnpmLauncherOutcome = await update.alignGlobalLauncher(repoVersion, { env: pnpmLauncherEnv })
+      const pnpmLauncherCalls = existsSync(noopCalls)
+        ? readFileSync(noopCalls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+        : []
+      check('execute (#2218): pnpm same-version drift runs pnpm add -g through the owning home',
+        pnpmLauncherOutcome.kind === 'installed'
+          && pnpmLauncherCalls.some(call => call.pnpmHome === pnpmHome
+            && call.args.includes(`${tuiPackageName}@${repoVersion}`)),
+        JSON.stringify({ outcome: pnpmLauncherOutcome, calls: pnpmLauncherCalls }))
+    }
     delete process.env.DSH_TUI_LAUNCHER_PATH
     delete process.env.DSH_TUI_LAUNCHER_VERSION
 
@@ -1104,9 +1203,13 @@ try {
       process.env.PATH = `${r5HostBin}${delimiter}${npmOk.bin}${delimiter}${dirname(process.execPath)}`
       rmSync(r5LauncherBin, { recursive: true })
       writeFileSync(r5LauncherBin, '// old launcher\n')
+      writeFileSync(join(r5LauncherDir, 'cordis.patch.yml'), stalePatchBytes)
+      utimesSync(join(r5LauncherDir, 'cordis.patch.yml'), oldTime, oldTime)
       const aligned = await update.updateTui('fixture-profile', r5Plan)
       check('R5: a successfully aligned launcher keeps an engine advance restartable',
         aligned.code === 0 && aligned.host?.verified === true && aligned.launcher?.kind === 'copied', JSON.stringify(aligned))
+      check('R5 (#2218): shared-prefix engine advance also syncs global cordis.patch.yml',
+        readFileSync(join(r5LauncherDir, 'cordis.patch.yml')).equals(repoPatchBytes))
     })
 
     // ---- 7. TUI update whose engine line cannot be installed is blocked ----
