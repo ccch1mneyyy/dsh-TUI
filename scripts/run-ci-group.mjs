@@ -969,6 +969,16 @@ const GROUPS = {
 // （门禁必须全部走表，提示与标注才不会漂移；新增门禁不得自带字面量 key）。
 // 浏览型命令（`/resume`）保留 key 但走 GRAY_ZONE_EXEMPT_COMMANDS 留在正常区。
     ["verify-command-hold", ['node', '--import', 'tsx/esm', 'scripts/verify-command-hold.ts']],
+// `/copy [N]` 回归：参数只收正整数；一条回复 = 一个回合的最后一段非空
+// assistant 文本（剥除屏幕不可见的 ⏵ 首行，工具调用分隔不另算一条）；运行中
+// 多步回合（思考/工具/空白流式 delta）拒绝 `/copy 1` 而 `/copy 2+` 仍命中
+// 历史回复；折叠回复经真实 ChannelUi 冻结快照恢复一次后重读新快照并剥除 ⏵，
+// 仍折叠则拒绝而不是复制 200 字预览；历史前插不改变「倒数第 N 条」。
+    ["verify-copy-command", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command.ts']],
+// `/copy` 端到端：真实 Chat + 冻结快照假 channel，输入 `/copy` 与 `/copy 2`
+// 不触发 submit、OSC 52 携带剥除 ⏵ 后的原始 Markdown、单次恢复折叠回复、
+// toast 报告字符数、租约释放后迟到 notify 不产生未捕获拒绝。
+    ["verify-copy-command-chat", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command-chat.tsx']],
     ['verify-shell-compat', ['node', 'scripts/verify-shell-compat.mjs']],
 // 底栏 git 分支跟随工作区 HEAD（真实 channel + 假 shell + 自造 .git）：HEAD 改写后
 // 不重建 channel 即跟随、detached 清空而非留旧值、HEAD 未变不重探不重绘、

@@ -97,6 +97,7 @@ import { SidePanelColumn } from '../components/sidePanel/SidePanelColumn.js'
 import { panelStore } from '../components/sidePanel/PanelStore.js'
 import { requestTaskTimelinePanelOpen, TASK_TIMELINE_PANEL_ID, TaskTimelineStrip, useTaskTimelinePanel } from '../components/sidePanel/timeline/registration.js'
 import { timelineHasContent } from '../channel/timeline.js'
+import { parseCopyCount, resolveCopyReply, type CopyReplyResult } from '../channel/copy-reply.js'
 import { pluginPanelServiceAvailable } from '../components/sidePanel/plugins/pluginPanelService.js'
 import type { PanelPickerRow } from '../components/sidePanel/PanelPicker.js'
 import type { BalanceResult } from '../deepseekBalance.js'
@@ -4298,6 +4299,60 @@ export function Chat({
             : t('export-saved', { target }),
           target === null ? { color: 'error', timeoutMs: 8000 } : { timeoutMs: 8000 },
         )
+        return true
+      }
+      case 'copy': {
+        const index = parseCopyCount(rawInput)
+        if (index === undefined) {
+          channel.notify(t('copy-usage'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        let result: CopyReplyResult
+        try {
+          // The restore callback is the channel's existing "load earlier"
+          // path: DSH pulls the durable session log back into the folded rows,
+          // other backends replay their transcript record. `channel.rows` is a
+          // detached frozen snapshot on ChannelUi, so the callback returns a
+          // fresh read after `loadOlder()`. It only runs when the target reply
+          // is folded, so a normal copy never touches the view.
+          result = resolveCopyReply(
+            channel.rows,
+            index,
+            () => {
+              channel.loadOlder()
+              return channel.rows
+            },
+            { working: channel.working },
+          )
+        } catch (error) {
+          channel.notify(t('copy-restore-failed', { err: cleanCommandError(error) }), { color: 'error', timeoutMs: 8000 })
+          return true
+        }
+        if (result.kind === 'empty') {
+          channel.notify(t('copy-no-reply'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'out-of-range') {
+          channel.notify(t('copy-out-of-range', { count: result.count }), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'streaming') {
+          channel.notify(t('copy-streaming'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'folded') {
+          channel.notify(t('copy-folded'), { color: 'warning', timeoutMs: 6000 })
+          return true
+        }
+        const text = result.text
+        // Native clipboard tools plus OSC 52; the returned sequence must
+        // reach stdout or terminals without a native helper copy nothing
+        // (issue #2080). Absorb a late ChannelUi lifetime-ended throw if the
+        // TUI exits while Windows PowerShell or tmux load-buffer is in flight.
+        void setClipboard(text).then(raw => {
+          if (raw) writeRaw?.(raw)
+          channel.notify(t('copied-chars', { n: text.length }), { timeoutMs: 1500 })
+        }).catch(() => undefined)
         return true
       }
       case 'init': {
