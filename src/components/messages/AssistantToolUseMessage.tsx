@@ -1024,7 +1024,7 @@ function HeaderTitle({ name, title, isTerminal, folded, displayArgs, argsLanguag
             <Text bold color={nameColor} wrap="truncate-end">{head}</Text>
           </Box>
           {beforePath !== '' && (
-            <Box flexShrink={beforePath.length <= 14 ? 0 : 1}>
+            <Box flexShrink={stringWidth(beforePath) <= 14 ? 0 : 1}>
               <Text bold={false} color="text" wrap="truncate-end">{beforePath}</Text>
             </Box>
           )}
@@ -1037,7 +1037,7 @@ function HeaderTitle({ name, title, isTerminal, folded, displayArgs, argsLanguag
             <Text underline wrap="truncate-end">{filePath}</Text>
           </Box>
           {afterPath !== '' && (
-            <Box flexShrink={afterPath.length <= 2 ? 0 : 1}>
+            <Box flexShrink={stringWidth(afterPath) <= 2 ? 0 : 1}>
               <Text bold={false} color="text" wrap="truncate-end">{afterPath}</Text>
             </Box>
           )}

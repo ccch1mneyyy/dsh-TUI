@@ -154,16 +154,19 @@ export function patchTargets(rawArgs: string): readonly PatchTarget[] | undefine
     if (header === END_PATCH) break
     if (header.startsWith(ADD_PREFIX) || header.startsWith(UPDATE_PREFIX) || header.startsWith(DELETE_PREFIX)) {
       current = parseFileHeader(header)
+      // Fail closed if any recognized file header cannot be safely represented:
+      // dropping it would miscount a multi-file patch (and even turn a 2-file
+      // patch into a clickable single-file header).
+      if (current === undefined) return undefined
       sawHunk = false
-      if (current !== undefined) drafts.push(current)
+      drafts.push(current)
       continue
     }
     if (current?.kind === 'update') {
       if (!sawHunk && current.moveTo === undefined && header.startsWith(MOVE_PREFIX)) {
         const destination = header.slice(MOVE_PREFIX.length)
-        if (destination.trim() !== '' && displayPathOf(destination).trim() !== '') {
-          current.moveTo = destination
-        }
+        if (destination.trim() === '' || displayPathOf(destination).trim() === '') return undefined
+        current.moveTo = destination
         continue
       }
       if (header !== '') sawHunk = true

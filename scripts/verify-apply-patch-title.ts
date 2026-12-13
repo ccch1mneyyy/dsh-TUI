@@ -198,6 +198,25 @@ const resultView = (title: string): ToolResultView => ({ card: 'diff', title, di
   const escapeOnlyView = callView('Apply patch (1 file)')
   check('7i. escape-only path falls back to upstream title',
     refineApplyPatchCallTitle(APPLY_PATCH_TOOL, escapeOnlyView, args(...update('\u001b[31m\u001b[0m'))) === escapeOnlyView)
+
+  const partialUnrenderable = callView('Apply patch (2 files)')
+  check('7j. multi-file patch with one unrenderable header fails closed to upstream title',
+    refineApplyPatchCallTitle(APPLY_PATCH_TOOL, partialUnrenderable, args(
+      '*** Add File: a.ts',
+      '+a',
+      '*** Add File: \u202e',
+      '+b',
+    )) === partialUnrenderable)
+
+  const unrenderableMove = callView('Apply patch (2 files)')
+  check('7k. move with unrenderable destination fails closed to upstream title',
+    refineApplyPatchCallTitle(APPLY_PATCH_TOOL, unrenderableMove, args(
+      '*** Update File: a.ts',
+      '*** Move to: \u202e',
+      '@@',
+      '-a',
+      '+b',
+    )) === unrenderableMove)
 }
 
 // ── title + click target ─────────────────────────────────────────────────

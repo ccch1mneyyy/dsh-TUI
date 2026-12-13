@@ -118,13 +118,14 @@ async function paintDetailed(
     const text = line?.translateToString(true) ?? ''
     if (!text.includes('Patch') && !text.includes('Bash') && !text.includes('读取') && !text.includes('编辑')) continue
     headerText = text
-    for (let x = 0; x < text.length; x++) {
+    for (let x = 0; x < rig.term.cols; x++) {
       const cell = line?.getCell(x)
+      if (cell === undefined || cell.getWidth() === 0) continue
       headerCells.push({
-        ch: cell?.getChars() || ' ',
-        bold: cell?.isBold() === 1,
-        underline: cell?.isUnderline() === 1,
-        fg: cell?.isFgDefault() ? -1 : (cell?.getFgColor() ?? -1),
+        ch: cell.getChars() || ' ',
+        bold: cell.isBold() === 1,
+        underline: cell.isUnderline() === 1,
+        fg: cell.isFgDefault() ? -1 : cell.getFgColor(),
       })
     }
     break
@@ -306,6 +307,24 @@ async function paint(tool: Record<string, unknown>, opts: { verbose?: boolean, s
     },
   }, { cols: 40, onOpenFile: noopOpen })
   check('10i. 40 列全屏下 Patch( 不被压缩截断', narrow.headerText.includes('Patch('))
+
+  // CJK move source: 10 wide chars = 14 UTF-16 code units `(界×10 → ` but 24
+  // terminal cells; stringWidth must allow it to shrink on a 40-col screen so
+  // the clickable destination still has room instead of being starved.
+  const cjkSource = '界'.repeat(10)
+  const narrowCjkMove = await paintDetailed({
+    name: 'apply_patch',
+    resultView: {
+      card: 'diff',
+      title: `Patch(${cjkSource} → src/new.ts)`,
+      diffs: [{ path: 'src/new.ts', oldText: '1', newText: '2' }],
+      filePath: 'src/new.ts',
+    },
+  }, { cols: 40, onOpenFile: noopOpen })
+  check('10i2. 40 列下宽字符移动源路径按显示宽度收缩，目的地保留可读空间且带下划线',
+    narrowCjkMove.headerText.includes('Patch(')
+    && !narrowCjkMove.headerText.includes(cjkSource)
+    && underlinedText(narrowCjkMove.headerCells).startsWith('src/new'))
 
   const fallback = await paintDetailed({
     name: 'apply_patch',
