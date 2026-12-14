@@ -81,6 +81,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     // No approval UI exists while restoring history; never park an old request.
     if (status === 'starting') return Promise.resolve({ outcome: { outcome: 'cancelled' } })
     const asked = params as AcpPermissionRequest
+    // Approvals belong to the session opened by this connection.
+    if (asked?.sessionId !== sessionId) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
     const requestId = `${asked.toolCall.toolCallId}:${++permissionSeq}`
     return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
       const event = translator.permission(requestId, asked)
