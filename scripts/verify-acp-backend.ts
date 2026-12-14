@@ -22,6 +22,7 @@ import { ACP_PRESETS, createAcpBackend } from '../src/backends/acp/backend.js'
 import { manifest as acpManifests } from '../src/backends/acp/manifest.js'
 import { GENERATED_BACKENDS } from '../src/dsh-adapter/backends.generated.js'
 import { buildKernelCatalog, kernelEntriesOf } from '../src/components/kernelCatalog.js'
+import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -246,7 +247,7 @@ try {
   ok(prefs.lastSession() === undefined, 'a corrupt optional marker reads as absent')
   prefs.setLastSession('repaired')
   ok(launch.sessionPrefs(prefsHost).lastSession() === 'repaired', 'a later marker write repairs corrupt prefs')
-  ok(launch.resumeCommand('s1') === "dsh-tui --backend acp-fake --resume 's1'", 'the resume command names the same registered backend')
+  checks += verifyAcpResumeCommand(launch.resumeCommand, dir)
 
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {

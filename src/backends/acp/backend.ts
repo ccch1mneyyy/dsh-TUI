@@ -64,8 +64,12 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
       launch: {
         sessionPrefs: acpSessionPrefs,
         resumeCommand: (sessionId: string) => {
-          const quoted = process.platform === 'win32' ? sessionId.replace(/'/gu, "''") : sessionId.replace(/'/gu, "'\\''")
-          return `dsh-tui --backend ${id} --resume '${quoted}'`
+          // The Windows installer opens cmd.exe, where single quotes are
+          // literal. Keep embedded quotes and trailing backslashes in argv.
+          const quoted = process.platform === 'win32'
+            ? `"${sessionId.replace(/(\\*)"/gu, '$1$1""').replace(/(\\+)$/u, '$1$1')}"`
+            : `'${sessionId.replace(/'/gu, "'\\''")}'`
+          return `dsh-tui --backend ${id} --resume=${quoted}`
         },
       },
     }),
