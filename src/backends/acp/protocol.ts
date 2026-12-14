@@ -30,6 +30,7 @@ export interface AcpInitializeResult {
     readonly loadSession?: boolean
     readonly promptCapabilities?: { readonly image?: boolean; readonly audio?: boolean; readonly embeddedContext?: boolean }
     readonly sessionCapabilities?: { readonly list?: unknown; readonly resume?: unknown }
+    readonly auth?: { readonly logout?: unknown }
   }
   readonly authMethods?: readonly AcpAuthMethod[]
   readonly agentInfo?: { readonly name?: string; readonly title?: string; readonly version?: string }

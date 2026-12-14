@@ -134,12 +134,13 @@ and resource links are not read as local files.
 
 ### Capabilities, accounting, and limits
 
-- No auth methods means no auth capability. Agent/default methods invoke
+- No auth methods and no logout support means no auth capability. Agent/default methods invoke
   `authenticate`; multiple methods use a question that selects the actual id.
   Terminal, legacy terminal-auth, and unknown types only direct the user to
   external login. An empty response is not proof of authentication. `-32000`
-  ends the turn with a login-required error. There is no automatic retry,
-  reconnect, or hosted OAuth flow.
+  ends the turn with a login-required error and no automatic prompt retry.
+  Explicit agy login uses the dedicated flow below; another ACP agent's method
+  IDs do not opt it into agy behavior.
 - Select options map by explicit category to model, mode, and thought_level
   (effort). Config arrays are complete snapshots, including empty arrays.
   Once the config interface is present, legacy models/modes cannot reappear.
@@ -169,6 +170,75 @@ and resource links are not read as local files.
 - `fs.readTextFile`, `fs.writeTextFile`, and `terminal` remain false. There is no
   editor buffer/save service here; a disk wrapper would not provide that
   semantic. These false values do not sandbox the agent's own file access.
+
+### Antigravity login and the host entry
+
+`src/agent-backends.ts` exports `openAgyAuthentication(spec, host, signal?)` for
+`spec.key === 'agy'`. It returns an authentication handle after `initialize`,
+without creating a conversation. Subscribe before calling `login(methodId)`;
+answer or cancel questions through `capabilities.questions.respond/cancel`, and
+call `dispose()` when the login page closes. The optional signal cancels setup;
+the returned handle uses question cancellation or dispose. A first-time login
+therefore does not await a conversation that itself requires authentication,
+and no synthetic session ID is needed.
+
+`methods` contains `{ id, name, label, description, requiresKey, providesLink }`
+from the actual advertisement. `label` preserves the advertised name for host
+login pages; `name` remains compatible with existing callers. Only
+`gemini-api-key` requires a key. `providesLink`
+is currently false for all methods: it describes this client's URL delivery,
+not whether the agent opens a browser on the host. `login()` returns true when
+this request completes, false when cancelled, and rejects on failure. It does
+not establish account identity, model entitlement, or a successful model call.
+`capabilities.auth.login()` also provides the existing method-selection flow.
+
+A `secret: true` authentication question saves a Gemini key in
+`host.tokenStore` under the reserved ref `CHANNEL_AGY_GEMINI_API_KEY_TOKEN` and
+reads it back to confirm storage. `agy-auth.json` stores only the selected
+method ID under `host.dataDir`; without that directory the choice lasts only
+for the same host object. A saved-key notice precedes authentication in a new
+agent process, using the documented `GEMINI_API_KEY` environment variable and
+`authenticate({ methodId: 'gemini-api-key' })`. Keys do not enter argv, events,
+or ordinary preferences; no private `_meta` field is guessed. New conversations
+also authenticate when the remembered choice is Gemini Key. Google sign-in is
+not automatically restarted on opening a conversation. An explicit non-key
+choice masks inherited `GEMINI_API_KEY` in this client's future processes while
+keeping the stored key for a later explicit choice.
+
+An already-open agy session uses the same flow for `/login`. A candidate process
+initializes, authenticates, and restores the same real session ID before taking
+over at the restore response. Replay is not appended again; later live updates
+use the existing translator. Adoption first cancels old pending approvals and
+seals buffered user content and unfinished turns before publishing settlements.
+An immediately following approval from the replacement belongs to that new
+connection. Failure keeps the old connection and its valid approvals.
+Cancellation closes the candidate. Neither path creates a replacement conversation, retries
+the prompt, or switches protocol. Saving a key and completing authentication
+and restoration remain separate outcomes.
+
+Google's `oauth-personal` sends only the advertised method ID and leaves the
+browser flow to the agent. The current official material does not specify how
+agy 1.5.30 delivers an OAuth URL over ACP. The client offers cancellable waiting
+without inventing a link, scraping stderr, or falling back to a CLI login.
+Passing a Google sign-in link to a remote phone remains unimplemented.
+`agent-platform` is listed and invoked generically, without an ADC/project UI.
+
+Only `agentCapabilities.auth.logout: {}` enables backend `auth.logout()`, which
+sends `logout` with `{}`. The host explicitly prefers a supplied backend logout;
+other backends keep the existing host OAuth route. Success removes this client's
+saved Gemini key and stops future injection, without changing the parent
+environment or external credentials. Existing-session validity remains owned
+by the agent. Detection, cancellation and disposal never log out implicitly.
+
+A host's independent login page can use this entry directly. The TUI's initial
+startup placeholder is not wired to it: if first `session/new` fails for lack
+of authentication, the chat `/login` is not yet available. The command is wired
+in already-open sessions. Real Windows agy sign-in/logout, browser callbacks,
+and credential-cache behavior across processes still require actual-agent
+validation; fake-process results do not establish service authentication.
+
+Contracts: [Google ACP Authentication](https://antigravity.google/docs/ide/extensions/acp/#authentication),
+[ACP v1 Authentication / Logging out](https://agentclientprotocol.com/protocol/v1/authentication).
 
 References: [ACP schema](https://github.com/agentclientprotocol/agent-client-protocol/blob/6cfd016aa671d049c7ae35a0354f09b68168050c/schema/v1/schema.json),
 [tool calls](https://agentclientprotocol.com/protocol/v1/tool-calls),

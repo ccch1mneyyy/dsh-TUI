@@ -18,6 +18,7 @@ import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { AcpTranslator } from './translate.js'
 import { AcpConfig } from './config.js'
 import { createAcpAuth, isAcpAuthRequired } from './auth.js'
+import { agyAuthLaunch, agyAuthStderr, authenticateAgy, logoutAgy, requireAgyAuthMethod, selectedAgyAuth, supportsAgyLogout } from './agy-auth.js'
 import { acpText } from './text.js'
 
 const SETUP_TIMEOUT_MS = 60_000
@@ -56,6 +57,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let commands: readonly CommandInfo[] = []
   let permissionSeq = 0
   let authentication: ReturnType<typeof createAcpAuth>
+  const agy = agentKey === 'agy'
+  const savedMethod = agy ? selectedAgyAuth(host) : undefined
+  const initialLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
+  const candidates = new Set<AcpConnection>()
 
   const emit = (events: readonly AgentEvent[], wake: AgentEventMeta['wake'] = 'sync'): void => {
     if (events.length === 0) return
@@ -98,30 +103,40 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }
   const stderr = (line: string): void => host.stderr ? host.stderr(line) : host.debug(`${backendId}: ${line}`)
 
-  const connection = new AcpConnection(launch, {
-    notification,
-    request,
-    stderr,
-    exit(info) {
-      authentication?.dispose()
-      if (status === 'disposed') return
-      // Closed before the final events go out, so a listener reacting to them cannot submit.
-      status = 'disposed'
-      settleAll()
-      const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
-      emit([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
-    },
-  })
+  let connection: AcpConnection
+  const startConnection = (next: AcpLaunch): AcpConnection => {
+    const agent = new AcpConnection(next, {
+      notification: (method, params) => { if (connection === agent) notification(method, params) },
+      request: (method, params) => connection === agent ? request(method, params)
+        : method === 'session/request_permission' ? Promise.resolve({ outcome: { outcome: 'cancelled' } })
+        : Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`)),
+      stderr: line => stderr(agy ? agyAuthStderr(next, line) : line),
+      exit(info) {
+        if (connection !== agent) return
+        authentication?.dispose()
+        if (status === 'disposed') return
+        // Closed before the final events go out, so a listener reacting to them cannot submit.
+        status = 'disposed'
+        const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
+        emit([...settleAll(), ...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
+      },
+    })
+    return agent
+  }
+  connection = startConnection(initialLaunch)
 
   // A function, so a check after an await is not narrowed by the claim above it.
   const disposed = (): boolean => status === 'disposed'
 
-  function settleAll(): void {
-    for (const [requestId, pending] of permissions) {
-      pending.settle({ outcome: 'cancelled' })
-      emit([{ type: 'permission.settled', requestId, outcome: 'cancelled' }])
-    }
+  function settleAll(): AgentEvent[] {
+    const pending = [...permissions]
+    // Retire ownership before emitting: a synchronous listener may answer a
+    // stale question, but must not settle it twice or restore running status.
     permissions.clear()
+    return pending.map<AgentEvent>(([requestId, pending]) => {
+      pending.settle({ outcome: 'cancelled' })
+      return { type: 'permission.settled', requestId, outcome: 'cancelled' }
+    })
   }
 
   let init: AcpInitializeResult
@@ -143,6 +158,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }))
   try {
     init = await initialize(connection)
+    if (agy && savedMethod === 'gemini-api-key') {
+      requireAgyAuthMethod(init, savedMethod)
+      await withTimeout(connection.request('authenticate', { methodId: savedMethod }), SETUP_TIMEOUT_MS, 'authenticate')
+    }
     if (target.kind === 'create') {
       await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers }, state => {
         sessionId = typeof state.sessionId === 'string' ? state.sessionId : ''
@@ -156,9 +175,13 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       const loaded = (state: AcpSessionState): void => emit([...translator.replayEnd(), ...config.seed(state)])
       if (supportsAcpResume(init)) {
         if (init.agentCapabilities?.loadSession === true) {
-          const replay = new AcpConnection(launch, { notification, request, stderr, exit() {} })
+          const replay = new AcpConnection(initialLaunch, { notification, request, stderr: line => stderr(agy ? agyAuthStderr(initialLaunch, line) : line), exit() {} })
           try {
-            await initialize(replay)
+            const replayInit = await initialize(replay)
+            if (agy && savedMethod === 'gemini-api-key') {
+              requireAgyAuthMethod(replayInit, savedMethod)
+              await withTimeout(replay.request('authenticate', { methodId: savedMethod }), SETUP_TIMEOUT_MS, 'authenticate')
+            }
             await withTimeout(replay.request('session/load', params, loaded), SETUP_TIMEOUT_MS, 'session/load')
           } finally {
             await replay.close()
@@ -173,7 +196,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     }
   } catch (error) {
     await connection.close()
-    if (isAcpAuthRequired(error)) throw new Error(acpText(host.locale(), 'auth-open-required'))
+    if (isAcpAuthRequired(error)) throw new Error(acpText(host.locale(), agy ? 'agy-open-required' : 'auth-open-required'))
+    if (agy && error instanceof Error) throw new Error(agyAuthStderr(initialLaunch, error.message))
     throw error
   }
   if (sessionId === '') {
@@ -186,7 +210,53 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   status = 'idle'
   authentication = createAcpAuth(init.authMethods, {
     locale: () => host.locale(), idle: () => status === 'idle',
-    authenticate: methodId => connection.request('authenticate', { methodId }), emit,
+    authenticate: (methodId, ask) => agy
+      ? authenticateAgy(methodId, launch, host, ask, emit, async (next, id, signal, confirmed) => {
+        signal.throwIfAborted()
+        const candidate = startConnection(next)
+        candidates.add(candidate)
+        const abort = (): void => { void candidate.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
+        signal.addEventListener('abort', abort, { once: true })
+        let previous: AcpConnection | undefined
+        try {
+          const candidateInit = await initialize(candidate)
+          requireAgyAuthMethod(candidateInit, id)
+          signal.throwIfAborted()
+          await candidate.request('authenticate', { methodId: id })
+          signal.throwIfAborted()
+          if (disposed()) throw new Error('The session is closed')
+          const resume = supportsAcpResume(candidateInit) ? 'session/resume'
+            : candidateInit.agentCapabilities?.loadSession === true ? 'session/load' : undefined
+          if (resume === undefined) throw new Error('The agent cannot restore the existing session')
+          await withTimeout(candidate.request<AcpSessionState>(resume, { sessionId, cwd, mcpServers }, state => {
+            signal.throwIfAborted()
+            if (disposed()) throw new Error('The session is closed')
+            if (state.sessionId !== undefined && state.sessionId !== sessionId) throw new Error('The agent returned a different session')
+            // Adopt exactly where the restore reply arrives. Any replay before
+            // it is ignored; subsequent live updates belong to this process.
+            const releaseQuestion = confirmed()
+            previous = connection
+            candidates.add(previous)
+            connection = candidate
+            init = candidateInit
+            const settled = [...settleAll(), ...translator.connectionReplaced()]
+            status = 'idle'
+            emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])
+            releaseQuestion()
+          }), SETUP_TIMEOUT_MS, resume)
+        } finally {
+          signal.removeEventListener('abort', abort)
+          if (connection !== candidate) await candidate.close()
+          candidates.delete(candidate)
+          if (previous !== undefined) {
+            try { await previous.close(); candidates.delete(previous) }
+            catch { host.warn(acpText(host.locale(), 'agy-close-failed')) }
+          }
+        }
+      })
+      : connection.request('authenticate', { methodId }),
+    ...(agy ? { interactive: true, ...(supportsAgyLogout(init) ? { logout: () => logoutAgy(connection, init, host) } : {}) } : {}),
+    emit,
   })
 
   const images = init.agentCapabilities?.promptCapabilities?.image === true
@@ -276,10 +346,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       let finished = false
       const finish = (events: readonly AgentEvent[]): void => {
         finished = true
-        settleAll()
-        if (status === 'disposed') return emit(events)
+        const settled = settleAll()
+        if (status === 'disposed') return emit([...settled, ...events])
         status = 'idle'
-        emit([...events, { type: 'session.status', status: 'idle' }])
+        emit([...settled, ...events, { type: 'session.status', status: 'idle' }])
       }
       const failed = (error: unknown): void => {
         if (!isAcpAuthRequired(error)) return finish(translator.promptFailed(errorText(error)))
@@ -301,17 +371,20 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         if (status === 'running') status = 'idle'
       } else if (status === 'running' || status === 'requires-action') {
         connection.notify('session/cancel', { sessionId })
-        settleAll()
+        emit(settleAll())
       }
       return Promise.resolve({ stillQueued: [], outcome: 'confirmed' })
     },
     async dispose() {
-      if (status === 'disposed') return
+      if (status === 'disposed') {
+        await Promise.all([connection.close(), ...[...candidates].map(candidate => candidate.close())])
+        return
+      }
       authentication?.dispose()
       status = 'disposed'
-      settleAll()
+      emit(settleAll())
       listeners.clear()
-      await connection.close()
+      await Promise.all([connection.close(), ...[...candidates].map(candidate => candidate.close())])
     },
   }
 }

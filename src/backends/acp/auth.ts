@@ -2,19 +2,14 @@
 import { randomUUID } from 'node:crypto'
 import type { BackendLocale } from '../../agent/backend.js'
 import type { QuestionAnswers, SessionCapabilities } from '../../agent/capabilities.js'
-import type { AgentEvent } from '../../agent/events.js'
+import type { AgentEvent, QuestionItemView } from '../../agent/events.js'
 import type { AcpAuthMethod } from './protocol.js'
 import { AcpRpcError } from './rpc.js'
 import { acpText } from './text.js'
 
 export const isAcpAuthRequired = (error: unknown): boolean => error instanceof AcpRpcError && error.code === -32000
 
-export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, context: {
-  locale(): BackendLocale
-  idle(): boolean
-  authenticate(methodId: string): Promise<unknown>
-  emit(events: readonly AgentEvent[]): void
-}) {
+export function acpAuthMethods(advertised: readonly AcpAuthMethod[] | undefined): readonly AcpAuthMethod[] {
   const methods = new Map<string, AcpAuthMethod>()
   if (Array.isArray(advertised)) {
     for (const value of advertised as readonly unknown[]) {
@@ -24,14 +19,36 @@ export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, 
       methods.set(method.id, method)
     }
   }
-  if (methods.size === 0) return undefined
-  const supported = [...methods.values()].filter(method =>
-    (method.type === undefined || method.type === 'agent')
-      && !(method._meta !== null && typeof method._meta === 'object' && Object.hasOwn(method._meta, 'terminal-auth')))
-  const external = [...methods.values()].filter(method => !supported.includes(method))
+  return [...methods.values()]
+}
+
+export const supportsAcpAuthenticate = (method: AcpAuthMethod): boolean =>
+  (method.type === undefined || method.type === 'agent')
+    && !(method._meta !== null && typeof method._meta === 'object' && Object.hasOwn(method._meta, 'terminal-auth'))
+
+export type AcpAuthAsk = (question: QuestionItemView) => {
+  readonly answer: Promise<QuestionAnswers | undefined>
+  withdraw(): void
+}
+
+export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, context: {
+  locale(): BackendLocale
+  idle(): boolean
+  authenticate(methodId: string, ask: AcpAuthAsk): Promise<unknown>
+  /** The agent-specific flow can ask for credentials or offer cancellation. */
+  interactive?: boolean
+  logout?(): Promise<void>
+  emit(events: readonly AgentEvent[]): void
+}) {
+  const methods = acpAuthMethods(advertised)
+  if (methods.length === 0 && context.logout === undefined) return undefined
+  const supported = methods.filter(supportsAcpAuthenticate)
+  const external = methods.filter(method => !supported.includes(method))
   let state: 'unknown' | 'required' | 'completed' = 'unknown'
   let disposed = false
-  let loginPromise: Promise<void> | undefined
+  let loginPromise: Promise<boolean> | undefined
+  let loginMethod: string | undefined
+  let logoutPromise: Promise<void> | undefined
   let pending: { readonly id: string; readonly resolve: (answers: QuestionAnswers | undefined) => void } | undefined
   const text = (key: Parameters<typeof acpText>[1], params?: Parameters<typeof acpText>[2]) => acpText(context.locale(), key, params)
   const label = (method: AcpAuthMethod): string => `${method.name} [${method.id}]`
@@ -46,56 +63,88 @@ export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, 
     context.emit([{ type: 'question.settled', requestId: id }])
     resolve(answers)
   }
-  const run = async (): Promise<void> => {
+  const ask: AcpAuthAsk = question => {
+    const id = `acp-login:${randomUUID()}`
+    const answer = new Promise<QuestionAnswers | undefined>(resolve => {
+      if (disposed) return resolve(undefined)
+      pending = { id, resolve }
+      context.emit([{ type: 'question.request', request: { requestId: id, questions: [question] } }])
+    })
+    return { answer, withdraw: () => settle(id) }
+  }
+  const run = async (methodId?: string): Promise<boolean> => {
     // The session may be disposed before this microtask runs.
-    if (disposed) return
-    if (supported.length === 0) { notice('warning', externalText()); return }
+    if (disposed) return false
+    if (methodId !== undefined && !supported.some(method => method.id === methodId)) throw new Error(text('auth-unavailable'))
+    if (supported.length === 0) { notice('warning', externalText()); return false }
     let selected = supported[0]!
-    if (supported.length > 1) {
+    if (methodId !== undefined) {
+      const method = supported.find(method => method.id === methodId)
+      if (method === undefined) throw new Error(text('auth-unavailable'))
+      selected = method
+    } else if (supported.length > 1) {
       const choices = new Map(supported.map((method, index) => [`${index + 1}. ${label(method)}`, method]))
-      const answers = await new Promise<QuestionAnswers | undefined>(resolve => {
-        const id = `acp-login:${randomUUID()}`
-        pending = { id, resolve }
-        context.emit([{ type: 'question.request', request: { requestId: id, questions: [{
-          question: text('auth-choose'), purpose: 'auth', hideCustomInput: true,
-          options: [...choices].map(([label, method]) => ({ label, ...(typeof method.description === 'string' ? { description: method.description } : {}) })),
-        }] } }])
-      })
-      if (disposed) return
+      const answers = await ask({
+        question: text('auth-choose'), purpose: 'auth', hideCustomInput: true,
+        options: [...choices].map(([label, method]) => ({ label, ...(typeof method.description === 'string' ? { description: method.description } : {}) })),
+      }).answer
+      if (disposed) return false
       const picked = answers?.answers[0]?.selected
       const method = picked?.length === 1 ? choices.get(picked[0]!) : undefined
-      if (method === undefined) { notice('info', text('auth-cancelled')); return }
+      if (method === undefined) { notice('info', text('auth-cancelled')); return false }
       selected = method
     }
     try {
-      await context.authenticate(selected.id)
+      const completed = await context.authenticate(selected.id, ask)
+      if (disposed) return false
+      if (completed === false) { notice('info', text('auth-stopped')); return false }
       state = 'completed'
       notice('info', text('auth-completed'))
+      return true
     } catch (error) {
-      if (disposed) return
+      if (disposed) return false
       state = isAcpAuthRequired(error) ? 'required' : 'unknown'
       throw new Error(text('auth-failed', { error: isAcpAuthRequired(error) ? text('auth-required') : error instanceof Error ? error.message : String(error) }))
     }
   }
+  const login = (methodId?: string): Promise<boolean> => {
+    if (disposed) return Promise.reject(new Error(text('auth-closed')))
+    if (loginPromise !== undefined) return methodId === loginMethod ? loginPromise : Promise.reject(new Error(text('auth-busy')))
+    if (!context.idle() || logoutPromise !== undefined) return Promise.reject(new Error(text('auth-busy')))
+    // Claim before the first event/await, including a synchronous UI reply.
+    loginMethod = methodId
+    loginPromise = Promise.resolve().then(() => run(methodId)).finally(() => {
+      loginPromise = undefined
+      loginMethod = undefined
+    })
+    return loginPromise
+  }
   const capability: NonNullable<SessionCapabilities['auth']> = {
     status: () => Promise.resolve({ lines: [text(state === 'required' ? 'auth-required' : state === 'completed' ? 'auth-completed' : 'auth-unknown'), ...(external.length === 0 ? [] : [externalText()])] }),
-    login() {
+    ...(methods.length === 0 ? {} : { login: () => login().then(() => undefined) }),
+    ...(context.logout === undefined ? {} : { logout() {
       if (disposed) return Promise.reject(new Error(text('auth-closed')))
-      if (loginPromise !== undefined) return loginPromise
-      if (!context.idle()) return Promise.reject(new Error(text('auth-busy')))
-      // Claim the login before its first event/await, including a synchronous UI reply.
-      loginPromise = Promise.resolve().then(run).finally(() => { loginPromise = undefined })
-      return loginPromise
-    },
+      if (logoutPromise !== undefined) return logoutPromise
+      if (!context.idle() || loginPromise !== undefined) return Promise.reject(new Error(text('auth-busy')))
+      logoutPromise = Promise.resolve().then(async () => {
+        if (disposed) return
+        await context.logout!()
+        if (disposed) return
+        state = 'required'
+        notice('info', text('auth-logged-out'))
+      }).finally(() => { logoutPromise = undefined })
+      return logoutPromise
+    } }),
     reconnect: () => Promise.reject(new Error(text('auth-reopen'))),
   }
   return {
     capability,
-    ...(supported.length > 1 ? { questions: {
+    login,
+    ...(supported.length > 1 || context.interactive ? { questions: {
       respond: (id: string, answers: QuestionAnswers) => settle(id, answers),
       cancel: (id: string) => settle(id),
     } } : {}),
-    get busy() { return loginPromise !== undefined },
+    get busy() { return loginPromise !== undefined || logoutPromise !== undefined },
     required() { state = 'required' },
     dispose() {
       disposed = true

@@ -368,9 +368,10 @@ agy 预设为初始调用明确命名为 `update_steps` 的工具使用现有待
 
 ### 能力、费用与边界
 
-- `authMethods` 为空不声明 auth。agent/default 方法调用 `authenticate`；多方法经问卷
+- `authMethods` 为空且未声明 logout 时不声明 auth。agent/default 方法调用 `authenticate`；多方法经问卷
   选择实际 id。terminal、旧 terminal-auth 和未知类型只提示去外部登录，不用一次空响应
-  冒充已登录。`-32000` 结束本轮并提示需登录；无自动重发、自动重连或托管 OAuth。
+  冒充已登录。`-32000` 结束本轮并提示需登录；不会自动重发原输入。agy 的显式登录
+  使用下面的专属认证入口，不把其他 ACP agent 的方法 ID 当成 agy 协议。
 - select 配置按明确 category 映射 model、mode、thought_level（effort）。配置数组是
   全量快照，包括空数组；一旦进入配置接口，不再恢复旧式 models/modes。回复在 RPC
   接收点同步应用，后到的通知不能被 await continuation 覆盖。无法映射的类型不声明。
@@ -389,6 +390,56 @@ agy 预设为初始调用明确命名为 `update_steps` 的工具使用现有待
 - 只展示本连接所开会话的审批请求；预览列出 agent 提供的位置、文字与每个 diff 的两侧内容。
 - 保持 `fs.readTextFile`、`fs.writeTextFile` 与 `terminal` 为 false。当前没有编辑器
   未保存 buffer/save 服务，磁盘包装不提供这些语义；false 也不是 agent 自身文件访问的沙箱。
+
+### Antigravity 登录与主机入口
+
+`src/agent-backends.ts` 导出 `openAgyAuthentication(spec, host, signal?)`，只接受
+`spec.key === 'agy'`。它在 `initialize` 后返回认证句柄，不创建聊天会话。主机先订阅
+`subscribe(events => …)`，再调用 `login(methodId)`；用
+`capabilities.questions.respond/cancel` 回答或取消问卷，关闭页面时 `dispose()`。
+可选 signal 取消初始化阶段；返回句柄后的取消由问卷或 dispose 负责。这样首次
+`session/new` 要求认证时，登录不会等待一个尚未返回的聊天会话，也不需要假 session id。
+
+`methods` 每项为 `{ id, name, label, description, requiresKey, providesLink }`，label 保留 agent
+声明的 name，供主机登录页显示；name 字段继续兼容已有调用方。列表来自 agent 实际
+声明；只有 `gemini-api-key` 标记 `requiresKey: true`。`providesLink` 当前均为 false：
+它表示本客户端能否交付链接，不是断言 agent 不会在主机打开浏览器。
+`login()` 返回 true 只说明本次认证请求完成，false 表示取消，失败抛错；不证明账户身份、
+模型权限或后续推理可用。`capabilities.auth.login()` 也可供复用现有方法选择问卷。
+
+Gemini Key 经 `secret: true` 的认证问题进入 `host.tokenStore`，保留 ref
+`CHANNEL_AGY_GEMINI_API_KEY_TOKEN`。保存后回读确认，普通 `agy-auth.json` 只保存所选
+methodId；有 `host.dataDir` 时持久化，没有时仅在同一 host 对象内记忆。存储成功先发
+单独提示，再在新进程通过官方 `GEMINI_API_KEY` 环境变量执行真实
+`authenticate({ methodId: 'gemini-api-key' })`；不向 argv、事件或普通配置写 Key，不猜
+`_meta` 字段。新开会话在所选方法为 Gemini Key 时也先认证；不会对 Google 方法自动
+重复启动浏览器登录。显式改选非 Key 方法会在本客户端的新进程中屏蔽继承的
+`GEMINI_API_KEY`，保留已存 Key 供以后明确选择。
+
+已打开 agy 会话的 `/login` 复用这条问卷与存储路线。候选进程先初始化、认证，再按声明
+恢复同一个真实 session id；恢复回复处才接替旧连接。加载回放不再次加入现有历史，
+回复后的实时通知继续进入原翻译器。接替时先取消旧连接的待处理审批、收口其缓冲用户
+内容和未结束回合，再发出结算事件；新连接紧接着提出的审批仍归新连接。失败时保留
+旧连接及其有效审批，取消只关闭候选进程；没有自动
+新建会话、重发 prompt 或切到别的协议。Key 已保存与候选认证/恢复成功仍是不同结果。
+
+Google 的 `oauth-personal` 只发送已声明的方法，由 agent 拥有浏览器流程；当前官方
+资料没有给出 agy 1.5.30 的 ACP 登录 URL 传递合同。本客户端显示可取消的等待说明，
+不伪造链接、不从 stderr 抓 URL、不回退 CLI 登录。远程手机的 Google 链接接力仍未
+实现。`agent-platform` 按声明列出和调用，不增加 ADC 或项目配置界面。
+
+仅声明 `agentCapabilities.auth.logout: {}` 时提供后端 `auth.logout()`，发送
+`logout`、参数 `{}`。宿主优先调用显式的后端 logout；其他后端保留原有宿主 OAuth
+路线。成功后清除此客户端托管的 Gemini Key，并停止后续注入；不改父进程环境或
+外部凭据。agent 是否使现有会话立即失效仍未知。检测、取消和 dispose 不会隐式退出。
+
+主机的独立登录页可直接使用上述入口。TUI 首次启动的 placeholder 尚未接此入口，
+若未登录导致 `session/new` 失败，不能宣称此时聊天页 `/login` 已可打开；已有会话内
+的 `/login` 已接入。真实 Windows agy 登录/退出、浏览器回调、凭据缓存跨进程行为均需
+实机验证，假 agent 通过不等于真实服务认证通过。
+
+合同来源：[Google ACP Authentication](https://antigravity.google/docs/ide/extensions/acp/#authentication)、
+[ACP v1 Authentication / Logging out](https://agentclientprotocol.com/protocol/v1/authentication)。
 
 规范依据：[ACP schema](https://github.com/agentclientprotocol/agent-client-protocol/blob/6cfd016aa671d049c7ae35a0354f09b68168050c/schema/v1/schema.json)、
 [工具调用](https://agentclientprotocol.com/protocol/v1/tool-calls)、
@@ -529,5 +580,5 @@ claude（SDK peer + 安装向导）与 codex（系统 CLI + 进程池）必须�
 | Claude 后端 | `verify:claude-contract`（在 `build` 里）与 `scripts/verify-claude-*`（假 SDK，在 CI 组里） |
 | Codex 后端 | `verify:codex-contract` 与对应 `scripts/verify-codex-*`（假 app-server）；脱敏 fixture、live/replay 与事件流不变量检查覆盖协议/映射，不代替真实账号或 TTY |
 | ACP 后端 | `scripts/verify-acp-backend.ts`（假 agent）与 `scripts/lib/acp-*.ts`；目录、恢复、登录、配置、用量、图片和工具快照；不代替真实 Windows/agent 或渲染门禁 |
-| 中立增量 | `verify-usage-event`、`verify-init-capability`、`verify-agent-event-invariants`；`verify-backend-logout` 验证仅清 OAuth 存储，`verify-session-archive` 对照归档/普通删除文案；保留 DSH 黄金投影与 Claude 回归 |
+| 中立增量 | `verify-usage-event`、`verify-init-capability`、`verify-agent-event-invariants`；`verify-backend-logout` 验证显式后端退出与宿主 OAuth 存储路线，`verify-session-archive` 对照归档/普通删除文案；保留 DSH 黄金投影与 Claude 回归 |
 | 真实 CLI | `verify:claude-live`/`verify:claude-headless` 与 `verify-codex-live`、`scripts/probes/*`：消耗真实用量，不进 CI；只走对应 `claude-haiku-only.mjs` / `codex-cheap-only.mjs` 守卫，并单独记录真实凭据、平台、TTY 未验证项 |

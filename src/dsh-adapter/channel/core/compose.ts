@@ -586,6 +586,10 @@ export function createCoreChannel(
       },
       logout: () => guarded('logout', false, async () => {
           if (!fence.current()) return false
+          if (auth.logout !== undefined) {
+            await auth.logout()
+            return true
+          }
           if (oauth === undefined || auth.oauthProvider === undefined) {
             notify(t('login-backend-no-oauth'), { color: 'warning' })
             return false
