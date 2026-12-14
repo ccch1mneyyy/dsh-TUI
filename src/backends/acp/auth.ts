@@ -28,6 +28,8 @@ export const supportsAcpAuthenticate = (method: AcpAuthMethod): boolean =>
 
 export type AcpAuthAsk = (question: QuestionItemView) => {
   readonly answer: Promise<QuestionAnswers | undefined>
+  /** Replace the waiting question's link without answering or cancelling it. */
+  setLink(link: string): void
   withdraw(): void
 }
 
@@ -64,13 +66,29 @@ export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, 
     resolve(answers)
   }
   const ask: AcpAuthAsk = question => {
-    const id = `acp-login:${randomUUID()}`
+    let id = `acp-login:${randomUUID()}`
     const answer = new Promise<QuestionAnswers | undefined>(resolve => {
       if (disposed) return resolve(undefined)
       pending = { id, resolve }
       context.emit([{ type: 'question.request', request: { requestId: id, questions: [question] } }])
     })
-    return { answer, withdraw: () => settle(id) }
+    return {
+      answer,
+      setLink(link) {
+        if (pending?.id !== id || question.link === link) return
+        const previousId = id
+        id = `acp-login:${randomUUID()}`
+        question = { ...question, link }
+        // Retire the old id before listeners react to its withdrawal. The
+        // replacement owns the same answer; stale UI replies cannot settle it.
+        pending = { id, resolve: pending.resolve }
+        context.emit([
+          { type: 'question.settled', requestId: previousId },
+          { type: 'question.request', request: { requestId: id, questions: [question] } },
+        ])
+      },
+      withdraw: () => settle(id),
+    }
   }
   const run = async (methodId?: string): Promise<boolean> => {
     // The session may be disposed before this microtask runs.

@@ -448,6 +448,12 @@ Google 的 `oauth-personal` 只发送已声明的方法，由 agent 拥有浏览
 不伪造链接、不从 stderr 抓 URL、不回退 CLI 登录。远程手机的 Google 链接接力仍未
 实现。`agent-platform` 按声明列出和调用，不增加 ADC 或项目配置界面。
 
+等待问题已预留 `link` 的交付路径：认证流程提供链接时，以新问题 ID 替换原等待
+问题，保留同一次登录的取消与完成关系。旧问题的迟到回答不能取消替换后的问题，
+登录结束后也不会因迟到链接重新提问。输出提取函数 `agyAuthLink` 当前返回
+`undefined`，等待实际 agent 帧确定来源后再接线；这不表示已能取得 Google URL，
+`providesLink` 仍为 false。
+
 仅声明 `agentCapabilities.auth.logout: {}` 时提供后端 `auth.logout()`，发送
 `logout`、参数 `{}`。宿主优先调用显式的后端 logout；其他后端保留原有宿主 OAuth
 路线。成功后记住退出偏好；不读取或擦除主机凭据，也不改父进程环境。主机若仍为
