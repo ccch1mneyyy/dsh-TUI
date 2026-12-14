@@ -353,10 +353,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
   }
 
   const fetchAccount = (target: Run): void => {
-    if (authPlan.channel === true) {
-      account = undefined
-      return
-    }
+    if (authPlan.channel === true) return
     const query = target.query as Partial<Pick<Query, 'accountInfo'>>
     if (typeof query.accountInfo !== 'function') return
     void query.accountInfo().then(info => { if (target === run) account = info }, (error: unknown) => {
@@ -686,7 +683,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
         },
       },
       auth: {
-        get oauthProvider() { return authPlan.channel === true ? undefined : CLAUDE_OAUTH_PROVIDER },
+        oauthProvider: authPlan.channel === true ? undefined : CLAUDE_OAUTH_PROVIDER,
         status: auth.authStatus,
         async reconnect(): Promise<void> {
           auth.attempts = 0
@@ -719,7 +716,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
           claudeText('claude-doctor-sdk', { version: deps.sdkVersion ?? claudeText('doctor-unknown'), validated: VALIDATED_SDK_VERSION }),
           claudeText('claude-doctor-mode', { mode: translator.mode ?? deps.start.mode, source: deps.start.source }),
           claudeText('claude-auth-source', { source: authSourceLabel(authPlan) }),
-          ...(authPlan.channel === true || account === undefined ? [] : accountLines(accountView(account, apiKeySource))),
+          ...(account === undefined ? [] : accountLines(accountView(account, apiKeySource))),
         ],
       },
     },
