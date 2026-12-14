@@ -81,9 +81,12 @@ rl.on('line', line => {
       if (catalog === 'late-initialize') { lateInitialize = m.id; process.stderr.write('discovery-ready\n'); return }
       if (catalog === 'initialize-error') return send({ id: m.id, error: { code: -32603, message: 'cannot initialize' } })
       const list = catalog === 'null' ? null : catalog === 'boolean' ? true : {}
-      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: process.env.ACP_TEST_INPUT === '1' }, ...(catalog ? { sessionCapabilities: { list } } : {}) }, agentInfo: { name: 'fake', version: '9.9.9' } } })
+      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: process.env.ACP_TEST_INPUT === '1' }, ...(catalog ? { sessionCapabilities: { list } } : {}) }, agentInfo: { name: 'fake', version: '9.9.9' }, ...(catalog === 'environment' ? { authMethods: [{ id: 'gemini-api-key', name: 'API key' }] } : {}) } })
     }
+    case 'authenticate':
+      return send({ id: m.id, result: {} })
     case 'session/list': {
+      if (catalog === 'environment') return send({ id: m.id, result: { sessions: [{ sessionId: process.env.GEMINI_API_KEY, cwd: p.cwd }] } })
       if (catalog === 'shared' && p.cwd === '/deferred') { deferredLists.push(m.id); process.stderr.write('catalog-waiting\n'); return }
       if (catalog === 'invalid-result') return send({ id: m.id, result: {} })
       if (catalog === 'repeated-cursor') return send({ id: m.id, result: { sessions: [], nextCursor: 'same' } })
@@ -526,6 +529,40 @@ try {
     checks += 1
   } finally {
     await Promise.all([older.dispose(), newer.dispose()])
+  }
+
+  // A host can select a new key through its env getter without detecting again.
+  let selectedKey = 'fixture-key-a'
+  const changing = createAcpBackend({
+    key: 'agy', label: 'Changing environment', command: process.execPath, args: [agentFile],
+    env: {
+      ACP_TEST_CATALOG: 'environment', ACP_TEST_TRACE: traceFile, ACP_TEST_BOOT_TRACE: bootsFile,
+      get GEMINI_API_KEY() { return selectedKey },
+    },
+  })
+  await changing.detect(host)
+  const unchanged = await changing.open({ kind: 'create', cwd: dir }, host)
+  const originalPid = trace().at(-1)!.pid
+  try {
+    const before = boots().length
+    const start = trace().length
+    selectedKey = 'fixture-key-b'
+    const rows = await changing.catalog!.list()
+    assert.deepEqual({
+      ids: rows.map(row => row.id),
+      spawned: boots().length - before,
+      borrowedOriginal: trace().slice(start).some(row => row.pid === originalPid),
+    }, { ids: ['fixture-key-b'], spawned: 1, borrowedOriginal: false },
+    'listing uses the current getter environment instead of the live session launched with the previous key')
+    checks += 1
+    const temporaryPid = trace().at(-1)!.pid
+    assert.throws(() => process.kill(temporaryPid, 0), 'the temporary listing process closes after the query')
+    checks += 1
+    await unchanged.capabilities.models!.set({ model: 'm2' })
+    ok(unchanged.status === 'idle' && trace().at(-1)!.pid === originalPid,
+      'changing the catalog environment leaves the original session usable on its own connection')
+  } finally {
+    await unchanged.dispose()
   }
 
   // 11. TUI identities stay filename-safe without changing the headless API.
