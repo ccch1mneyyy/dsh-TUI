@@ -606,7 +606,7 @@ await scenario('inventory keeps native MCP states, skill metadata and session in
     check('inventory maps runtime and fallback states', inventory.mcpServers.map(row => [row.name, row.status, row.toolCount, row.scope]), [
       ['notStarted', 'pending', 2, null], ['starting', 'pending', 2, null], ['connected', 'connected', 2, null],
       ['authenticationRequired', 'needs-auth', 2, null], ['failed', 'failed', 2, null], ['cancelled', 'failed', 2, null], ['disabled', 'disabled', 2, null],
-      ['login', 'needs-auth', 0, null], ['discovery', 'failed', 0, null], ['token-only', 'pending', 0, null], ['unknown', 'pending', 0, null],
+      ['login', 'needs-auth', 0, null], ['discovery', 'failed', undefined, null], ['token-only', 'pending', 0, null], ['unknown', 'pending', 0, null],
       ['no-catalog', 'pending', undefined, null],
     ])
     check('inventory strips private MCP fields', inventory.mcpServers.every(row => Object.keys(row).every(key => ['name', 'status', 'toolCount', 'scope'].includes(key))))

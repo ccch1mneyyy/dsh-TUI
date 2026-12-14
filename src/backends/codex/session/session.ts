@@ -20,6 +20,7 @@
  *   detach and release the hub. Idempotent.
  */
 import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
 import type { AgentEvent, AgentEventMeta } from '../../../agent/events.js'
 import type { AgentSessionRef } from '../../../agent/refs.js'
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, SubmitPlacement } from '../../../agent/session.js'
@@ -36,9 +37,11 @@ import { warningNotice } from '../translate/notices.js'
 import { rateLimitOf } from '../translate/usage.js'
 import { resolveCodexStartOptions } from '../prefs.js'
 import { createCodexAuthCapability } from '../auth/status.js'
+import { codexHomeDir } from '../detect.js'
 import { createApprovalBridge } from './approvals.js'
 import { createAsyncQuestions } from './async-questions.js'
 import { createCodexControls } from './controls.js'
+import { createCodexInventory } from './inventory.js'
 import { createCodexCommands } from './commands.js'
 import { createPlanReview, PLAN_IMPLEMENTATION_PROMPT } from './plan-review.js'
 import { PLAN_CLEAR_CONTEXT_PREFIX } from './prompts.js'
@@ -97,6 +100,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   // the documented `zh` fallback.
   if (deps.host.locale !== undefined) installCodexLocale(deps.host.locale)
   const { hub } = deps
+  const codexHome = deps.codexHome ?? resolve(deps.cwd, str(hub.info?.codexHome) || codexHomeDir())
   const clock = deps.clock ?? REAL_CLOCK
   const debug = deps.host.debug
   const channelModels = deps.channelModels ?? {}
@@ -677,6 +681,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       return status
     },
     capabilities: {
+      inventory: createCodexInventory({ hub, cwd: opened.cwd, codexHome, threadId: () => threadId }),
       native: {},
       ...controls.capabilities,
       commands: commands.capability,

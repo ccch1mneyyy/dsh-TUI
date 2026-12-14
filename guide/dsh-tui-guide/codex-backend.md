@@ -32,6 +32,8 @@ dsh-tui --backend codex
 - 仍使用你的 `$CODEX_HOME`（默认 `~/.codex`）和官方配置。dsh-TUI **不写
   `~/.codex/config.toml`**；自己的模型、effort、权限等选择保存在
   `~/.dsh-tui/backends/codex/prefs.json`，按 thread 请求应用。
+- 每个 thread 还会以按 thread 覆盖的方式拿到宿主的 MCP 服务器 `dsh`。你若也有名为
+  `dsh` 的服务器，其 `command`、`args` 和同名 `env` 键以宿主为准；其他服务器不受影响。
 - 后端标识/标题显示 Codex。品牌档 `auto`（默认）时整套换薰衣草紫：CODEX 大标题、
   "Build anything with Codex" 标语与 `codex-lavender`/`codex-paper` 双主题（黑白基底 +
   紫色点缀，随终端深浅自动落位）；`/theme` 手选或 `dsh-tui.brand` 固定档不被覆盖。
@@ -189,6 +191,19 @@ used      = max(0, T - 12000)
 显示会处理未知/无效窗口；`/context` 明细保留原始 `T / W`。账本 tokens、订阅额度
 与上下文占用是不同量，不能相互代替。Codex 转录通常不保存完整计费用量，恢复历史
 不会凭空重建先前所有 tokens/费用；等待新的用量通知更新。
+
+## Agent 设置清单
+
+宿主可以读取当前会话的 MCP、技能、子代理定义与指令文件清单。MCP 按当前 thread
+查询，状态归一为 connected、failed、pending、needs-auth 或 disabled；来源 scope
+未知时为 null。只有收到实际工具目录才提供工具数，目录缺失或发现失败时省略，
+不把未知当作 0。技能保留服务端给出的名字、描述与 scope，包括禁用项及与命令同名的
+项；旧服务端不支持技能查询时返回空数组。没有可用的子代理定义目录，子代理数组为空。
+
+项目指令文件是实际会话目录下的 `AGENTS.md`，恢复会话沿用其记录目录。用户指令文件
+位于该 app-server 的 Codex home；优先使用握手报告的目录，否则沿用启动时的
+`CODEX_HOME`，默认 `~/.codex`。路径在会话打开时绑定，存在状态每次读取清单时刷新。
+指令文件的读取和保存由公共入口校验，只接受该会话清单中列出的完整路径。
 
 ## 会话生命周期
 

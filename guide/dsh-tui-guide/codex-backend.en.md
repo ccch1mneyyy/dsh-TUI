@@ -37,6 +37,9 @@ dsh-tui --backend codex
 - Your `$CODEX_HOME` (default `~/.codex`) and official configuration still apply. dsh-TUI
   **does not write `~/.codex/config.toml`**. Its model, effort and permission choices live
   in `~/.dsh-tui/backends/codex/prefs.json` and apply through per-thread requests.
+- Each thread also gets the host's MCP server `dsh` as per-thread overrides. If you have a
+  server named `dsh`, its `command`, `args` and same-named `env` keys yield to the host's;
+  your other servers are untouched.
 - Backend identification/title displays Codex. With the brand setting on `auto` (the
   default) the whole look goes lavender: the CODEX title, the "Build anything with Codex"
   tagline and the `codex-lavender`/`codex-paper` theme pair (monochrome base with lavender
@@ -228,6 +231,23 @@ Display handles unknown/invalid windows; `/context` keeps the raw `T / W` readin
 ledger totals, subscription quota and context occupancy are different quantities. Codex
 transcripts do not normally retain full billed usage, so resuming history does not invent
 past tokens/cost. Fresh usage notifications update the readings.
+
+## Agent settings inventory
+
+Hosts can read the session's MCP servers, skills, subagent definitions and instruction files.
+MCP discovery uses the current thread and maps status to connected, failed, pending,
+needs-auth or disabled; an unknown source scope is null. Tool counts are supplied only
+when a catalog was returned, and omitted when discovery failed or no catalog is available.
+Skills keep the server's names, descriptions and scopes, including disabled entries and
+names that collide with commands. Older servers without skill discovery return an empty
+skill array. No subagent definition catalog is available, so that array is empty.
+
+The project instruction file is `AGENTS.md` in the session's actual directory, including
+the recorded directory of a resumed thread. The user instruction file is under that
+app-server's Codex home: the handshake's directory takes precedence, followed by the
+launch-time `CODEX_HOME`, defaulting to `~/.codex`. Paths are bound when the session opens;
+each inventory read refreshes their existence. The shared read/save entry points accept
+only complete paths listed in that session's inventory.
 
 ## Session lifecycle
 

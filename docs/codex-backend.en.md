@@ -232,6 +232,23 @@ ledger totals, subscription quota and context occupancy are different quantities
 transcripts do not normally retain full billed usage, so resuming history does not invent
 past tokens/cost. Fresh usage notifications update the readings.
 
+## Agent settings inventory
+
+Hosts can read the session's MCP servers, skills, subagent definitions and instruction files.
+MCP discovery uses the current thread and maps status to connected, failed, pending,
+needs-auth or disabled; an unknown source scope is null. Tool counts are supplied only
+when a catalog was returned, and omitted when discovery failed or no catalog is available.
+Skills keep the server's names, descriptions and scopes, including disabled entries and
+names that collide with commands. Older servers without skill discovery return an empty
+skill array. No subagent definition catalog is available, so that array is empty.
+
+The project instruction file is `AGENTS.md` in the session's actual directory, including
+the recorded directory of a resumed thread. The user instruction file is under that
+app-server's Codex home: the handshake's directory takes precedence, followed by the
+launch-time `CODEX_HOME`, defaulting to `~/.codex`. Paths are bound when the session opens;
+each inventory read refreshes their existence. The shared read/save entry points accept
+only complete paths listed in that session's inventory.
+
 ## Session lifecycle
 
 - `/resume` opens the native-thread browser, grouped by project, with all-project browsing.
