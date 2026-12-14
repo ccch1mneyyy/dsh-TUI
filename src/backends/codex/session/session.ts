@@ -306,6 +306,15 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   })
   const authBridge = deps.auth === undefined ? undefined : createCodexAuthCapability(deps.auth, events => emit(events, 'sync', true))
   const offAuth = deps.auth?.subscribe(notice => emit([{ type: 'notice', ...notice }]))
+  // Resumed threads may keep an older provider route, so only a new OpenAI
+  // thread asks. Inputs sent while one answer is pending share it and keep
+  // their order.
+  let loginCheck: Promise<boolean> | undefined
+  const loginRequired = (): Promise<boolean> => {
+    if (deps.auth === undefined || deps.target.kind !== 'create' || opened.provider !== 'openai') return Promise.resolve(false)
+    loginCheck ??= deps.auth.requiresLogin(opened.cwd).finally(() => { loginCheck = undefined })
+    return loginCheck
+  }
 
   function deliver(events: readonly AgentEvent[], wake: AgentEventMeta['wake']): void {
     const batch: AgentEvent[] = []
@@ -776,7 +785,11 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       if (disposing) return Promise.reject(new Error(codexText('codex-session-closed')))
       if (permanentlyLost) return Promise.reject(new Error(codexText('codex-connection-failed', { err: '' })))
       planReview.withdraw()
-      return commands.submit(next, placement).then(result => result ?? input.submit(next, placement))
+      return commands.submit(next, placement).then(async result => {
+        if (result !== undefined) return result
+        if (await loginRequired()) return { accepted: false, dropped: true, reason: codexText('codex-auth-login-needed') }
+        return input.submit(next, placement)
+      })
     },
     async cancel(cause: CancelCause) {
       if (disposing) return { stillQueued: [], outcome: 'unknown' }

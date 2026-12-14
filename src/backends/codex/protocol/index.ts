@@ -88,6 +88,7 @@ export const CLIENT = {
   backgroundTerminalsTerminate: 'thread/backgroundTerminals/terminate',
   configRead: 'config/read',
   accountRead: 'account/read',
+  getAuthStatus: 'getAuthStatus',
   accountLoginStart: 'account/login/start',
   accountLoginCancel: 'account/login/cancel',
 } as const satisfies Readonly<Record<string, ClientRequest['method'] | ClientNotification['method']>>
