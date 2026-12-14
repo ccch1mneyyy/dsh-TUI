@@ -255,7 +255,7 @@ rl.on('line', line => {
       { id: 'gemini-api-key', name: 'Use an API key' },
       { id: 'agent-platform', name: 'Agent Platform' },
     ],
-    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(mode === 'no-logout' ? {} : { auth: { logout: mode === 'boolean-logout' ? true : {} } }) },
+    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, list: {} }, ...(mode === 'no-logout' ? {} : { auth: { logout: mode === 'boolean-logout' ? true : {} } }) },
   })
   if (m.method === 'authenticate') {
     if (mode === 'hold-auth' || mode === 'hold-session-auth') return
@@ -303,6 +303,7 @@ rl.on('line', line => {
     return reply({ sessionId: 'agy-session' })
   }
   if (m.method === 'session/prompt') return authenticated ? reply({ stopReason: 'end_turn' }) : error(-32000, 'Authentication required')
+  if (m.method === 'session/list') return authenticated ? reply({ sessions: [{ sessionId: 'agy-session', cwd: process.cwd(), title: keyTag }] }) : error(-32000, 'Authentication required')
   return error(-32601, 'unknown method')
 })
 `
@@ -443,8 +444,13 @@ async function verifyAgyAuthentication(): Promise<number> {
     ok(!readFileSync(join(first.host.dataDir!, 'agy-auth.json'), 'utf8').includes('fixture-key-one'), 'the persisted method preference contains no credential material')
     ok(!first.trace().some(row => row.method.startsWith('session/')), 'finishing host login still does not invent a conversation')
     await handle.dispose()
-    const session = await createAcpBackend(first.spec).open({ kind: 'create', cwd: dir }, first.host)
+    const sessionBackend = createAcpBackend(first.spec)
+    const session = await sessionBackend.open({ kind: 'create', cwd: dir }, first.host)
     sessions.push(session)
+    await sessionBackend.detect(first.host)
+    ok((await sessionBackend.catalog!.list())[0]?.title.text === 'one'
+      && first.trace().at(-1)?.pid === first.trace().find(row => row.method === 'session/new')?.pid,
+    'the catalog borrows the authenticated session before a key change')
     first.env.GEMINI_API_KEY = 'fixture-key-two'
     const active = watchAuth(session, 'gemini-api-key')
     await session.history()
@@ -452,6 +458,8 @@ async function verifyAgyAuthentication(): Promise<number> {
     ok(session.ref.sessionId === 'agy-session' && session.status === 'idle', 'changing the key keeps the real session identity and returns idle')
     const resumed = first.trace().filter(row => row.method === 'session/resume')
     ok(resumed.length === 1 && resumed[0]?.keyTag === 'two', 'the new authenticated process resumes the existing session')
+    ok((await sessionBackend.catalog!.list())[0]?.title.text === 'two' && first.trace().at(-1)?.pid === resumed[0]?.pid,
+      'after authentication the catalog borrows the adopted process rather than its retired predecessor')
     ok(active.events.some(event => event.type === 'session.title' && event.title === 'live after authentication') && !active.events.some(event => event.type === 'session.title' && event.title.includes('replay')), 'the authentication handoff ignores restore replay and accepts the immediately following live update')
     await session.submit({ text: 'explicit retry', clientMessageId: 'after-login' }, 'turn')
     await active.until(() => active.events.some(event => event.type === 'turn.end'))
@@ -503,7 +511,8 @@ async function verifyAgyAuthentication(): Promise<number> {
     watchAuth(restoredAuth, 'gemini-api-key')
     await restoredAuth.login('gemini-api-key')
     const restoreEnv = { ...restore.env, AGY_AUTH_MODE: 'resume-error', GEMINI_API_KEY: 'fixture-key-one' }
-    const preserved = await createAcpBackend({ ...restore.spec, env: restoreEnv }).open({ kind: 'create', cwd: dir }, restore.host)
+    const preservedBackend = createAcpBackend({ ...restore.spec, env: restoreEnv })
+    const preserved = await preservedBackend.open({ kind: 'create', cwd: dir }, restore.host)
     sessions.push(preserved)
     restoreEnv.GEMINI_API_KEY = 'fixture-key-two'
     const preserveEvents = watchAuth(preserved, 'gemini-api-key')
@@ -514,6 +523,10 @@ async function verifyAgyAuthentication(): Promise<number> {
     await preserved.submit({ text: 'old session still usable', clientMessageId: 'preserved' }, 'turn')
     await preserveEvents.until(() => preserveEvents.events.some(event => event.type === 'turn.end'))
     ok(restore.trace().filter(row => row.method === 'session/prompt').at(-1)?.keyTag === 'one' && preserveEvents.events.some(event => event.type === 'turn.end' && event.reason.kind === 'completed'), 'the previous authenticated process remains usable after candidate restore fails')
+    await preservedBackend.detect(restore.host)
+    ok((await preservedBackend.catalog!.list())[0]?.title.text === 'one'
+      && restore.trace().at(-1)?.pid === restore.trace().find(row => row.method === 'session/new')?.pid,
+    'a failed authentication candidate never replaces the connection borrowed by the catalog')
 
     const originalKey = process.env.GEMINI_API_KEY
     try {

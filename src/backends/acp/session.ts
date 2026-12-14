@@ -139,6 +139,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         : Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`)),
       stderr: line => stderr(agy ? agyAuthStderr(next, line) : line),
       exit(info) {
+        discovery.connections?.delete(agent)
         if (connection !== agent) return
         authentication?.dispose()
         if (status === 'disposed') return
@@ -265,9 +266,12 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             const releaseQuestion = confirmed()
             previous = connection
             candidates.add(previous)
+            discovery.connections?.delete(previous)
             connection = candidate
             init = candidateInit
             discovery.init = init
+            discovery.connections ??= new Map()
+            discovery.connections.set(connection, { init, host })
             const settled = [...settleAll(), ...translator.connectionReplaced()]
             status = 'idle'
             emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])
@@ -339,6 +343,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     get effort() { return config.effort },
   }
 
+  if (connection.alive) {
+    discovery.connections ??= new Map()
+    discovery.connections.set(connection, { init, host })
+  }
   return {
     ref: { backendId, sessionId },
     cwd,
@@ -413,6 +421,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       return Promise.resolve({ stillQueued: [], outcome: 'confirmed' })
     },
     async dispose() {
+      discovery.connections?.delete(connection)
       // An exited process already disposed the session; candidates may remain.
       if (status !== 'disposed') {
         authentication?.dispose()

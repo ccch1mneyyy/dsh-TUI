@@ -8,10 +8,10 @@
 import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import type { AgentBackend, BackendDetection, BackendHost, OpenTarget, SessionCatalog } from '../../agent/backend.js'
+import type { AgentBackend, BackendDetection, BackendHost, OpenTarget } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
 import { spawnCommand } from '../shared/spawn-command.js'
-import { createAcpCatalog, type AcpDiscovery } from './catalog.js'
+import { createAcpCatalog, type AcpCatalogContext, type AcpDiscovery } from './catalog.js'
 import { openAcpSession } from './session.js'
 import { acpSessionPrefs } from './prefs.js'
 import { openAgyAuthenticationProcess, type AgyAuthentication } from './agy-auth.js'
@@ -83,7 +83,9 @@ function readVersion(executable: string, args: readonly string[], cwd: string, e
  *  existing `acp:<key>` identity. ACP session ids are unchanged in either case. */
 export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBackend {
   const id = hostId ?? `acp:${spec.key}`
-  let catalog: SessionCatalog | undefined
+  let context: AcpCatalogContext | undefined
+  const catalog = createAcpCatalog(id, () => context)
+  let selection = 0
   let detected: { command: string; version: string | undefined } | undefined
   const discoveries = new Map<string, AcpDiscovery>()
   const discovery = (command: string, version: string | undefined): AcpDiscovery => {
@@ -98,7 +100,7 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
   return {
     id,
     descriptor: { label: spec.label },
-    get catalog() { return catalog },
+    get catalog() { return context === undefined ? undefined : catalog },
     ...(hostId === undefined ? {} : {
       launch: {
         sessionPrefs: acpSessionPrefs,
@@ -113,25 +115,35 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
       },
     }),
     async detect(host: BackendHost): Promise<BackendDetection> {
-      catalog = undefined
+      const current = ++selection
+      context = undefined
       detected = undefined
       const env = { ...process.env, ...spec.env }
       const resolved = await which(spec.command, host.cwd, env)
       if (resolved === undefined) return { installed: false, ...(spec.hint ? { hint: spec.hint } : {}) }
       const version = spec.versionArgs === undefined ? undefined : await readVersion(resolved, spec.versionArgs, host.cwd, env)
       const launch = { command: resolved, args: spec.args, cwd: host.cwd, ...(spec.env ? { env: spec.env } : {}) }
-      detected = { command: resolved, version }
-      catalog = createAcpCatalog(id, launch, host, discovery(resolved, version))
+      if (current === selection) {
+        detected = { command: resolved, version }
+        context = { launch, host, discovery: discovery(resolved, version) }
+      }
       return { installed: true, auth: 'unknown', loginInSession: true, ...(version === undefined ? {} : { version }) }
     },
     async open(target: OpenTarget, host: BackendHost): Promise<AgentSession> {
+      const current = ++selection
       const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
       // A target can use a different cwd than detect; relative commands and
       // PATH entries must be resolved again for the process being opened.
       const command = await which(spec.command, cwd, { ...process.env, ...spec.env }) ?? spec.command
       const version = detected?.command === command ? detected.version
         : spec.versionArgs === undefined ? undefined : await readVersion(command, spec.versionArgs, cwd, { ...process.env, ...spec.env })
-      return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host, spec.key, discovery(command, version))
+      const launch = { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }
+      const shared = discovery(command, version)
+      const session = await openAcpSession(id, launch, target, host, spec.key, shared)
+      // Startup consumers may already hold the catalog. A newer detect/open
+      // owns its context even when this earlier open takes longer to finish.
+      if (current === selection) context = { launch, host, discovery: shared }
+      return session
     },
   }
 }

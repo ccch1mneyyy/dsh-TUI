@@ -7,7 +7,7 @@
  *   4. 取消：发 session/cancel，回合以 interrupted 结束，挂起的权限按 cancelled 结算；
  *   5. session/load：回放进历史（用户消息合并、助手消息、回合收尾），之后可续聊；
  *   6. agent 进程意外退出：回合以 error 结束，会话进入 disposed。
- *   7. 会话目录：能力协商、短命进程、分页/过滤、未知字段与超时。
+ *   7. 会话目录：能力协商、活连接借用、分页/过滤、未知字段与独立超时。
  *   8. 恢复：resume 优先、短命 load 历史、编号延续、取消旧审批与有界失败。
  *   9. configOptions：完整快照、模式/模型/推理强度映射与动态能力增删。
  *  10. 认证：方法选择、终端方式说明、取消、并发与关闭，不重发失败输入。
@@ -59,6 +59,7 @@ const rl = require('node:readline').createInterface({ input: process.stdin })
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
 const catalog = process.env.ACP_TEST_CATALOG
+const deferredLists = []
 let lateInitialize
 if (catalog === 'late-initialize') {
   setInterval(() => {}, 1000)
@@ -83,6 +84,7 @@ rl.on('line', line => {
       return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: process.env.ACP_TEST_INPUT === '1' }, ...(catalog ? { sessionCapabilities: { list } } : {}) }, agentInfo: { name: 'fake', version: '9.9.9' } } })
     }
     case 'session/list': {
+      if (catalog === 'shared' && p.cwd === '/deferred') { deferredLists.push(m.id); process.stderr.write('catalog-waiting\n'); return }
       if (catalog === 'invalid-result') return send({ id: m.id, result: {} })
       if (catalog === 'repeated-cursor') return send({ id: m.id, result: { sessions: [], nextCursor: 'same' } })
       if (p.cursor === undefined) return send({ id: m.id, result: { sessions: [
@@ -110,6 +112,7 @@ rl.on('line', line => {
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi there' } })
       return send({ id: m.id, result: { models: { currentModelId: 'm2', availableModels: [] } } })
     case 'session/set_model':
+      for (const id of deferredLists.splice(0)) send({ id, result: { sessions: [{ sessionId: 'late', cwd: '/deferred' }] } })
       return send({ id: m.id, result: {} })
     case 'session/cancel':
       cancelPrompt?.()
@@ -455,6 +458,75 @@ try {
   assert.deepEqual(await primed.catalog!.list(), [], 'a real session initialization also populates discovery')
   ok(boots().length === afterSession, 'known unsupported discovery does not launch a probe after a session closes')
   checks += 1
+
+  // One connection can serve independent directory queries and its own session.
+  const catalogWaiting = Promise.withResolvers<void>()
+  const sharedHost = { ...host, stderr: (line: string) => { if (line === 'catalog-waiting') catalogWaiting.resolve() } }
+  const shared = catalogBackend('shared')
+  await shared.detect({ ...sharedHost })
+  // Startup consumers keep this reference before opening with another host object.
+  const sharedCatalog = shared.catalog!
+  const older = await shared.open({ kind: 'create', cwd: dir }, sharedHost)
+  const olderPid = trace().at(-1)!.pid
+  const newer = await shared.open({ kind: 'create', cwd: dir }, sharedHost)
+  const newerPid = trace().at(-1)!.pid
+  try {
+    const before = trace().length
+    const beforeBorrow = boots().length
+    let detecting: Promise<BackendDetection> | undefined
+    let unavailable: Promise<boolean> | undefined
+    const rows = await sharedCatalog.list({}, () => {
+      if (detecting !== undefined) return
+      detecting = shared.detect({ ...sharedHost, dataDir: join(dir, 'another-host') })
+      unavailable = sharedCatalog.list().then(() => false,
+        (error: unknown) => error instanceof Error && /unavailable/u.test(error.message))
+    })
+    await detecting
+    ok(await unavailable, 'a retained catalog rejects while detection is pending instead of reporting a complete empty list')
+    ok(rows.length === 3 && boots().length === beforeBorrow
+      && trace().slice(before).every(row => row.pid === newerPid && row.method === 'session/list'),
+    'a retained catalog borrows the opened host and keeps that source through pagination despite a later detection')
+    const foreignBoots = boots().length
+    const foreignStart = trace().length
+    await sharedCatalog.list()
+    ok(boots().length === foreignBoots + 1 && trace().slice(foreignStart).every(row => row.pid !== olderPid && row.pid !== newerPid),
+      'a different host cannot borrow an authenticated connection from the same backend instance')
+    await shared.detect(sharedHost)
+    const liveBoots = boots().length
+    let latePartials = 0
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const expired = assert.rejects(sharedCatalog.list({ cwd: '/deferred' }, () => { latePartials += 1 }), /timed out/u)
+      await catalogWaiting.promise
+      ok((await sharedCatalog.list()).length === 3, 'another listing can finish while one request is pending on the same connection')
+      mock.timers.tick(10_000)
+      await expired
+      checks += 1
+    } finally {
+      mock.timers.reset()
+    }
+    await newer.capabilities.models!.set({ model: 'm2' })
+    ok(newer.status === 'idle' && latePartials === 0 && boots().length === liveBoots
+      && !trace().slice(before).some(row => row.method === 'session/cancel'),
+    'a timed-out listing drops its late reply without closing or cancelling the live session')
+    await newer.dispose()
+    const afterDispose = trace().length
+    await sharedCatalog.list()
+    ok(boots().length === liveBoots && trace().slice(afterDispose).every(row => row.pid === olderPid && row.method === 'session/list'),
+      'disposing the latest session leaves the older live connection available')
+    const observed = record(older)
+    const ended = observed.until('turn.end')
+    await older.submit({ text: 'crash', clientMessageId: 'catalog-crash' }, 'turn')
+    await ended
+    await sharedCatalog.list()
+    const temporaryPid = trace().at(-1)!.pid
+    ok(older.status === 'disposed' && boots().length === liveBoots + 1 && temporaryPid !== olderPid && temporaryPid !== newerPid,
+      'an exited session is removed and a catalog with no live connection uses a temporary agent')
+    assert.throws(() => process.kill(temporaryPid, 0), 'the fallback temporary agent closes after listing')
+    checks += 1
+  } finally {
+    await Promise.all([older.dispose(), newer.dispose()])
+  }
 
   // 11. TUI identities stay filename-safe without changing the headless API.
   ok(backend.launch === undefined, 'a headless custom agent does not claim a TUI launch id')
