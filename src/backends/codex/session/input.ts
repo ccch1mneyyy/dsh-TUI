@@ -4,9 +4,9 @@
  *
  * - Idle: every placement starts a turn (`turn/start`).
  * - A turn running (or starting): `steer` joins it (`turn/steer` with the
- *   expected turn id; a turn that cannot take it falls back to the queue,
- *   said once); `turn` / `followup` wait in the client queue and start one
- *   at a time after `turn/completed`; `now` goes to the queue front and
+ *   expected turn id; an explicit protocol rejection falls back to the
+ *   queue, said once); `turn` / `followup` wait in the client queue and start
+ *   one at a time after `turn/completed`; `now` goes to the queue front and
  *   interrupts the running turn.
  * - Nothing is shown optimistically: an input becomes a user row when its
  *   `userMessage` item carries its client id back (then `pending.changed`
@@ -38,6 +38,8 @@ interface Entry {
   /** Sent with `now`: it runs before anything else waiting, steers the
    *  interrupt dropped included. */
   readonly urgent?: true
+  /** A user echo can precede the reply to an outstanding steer request. */
+  echoed?: true
 }
 
 export interface InputQueueDeps {
@@ -182,7 +184,7 @@ export function createInputQueue(deps: InputQueueDeps) {
     })
   }
 
-  /** Join the running turn, or fall back to the queue. */
+  /** Join the running turn; only a definite rejection may fall back. */
   const steer = async (entry: Entry): Promise<{ readonly accepted: boolean; readonly reason?: string }> => {
     const turnId = activeTurnId ?? await starting
     if (turnId === undefined) {
@@ -195,16 +197,25 @@ export function createInputQueue(deps: InputQueueDeps) {
       await deps.call(CLIENT.turnSteer, { threadId: deps.threadId, expectedTurnId: turnId, clientUserMessageId: entry.id, input: entry.input })
       return { accepted: true }
     } catch (error) {
-      steered.delete(entry.id)
-      deps.debug(`codex: turn/steer refused (${errorText(error)}); queued as a follow-up`)
+      const tracked = steered.delete(entry.id)
+      if (entry.echoed) return { accepted: true }
       if (deps.closed()) throw error
-      queue.push(entry)
-      if (!steerFallbackSaid) {
-        steerFallbackSaid = true
-        deps.emit([{ type: 'notice', level: 'info', text: codexText('codex-steer-fallback') }])
+      // A lost reply is not a rejection: resending could run the same input
+      // twice. Connection loss or completion may already have settled it.
+      const code = rpcCode(error)
+      if (tracked && (code === RPC_ERROR.invalidRequest || code === RPC_ERROR.invalidParams)) {
+        deps.debug(`codex: turn/steer refused (${errorText(error)}); queued as a follow-up`)
+        queue.push(entry)
+        if (!steerFallbackSaid) {
+          steerFallbackSaid = true
+          deps.emit([{ type: 'notice', level: 'info', text: codexText('codex-steer-fallback') }])
+        }
+        drain()
+        return { accepted: true }
       }
-      drain()
-      return { accepted: true }
+      deps.debug(`codex: turn/steer outcome unconfirmed (${errorText(error)}); not resent`)
+      if (tracked) deps.emit([pendingEvent({ discarded: [entry.id] })])
+      return { accepted: false, reason: codexText('codex-steer-unconfirmed', { err: errorText(error) }) }
     }
   }
 
@@ -353,6 +364,8 @@ export function createInputQueue(deps: InputQueueDeps) {
     claim(clientId: string | undefined): AgentEvent | undefined {
       userMessageSeen = true
       if (clientId === undefined) return undefined
+      const entry = steered.get(clientId)
+      if (entry !== undefined) entry.echoed = true
       if (!started.delete(clientId) && !steered.delete(clientId)) return undefined
       return pendingEvent({ claimed: [clientId] })
     },
