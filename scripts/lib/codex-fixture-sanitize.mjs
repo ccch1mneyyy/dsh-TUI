@@ -23,6 +23,7 @@
  */
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 /** Hosts a fixture may name (public documentation and the placeholders). */
 export const ALLOWED_HOSTS = new Set(['relay.invalid', 'developers.openai.com', 'api.openai.com', 'chatgpt.com', 'example.com', 'github.com'])
@@ -110,7 +111,7 @@ export function checkFixtureDir(dir) {
   return { files, findings }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode, a, b] = process.argv.slice(2)
   if (mode === '--write' && a !== undefined && b !== undefined) {
     const scrubbed = sanitizeFixture(readFileSync(a, 'utf8'))
