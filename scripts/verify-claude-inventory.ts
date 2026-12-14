@@ -71,7 +71,7 @@ try {
   ])
   check('instruction paths and existence follow the session directories')
 
-  servers = [{ name: 'project-mcp', status: 'disabled', scope: 'local', tools: [] }]
+  servers = [{ name: 'project-mcp', status: 'disabled', source: 'local', tools: [] }]
   assert.deepEqual((await inventory(session)).mcpServers, [{ name: 'project-mcp', status: 'disabled', toolCount: 0, scope: 'local' }])
   check('each inventory call reads current MCP state')
   assert.deepEqual(await instructionFile(session, join(cwd, 'CLAUDE.md')), { path: join(cwd, 'CLAUDE.md'), text: 'project instructions\n' })
