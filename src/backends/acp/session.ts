@@ -271,7 +271,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       if (preparing !== preparation) return { accepted: false, reason: 'cancelled', dropped: true }
       preparing = undefined
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
-      emit([...translator.userPrompt(input.clientMessageId, input.text, blocks, input.images), { type: 'session.status', status: 'running' }])
+      const started: AgentEvent[] = [...translator.userPrompt(input.clientMessageId, input.text, blocks, input.images), { type: 'session.status', status: 'running' }]
       // The session is idle again by the time a listener sees `turn.end`.
       let finished = false
       const finish = (events: readonly AgentEvent[]): void => {
@@ -291,6 +291,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       // so output sent right after it opens a turn of its own.
       void connection.request<AcpPromptResult>('session/prompt', { sessionId, prompt }, result => finish(translator.promptEnd(result)), failed)
         .catch((error: unknown) => { if (!finished) failed(error) })
+      // An observer can cancel synchronously: its notification must follow this prompt.
+      emit(started)
       return { accepted: true }
     },
     cancel(_cause: CancelCause): Promise<CancelReceipt> {
