@@ -71,7 +71,9 @@ try {
   const rejected = run(true)
   open.push(rejected)
   rejected.transport.write(JSON.stringify({ id: 1, method: 'echo', params: { text: 'unreachable' } }))
-  check('rejected upgrade closes the child and reports a diagnostic', await settled(() => rejected.exit !== undefined) && rejected.rows.length === 0 && rejected.stderr.includes('dsh-tui: Codex daemon proxy connection failed'))
+  // The pipe error can start shutdown before the WebSocket error reports its diagnostic.
+  check('rejected upgrade closes the child and reports a diagnostic', await settled(() => rejected.exit !== undefined) && rejected.rows.length === 0 && rejected.stderr.some(line =>
+    line === 'dsh-tui: Codex daemon proxy connection failed' || line.startsWith('dsh-tui: Codex input pipe failed (')))
   await rejected.transport.close()
   check('failed proxy exit is reported once', rejected.exits === 1)
 
