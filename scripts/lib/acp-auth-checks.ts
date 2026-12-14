@@ -355,7 +355,17 @@ async function verifyAgyAuthentication(): Promise<number> {
     ok(handle.methods.every(method => method.label === method.name), 'host method labels preserve advertised names')
     ok(handle.methods.map(method => method.requiresKey).join(',') === 'false,true,false' && handle.methods.every(method => method.providesLink === false), 'method flags identify the key route without promising an unobserved OAuth URL')
     const watched = watchAuth(handle, 'gemini-api-key', 'fixture-key-one')
+    const pendingQuestions = new Set<string>()
+    // The answering subscriber is already attached; this observer must still
+    // receive each question before a synchronous answer's settlement.
+    handle.subscribe(batch => {
+      for (const event of batch) {
+        if (event.type === 'question.request') pendingQuestions.add(event.request.requestId)
+        if (event.type === 'question.settled') pendingQuestions.delete(event.requestId)
+      }
+    })
     await handle.capabilities.auth!.login!()
+    ok(pendingQuestions.size === 0, 'a later subscriber does not retain questions already answered by another subscriber')
     ok(Object.values(first.data).includes('fixture-key-one'), 'the API key is saved through the host credential store')
     const sent = first.trace().filter(row => row.method === 'authenticate')
     ok(sent.length === 1 && sent[0]?.keyTag === 'one' && sent[0]?.pid !== first.trace()[0]?.pid, 'a fresh process receives the saved key before its actual authenticate request')
