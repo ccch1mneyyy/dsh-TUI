@@ -62,9 +62,12 @@ create a session.
 `session/list` supplies metadata, not a transcript. Failed restoration never
 tries another method. Failure to confirm the loader's closure also prevents
 resume. Permissions requested during restoration are cancelled instead of
-waiting for an interactive view that is not mounted yet. The caller reads
-`history()` and subscribes in the same tick, as required by the session contract;
-replay and live output share one translator and numbering sequence.
+waiting for an interactive view that is not mounted yet. A caller needing replay
+reads `history()` and immediately subscribes; replay and live output share one
+translator and numbering sequence. `subscribe()` also works without a prior
+`history()` call, as for a new session. The first history read or subscription
+ends seed buffering. Subscription delivers future live events without replaying
+the existing seed.
 
 The agent owns its persistent sessions. TUI stores only the last session and
 bounded recent-use metadata under `host.dataDir`; it neither stores a second
