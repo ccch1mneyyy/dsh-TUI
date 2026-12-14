@@ -94,6 +94,8 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
   const launch = backend.launch
   if (launch === undefined) throw new Error(`dsh-tui: backend "${backend.id}" does not support startup`)
   const host = await createBackendHost(ctx, backend.id, input.cwd, input.stderr)
+  // Capability negotiation can expose an offline catalog before open().
+  await backend.detect(host)
   const prefs = launch.sessionPrefs(host)
   const requested = (input.configuredSessionId ?? resumeTargetFromArgv(input.argv, () => prefs.lastSession()))?.trim()
   const resumeId = requested === undefined || requested === ''

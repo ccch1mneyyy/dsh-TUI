@@ -1,15 +1,16 @@
 /**
  * A generic Agent Client Protocol backend: any agent that serves ACP over
  * stdio (`agy acp`, `opencode acp`, `gemini --experimental-acp`, …) becomes
- * an `AgentBackend` with the id `acp:<agent>`. Detection only looks the
- * command up on PATH (starting an agent to ask is left to `open()`); sign-in
- * stays the agent's own (`auth: 'unknown'`).
+ * an `AgentBackend` with the id `acp:<agent>`. Detection resolves the command
+ * and negotiates capabilities in a short-lived process; sign-in stays the
+ * agent's own (`auth: 'unknown'`).
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import type { AgentBackend, BackendDetection, BackendHost, OpenTarget } from '../../agent/backend.js'
+import type { AgentBackend, BackendDetection, BackendHost, OpenTarget, SessionCatalog } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
+import { createAcpCatalog, supportsAcpList, withAcpAgent } from './catalog.js'
 import { openAcpSession } from './session.js'
 
 export interface AcpAgentSpec {
@@ -61,13 +62,23 @@ function readVersion(executable: string, args: readonly string[]): Promise<strin
 export function createAcpBackend(spec: AcpAgentSpec): AgentBackend {
   const id = `acp:${spec.key}`
   let resolved: string | undefined
+  let catalog: SessionCatalog | undefined
   return {
     id,
     descriptor: { label: spec.label },
-    async detect(_host: BackendHost): Promise<BackendDetection> {
+    get catalog() { return catalog },
+    async detect(host: BackendHost): Promise<BackendDetection> {
+      catalog = undefined
       resolved = await which(spec.command)
       if (resolved === undefined) return { installed: false, ...(spec.hint ? { hint: spec.hint } : {}) }
       const version = spec.versionArgs === undefined ? undefined : await readVersion(resolved, spec.versionArgs)
+      const launch = { command: resolved, args: spec.args, cwd: host.cwd, ...(spec.env ? { env: spec.env } : {}) }
+      try {
+        const supported = await withAcpAgent(launch, host, async (_connection, init) => supportsAcpList(init))
+        if (supported) catalog = createAcpCatalog(id, launch, host)
+      } catch (error) {
+        host.debug(`${id}: capability discovery failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
       return { installed: true, auth: 'unknown', loginInSession: true, ...(version === undefined ? {} : { version }) }
     },
     async open(target: OpenTarget, host: BackendHost): Promise<AgentSession> {
