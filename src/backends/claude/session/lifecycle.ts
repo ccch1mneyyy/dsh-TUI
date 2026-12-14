@@ -116,6 +116,8 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
   const listeners = new Set<Listener>()
   /** Batches produced before the channel subscribed (handshake, start notices). */
   const backlog: [readonly AgentEvent[], AgentEventMeta][] = []
+  const deliveries: [readonly AgentEvent[], AgentEventMeta, readonly Listener[]][] = []
+  let delivering = false
   let status: AgentSessionStatus = 'starting'
   let disposing = false
   let settlingPrompts = false
@@ -185,12 +187,23 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     if (events.length === 0) return
     const meta: AgentEventMeta = { replay: false, wake }
     if (listeners.size === 0) { backlog.push([events, meta]); publishActivity(); return }
-    for (const listener of [...listeners]) {
-      try {
-        listener(events, meta)
-      } catch (error) {
-        deps.host.debug(`claude: listener failed (${errorText(error)})`)
+    // Reentrant answers wait until every recipient saw the current batch.
+    deliveries.push([events, meta, [...listeners]])
+    if (delivering) return
+    delivering = true
+    try {
+      for (const [next, nextMeta, recipients] of deliveries) {
+        for (const listener of recipients) {
+          try {
+            listener(next, nextMeta)
+          } catch (error) {
+            deps.host.debug(`claude: listener failed (${errorText(error)})`)
+          }
+        }
       }
+    } finally {
+      deliveries.length = 0
+      delivering = false
     }
     publishActivity()
   }
