@@ -70,6 +70,8 @@ export class AcpConnection {
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
   private nextId = 1
   private closed = false
+  private processClosed = false
+  private closing: Promise<void> | undefined
 
   constructor(launch: AcpLaunch, private readonly handlers: AcpConnectionHandlers) {
     const { file, args } = command(launch.command, launch.args)
@@ -91,6 +93,7 @@ export class AcpConnection {
     this.child.stdin?.on('error', () => undefined)
     this.child.on('error', error => this.finish({ code: null, signal: null, error }))
     this.child.on('exit', (code, signal) => this.finish({ code, signal }))
+    this.child.once('close', () => { this.processClosed = true })
   }
 
   get alive(): boolean { return !this.closed }
@@ -108,16 +111,29 @@ export class AcpConnection {
     if (!this.closed) this.write({ jsonrpc: '2.0', method, params })
   }
 
-  /** Stop the agent process; outstanding requests reject. */
+  /** Stop the agent process and await closed stdio; a sent signal is not
+   * confirmation of exit. Concurrent callers share the same bounded wait.
+   * A process that never spawned (no pid) has nothing to wait for. */
   close(): Promise<void> {
-    if (this.closed || this.child === undefined) return Promise.resolve()
+    if (this.processClosed || this.child?.pid === undefined) return Promise.resolve()
+    if (this.closing !== undefined) return this.closing
     const child = this.child
-    return new Promise(resolve => {
-      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve() }, 2000)
-      child.once('exit', () => { clearTimeout(timer); resolve() })
+    this.closing = new Promise<void>((resolve, reject) => {
+      const onClose = (): void => {
+        clearTimeout(terminate)
+        clearTimeout(deadline)
+        resolve()
+      }
+      const terminate = setTimeout(() => { child.kill('SIGKILL') }, 2000)
+      const deadline = setTimeout(() => {
+        child.off('close', onClose)
+        reject(new AcpClosedError('agent process did not close after termination was requested'))
+      }, 4000)
+      child.once('close', onClose)
       child.stdin?.end()
       child.kill()
     })
+    return this.closing
   }
 
   private write(message: unknown): void {

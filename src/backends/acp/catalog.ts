@@ -8,10 +8,9 @@ import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 const QUERY_TIMEOUT_MS = 10_000
 
 /** Capability objects advertise support; omitted, null, and malformed values do not. */
-export function supportsAcpList(init: AcpInitializeResult): boolean {
-  const list = init.agentCapabilities?.sessionCapabilities?.list
-  return typeof list === 'object' && list !== null && !Array.isArray(list)
-}
+const advertised = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value)
+export const supportsAcpList = (init: AcpInitializeResult): boolean => advertised(init.agentCapabilities?.sessionCapabilities?.list)
+export const supportsAcpResume = (init: AcpInitializeResult): boolean => advertised(init.agentCapabilities?.sessionCapabilities?.resume)
 
 /** The deadline covers initialization and every page; all paths release the process. */
 export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use: (connection: AcpConnection, init: AcpInitializeResult) => Promise<T>): Promise<T> {

@@ -1,6 +1,8 @@
 /**
  * One ACP agent process serving one session: `initialize`, then
- * `session/new` or `session/load`, then one `session/prompt` per turn.
+ * `session/new`, `session/load`, or `session/resume`, then one prompt per turn.
+ * A non-replaying resume reads history through a separate short-lived loader
+ * when supported; the replay and live stream share one translator.
  * ACP has no input queue, so a submission while a turn runs is refused
  * (never queued here and replayed later: the agent would run it twice if the
  * first answer was only lost).
@@ -10,10 +12,11 @@ import type { PermissionDecision, SessionCapabilities } from '../../agent/capabi
 import type { AgentEvent, AgentEventMeta, CommandInfo, ContentBlockView, PermissionRequestView } from '../../agent/events.js'
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, CancelReceipt, SubmitPlacement } from '../../agent/session.js'
 import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpPromptResult, type AcpSessionState, type AcpSessionUpdate } from './protocol.js'
+import { supportsAcpResume } from './catalog.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { AcpTranslator } from './translate.js'
 
-const INITIALIZE_TIMEOUT_MS = 60_000
+const SETUP_TIMEOUT_MS = 60_000
 
 const IMAGE_LIMITS = {
   mediaTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
@@ -61,28 +64,34 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
+  const notification = (method: string, params: unknown): void => {
+    if (method !== 'session/update') return
+    const { sessionId: target, update } = params as { sessionId: string; update: AcpSessionUpdate }
+    if (target !== sessionId && sessionId !== '') return
+    const events = translator.update(update)
+    emit(events, update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
+  }
+
+  const request = (method: string, params: unknown): Promise<unknown> => {
+    if (method !== 'session/request_permission') return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`))
+    // No approval UI exists while restoring history; never park an old request.
+    if (status === 'starting') return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+    const asked = params as AcpPermissionRequest
+    const requestId = `${asked.toolCall.toolCallId}:${++permissionSeq}`
+    return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
+      const event = translator.permission(requestId, asked)
+      if (event.type !== 'permission.request') return
+      permissions.set(requestId, { view: event.request, settle: outcome => resolve({ outcome }) })
+      emit([event])
+      setStatus('requires-action')
+    })
+  }
+  const stderr = (line: string): void => host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`)
 
   const connection = new AcpConnection(launch, {
-    notification(method, params) {
-      if (method !== 'session/update') return
-      const { sessionId: target, update } = params as { sessionId: string; update: AcpSessionUpdate }
-      if (target !== sessionId && sessionId !== '') return
-      const events = translator.update(update)
-      emit(events, update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
-    },
-    request(method, params) {
-      if (method !== 'session/request_permission') return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`))
-      const request = params as AcpPermissionRequest
-      const requestId = `${request.toolCall.toolCallId}:${++permissionSeq}`
-      return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
-        const event = translator.permission(requestId, request)
-        if (event.type !== 'permission.request') return
-        permissions.set(requestId, { view: event.request, settle: outcome => resolve({ outcome }) })
-        emit([event])
-        setStatus('requires-action')
-      })
-    },
-    stderr: line => host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`),
+    notification,
+    request,
+    stderr,
     exit(info) {
       settleAll()
       if (status === 'disposed') return
@@ -102,20 +111,39 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   let init: AcpInitializeResult
   let state: AcpSessionState
-  try {
-    init = await withTimeout(connection.request<AcpInitializeResult>('initialize', {
+  const initialize = (agent: AcpConnection): Promise<AcpInitializeResult> =>
+    withTimeout(agent.request<AcpInitializeResult>('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
-    }), INITIALIZE_TIMEOUT_MS, 'initialize')
+    }), SETUP_TIMEOUT_MS, 'initialize')
+  try {
+    init = await initialize(connection)
     if (target.kind === 'create') {
-      state = await connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] })
+      state = await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] }), SETUP_TIMEOUT_MS, 'session/new')
       sessionId = state.sessionId ?? ''
       translator = new AcpTranslator(sessionId)
     } else {
-      if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`)
-      state = await connection.request<AcpSessionState>('session/load', { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] })
-      emit(translator.replayEnd())
+      const params = { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] }
+      if (supportsAcpResume(init)) {
+        let loaded: AcpSessionState | undefined
+        if (init.agentCapabilities?.loadSession === true) {
+          const replay = new AcpConnection(launch, { notification, request, stderr, exit() {} })
+          try {
+            await initialize(replay)
+            loaded = await withTimeout(replay.request<AcpSessionState>('session/load', params), SETUP_TIMEOUT_MS, 'session/load')
+            emit(translator.replayEnd())
+          } finally {
+            await replay.close()
+          }
+        }
+        const resumed = await withTimeout(connection.request<AcpSessionState>('session/resume', params), SETUP_TIMEOUT_MS, 'session/resume')
+        state = { ...loaded, ...resumed }
+      } else {
+        if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`)
+        state = await withTimeout(connection.request<AcpSessionState>('session/load', params), SETUP_TIMEOUT_MS, 'session/load')
+        emit(translator.replayEnd())
+      }
     }
   } catch (error) {
     await connection.close()
