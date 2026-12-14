@@ -21,6 +21,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Duplex, Readable, Writable } from 'node:stream'
 import WebSocket from 'ws'
+import { spawnCommand } from '../../shared/spawn-command.js'
 
 /** 96 Mi code units: covers the declared 50 MiB image payload after base64. */
 export const MAX_LINE_BYTES = 96 * 1024 * 1024
@@ -95,20 +96,10 @@ export function createLineSplitter(onLine: (line: string) => void, onOversize: (
   }
 }
 
-/** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to
- *  spawn one directly). */
-function command(executable: string, args: readonly string[]): { file: string; args: string[] } {
-  if (process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(executable)) {
-    const quote = (value: string): string => /[\s"&|<>^]/u.test(value) ? `"${value.replace(/"/gu, '""')}"` : value
-    return { file: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', [executable, ...args].map(quote).join(' ')] }
-  }
-  return { file: executable, args: [...args] }
-}
-
 /** Spawn the app-server child. Never throws: a spawn failure is reported
  *  through `onExit` with `error` set. */
 export function spawnTransport(options: TransportOptions): Transport {
-  const { file, args } = command(options.executable, options.args)
+  const { file, args, verbatim } = spawnCommand(options.executable, options.args)
   let child: ChildProcess
   let exited = false
   let closing: Promise<void> | undefined
@@ -130,6 +121,7 @@ export function spawnTransport(options: TransportOptions): Transport {
       env: { ...options.env },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: verbatim,
     })
   } catch (error) {
     queueMicrotask(() => reportExit({ code: null, signal: null, error: error instanceof Error ? error : new Error(String(error)) }))
