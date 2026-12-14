@@ -52,18 +52,19 @@ export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, 
     if (supported.length === 0) { notice('warning', externalText()); return }
     let selected = supported[0]!
     if (supported.length > 1) {
+      const choices = new Map(supported.map((method, index) => [`${index + 1}. ${label(method)}`, method]))
       const answers = await new Promise<QuestionAnswers | undefined>(resolve => {
         const id = `acp-login:${randomUUID()}`
         pending = { id, resolve }
         context.emit([{ type: 'question.request', request: { requestId: id, questions: [{
           question: text('auth-choose'), purpose: 'auth', hideCustomInput: true,
-          options: supported.map(method => ({ label: label(method), ...(typeof method.description === 'string' ? { description: method.description } : {}) })),
+          options: [...choices].map(([label, method]) => ({ label, ...(typeof method.description === 'string' ? { description: method.description } : {}) })),
         }] } }])
       })
       if (disposed) return
       const answer = answers?.answers.length === 1 ? answers.answers[0] : undefined
       const method = answer?.selected.length === 1 && (answer.custom === undefined || answer.custom === '')
-        ? supported.find(candidate => label(candidate) === answer.selected[0]) : undefined
+        ? choices.get(answer.selected[0]!) : undefined
       if (method === undefined) { notice('info', text('auth-cancelled')); return }
       selected = method
     }

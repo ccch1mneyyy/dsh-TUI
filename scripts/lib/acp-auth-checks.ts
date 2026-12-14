@@ -28,6 +28,7 @@ rl.on('line', line => {
       : mode === 'unknown' ? [{ id: 'future', name: 'Future login', type: 'future' }]
       : mode === 'explicit' ? [{ ...agent, type: 'agent' }]
       : mode === 'mixed' ? [agent, terminal]
+      : mode === 'collision' ? [{ id: 'a] [b', name: 'Login' }, { id: 'b', name: 'Login [a]' }]
       : mode.startsWith('multi') ? [{ id: 'first', name: 'Same name' }, { id: 'second', name: 'Same name' }]
       : [agent]
     return reply({ protocolVersion: 1, ...(mode === 'absent' ? {} : { authMethods: methods }) })
@@ -124,17 +125,19 @@ export async function verifyAcpAuth(): Promise<number> {
       ok(external.events.some(event => event.type === 'notice' && /outside|external|terminal/iu.test(event.text)), 'external login has visible instructions')
     }
 
-    const multi = await scenario('multi')
-    const choose = multi.session.capabilities.auth!.login!()
-    await multi.until(() => multi.events.some(e => e.type === 'question.request'))
-    const question = multi.events.find(e => e.type === 'question.request')!
-    assert.equal(question.type, 'question.request')
-    const item = question.request.questions[0]!
-    ok(item.purpose === 'auth' && item.hideCustomInput === true && item.options[0]?.label !== item.options[1]?.label, 'auth selection is explicit and duplicate names remain unambiguous')
-    multi.session.capabilities.questions!.respond(question.request.requestId, { answers: [{ selected: [item.options[1]!.label] }] })
-    await choose
-    ok(multi.trace().find(row => row.method === 'authenticate')?.params?.methodId === 'second', 'selection sends the exact advertised method id')
-    ok(multi.events.filter(e => e.type === 'question.settled').length === 1, 'the selector settles once')
+    for (const [mode, expectedId] of [['multi', 'second'], ['collision', 'b']] as const) {
+      const multi = await scenario(mode)
+      const choose = multi.session.capabilities.auth!.login!()
+      await multi.until(() => multi.events.some(e => e.type === 'question.request'))
+      const question = multi.events.find(e => e.type === 'question.request')!
+      assert.equal(question.type, 'question.request')
+      const item = question.request.questions[0]!
+      ok(item.purpose === 'auth' && item.hideCustomInput === true && item.options[0]?.label !== item.options[1]?.label, `auth selection remains unambiguous (${mode})`)
+      multi.session.capabilities.questions!.respond(question.request.requestId, { answers: [{ selected: [item.options[1]!.label] }] })
+      await choose
+      ok(multi.trace().find(row => row.method === 'authenticate')?.params?.methodId === expectedId, `selection sends the exact advertised method id (${mode})`)
+      ok(multi.events.filter(e => e.type === 'question.settled').length === 1, `the selector settles once (${mode})`)
+    }
 
     for (const action of ['cancel', 'invalid', 'dispose', 'exit']) {
       const pending = await scenario('multi')
