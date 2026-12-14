@@ -1,0 +1,109 @@
+/** Session discovery uses a short-lived agent, without opening a conversation. */
+import { basename } from 'node:path'
+import type { BackendHost, SessionCatalog, SessionListScope } from '../../agent/backend.js'
+import type { SessionSummary } from '../../agent/index.js'
+import { ACP_PROTOCOL_VERSION, type AcpInitializeResult } from './protocol.js'
+import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
+
+const QUERY_TIMEOUT_MS = 10_000
+
+/** Capability objects advertise support; omitted, null, and malformed values do not. */
+export function supportsAcpList(init: AcpInitializeResult): boolean {
+  const list = init.agentCapabilities?.sessionCapabilities?.list
+  return typeof list === 'object' && list !== null && !Array.isArray(list)
+}
+
+/** The deadline covers initialization and every page; all paths release the process. */
+export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use: (connection: AcpConnection, init: AcpInitializeResult) => Promise<T>): Promise<T> {
+  const connection = new AcpConnection(launch, {
+    notification() {},
+    request(method) { return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`)) },
+    stderr(line) {
+      if (host.stderr !== undefined) host.stderr(line)
+      else host.debug(line)
+    },
+    exit() {},
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      (async () => {
+        const init = await connection.request<AcpInitializeResult>('initialize', {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+          clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
+        })
+        if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new Error(`Unsupported ACP protocol version: ${init.protocolVersion}`)
+        return use(connection, init)
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('ACP session discovery timed out')), QUERY_TIMEOUT_MS)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+    await connection.close()
+  }
+}
+
+function sessionSummary(value: unknown, backendId: string): SessionSummary | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const row = value as Record<string, unknown>
+  if (typeof row.sessionId !== 'string' || row.sessionId === '' || typeof row.cwd !== 'string') return undefined
+  const title = typeof row.title === 'string' ? row.title.trim() : ''
+  const updatedAt = typeof row.updatedAt === 'string' ? Date.parse(row.updatedAt) : NaN
+  return {
+    id: row.sessionId,
+    backendId,
+    // ACP lists conversations without lineage or creation-time metadata.
+    kind: { kind: 'root' },
+    title: title === '' ? { text: basename(row.cwd) || row.sessionId, source: 'fallback' } : { text: title, source: 'auto' },
+    cwd: row.cwd,
+    createdAt: 0,
+    updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+    bytes: undefined,
+    // An uninspected transcript is not evidence of an empty conversation.
+    hasPrompt: true,
+    agentPreset: undefined,
+    model: undefined,
+    label: undefined,
+    branch: undefined,
+    childCount: 0,
+  }
+}
+
+export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: BackendHost): SessionCatalog {
+  return {
+    list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
+      return withAcpAgent(launch, host, async (connection, init) => {
+        if (!supportsAcpList(init)) throw new Error(`${backendId} does not support session/list`)
+        const cwd = scope.allProjects === true ? undefined : scope.cwd ?? host.cwd
+        const rows = new Map<string, SessionSummary>()
+        const cursors = new Set<string>()
+        let cursor: string | undefined
+        const snapshot = (): SessionSummary[] => [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+        for (;;) {
+          const result = await connection.request<unknown>('session/list', {
+            ...(cwd === undefined ? {} : { cwd }),
+            ...(cursor === undefined ? {} : { cursor }),
+          })
+          if (typeof result !== 'object' || result === null || !Array.isArray((result as Record<string, unknown>).sessions)) {
+            throw new Error(`${backendId}: session/list returned no sessions array`)
+          }
+          const page = result as { sessions: unknown[]; nextCursor?: unknown }
+          for (const value of page.sessions) {
+            const row = sessionSummary(value, backendId)
+            if (row !== undefined) rows.set(row.id, row)
+          }
+          onPartial?.(snapshot())
+          if (page.nextCursor == null) return snapshot()
+          if (typeof page.nextCursor !== 'string' || cursors.has(page.nextCursor)) {
+            throw new Error(`${backendId}: session/list returned an invalid or repeated cursor`)
+          }
+          cursor = page.nextCursor
+          cursors.add(cursor)
+        }
+      })
+    },
+  }
+}

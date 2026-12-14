@@ -7,12 +7,14 @@
  *   4. 取消：发 session/cancel，回合以 interrupted 结束，挂起的权限按 cancelled 结算；
  *   5. session/load：回放进历史（用户消息合并、助手消息、回合收尾），之后可续聊；
  *   6. agent 进程意外退出：回合以 error 结束，会话进入 disposed。
+ *   7. 会话目录：能力协商、短命进程、分页/过滤、未知字段与超时。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import type { BackendHost } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
@@ -22,6 +24,7 @@ const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
+const catalog = process.env.ACP_TEST_CATALOG
 let nextId = 1000
 const waiting = new Map()
 let cancelPrompt
@@ -29,9 +32,29 @@ rl.on('line', line => {
   const m = JSON.parse(line)
   if (m.method === undefined) { waiting.get(m.id)?.(m.result); return }
   const p = m.params
+  if (process.env.ACP_TEST_TRACE) require('node:fs').appendFileSync(process.env.ACP_TEST_TRACE, JSON.stringify({ pid: process.pid, method: m.method, params: p }) + '\n')
   switch (m.method) {
-    case 'initialize':
-      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: false } }, agentInfo: { name: 'fake', version: '9.9.9' } } })
+    case 'initialize': {
+      if (catalog === 'hang-initialize') return
+      if (catalog === 'initialize-error') return send({ id: m.id, error: { code: -32603, message: 'cannot initialize' } })
+      const list = catalog === 'null' ? null : catalog === 'boolean' ? true : {}
+      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: false }, ...(catalog ? { sessionCapabilities: { list } } : {}) }, agentInfo: { name: 'fake', version: '9.9.9' } } })
+    }
+    case 'session/list': {
+      if (catalog === 'invalid-result') return send({ id: m.id, result: {} })
+      if (catalog === 'repeated-cursor') return send({ id: m.id, result: { sessions: [], nextCursor: 'same' } })
+      if (p.cursor === undefined) return send({ id: m.id, result: { sessions: [
+        { sessionId: 'listed-1', cwd: '/project', _meta: { model: 'not-a-contract-field' } },
+        { sessionId: 'listed-2', cwd: '/project', title: 'A titled session', updatedAt: '2026-12-14T00:00:00Z' },
+      ], nextCursor: 'opaque / token=+' } })
+      if (catalog === 'hang-page') return
+      if (p.cursor !== 'opaque / token=+') return send({ id: m.id, error: { code: -32602, message: 'cursor changed' } })
+      return send({ id: m.id, result: { sessions: [
+        { sessionId: 'listed-1', cwd: '/project', title: 'Updated title' },
+        { sessionId: 'listed-3', cwd: '/another', updatedAt: 'not-a-date' },
+        { sessionId: 123, cwd: '/invalid' },
+      ], nextCursor: null } })
+    }
     case 'session/new':
       return send({ id: m.id, result: { sessionId: 's1', models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'Model One' }, { modelId: 'm2', name: 'Model Two' }] }, modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }] } } })
     case 'session/load':
@@ -180,6 +203,68 @@ try {
   await new Promise(resolve => setTimeout(resolve, 50))
   ok(resumed.status === 'disposed', 'an exited agent leaves the session disposed')
   ok(!(await resumed.submit({ text: 'x', clientMessageId: 'c5' }, 'turn')).accepted, 'a disposed session refuses input')
+
+  // 7. Offline catalog: detection never creates a session; each query owns its process.
+  const traceFile = join(dir, 'catalog-trace.jsonl')
+  writeFileSync(traceFile, '')
+  const catalogBackend = (mode?: string) => createAcpBackend({
+    key: 'catalog', label: 'Catalog', command: process.execPath, args: [agentFile],
+    env: { ACP_TEST_TRACE: traceFile, ...(mode === undefined ? {} : { ACP_TEST_CATALOG: mode }) },
+  })
+  const trace = (): { pid: number; method: string; params: Record<string, unknown> }[] => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const listing = catalogBackend('supported')
+  ok(listing.catalog === undefined, 'no catalog is advertised before capability discovery')
+  ok((await listing.detect(host)).installed && listing.catalog !== undefined, 'a list capability exposes the catalog before opening a session')
+  const partials: string[][] = []
+  const rows = await listing.catalog!.list({ cwd: '/scope' }, rows => { partials.push(rows.map(row => row.id)) })
+  ok(rows.length === 3 && partials.map(rows => rows.length).join() === '2,3', 'pagination publishes cumulative rows and deduplicates session IDs')
+  ok(rows[0]?.id === 'listed-2' && rows.find(row => row.id === 'listed-1')?.title.text === 'Updated title', 'rows use agent timestamps and later metadata')
+  const unknown = rows.find(row => row.id === 'listed-3')!
+  ok(unknown.createdAt === 0 && unknown.updatedAt === 0 && unknown.bytes === undefined && unknown.model === undefined && unknown.hasPrompt, 'missing facts remain unknown; no inferred creation time, model, size, or empty transcript')
+  ok(unknown.title.source === 'fallback' && unknown.backendId === 'acp:catalog', 'untitled rows retain fallback provenance and backend identity')
+  ok(trace().filter(row => row.method === 'session/list').every(row => row.params.cwd === '/scope'), 'the cwd filter is unchanged across pages')
+  const beforeGlobal = trace().length
+  await listing.catalog!.list({ allProjects: true, cwd: '/ignored' })
+  ok(trace().slice(beforeGlobal).filter(row => row.method === 'session/list').every(row => !('cwd' in row.params)), 'all-project listing omits cwd')
+  const beforeDefault = trace().length
+  await listing.catalog!.list()
+  ok(trace().slice(beforeDefault).filter(row => row.method === 'session/list').every(row => row.params.cwd === host.cwd), 'an unscoped listing filters by the host cwd')
+  for (const mode of [undefined, 'null', 'boolean', 'initialize-error']) {
+    const unsupported = catalogBackend(mode)
+    ok((await unsupported.detect(host)).installed && unsupported.catalog === undefined, `no catalog after an unsupported or failed handshake (${mode ?? 'absent'})`)
+  }
+  const repeated = catalogBackend('repeated-cursor')
+  await repeated.detect(host)
+  await assert.rejects(repeated.catalog!.list(), /repeated cursor/u)
+  checks += 1
+  const invalid = catalogBackend('invalid-result')
+  await invalid.detect(host)
+  await assert.rejects(invalid.catalog!.list(), /sessions array/u)
+  checks += 1
+  const stalled = catalogBackend('hang-page')
+  await stalled.detect(host)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await assert.rejects(stalled.catalog!.list({}, () => { mock.timers.tick(10_000) }), /timed out/u)
+    checks += 1
+  } finally {
+    mock.timers.reset()
+  }
+  const stalledDetection = catalogBackend('hang-initialize')
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const detection = stalledDetection.detect(host)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    mock.timers.tick(10_000)
+    ok((await detection).installed && stalledDetection.catalog === undefined, 'a timed-out handshake never throws from detect')
+  } finally {
+    mock.timers.reset()
+  }
+  const calls = trace()
+  ok(calls.every(row => row.method === 'initialize' || row.method === 'session/list'), 'catalog probing never opens, resumes, or prompts a session')
+  ok([...new Set(calls.map(row => row.pid))].every(pid => {
+    try { process.kill(pid, 0); return false } catch { return true }
+  }), 'successful and failed catalog processes are gone when the operation settles')
 
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
