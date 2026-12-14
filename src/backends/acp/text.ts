@@ -27,7 +27,7 @@ export const acpTexts = {
   'agy-close-failed': { zh: '认证完成，但旧 agent 进程未确认关闭。', en: 'Authentication completed, but the previous agent process did not confirm shutdown.' },
   'agy-mode-bypass': { zh: '跳过权限', en: 'Bypass permissions' },
   'agy-mode-bypass-desc': { zh: '所有权限请求都直接允许，不再询问（谨慎使用）', en: 'Allows every permission request without asking (use with care)' },
-  'agy-mode-restore-failed': { zh: '没能恢复之前选的权限模式：{{error}}', en: 'Could not restore the permission mode picked earlier: {{error}}' },
+  'agy-settings-restore-failed': { zh: '没能恢复之前选的会话设置：{{error}}', en: 'Could not restore the session settings picked earlier: {{error}}' },
   'agy-open-required': { zh: 'Antigravity 要求先登录。请在主机的 Agent 登录设置中认证，再重新打开会话。', en: 'Antigravity requires authentication. Sign in through the host Agent login settings, then open the session again.' },
 } as const
 
