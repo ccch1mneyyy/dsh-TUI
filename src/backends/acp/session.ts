@@ -186,11 +186,15 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   const images = init.agentCapabilities?.promptCapabilities?.image === true
 
-  async function promptBlocks(input: AgentInput): Promise<AcpContentBlock[]> {
+  /** The submission whose prompt is being prepared and not yet sent. */
+  let preparing: AbortController | undefined
+
+  async function promptBlocks(input: AgentInput, signal: AbortSignal): Promise<AcpContentBlock[]> {
     const blocks: AcpContentBlock[] = [{ type: 'text', text: input.text }]
     if (images) {
       for (const image of input.images ?? []) {
-        const bytes = await image.read()
+        const bytes = await image.read(signal)
+        signal.throwIfAborted()
         blocks.push({ type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType: image.mediaType ?? 'image/png' })
       }
     }
@@ -241,15 +245,21 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       // Claim the session before the first await, so a second submission in
       // the same tick is refused too.
       status = 'running'
+      const preparation = new AbortController()
+      preparing = preparation
       let prompt: AcpContentBlock[]
       try {
-        prompt = await promptBlocks(input)
+        prompt = await promptBlocks(input, preparation.signal)
       } catch (error) {
+        if (preparing !== preparation) return { accepted: false, reason: 'cancelled', dropped: true }
+        preparing = undefined
         if (status === 'running') status = 'idle'
         return { accepted: false, reason: errorText(error), dropped: true }
       }
-      // The session may have ended while the images were read.
+      // The session may have ended, or the input been withdrawn, while the images were read.
       if (disposed()) return { accepted: false, reason: 'disposed', dropped: true }
+      if (preparing !== preparation) return { accepted: false, reason: 'cancelled', dropped: true }
+      preparing = undefined
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
       emit([...translator.userPrompt(input.clientMessageId, input.text, blocks, input.images), { type: 'session.status', status: 'running' }])
       // The session is idle again by the time a listener sees `turn.end`.
@@ -274,7 +284,12 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       return { accepted: true }
     },
     cancel(_cause: CancelCause): Promise<CancelReceipt> {
-      if (status === 'running' || status === 'requires-action') {
+      if (preparing !== undefined) {
+        // Not sent yet: withdraw it here, the agent never saw it.
+        preparing.abort()
+        preparing = undefined
+        if (status === 'running') status = 'idle'
+      } else if (status === 'running' || status === 'requires-action') {
         connection.notify('session/cancel', { sessionId })
         settleAll()
       }

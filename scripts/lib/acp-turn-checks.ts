@@ -1,4 +1,4 @@
-/** Prompt replies, the output an agent sends right after them, and its exit, over a real child-process pipe. */
+/** Prompt replies, the output an agent sends right after them, cancellation before sending, and exit, over a real child-process pipe. */
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,6 +14,7 @@ const send = (...messages) => process.stdout.write(messages.map(wire).join(''))
 const update = u => ({ method: 'session/update', params: { sessionId: 'turns', update: u } })
 const tool = (sessionUpdate, toolCallId, status) => update({ sessionUpdate, toolCallId, title: toolCallId, kind: 'read', status,
   ...(status === 'completed' ? { content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] } : {}) })
+const seen = []
 rl.on('line', line => {
   const m = JSON.parse(line)
   // Exit only once the client has read everything before the barrier.
@@ -22,6 +23,7 @@ rl.on('line', line => {
   if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 'turns' } })
   if (m.method !== 'session/prompt') return
   const text = m.params.prompt[0].text
+  seen.push(text)
   if (text === 'bye') return send({ id: m.id, result: { stopReason: 'end_turn' } }, tool('tool_call', 'bye-tool', 'in_progress'), { id: 'barrier', method: '_barrier', params: {} })
   // The reply and the agent's next, unsolicited output share one stdout write.
   send(
@@ -30,7 +32,7 @@ rl.on('line', line => {
     tool('tool_call', text + '-tool', 'in_progress'),
     tool('tool_call_update', text + '-tool', 'completed'),
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unsolicited' } }),
-    update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: text + '-done' }] }),
+    update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: text + '-done', description: seen.join() }] }),
   )
 })
 `
@@ -87,6 +89,12 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
       waiters.push({ test, resolve: () => { clearTimeout(timer); resolve() } })
     })
 
+    // Cancelled before it was sent: withdrawn here, the agent never sees it.
+    const withdrawn = session.submit({ text: 'withdrawn', clientMessageId: 'withdrawn' }, 'turn')
+    await session.cancel('user')
+    const receipt = await withdrawn
+    ok(!receipt.accepted && receipt.reason === 'cancelled' && session.status === 'idle', 'a prompt cancelled before it was sent is withdrawn')
+
     for (const [text, reason] of [['ok', 'completed'], ['fail', 'error']] as const) {
       const from = events.length
       const done = until(event => event.type === 'commands.changed' && event.commands[0]?.name === `${text}-done`)
@@ -101,6 +109,8 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
       const call = turn.find(event => event.type === 'tool.call')
       ok(call?.type === 'tool.call' && call.turn === userTurn! + 1 && call.step === 1, `${text}: unsolicited output after the reply opens step 1 of a turn of its own`)
     }
+    const listed = events.find(event => event.type === 'commands.changed' && event.commands[0]?.name === 'fail-done')
+    ok(listed?.type === 'commands.changed' && listed.commands[0]?.description === 'ok,fail', 'the agent only ever received the prompts that were sent')
     const problem = boundaryProblem(events)
     ok(problem === undefined, problem ?? 'steps pair within their turns')
 
@@ -120,14 +130,21 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
     const tail = events.slice(from).map(event => event.type === 'tool.result' ? `result:${event.callId}` : failure(event) ? 'failed' : event.type)
     ok(tail.indexOf('result:bye-tool') >= 0 && tail.indexOf('result:bye-tool') < tail.indexOf('failed') && tail.indexOf('failed') < tail.indexOf('session.status', tail.indexOf('failed')), 'the pending tool and the turn settle before the session reports disposed')
 
-    // Disposed while the prompt's images are still being read: nothing is sent.
+    // Cancelled or disposed while the prompt's images are still being read: nothing is sent.
     const late = await backend.open({ kind: 'create', cwd: dir }, host)
     let release!: (bytes: Uint8Array) => void
-    const submitted = late.submit({ text: 'late', clientMessageId: 'late', images: [{ id: 'image', width: 1, height: 1, read: () => new Promise(resolve => { release = resolve }) }] }, 'turn')
+    let signal: AbortSignal | undefined
+    const image = { id: 'image', width: 1, height: 1, read: (abort?: AbortSignal) => { signal = abort; return new Promise<Uint8Array>(resolve => { release = resolve }) } }
+    const cancelled = late.submit({ text: 'late', clientMessageId: 'late', images: [image] }, 'turn')
+    await late.cancel('user')
+    ok(signal?.aborted === true && late.status === 'idle', 'cancelling while images are read aborts the read and frees the session')
+    release(new Uint8Array([1]))
+    ok((await cancelled).reason === 'cancelled', 'the withdrawn input is not sent once its image arrives')
+    const disposed = late.submit({ text: 'late', clientMessageId: 'late-2', images: [image] }, 'turn')
     await late.dispose()
     release(new Uint8Array([1]))
-    const receipt = await submitted
-    ok(!receipt.accepted && receipt.reason === 'disposed', 'input whose images finish reading after disposal is refused')
+    const refused = await disposed
+    ok(!refused.accepted && refused.reason === 'disposed', 'input whose images finish reading after disposal is refused')
     return checks
   } finally {
     await session.dispose()
