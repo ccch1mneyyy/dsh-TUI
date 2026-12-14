@@ -9,6 +9,7 @@ import { acpAuthMethods, createAcpAuth, isAcpAuthRequired, supportsAcpAuthentica
 import { ACP_PROTOCOL_VERSION, type AcpInitializeResult } from './protocol.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { acpText } from './text.js'
+import { createAcpEventEmitter } from './events.js'
 
 const memory = new WeakMap<BackendHost, string>()
 
@@ -130,7 +131,7 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
   let closed = false
   let auth: ReturnType<typeof createAcpAuth>
   let current: AcpConnection
-  const emit = (events: readonly AgentEvent[]): void => { for (const listener of listeners) listener(events) }
+  const emit = createAcpEventEmitter(listeners)
   const spawn = (next: AcpLaunch): AcpConnection => {
     const agent = new AcpConnection(next, {
       notification() {},

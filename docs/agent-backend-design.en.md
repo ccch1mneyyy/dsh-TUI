@@ -86,6 +86,14 @@ translator and numbering sequence. `subscribe()` also works without a prior
 ends seed buffering. Subscription delivers future live events without replaying
 the existing seed.
 
+ACP sessions and independent authentication handles deliver a batch to all
+subscribers before delivering events produced by synchronous observer actions.
+An immediate answer therefore cannot reach another subscriber before its
+question. Each batch keeps its subscriber snapshot, so synchronous disposal
+cannot remove the recipients of settlements already emitted. Dispatch still
+finishes synchronously, preserves wake/replay metadata,
+and neither queues nor resends inputs.
+
 The agent owns its persistent sessions. TUI stores only the last session and
 bounded recent-use metadata under `host.dataDir`; it neither stores a second
 transcript nor guesses the agent's disk layout.
