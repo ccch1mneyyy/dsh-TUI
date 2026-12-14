@@ -19,6 +19,7 @@ import type { BackendHost } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
 import { createAcpBackend } from '../src/backends/acp/backend.js'
+import { verifyAcpTurnBoundaries } from './lib/acp-turn-checks.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 
 const FAKE_AGENT = String.raw`
@@ -268,6 +269,7 @@ try {
     try { process.kill(pid, 0); return false } catch { return true }
   }), 'successful and failed catalog processes are gone when the operation settles')
 
+  checks += await verifyAcpTurnBoundaries()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
