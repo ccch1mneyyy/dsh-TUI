@@ -37,6 +37,12 @@ function toolContentText(content: readonly AcpToolCallContent[] | null | undefin
   }).filter(text => text !== '').join('\n')
 }
 
+/** The approval preview has no diff view: show both supplied sides whole. */
+function diffPreview(diff: { path: string; oldText: string | null; newText: string }): string {
+  const lines = (text: string | null, prefix: string): string[] => text == null || text === '' ? [] : text.replace(/\n$/u, '').split('\n').map(line => prefix + line)
+  return [`${diff.oldText == null ? 'create' : 'edit'} ${diff.path}`, ...lines(diff.oldText, '-'), ...lines(diff.newText, '+')].join('\n')
+}
+
 function toolImages(call: AcpToolCallFields): ImageRef[] {
   return (call.content ?? []).flatMap(item => item.type === 'content' ? acpImage(item.content) ?? [] : [])
 }
@@ -163,13 +169,18 @@ export class AcpTranslator {
     const call = params.toolCall
     const open = this.tools.get(call.toolCallId)
     const title = call.title ?? open?.call.title ?? open?.name ?? 'tool'
+    const command = [
+      ...(call.locations ?? []).map(location => location.line == null ? location.path : `${location.path}:${location.line}`),
+      toolContentText(call.content?.filter(item => item.type !== 'diff')),
+      ...acpDiffs(call).map(diffPreview),
+    ].filter(text => text !== '').join('\n')
     const request: PermissionRequestView = {
       requestId,
       toolName: title,
       callId: call.toolCallId,
       displayName: title,
       ...(call.rawInput !== undefined && typeof call.rawInput === 'object' && call.rawInput !== null ? { input: call.rawInput as Record<string, unknown> } : {}),
-      ...(call.content ? { command: toolContentText(call.content) || undefined } : {}),
+      ...(command === '' ? {} : { command }),
       options: params.options.map(option => ({
         id: option.optionId,
         kind: option.kind === 'allow_once' ? 'allow-once' : option.kind === 'allow_always' ? 'allow-always' : 'reject',

@@ -30,6 +30,7 @@ import { manifest as acpManifests } from '../src/backends/acp/manifest.js'
 import { GENERATED_BACKENDS } from '../src/dsh-adapter/backends.generated.js'
 import { buildKernelCatalog, kernelEntriesOf } from '../src/components/kernelCatalog.js'
 import { verifyAcpTurnBoundaries } from './lib/acp-turn-checks.js'
+import { verifyAcpPermissionPreview } from './lib/acp-permission-checks.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 import { verifyAcpResume } from './lib/acp-resume-checks.js'
 import { verifyAcpClose } from './lib/acp-close-checks.js'
@@ -112,7 +113,7 @@ rl.on('line', line => {
 function askPermission(sessionId, then) {
   const id = nextId++
   waiting.set(id, result => then(result.outcome))
-  send({ id, method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 't1', title: 'Write a.txt' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }] } })
+  send({ id, method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 't1', title: 'Write a.txt', locations: [{ path: '/project/a.txt', line: 4 }], content: [{ type: 'diff', path: '/project/a.txt', oldText: 'before\n', newText: 'after\n' }] }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }] } })
 }
 `
 
@@ -178,6 +179,7 @@ try {
   ok(!busy.accepted && busy.dropped === true, 'a submission during a turn is refused, not queued')
   const request = await asked
   ok(request.type === 'permission.request' && request.request.options.map(o => o.kind).join() === 'allow-once,reject', 'permission options map to the shared kinds')
+  ok(request.type === 'permission.request' && request.request.command === '/project/a.txt:4\nedit /project/a.txt\n-before\n+after', 'the approval preview shows the supplied locations and both sides of the diff')
   ok(session.status === 'requires-action', 'a parked permission puts the session in requires-action')
   const ended = live.until('turn.end')
   if (request.type === 'permission.request') session.capabilities.permissions?.respond(request.request.requestId, { kind: 'reject' })
@@ -363,6 +365,7 @@ try {
   checks += await verifyAcpPresentation()
   checks += verifyAcpUsage()
   checks += await verifyAcpTurnBoundaries()
+  checks += verifyAcpPermissionPreview()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
