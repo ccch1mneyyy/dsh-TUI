@@ -293,6 +293,16 @@ export const codexBackend: AgentBackend = {
       return runtime
     },
     cwd: () => catalogHost?.cwd ?? process.cwd(),
+    home: () => {
+      const host = catalogHost
+      const profile = host?.dataDir === undefined ? undefined : activeProfileOf(fileCodexChannels(host.dataDir, host.debug).read())
+      const env = buildCodexEnv(process.env, profile?.env)
+      // The runtime applies this profile's environment before resolving its
+      // home. Do not read a token or start it just to locate a local rollout.
+      // A profile changing the platform home without CODEX_HOME is unresolved.
+      if (!env.CODEX_HOME && ['HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'].some(key => profile?.env?.[key] !== undefined)) return undefined
+      return codexHomeDir(env)
+    },
     lastUsed: () => catalogPrefs()?.read().lastUsed ?? {},
     snapshotKey: () => selectedCatalogSource(catalogHost),
   }),

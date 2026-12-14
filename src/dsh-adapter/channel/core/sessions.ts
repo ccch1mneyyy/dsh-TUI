@@ -22,7 +22,7 @@ import type { ChannelActionDelegates } from '../action-readiness.js'
 import type { ChannelOwner } from '../owner.js'
 import { createSessionListing } from '../session-listing.js'
 import type { ChannelLaunchOptions } from '../state.js'
-import type { SessionSummary, TuiRewindMode } from '../../../adapter/ports/channel-session.js'
+import type { PreviewEntry, SessionSummary, TuiRewindMode } from '../../../adapter/ports/channel-session.js'
 import type { ChannelState, ChatRow, ResumeResult } from '../types.js'
 
 /** Preview text of a dry-run file restore (`3 files · +10 −2`). */
@@ -139,7 +139,20 @@ export function createCoreSessionActions(deps: {
       if (preview === undefined) { unavailable('resume'); return [] }
       try {
         const cwd = rowOf(sessionId)?.cwd
-        return await preview(sessionId, { ...(cwd === undefined || cwd === '' ? {} : { cwd }) })
+        const snapshot = await preview(sessionId, { ...(cwd === undefined || cwd === '' ? {} : { cwd }) })
+        if (snapshot === undefined) return []
+        const entries: PreviewEntry[] = []
+        for (const event of snapshot.events) {
+          if (event.type === 'user.message' && event.source === 'user') {
+            const text = event.text.trim() || ((event.images?.length ?? 0) > 0
+              || event.blocks.some(block => block.type === 'image' || block.type === 'localImage') ? `[${t('transcript-image')}]` : '')
+            if (text !== '') entries.push({ role: 'user', text, at: event.time })
+          } else if (event.type === 'assistant.message' && event.canonical && event.parentCallId === undefined) {
+            const text = event.blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('').trim()
+            if (text !== '') entries.push({ role: 'assistant', text, at: event.time })
+          }
+        }
+        return entries.slice(-6)
       } catch {
         return []
       }

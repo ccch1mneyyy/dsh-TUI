@@ -1133,6 +1133,7 @@ const GROUPS = {
 // /fork 与 rewind 三种模式、/resume 历史先于 live 绘制、claude:<id> 挂载账本（真实对端
 // 进程占用即拒绝）、当前或被占用的会话不可删。
     ["verify-claude-catalog", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-catalog.ts']],
+    ["verify-session-preview", ['node', '--import', 'tsx/esm', 'scripts/verify-session-preview.ts']],
 // Claude 子代理（假 SDK + 录制 fixture）：Agent 调用建卡并按任务 id 补全、子代理文本/
 // 工具进卡片与面板而不进主转录、进度与终态、stopTask、后台子代理、resume 回放，
 // 以及 /agents、仪表盘与详情的无头渲染。
