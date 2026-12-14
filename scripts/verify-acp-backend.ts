@@ -59,6 +59,13 @@ const rl = require('node:readline').createInterface({ input: process.stdin })
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
 const catalog = process.env.ACP_TEST_CATALOG
+let lateInitialize
+if (catalog === 'late-initialize') {
+  setInterval(() => {}, 1000)
+  process.on('SIGTERM', () => {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: lateInitialize, result: { protocolVersion: 1 } }) + '\n', () => process.exit(0))
+  })
+}
 let nextId = 1000
 const waiting = new Map()
 let cancelPrompt
@@ -70,6 +77,7 @@ rl.on('line', line => {
   switch (m.method) {
     case 'initialize': {
       if (catalog === 'hang-initialize') return
+      if (catalog === 'late-initialize') { lateInitialize = m.id; process.stderr.write('discovery-ready\n'); return }
       if (catalog === 'initialize-error') return send({ id: m.id, error: { code: -32603, message: 'cannot initialize' } })
       const list = catalog === 'null' ? null : catalog === 'boolean' ? true : {}
       return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: process.env.ACP_TEST_INPUT === '1' }, ...(catalog ? { sessionCapabilities: { list } } : {}) }, agentInfo: { name: 'fake', version: '9.9.9' } } })
@@ -416,6 +424,22 @@ try {
     checks += 1
   } finally {
     mock.timers.reset()
+  }
+  // POSIX agents can answer during SIGTERM cleanup; Windows terminates them directly.
+  if (process.platform !== 'win32') {
+    const late = catalogBackend('late-initialize')
+    await late.detect({ ...host, stderr: line => { if (line === 'discovery-ready') mock.timers.tick(10_000) } })
+    const before = boots().length
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await assert.rejects(late.catalog!.list(), /timed out/u, 'a late initialize reply cannot turn a timed-out query into cached unsupported capability')
+        checks += 1
+      }
+    } finally {
+      mock.timers.reset()
+    }
+    ok(boots().length === before + 2, 'both timed-out discoveries start their own process')
   }
   const calls = trace()
   ok(calls.every(row => row.method === 'initialize' || row.method === 'session/list'), 'catalog probing never opens, resumes, or prompts a session')
