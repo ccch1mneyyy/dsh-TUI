@@ -423,21 +423,25 @@ agy 预设为初始调用明确命名为 `update_steps` 的工具使用现有待
 `login()` 返回 true 只说明本次认证请求完成，false 表示取消，失败抛错；不证明账户身份、
 模型权限或后续推理可用。`capabilities.auth.login()` 也可供复用现有方法选择问卷。
 
-Gemini Key 经 `secret: true` 的认证问题进入 `host.tokenStore`，保留 ref
-`CHANNEL_AGY_GEMINI_API_KEY_TOKEN`。保存后回读确认，普通 `agy-auth.json` 只保存所选
-methodId；有 `host.dataDir` 时持久化，没有时仅在同一 host 对象内记忆。存储成功先发
-单独提示，再在新进程通过官方 `GEMINI_API_KEY` 环境变量执行真实
-`authenticate({ methodId: 'gemini-api-key' })`；不向 argv、事件或普通配置写 Key，不猜
-`_meta` 字段。新开会话在所选方法为 Gemini Key 时也先认证；不会对 Google 方法自动
-重复启动浏览器登录。显式改选非 Key 方法会在本客户端的新进程中屏蔽继承的
-`GEMINI_API_KEY`，保留已存 Key 供以后明确选择。
+Gemini Key 由主机管理。`login('gemini-api-key')` 直接读取本次启动环境的
+`GEMINI_API_KEY`：`spec.env` 优先，否则继承父进程环境；显式空值不会回退。
+本入口不再收集 Key 问卷，也不访问 `host.tokenStore` 或另存一份 Key。缺少变量时
+提示在主机选择 API Key，且不发送认证。Key 在等待问题发出前固定到本次候选进程，
+随后执行真实 `authenticate({ methodId: 'gemini-api-key' })`；不向 argv、事件或普通
+配置写 Key，不猜 `_meta` 字段。
 
-已打开 agy 会话的 `/login` 复用这条问卷与存储路线。候选进程先初始化、认证，再按声明
+普通 `agy-auth.json` 仍只保存所选 methodId；有 `host.dataDir` 时持久化，没有时仅在
+同一 host 对象内记忆。新开会话以主机当前提供的非空 Key 为准，优先于此前的 Google
+或退出偏好，并在创建或恢复会话前认证；没有 Key 时沿用方法偏好。不会自动重复启动
+Google 浏览器登录。显式选择非 Key 方法仅在这次认证候选进程中屏蔽 Key，不改主机
+环境或凭据库；主机下次选择 Key 后仍可直接新开会话。
+
+已打开 agy 会话的 `/login` 复用这条环境与认证路线。候选进程先初始化、认证，再按声明
 恢复同一个真实 session id；恢复回复处才接替旧连接。加载回放不再次加入现有历史，
 回复后的实时通知继续进入原翻译器。接替时先取消旧连接的待处理审批、收口其缓冲用户
 内容和未结束回合，再发出结算事件；新连接紧接着提出的审批仍归新连接。失败时保留
 旧连接及其有效审批，取消只关闭候选进程；没有自动
-新建会话、重发 prompt 或切到别的协议。Key 已保存与候选认证/恢复成功仍是不同结果。
+新建会话、重发 prompt 或切到别的协议。环境中存在 Key 不等于候选认证或恢复成功。
 
 Google 的 `oauth-personal` 只发送已声明的方法，由 agent 拥有浏览器流程；当前官方
 资料没有给出 agy 1.5.30 的 ACP 登录 URL 传递合同。本客户端显示可取消的等待说明，
@@ -446,8 +450,9 @@ Google 的 `oauth-personal` 只发送已声明的方法，由 agent 拥有浏览
 
 仅声明 `agentCapabilities.auth.logout: {}` 时提供后端 `auth.logout()`，发送
 `logout`、参数 `{}`。宿主优先调用显式的后端 logout；其他后端保留原有宿主 OAuth
-路线。成功后清除此客户端托管的 Gemini Key，并停止后续注入；不改父进程环境或
-外部凭据。agent 是否使现有会话立即失效仍未知。检测、取消和 dispose 不会隐式退出。
+路线。成功后记住退出偏好；不读取或擦除主机凭据，也不改父进程环境。主机若仍为
+新会话提供 Key，该会话会按 Key 认证；要停用 Key，由主机取消选择或移除其环境注入。
+agent 是否使现有会话立即失效仍未知。检测、取消和 dispose 不会隐式退出。
 
 主机的独立登录页可直接使用上述入口。TUI 首次启动的 placeholder 尚未接此入口，
 若未登录导致 `session/new` 失败，不能宣称此时聊天页 `/login` 已可打开；已有会话内

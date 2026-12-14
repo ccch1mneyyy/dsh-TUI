@@ -216,18 +216,23 @@ this request completes, false when cancelled, and rejects on failure. It does
 not establish account identity, model entitlement, or a successful model call.
 `capabilities.auth.login()` also provides the existing method-selection flow.
 
-A `secret: true` authentication question saves a Gemini key in
-`host.tokenStore` under the reserved ref `CHANNEL_AGY_GEMINI_API_KEY_TOKEN` and
-reads it back to confirm storage. `agy-auth.json` stores only the selected
-method ID under `host.dataDir`; without that directory the choice lasts only
-for the same host object. A saved-key notice precedes authentication in a new
-agent process, using the documented `GEMINI_API_KEY` environment variable and
-`authenticate({ methodId: 'gemini-api-key' })`. Keys do not enter argv, events,
-or ordinary preferences; no private `_meta` field is guessed. New conversations
-also authenticate when the remembered choice is Gemini Key. Google sign-in is
-not automatically restarted on opening a conversation. An explicit non-key
-choice masks inherited `GEMINI_API_KEY` in this client's future processes while
-keeping the stored key for a later explicit choice.
+The host manages Gemini keys. `login('gemini-api-key')` reads `GEMINI_API_KEY`
+from the launch environment: `spec.env` takes precedence over the parent
+process environment, including an explicit empty value. This entry no longer
+asks for a key, accesses `host.tokenStore`, or saves a second copy. A missing
+key asks the user to select one in the host and sends no authentication request.
+The key is captured before publishing the waiting question, then passed to a
+new process for `authenticate({ methodId: 'gemini-api-key' })`. Keys do not enter
+argv, events, or ordinary preferences; no private `_meta` field is guessed.
+
+`agy-auth.json` still stores only the selected method ID under `host.dataDir`;
+without that directory the choice lasts only for the same host object. A
+nonempty key supplied by the host takes precedence over an earlier Google or
+logout preference when opening a conversation, and authentication precedes
+creation or restoration. Without a key, the remembered choice applies. Google
+sign-in is not automatically restarted. An explicit non-key login masks the
+key only in that candidate process, leaving the host environment and credential
+store unchanged. The host can select a key for the next conversation directly.
 
 An already-open agy session uses the same flow for `/login`. A candidate process
 initializes, authenticates, and restores the same real session ID before taking
@@ -237,8 +242,8 @@ seals buffered user content and unfinished turns before publishing settlements.
 An immediately following approval from the replacement belongs to that new
 connection. Failure keeps the old connection and its valid approvals.
 Cancellation closes the candidate. Neither path creates a replacement conversation, retries
-the prompt, or switches protocol. Saving a key and completing authentication
-and restoration remain separate outcomes.
+the prompt, or switches protocol. A key in the environment does not establish
+successful authentication or restoration.
 
 Google's `oauth-personal` sends only the advertised method ID and leaves the
 browser flow to the agent. The current official material does not specify how
@@ -249,10 +254,12 @@ Passing a Google sign-in link to a remote phone remains unimplemented.
 
 Only `agentCapabilities.auth.logout: {}` enables backend `auth.logout()`, which
 sends `logout` with `{}`. The host explicitly prefers a supplied backend logout;
-other backends keep the existing host OAuth route. Success removes this client's
-saved Gemini key and stops future injection, without changing the parent
-environment or external credentials. Existing-session validity remains owned
-by the agent. Detection, cancellation and disposal never log out implicitly.
+other backends keep the existing host OAuth route. Success remembers the logout
+preference without reading or erasing host credentials or changing the parent
+environment. A key that the host still supplies for a new conversation will be
+used for authentication; the host must deselect it or remove its environment
+injection to stop using it. Existing-session validity remains owned by the
+agent. Detection, cancellation and disposal never log out implicitly.
 
 A host's independent login page can use this entry directly. The TUI's initial
 startup placeholder is not wired to it: if first `session/new` fails for lack
