@@ -92,7 +92,7 @@ function sessionSummary(value: unknown, backendId: string): SessionSummary | und
   }
 }
 
-export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: BackendHost, discovery: AcpDiscovery = {}): SessionCatalog {
+export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: BackendHost, discovery: AcpDiscovery): SessionCatalog {
   return {
     list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
       let borrowed: { connection: AcpConnection; init: AcpInitializeResult } | undefined

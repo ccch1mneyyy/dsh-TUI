@@ -623,8 +623,7 @@ export function createCoreChannel(
       }
       return {
         snapshot: () => ({ channels: channels.list(), activeId: channels.activeId() }),
-        activate: id => {
-          if (!fence.current()) return { ok: false, restart: false }
+        activate: id => write({ ok: false, restart: false }, () => {
           const option = channels.list().find(option => option.id === id)
           if (option === undefined) { unavailable('channel'); return { ok: false, restart: false } }
           const restart = restartFor(option)
@@ -640,10 +639,12 @@ export function createCoreChannel(
             logForDebugging(`channel: model display refresh failed (${error instanceof Error ? error.message : String(error)})`)
           }
           return { ok: true, restart }
-        },
+        }),
         importFromSettings: () => write(undefined, () => {
           const importingActiveId = channels.activeId()
           const option = channels.importFromSettings()
+          // Report here, where a normal empty import is distinct from failure.
+          notify(option === undefined ? t('channel-import-none') : t('channel-import-done', { name: option.name }), { color: option === undefined ? 'warning' : 'success' })
           return option === undefined ? undefined : { option, restart: option.id === importingActiveId && restartFor(option) }
         }),
         save: input => write(undefined, () => channels.save(input)),

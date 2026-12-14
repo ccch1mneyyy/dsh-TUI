@@ -10,7 +10,7 @@ import type { OpenTarget } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import { getLang, setLang } from '../src/i18n.js'
 import { memoryCodexChannels, type CodexChannelProfile, type CodexChannels } from '../src/backends/codex/channels.js'
-import { memoryCodexPrefs, type CodexPrefs } from '../src/backends/codex/prefs.js'
+import { memoryCodexPrefs, type CodexPrefs, type CodexPrefsData } from '../src/backends/codex/prefs.js'
 import { CLIENT, NOTIFY } from '../src/backends/codex/protocol/index.js'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -44,10 +44,10 @@ const model = (slug: string, effort: string[] = ['low', 'high'], defaultEffort =
 // 固定窗:探针 fake pipe notification delivery; no wall-clock performance assertions.
 const settle = (): Promise<void> => new Promise(resolve => { setTimeout(resolve, 0) })
 
-async function fixture(options: { answer?: Rec; channel?: boolean; initialize?: Rec; target?: OpenTarget; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
+async function fixture(options: { answer?: Rec; channel?: boolean; initialize?: Rec; target?: OpenTarget; prefs?: CodexPrefsData; sandboxAvailable?: boolean; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
   const fake = createFakeAppServer({ initialize: options.initialize })
   const clock = manualClock()
-  const prefs = memoryCodexPrefs({})
+  const prefs = memoryCodexPrefs(options.prefs ?? {})
   const events: AgentEvent[] = []
   const debug: string[] = []
   const hub = createCodexHub({ executable: '/fake/codex', args: ['app-server'], env: {}, cwd: CWD }, { transportFactory: fake.transportFactory, clock, debug: line => debug.push(line) })
@@ -66,7 +66,7 @@ async function fixture(options: { answer?: Rec; channel?: boolean; initialize?: 
   let session: Awaited<ReturnType<typeof openCodexSession>>
   try {
     await auth?.start()
-    session = await openCodexSession({ hub, release: hub.retain(), target: options.target ?? { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang }, clock, ...(auth === undefined ? {} : { auth }) })
+    session = await openCodexSession({ hub, release: hub.retain(), target: options.target ?? { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang, sandboxAvailable: options.sandboxAvailable }, clock, ...(auth === undefined ? {} : { auth }) })
   } catch (error) { await hub.close(); throw error }
   session.subscribe(batch => events.push(...batch))
   await settle()
@@ -75,7 +75,7 @@ async function fixture(options: { answer?: Rec; channel?: boolean; initialize?: 
   const notify = async (method: string, params: Rec = {}): Promise<void> => { fake.notify(method, { threadId: THREAD, ...params }); await settle() }
   const submit = (text: string, id = text) => session.submit({ text, clientMessageId: id }, 'followup')
   const complete = (id: string) => notify(NOTIFY.turnCompleted, { turn: { id, status: 'completed', items: [], error: null } })
-  return { fake, hub, prefs, events, debug, session, sent, last, notify, submit, complete, close: async () => { await session.dispose(); await hub.close() } }
+  return { fake, hub, prefs, events, debug, session, clock, sent, last, notify, submit, complete, close: async () => { await session.dispose(); await hub.close() } }
 }
 async function scenario(name: string, run: () => Promise<void>): Promise<void> {
   console.log('\n' + name)
@@ -220,6 +220,51 @@ await scenario('pending overrides preserve instructions and are acknowledged', a
     await f.notify(NOTIFY.threadSettingsUpdated, { threadSettings: { model: 'gpt-5.6-terra', effort: 'high' } })
     await f.submit('third')
     check('acknowledged pending effort cannot clobber later native update', Object.hasOwn(f.last(CLIENT.turnStart), 'effort'), false)
+  } finally { await f.close() }
+})
+
+await scenario('approval mode without a sandbox survives settings and reconnect', async () => {
+  const f = await fixture({ sandboxAvailable: false, prefs: { mode: 'auto' }, answer: threadAnswer({ approvalPolicy: 'untrusted', sandbox: { type: 'dangerFullAccess' } }) })
+  try {
+    const modes = f.session.capabilities.modes!
+    check('phone approval preference reaches thread start', [f.last(CLIENT.threadStart).approvalPolicy, f.last(CLIENT.threadStart).sandbox], ['untrusted', 'danger-full-access'])
+    check('phone lists two permission presets and the independent Plan toggle', modes.list().map(option => option.id), ['auto', 'full-access', 'plan'])
+    check('phone approval response is recognized', modes.current(), 'auto')
+    const before = f.sent(CLIENT.threadSettingsUpdate).length
+    let rejected = false
+    try { await modes.set('read-only') } catch { rejected = true }
+    check('unavailable read-only cannot send a settings request', [rejected, f.sent(CLIENT.threadSettingsUpdate).length], [true, before])
+    await modes.set('full-access')
+    check('phone full access still disables approvals and sandbox', [f.last(CLIENT.threadSettingsUpdate).approvalPolicy, object(f.last(CLIENT.threadSettingsUpdate).sandboxPolicy).type], ['never', 'dangerFullAccess'])
+    await modes.set('auto')
+    check('phone approval selection sends and remembers the preset', [f.last(CLIENT.threadSettingsUpdate).approvalPolicy, object(f.last(CLIENT.threadSettingsUpdate).sandboxPolicy).type, f.prefs.read().mode], ['untrusted', 'dangerFullAccess', 'auto'])
+    await f.notify(NOTIFY.threadSettingsUpdated, { threadSettings: { approvalPolicy: 'untrusted', sandboxPolicy: { type: 'dangerFullAccess' } } })
+    check('phone settings notification preserves approval mode', modes.current(), 'auto')
+    f.fake.notify(NOTIFY.configWarning, { summary: 'bubblewrap is unavailable' })
+    await settle()
+    check('approval mode does not advise disabling its approvals for bubblewrap', f.events.some(event => event.type === 'notice' && event.key === 'codex-bwrap'), false)
+    await f.submit('first')
+    await modes.set('auto')
+    await f.complete('turn-1')
+    await f.submit('second')
+    check('deferred phone approval sends no kernel sandbox', [f.last(CLIENT.turnStart).approvalPolicy, object(f.last(CLIENT.turnStart).sandboxPolicy).type], ['untrusted', 'dangerFullAccess'])
+    await f.complete('turn-2')
+    f.fake.crash()
+    await settle()
+    f.clock.advance(1000)
+    await f.fake.waitForRequest(CLIENT.threadResume)
+    await settle()
+    check('phone approval reconnect keeps its wire policy and display', [f.last(CLIENT.threadResume).approvalPolicy, f.last(CLIENT.threadResume).sandbox, modes.current()], ['untrusted', 'danger-full-access', 'auto'])
+  } finally { await f.close() }
+})
+
+await scenario('an existing phone read-only choice remains intact across Plan', async () => {
+  const f = await fixture({ sandboxAvailable: false, prefs: { mode: 'read-only' }, answer: threadAnswer({ approvalPolicy: 'on-request', sandbox: { type: 'readOnly' } }) })
+  try {
+    const modes = f.session.capabilities.modes!
+    await modes.set('plan')
+    await modes.set('read-only')
+    check('leaving Plan preserves explicit read-only without reselecting its sandbox', [modes.current(), f.prefs.read().mode, Object.hasOwn(f.last(CLIENT.threadSettingsUpdate), 'sandboxPolicy')], ['read-only', 'read-only', false])
   } finally { await f.close() }
 })
 
