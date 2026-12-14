@@ -18,7 +18,7 @@ import { replayTurns } from './translate/replay.js'
 interface Item { type: string; id: string; [key: string]: unknown }
 interface Turn {
   id: string; status: string; items: Item[]; explicit: boolean; compacted: boolean
-  startedAt?: number; completedAt?: number; error?: unknown
+  startedAt?: number; completedAt?: number; error?: unknown; terminal?: true
 }
 
 async function filesIn(dir: string): Promise<string[]> {
@@ -179,6 +179,7 @@ function turnsOf(rows: readonly Rec[], mode: 'legacy' | 'paginated'): Turn[] | u
         const matched = id === undefined ? undefined : find(id)
         const target = matched ?? (type !== 'turn_aborted' || id === undefined || current?.explicit === false ? current : undefined)
         if (target !== undefined) {
+          target.terminal = true
           target.status = type === 'turn_aborted' ? 'interrupted' : payload.error != null ? 'failed'
             : target.status === 'inProgress' || target.status === 'completed' ? 'completed' : target.status
           target.error = payload.error; target.completedAt = num(payload.completed_at)
@@ -235,7 +236,13 @@ function turnsOf(rows: readonly Rec[], mode: 'legacy' | 'paginated'): Turn[] | u
     } else if (!passiveRows.has(str(row.type) ?? '')) return undefined
     ordinal += 1
   }
+  // The native implicit Completed default is not a recorded terminal fact.
+  // Terminal events already finish their current turn; a remaining implicit
+  // EOF cannot safely be presented as completed, even when it is text-only.
+  if (current?.explicit === false) return undefined
   finish() // Explicit inProgress turns stay inProgress, including a partial tool tail.
+  // Check after late command ends and rollback have updated retained turns.
+  if (turns.some(turn => !turn.explicit && turn.terminal !== true && turn.items.some(item => item.status === 'inProgress'))) return undefined
   return turns
 }
 
