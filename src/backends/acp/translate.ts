@@ -20,7 +20,7 @@ const now = (): number => Date.now()
 
 function blockText(block: AcpContentBlock): string {
   if (block.type === 'text' && typeof block.text === 'string') return block.text
-  if (block.type === 'resource_link' && typeof block.uri === 'string') return `[${typeof block.name === 'string' ? block.name : block.uri}]`
+  if (block.type === 'resource_link' && typeof block.uri === 'string') return typeof block.name === 'string' ? `${block.name} — ${block.uri}` : `[${block.uri}]`
   if (block.type === 'resource') {
     const resource = block.resource as { readonly text?: unknown; readonly uri?: unknown } | undefined
     return typeof resource?.text === 'string' ? resource.text : typeof resource?.uri === 'string' ? `[${resource.uri}]` : ''
