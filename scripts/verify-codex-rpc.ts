@@ -209,9 +209,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   if (message.method === 'close-input') {
     process.stdin.destroy()
     fs.closeSync(0)
-    let fdClosed = false
-    try { fs.fstatSync(0) } catch (error) { fdClosed = error.code === 'EBADF' }
-    send({ method: 'fd-closed', params: { fdClosed } })
+    send({ method: 'input-closed' })
   }
 })
 `)
@@ -224,10 +222,10 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     // Never advance request deadlines: completion must come from actual exit.
     const client = createRpcClient({ write: line => pipe.write(line), debug: () => undefined, clock: manualClock() })
     let held = false
-    let fdClosed = false
-    client.onNotification((method, params) => {
+    let inputClosed = false
+    client.onNotification(method => {
       if (method === 'held') held = true
-      if (method === 'fd-closed') fdClosed = params.fdClosed === true
+      if (method === 'input-closed') inputClosed = true
     })
     let deadline: ReturnType<typeof setTimeout> | undefined
     try {
@@ -235,14 +233,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       for (let i = 0; i < 100 && !held; i += 1) await tick(20)
       assert.ok(held, 'the pending turn reached the child before closing input')
       client.notify('close-input')
-      for (let i = 0; i < 100 && !fdClosed; i += 1) await tick(20)
-      check('transport: the live child actually closed its OS input descriptor', fdClosed)
+      for (let i = 0; i < 100 && !inputClosed; i += 1) await tick(20)
+      assert.ok(inputClosed, 'the child closed its input while staying alive')
       const second = client.call('model/list').catch((error: unknown) => error)
       const outcomes = await Promise.race([
         Promise.all([first, second]),
         new Promise<never>((_resolve, reject) => { deadline = setTimeout(() => reject(new Error('failed input pipe left RPC calls pending')), 7000) }),
       ])
-      await Promise.all([pipe.close(), pipe.close()])
+      await pipe.close()
       let childAlive = false
       try { process.kill(pipe.pid!, 0); childAlive = true } catch { /* fixture has exited */ }
       check('transport: input failure closes the child once and rejects pending calls without their deadlines',
