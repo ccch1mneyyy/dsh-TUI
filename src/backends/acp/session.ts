@@ -235,7 +235,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         return { accepted: false, reason: errorText(error), dropped: true }
       }
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
-      emit([...translator.userPrompt(input.clientMessageId, input.text, blocks), { type: 'session.status', status: 'running' }])
+      emit([...translator.userPrompt(input.clientMessageId, input.text, blocks, input.images), { type: 'session.status', status: 'running' }])
       // The session is idle again by the time a listener sees `turn.end`.
       const finish = (events: readonly AgentEvent[]): void => {
         settleAll()

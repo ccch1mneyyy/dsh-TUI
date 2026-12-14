@@ -405,6 +405,28 @@ function image(id: string, name: string, fail = false): TranscriptImage {
   }
 }
 
+// Unknown intrinsic dimensions need finite layout without changing metadata.
+const unmeasuredImage = { ...image('unmeasured-image', 'unknown.png'), width: 0, height: 0 }
+let unmeasuredBox: DOMElement | null = null
+await withTerminal(
+  <Box flexDirection="column">
+    <Box ref={element => { unmeasuredBox = element }}>
+      <TranscriptImages images={[unmeasuredImage]} indent={0} />
+    </Box>
+    <Text>after unmeasured image</Text>
+  </Box>,
+  async screen => {
+    assert.equal(await settled(() => (unmeasuredBox?.yogaNode?.getComputedHeight() ?? 0) > 0), true)
+    const height = unmeasuredBox?.yogaNode?.getComputedHeight()
+    assert.ok(height !== undefined && Number.isFinite(height) && height <= 12)
+    assert.equal(await settled(() => screen().includes('after unmeasured image')), true)
+    assert.equal(unmeasuredImage.width, 0)
+    assert.equal(unmeasuredImage.height, 0)
+  },
+  false,
+  false,
+)
+
 clearTranscriptImageCacheForTests()
 const rows: ChatRow[] = [
   { id: 1, kind: 'user', text: '', images: [image('user-image', 'user.png')] },

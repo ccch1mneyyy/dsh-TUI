@@ -1,0 +1,105 @@
+import type { ToolCallPresentation, ToolPresentationMeta, ToolResultPresentation } from '../../agent/presentation.js'
+import type { AcpToolCallFields } from './protocol.js'
+
+const record = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
+
+const KINDS: Readonly<Record<string, readonly [string, ToolPresentationMeta]>> = {
+  execute: ['Bash', { displayKey: 'tool-name-bash', category: 'exec' }],
+  read: ['Read', { displayKey: 'tool-name-read', category: 'other' }],
+  edit: ['Edit', { displayKey: 'tool-name-edit', category: 'mutate' }],
+  delete: ['Edit', { displayKey: 'tool-name-edit', category: 'mutate' }],
+  move: ['Edit', { displayKey: 'tool-name-edit', category: 'mutate' }],
+  search: ['Grep', { displayKey: 'tool-name-grep', category: 'other' }],
+  fetch: ['WebFetch', { displayKey: 'tool-name-webfetch', category: 'other' }],
+}
+
+const kind = (call: AcpToolCallFields): readonly [string, ToolPresentationMeta] => call.kind != null && Object.hasOwn(KINDS, call.kind) ? KINDS[call.kind]! : [call.kind ?? 'tool', { category: 'other' }]
+
+export const acpToolName = (call: AcpToolCallFields): string => kind(call)[0]
+
+/** Preserve native arguments, adding only aliases backed by reported values. */
+export function acpToolInput(call: AcpToolCallFields): unknown {
+  const raw = call.rawInput
+  const input = record(raw)
+  if (input === undefined && raw != null) return raw
+  const args = { ...input }
+  const path = string(args.file_path) ?? string(call.locations?.[0]?.path)
+  if (path !== undefined) {
+    args.file_path = path
+    if (string(args.path) === undefined) args.path = path
+  }
+  if (call.kind === 'execute' && string(args.command) === undefined && typeof args.cmd === 'string') args.command = args.cmd
+  if (call.kind === 'search' && string(args.pattern) === undefined && typeof args.query === 'string') args.pattern = args.query
+  return args
+}
+
+export function acpDiffs(call: AcpToolCallFields): { path: string; oldText: string | null; newText: string }[] {
+  return (call.content ?? []).flatMap(item => item.type === 'diff' && typeof item.path === 'string' && typeof item.newText === 'string'
+    ? [{ path: item.path, oldText: typeof item.oldText === 'string' ? item.oldText : null, newText: item.newText }]
+    : [])
+}
+
+function title(call: AcpToolCallFields): string {
+  const input = record(acpToolInput(call))
+  if (call.kind === 'execute') return string(input?.command) ?? call.title ?? acpToolName(call)
+  if (call.kind === 'fetch') return string(input?.url) ?? call.title ?? acpToolName(call)
+  return call.title ?? string(input?.file_path) ?? string(input?.pattern) ?? acpToolName(call)
+}
+
+export function acpCallPresentation(call: AcpToolCallFields): ToolCallPresentation {
+  const label = title(call)
+  const meta = kind(call)[1]
+  if (call.kind === 'execute') {
+    const cwd = string(record(call.rawInput)?.cwd)
+    return { card: 'terminal', title: label, ...(cwd === undefined ? {} : { cwd }), ...(call.title && call.title !== label ? { description: call.title } : {}), ...meta }
+  }
+  const diffs = acpDiffs(call)
+  if (diffs.length > 0 && ['edit', 'delete', 'move'].includes(call.kind ?? '')) return { card: 'diff', title: label, diffs, ...meta }
+  return { card: 'generic', title: label, ...meta }
+}
+
+function searchResult(raw: unknown): Extract<ToolResultPresentation, { card: 'search' }> | undefined {
+  const result = record(raw)
+  if (result === undefined || typeof result.truncated !== 'boolean' || typeof result.total !== 'number' || !Number.isSafeInteger(result.total) || result.total < 0) return undefined
+  if (Array.isArray(result.paths) && result.paths.every(path => typeof path === 'string')) {
+    return { card: 'search', shape: 'paths', paths: result.paths, total: result.total, truncated: result.truncated }
+  }
+  if (!Array.isArray(result.files)) return undefined
+  const files: { path: string; matches: { lineNumber: number; line: string }[] }[] = []
+  for (const item of result.files) {
+    const file = record(item)
+    if (typeof file?.path !== 'string' || !Array.isArray(file.matches)) return undefined
+    const matches: { lineNumber: number; line: string }[] = []
+    for (const item of file.matches) {
+      const match = record(item)
+      if (typeof match?.line !== 'string' || typeof match.lineNumber !== 'number' || !Number.isSafeInteger(match.lineNumber) || match.lineNumber < 1) return undefined
+      matches.push({ line: match.line, lineNumber: match.lineNumber })
+    }
+    files.push({ path: file.path, matches })
+  }
+  return { card: 'search', shape: 'matches', files, total: result.total, truncated: result.truncated }
+}
+
+export function acpResultPresentation(call: AcpToolCallFields, text: string, isError: boolean): ToolResultPresentation {
+  const label = title(call)
+  const meta = kind(call)[1]
+  const content = text === '' ? [] : [{ type: 'text', text }]
+  const generic: ToolResultPresentation = { card: 'generic', title: label, content, ...meta }
+  const diffs = acpDiffs(call)
+  if (diffs.length > 0) return { card: 'diff', title: label, diffs, ...meta }
+  const hasText = call.content?.some(item => item.type === 'content' && item.content.type === 'text') === true || typeof call.rawOutput === 'string'
+  if (call.kind === 'execute' && hasText) {
+    // A terminal id alone does not provide output or an exit status.
+    return { card: 'terminal', title: label, output: text, ...meta }
+  }
+  if (call.kind === 'read' && hasText && !isError) {
+    const path = string(record(acpToolInput(call))?.file_path)
+    if (path !== undefined && (call.locations?.length ?? 0) <= 1) return { card: 'read', title: label, path, content, ...meta }
+  }
+  if (call.kind === 'search' && !isError) {
+    const result = searchResult(call.rawOutput)
+    if (result !== undefined) return { ...result, title: label, ...meta }
+  }
+  return generic
+}

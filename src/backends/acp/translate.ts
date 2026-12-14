@@ -10,8 +10,10 @@
  * content; otherwise (a replay may send the status before the content) when
  * the agent moves on to other output, or at the prompt/replay boundary.
  */
-import type { AgentEvent, ContentBlockView, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
-import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields, AcpToolStatus } from './protocol.js'
+import type { AgentEvent, ContentBlockView, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
+import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
+import { acpImage } from './images.js'
+import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName } from './presentation.js'
 
 const now = (): number => Date.now()
 
@@ -34,6 +36,19 @@ function toolContentText(content: readonly AcpToolCallContent[] | null | undefin
   }).filter(text => text !== '').join('\n')
 }
 
+function toolImages(call: AcpToolCallFields): ImageRef[] {
+  return (call.content ?? []).flatMap(item => item.type === 'content' ? acpImage(item.content) ?? [] : [])
+}
+
+function toolStructured(call: AcpToolCallFields): { diffs?: ReturnType<typeof acpDiffs>; terminals?: string[] } | undefined {
+  const diffs = acpDiffs(call)
+  const terminals = (call.content ?? []).flatMap(item => item.type === 'terminal' ? [item.terminalId] : [])
+  return diffs.length === 0 && terminals.length === 0 ? undefined : {
+    ...(diffs.length > 0 ? { diffs } : {}),
+    ...(terminals.length > 0 ? { terminals } : {}),
+  }
+}
+
 function stopReason(reason: string): TurnEndReason {
   switch (reason) {
     case 'end_turn': return { kind: 'completed' }
@@ -45,21 +60,22 @@ function stopReason(reason: string): TurnEndReason {
 
 interface OpenTool {
   readonly step: number
-  name: string
-  input: unknown
-  status: AcpToolStatus
+  readonly name: string
+  /** Every non-null field reported so far; later reports replace earlier ones. */
+  call: AcpToolCallFields
   output: string
-  content?: readonly AcpToolCallContent[]
-  rawOutput?: unknown
 }
+
+const isTerminal = (call: AcpToolCallFields): boolean => call.status === 'completed' || call.status === 'failed'
 
 export class AcpTranslator {
   private seq = 0
   private turn = 0
   private step = 0
-  private attempt: { id: string; text: string; reasoning: string; index: number } | undefined
+  private attempt: { id: string; text: string; reasoning: string; index: number; images: ImageRef[] } | undefined
   private afterTool = false
   private userText: string | undefined
+  private userImages: ImageRef[] = []
   private readonly tools = new Map<string, OpenTool>()
   // ACP call ids are session-scoped. Retain only ids across turns so a late
   // duplicate cannot reopen a settled call; release its payload at the boundary.
@@ -73,7 +89,7 @@ export class AcpTranslator {
   get currentTurn(): number { return this.turn }
 
   /** A live user prompt opens a turn. */
-  userPrompt(id: string, text: string, blocks: readonly ContentBlockView[], live = true): AgentEvent[] {
+  userPrompt(id: string, text: string, blocks: readonly ContentBlockView[], images: readonly ImageRef[] = [], live = true): AgentEvent[] {
     const events = this.closeTurn({ kind: 'completed' })
     this.turn += 1
     this.step = 0
@@ -81,7 +97,7 @@ export class AcpTranslator {
     this.live = live
     const time = now()
     events.push({ type: 'turn.start', turn: this.turn, origin: 'user', userMessageId: id, time })
-    events.push({ type: 'user.message', id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: 'user', text, blocks })
+    events.push({ type: 'user.message', id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: 'user', text, blocks, ...(images.length === 0 ? {} : { images }) })
     return events
   }
 
@@ -93,15 +109,22 @@ export class AcpTranslator {
     switch (update.sessionUpdate) {
       case 'user_message_chunk': {
         // Replay (`session/load`): consecutive chunks are one message.
-        this.userText = (this.userText ?? '') + blockText((update as { content: AcpContentBlock }).content)
+        const content = (update as { content: AcpContentBlock }).content
+        this.userText = (this.userText ?? '') + blockText(content)
+        const image = acpImage(content)
+        if (image !== undefined) this.userImages.push(image)
         return []
       }
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
-        const text = blockText((update as { content: AcpContentBlock }).content)
-        if (text === '') return []
+        const content = (update as { content: AcpContentBlock }).content
+        const text = blockText(content)
+        const image = acpImage(content)
+        if (text === '' && image === undefined) return []
         const events = [...this.settleFinished(), ...this.ensureAttempt()]
         const attempt = this.attempt!
+        if (image !== undefined) attempt.images.push(image)
+        if (text === '') return events
         const reasoning = update.sessionUpdate === 'agent_thought_chunk'
         if (reasoning) attempt.reasoning += text
         else attempt.text += text
@@ -133,7 +156,7 @@ export class AcpTranslator {
   permission(requestId: string, params: AcpPermissionRequest): AgentEvent {
     const call = params.toolCall
     const open = this.tools.get(call.toolCallId)
-    const title = call.title ?? open?.name ?? 'tool'
+    const title = call.title ?? open?.call.title ?? open?.name ?? 'tool'
     const request: PermissionRequestView = {
       requestId,
       toolName: title,
@@ -174,8 +197,10 @@ export class AcpTranslator {
     const text = this.userText
     if (text === undefined) return []
     this.userText = undefined
+    const images = this.userImages
+    this.userImages = []
     const id = `${this.sessionId}#u${this.turn + 1}`
-    return this.userPrompt(id, text, [{ type: 'text', text }], false)
+    return this.userPrompt(id, text, text === '' ? [] : [{ type: 'text', text }], images, false)
   }
 
   private ensureAttempt(): AgentEvent[] {
@@ -192,7 +217,7 @@ export class AcpTranslator {
     this.afterTool = false
     events.push({ type: 'step.start', turn: this.turn, step: this.step })
     const id = `${this.sessionId}#${this.turn}.${this.step}`
-    this.attempt = { id, text: '', reasoning: '', index: 0 }
+    this.attempt = { id, text: '', reasoning: '', index: 0, images: [] }
     events.push({ type: 'assistant.attempt.start', attemptId: id, turn: this.turn, step: this.step })
     return events
   }
@@ -205,7 +230,7 @@ export class AcpTranslator {
     if (attempt.reasoning !== '') blocks.push({ type: 'reasoning', text: attempt.reasoning })
     if (attempt.text !== '') blocks.push({ type: 'text', text: attempt.text })
     return [
-      { type: 'assistant.message', seq: ++this.seq, anchor: attempt.id, turn: this.turn, step: this.step, attemptId: attempt.id, time: now(), blocks, canonical: true },
+      { type: 'assistant.message', seq: ++this.seq, anchor: attempt.id, turn: this.turn, step: this.step, attemptId: attempt.id, time: now(), blocks, canonical: true, ...(attempt.images.length === 0 ? {} : { images: attempt.images }) },
       { type: 'assistant.attempt.end', attemptId: attempt.id, outcome: 'committed' },
     ]
   }
@@ -224,10 +249,9 @@ export class AcpTranslator {
       events.push({ type: 'step.start', turn: this.turn, step: this.step })
     }
     this.afterTool = true
-    const name = call.title ?? call.kind ?? 'tool'
-    const tool: OpenTool = { step: this.step, name, input: call.rawInput ?? {}, status: 'pending', output: '' }
-    this.tools.set(call.toolCallId, tool)
-    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(tool.input), time: now() })
+    const name = acpToolName(call)
+    this.tools.set(call.toolCallId, { step: this.step, name, call: { toolCallId: call.toolCallId }, output: '' })
+    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(acpToolInput(call)), presentation: acpCallPresentation(call), time: now() })
     events.push(...this.toolUpdate(call))
     return events
   }
@@ -236,20 +260,15 @@ export class AcpTranslator {
     if (this.settledTools.has(call.toolCallId)) return []
     const tool = this.tools.get(call.toolCallId)
     if (tool === undefined) return call.status == null ? [] : this.toolCall({ ...call, status: call.status })
-    if (typeof call.title === 'string') tool.name = call.title
-    if (call.rawInput != null) tool.input = call.rawInput
-    if (call.rawOutput != null) tool.rawOutput = call.rawOutput
-    if (call.status != null) tool.status = call.status
-    if (call.content != null) tool.content = call.content
+    tool.call = { ...tool.call, ...Object.fromEntries(Object.entries(call).filter(([, value]) => value != null)) }
     // The wire replaces content, whereas tool.output only appends. Send
     // actual growth once; non-prefix replacements wait for the final result.
-    const text = toolContentText(tool.content)
+    const text = toolContentText(tool.call.content)
     const appended = text.startsWith(tool.output) ? text.slice(tool.output.length) : ''
     if (appended !== '') tool.output = text
     const events: AgentEvent[] = appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
-    const terminal = tool.status === 'completed' || tool.status === 'failed'
     // Raw output alone may still be followed by the formatted content (pi-acp).
-    if (this.live && terminal && text !== '') {
+    if (this.live && isTerminal(tool.call) && text !== '') {
       events.push(this.settle(call.toolCallId, tool, { kind: 'completed' }))
       this.tools.delete(call.toolCallId)
     }
@@ -260,7 +279,7 @@ export class AcpTranslator {
   private settleFinished(): AgentEvent[] {
     const events: AgentEvent[] = []
     for (const [callId, tool] of this.tools) {
-      if (tool.status !== 'completed' && tool.status !== 'failed') continue
+      if (!isTerminal(tool.call)) continue
       events.push(this.settle(callId, tool, { kind: 'completed' }))
       this.tools.delete(callId)
     }
@@ -268,15 +287,19 @@ export class AcpTranslator {
   }
 
   private settle(callId: string, tool: OpenTool, reason: TurnEndReason): AgentEvent {
-    const isError = tool.status !== 'completed'
-    const text = toolContentText(tool.content) || (typeof tool.rawOutput === 'string' ? tool.rawOutput : tool.rawOutput === undefined ? '' : JSON.stringify(tool.rawOutput))
-    const diffs = (tool.content ?? []).filter(item => item.type === 'diff')
+    const call = tool.call
+    const isError = call.status !== 'completed'
+    const text = toolContentText(call.content) || (typeof call.rawOutput === 'string' ? call.rawOutput : call.rawOutput === undefined ? '' : JSON.stringify(call.rawOutput))
+    const structured = toolStructured(call)
+    const images = toolImages(call)
     this.settledTools.add(callId)
     return {
       type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError, time: now(),
       content: text === '' ? [] : [{ type: 'text', text }], text,
-      ...(isError ? { errorText: tool.status === 'failed' ? text : reason.kind === 'completed' ? '' : reason.kind } : {}),
-      ...(diffs.length > 0 ? { structured: { diffs } } : {}),
+      ...(isError ? { errorText: call.status === 'failed' ? text : reason.kind === 'completed' ? '' : reason.kind } : {}),
+      ...(structured === undefined ? {} : { structured }),
+      ...(images.length === 0 ? {} : { images }),
+      presentation: acpResultPresentation(call, text, isError),
     }
   }
 

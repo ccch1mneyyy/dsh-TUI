@@ -12,6 +12,7 @@
  *   9. configOptions：完整快照、模式/模型/推理强度映射与动态能力增删。
  *  10. 认证：方法选择、终端方式说明、取消、并发与关闭，不重发失败输入。
  *  11. 预设的宿主身份、未安装提示、选择器禁用与启动记忆隔离。
+ *  12. 工具卡片与图片：kind 映射、参数别名、diff/终端/搜索结果、回放与工具内图片。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -33,6 +34,7 @@ import { verifyAcpClose } from './lib/acp-close-checks.js'
 import { verifyAcpConfig } from './lib/acp-config-checks.js'
 import { verifyAcpAuth } from './lib/acp-auth-checks.js'
 import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
+import { verifyAcpPresentation } from './lib/acp-presentation-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -347,6 +349,7 @@ try {
   checks += await verifyAcpClose()
   checks += await verifyAcpConfig()
   checks += await verifyAcpAuth()
+  checks += await verifyAcpPresentation()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
