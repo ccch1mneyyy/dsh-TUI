@@ -272,6 +272,8 @@ export function createInputDelivery(
         const view = local.facade(block.attachment)
         return view === undefined ? [] : [view]
       })
+      // Capture the startup backstop before submit can await a session change.
+      const starting = origin.session.status === 'starting'
       const result = await origin.session.submit({ text, blocks: message.content, clientMessageId: message.id, native: message, ...(images === undefined || images.length === 0 ? {} : { images }) }, placement)
       // A backend refusal need not emit pending.changed. Retire its preview
       // and attached context here, and show the refusal instead of queuing it.
@@ -279,9 +281,10 @@ export function createInputDelivery(
       // row instead (#1651), sent only when the user sends the dock.
       if (!result.accepted) {
         if (attach !== undefined) attachedByMessageId.delete(message.id)
-        // A backend that is certain it never ran the input asks for it back
-        // (`dropped`), like an ended session: keep the text as a dock row.
-        const hold = result.dropped === true || origin.session.status === 'disposed'
+        // `dropped` states that the input never ran. Ordinary input stays in
+        // the dock, while command refusals keep their notice. An ended
+        // session retains every refused input for retry.
+        const hold = origin.session.status === 'disposed' || (result.dropped === true && !starting && result.command !== true)
         untrackPending(message.id, hold)
         // A refusal with no reason is still a refusal: say so, or the send
         // looks successful while nothing was queued.
