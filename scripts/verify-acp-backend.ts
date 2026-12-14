@@ -15,6 +15,7 @@
  *  12. 工具卡片与图片：kind 映射、参数别名、diff/终端/搜索结果、回放与工具内图片。
  *  13. 用量：累计费用、上下文占用与 prompt 用量扩展字段，不合法的数值视为未知。
  *  14. stdio 分帧：超长整行持续丢弃至换行；合法 UTF-8、CRLF 和多行顺序保留。
+ *  15. 新建后直接订阅：不先读 history 也能收到 live 事件，不重放种子。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -167,6 +168,15 @@ try {
   const lent = await backend.open({ kind: 'create', cwd: dir }, { ...host, mcpServers: [{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }] })
   ok(lent.ref.sessionId === 'mcp:' + JSON.stringify([{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: [{ name: 'DSH_URL', value: 'http://127.0.0.1:1' }] }]), 'host MCP servers reach session/new as ACP stdio servers')
   await lent.dispose()
+
+  // a new session's host subscribes without reading history()
+  const direct = await backend.open({ kind: 'create', cwd: dir }, host)
+  const watched = record(direct)
+  const shown = watched.until('permission.request')
+  await direct.submit({ text: 'slow', clientMessageId: 'direct' }, 'turn')
+  await shown
+  ok(watched.events.some(e => e.type === 'user.message') && !watched.events.some(e => e.type === 'session.ready'), 'subscribing without history() delivers live events but not the setup seed')
+  await direct.dispose()
 
   // 1. open
   const session = await backend.open({ kind: 'create', cwd: dir }, host)

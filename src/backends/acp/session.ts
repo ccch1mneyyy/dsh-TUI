@@ -45,8 +45,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   const history: AgentEvent[] = []
   const permissions = new Map<string, { readonly view: PermissionRequestView; readonly settle: (outcome: AcpPermissionOutcome) => void }>()
   let status: AgentSessionStatus = 'starting'
-  // Everything before the first `history()` read is its seed; after it,
-  // events go to the subscribers (read history, then subscribe, in one tick).
+  // Buffer setup/replay until history is read or the first subscriber attaches.
+  // Subscribing starts live delivery without replaying the earlier seed.
   let seeded = false
   let sessionId = target.kind === 'resume' ? target.sessionId : ''
   let translator = new AcpTranslator(sessionId)
@@ -240,6 +240,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     subscribe(listener) {
       listeners.add(listener)
+      seeded = true
       return () => { listeners.delete(listener) }
     },
     async submit(input: AgentInput, placement: SubmitPlacement) {
