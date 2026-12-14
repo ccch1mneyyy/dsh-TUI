@@ -10,6 +10,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const message = JSON.parse(line)
   if (message.method === 'exit') return process.exit(0)
   if (message.method === 'pending') return
+  if (message.method === 'close-input') {
+    process.stdin.destroy()
+    try { require('node:fs').closeSync(0) } catch {}
+    setInterval(() => {}, 1000)
+  }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { pid: process.pid } }) + '\n')
 })
 `
@@ -54,6 +59,18 @@ export async function verifyAcpClose(): Promise<number> {
     assert.ok(gone(ready.pid), 'close after a natural exit also finishes')
     assert.equal(natural.exitCount(), 1)
     checks += 1
+
+    // The agent stays alive with its input closed: the next write fails, and nothing could ever answer.
+    // Windows keeps the child's pipe handle open, so the write never fails there.
+    if (process.platform !== 'win32') {
+      const deaf = connect()
+      const closedInput = await deaf.connection.request<{ pid: number }>('close-input', {})
+      const stuck = new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('a request to an agent with closed input never settled')), 5000).unref() })
+      await Promise.race([assert.rejects(deaf.connection.request('pending', {}), AcpClosedError), stuck])
+      await deaf.connection.close()
+      assert.ok(gone(closedInput.pid) && deaf.exitCount() === 1, 'an agent that closes its input is stopped and its requests rejected')
+      checks += 1
+    }
 
     for (const [name, launch] of [
       ['missing executable', { command: join(dir, 'missing-agent'), args: [], cwd: dir }],

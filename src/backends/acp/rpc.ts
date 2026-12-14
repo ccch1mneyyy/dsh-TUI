@@ -102,7 +102,11 @@ export class AcpConnection {
     this.child.stderr?.on('data', stderr)
     // A last line without a newline (a message just before exiting) still counts.
     this.child.stderr?.on('end', () => stderr('\n'))
-    this.child.stdin?.on('error', () => undefined)
+    // An agent that closes its input while still running can never be asked anything again.
+    this.child.stdin?.on('error', error => {
+      this.close().catch((closeError: Error) => this.finish({ code: null, signal: null, error: closeError }))
+      handlers.stderr(error.message)
+    })
     this.child.on('error', error => this.finish({ code: null, signal: null, error }))
     this.child.on('exit', (code, signal) => this.finish({ code, signal }))
     this.child.once('close', () => { this.processClosed = true })
