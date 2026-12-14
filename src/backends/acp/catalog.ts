@@ -1,4 +1,4 @@
-/** Session discovery uses a short-lived agent, without opening a conversation. */
+/** Session discovery borrows a live connection or initializes a temporary agent. */
 import { basename } from 'node:path'
 import type { BackendHost, SessionCatalog, SessionListScope } from '../../agent/backend.js'
 import type { SessionSummary } from '../../agent/index.js'
@@ -7,9 +7,10 @@ import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 
 const QUERY_TIMEOUT_MS = 10_000
 
-/** Negotiated capabilities and auth methods for one executable version. */
+/** Negotiation and current session connections for one executable version. */
 export interface AcpDiscovery {
   init?: AcpInitializeResult
+  connections?: Map<AcpConnection, AcpInitializeResult>
 }
 
 /** Capability objects advertise support; omitted, null, and malformed values do not. */
@@ -17,9 +18,14 @@ const advertised = (value: unknown): boolean => typeof value === 'object' && val
 export const supportsAcpList = (init: AcpInitializeResult): boolean => advertised(init.agentCapabilities?.sessionCapabilities?.list)
 export const supportsAcpResume = (init: AcpInitializeResult): boolean => advertised(init.agentCapabilities?.sessionCapabilities?.resume)
 
-/** The deadline covers initialization and every page; all paths release the process. */
-export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use: (connection: AcpConnection, init: AcpInitializeResult) => Promise<T>): Promise<T> {
-  const connection = new AcpConnection(launch, {
+/** The deadline covers every page; only a process created here is closed here. */
+export async function withAcpAgent<T>(
+  launch: AcpLaunch,
+  host: BackendHost,
+  use: (connection: AcpConnection, init: AcpInitializeResult, signal: AbortSignal) => Promise<T>,
+  borrowed?: { connection: AcpConnection; init: AcpInitializeResult },
+): Promise<T> {
+  const connection = borrowed?.connection ?? new AcpConnection(launch, {
     notification() {},
     request(method) { return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`)) },
     stderr(line) {
@@ -30,29 +36,33 @@ export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use:
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   let active = true
+  const controller = new AbortController()
   try {
     return await Promise.race([
       (async () => {
-        const init = await connection.request<AcpInitializeResult>('initialize', {
+        const init = borrowed?.init ?? await connection.request<AcpInitializeResult>('initialize', {
           protocolVersion: ACP_PROTOCOL_VERSION,
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
           clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
-        })
+        }, undefined, undefined, controller.signal)
         if (!active) throw new Error('ACP session discovery timed out')
         if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new Error(`Unsupported ACP protocol version: ${init.protocolVersion}`)
-        return use(connection, init)
+        return use(connection, init, controller.signal)
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           active = false
-          reject(new Error('ACP session discovery timed out'))
+          const error = new Error('ACP session discovery timed out')
+          controller.abort(error)
+          reject(error)
         }, QUERY_TIMEOUT_MS)
       }),
     ])
   } finally {
     active = false
     clearTimeout(timer)
-    await connection.close()
+    controller.abort()
+    if (borrowed === undefined) await connection.close()
   }
 }
 
@@ -85,8 +95,15 @@ function sessionSummary(value: unknown, backendId: string): SessionSummary | und
 export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: BackendHost, discovery: AcpDiscovery = {}): SessionCatalog {
   return {
     list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
-      if (discovery.init !== undefined && !supportsAcpList(discovery.init)) return Promise.resolve([])
-      return withAcpAgent(launch, host, async (connection, init) => {
+      let borrowed: { connection: AcpConnection; init: AcpInitializeResult } | undefined
+      let live = false
+      for (const [connection, init] of discovery.connections ?? []) {
+        if (!connection.alive) continue
+        live = true
+        if (supportsAcpList(init)) borrowed = { connection, init }
+      }
+      if (borrowed === undefined && (live || (discovery.init !== undefined && !supportsAcpList(discovery.init)))) return Promise.resolve([])
+      return withAcpAgent(launch, host, async (connection, init, signal) => {
         discovery.init = init
         if (!supportsAcpList(init)) return []
         const cwd = scope.allProjects === true ? undefined : scope.cwd ?? host.cwd
@@ -94,11 +111,19 @@ export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: Bac
         const cursors = new Set<string>()
         let cursor: string | undefined
         const snapshot = (): SessionSummary[] => [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+        const current = (): void => {
+          signal.throwIfAborted()
+          if (borrowed !== undefined && (!connection.alive || discovery.connections?.get(connection) !== init)) {
+            throw new Error('ACP session discovery connection is no longer current')
+          }
+        }
         for (;;) {
+          current()
           const result = await connection.request<unknown>('session/list', {
             ...(cwd === undefined ? {} : { cwd }),
             ...(cursor === undefined ? {} : { cursor }),
-          })
+          }, undefined, undefined, signal)
+          current()
           if (typeof result !== 'object' || result === null || !Array.isArray((result as Record<string, unknown>).sessions)) {
             throw new Error(`${backendId}: session/list returned no sessions array`)
           }
@@ -115,7 +140,7 @@ export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: Bac
           cursor = page.nextCursor
           cursors.add(cursor)
         }
-      })
+      }, borrowed)
     },
   }
 }

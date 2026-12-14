@@ -105,17 +105,24 @@ export class AcpConnection {
     this.child.once('close', () => { this.processClosed = true })
   }
 
-  get alive(): boolean { return !this.closed }
+  get alive(): boolean { return !this.closed && this.closing === undefined }
 
   /** `receive`/`receiveError` apply the agent's reply synchronously, in wire
    * order with notifications. A closed process is not a reply: it reaches
-   * `handlers.exit` first and only rejects the promise. */
-  request<T>(method: string, params: unknown, receive?: (result: T) => void, receiveError?: (error: AcpRpcError) => void): Promise<T> {
+   * `handlers.exit` first and only rejects the promise. Aborting only drops
+   * this local waiter; it neither cancels a session nor closes the process. */
+  request<T>(method: string, params: unknown, receive?: (result: T) => void, receiveError?: (error: AcpRpcError) => void, signal?: AbortSignal): Promise<T> {
     if (this.closed) return Promise.reject(new AcpClosedError(`${method}: agent process is not running`))
+    if (signal?.aborted) return Promise.reject(signal.reason)
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
+      const abort = (): void => {
+        this.pending.delete(id)
+        reject(signal?.reason)
+      }
       this.pending.set(id, {
         resolve: value => {
+          signal?.removeEventListener('abort', abort)
           try {
             receive?.(value as T)
             resolve(value as T)
@@ -124,6 +131,7 @@ export class AcpConnection {
           }
         },
         reject: error => {
+          signal?.removeEventListener('abort', abort)
           try {
             if (error instanceof AcpRpcError) receiveError?.(error)
             reject(error)
@@ -132,6 +140,7 @@ export class AcpConnection {
           }
         },
       })
+      signal?.addEventListener('abort', abort, { once: true })
       this.write({ jsonrpc: '2.0', id, method, params })
     })
   }

@@ -67,13 +67,18 @@ Pi RPC turn after a failure.
 
 Detection only resolves the executable and reads its configured version; it does
 not start the ACP server. An installed agent exposes `catalog` immediately. The
-first list initializes a short-lived process and caches capabilities and auth
-methods by executable path and version within that backend instance. Real session
-initialization also fills this cache. Missing `sessionCapabilities.list` yields an
+catalog borrows the most recently established live connection advertising list
+support for that executable path and version, retaining its authentication.
+Replaced, disposed, or exited connections are no longer borrowed. With no live
+connection, listing initializes a short-lived process and caches capabilities and
+auth methods within that backend instance. Real session initialization also fills
+this cache. Missing `sessionCapabilities.list` yields an
 empty list without more probes for that version; handshake failures still reject.
-After initialization, listing
-only reads `session/list`, follows opaque pagination cursors, enforces an overall
-timeout, and closes the process. Missing transcript, lineage, and token counts
+Listing only reads `session/list`, follows opaque pagination cursors, and enforces
+an overall timeout. Timeout removes only that query's waiters; late replies cannot
+publish more rows. A borrowed connection stays open and no session cancellation
+is sent. Only a temporary process created by the query is closed. Missing
+transcript, lineage, and token counts
 remain unknown. Titles do not become invented history, and probing does not
 create a session.
 
