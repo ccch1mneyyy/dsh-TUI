@@ -13,7 +13,7 @@
 import type { AgentEvent, ContentBlockView, CostReport, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
 import { acpImage } from './images.js'
-import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName } from './presentation.js'
+import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName, type AcpPresentationPaths } from './presentation.js'
 import { acpCost, acpPromptUsage, tokenCount } from './usage.js'
 
 const now = (): number => Date.now()
@@ -93,7 +93,7 @@ export class AcpTranslator {
   /** The last cumulative session cost the agent reported. */
   private cost: CostReport | undefined
 
-  constructor(private readonly sessionId: string) {}
+  constructor(private readonly sessionId: string, private readonly paths?: AcpPresentationPaths) {}
 
   get currentTurn(): number { return this.turn }
 
@@ -264,7 +264,7 @@ export class AcpTranslator {
     this.afterTool = true
     const name = acpToolName(call)
     this.tools.set(call.toolCallId, { step: this.step, name, call: { toolCallId: call.toolCallId }, output: '' })
-    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(acpToolInput(call)), presentation: acpCallPresentation(call), time: now() })
+    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(acpToolInput(call)), presentation: acpCallPresentation(call, this.paths), time: now() })
     events.push(...this.toolUpdate(call))
     return events
   }
@@ -312,7 +312,7 @@ export class AcpTranslator {
       ...(isError ? { errorText: call.status === 'failed' ? text : reason.kind === 'completed' ? '' : reason.kind } : {}),
       ...(structured === undefined ? {} : { structured }),
       ...(images.length === 0 ? {} : { images }),
-      presentation: acpResultPresentation(call, text, isError),
+      presentation: acpResultPresentation(call, text, isError, this.paths),
     }
   }
 

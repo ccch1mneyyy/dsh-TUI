@@ -6,8 +6,8 @@ import { AcpTranslator } from '../../src/backends/acp/translate.js'
 export async function verifyAcpPresentation(): Promise<number> {
   let checks = 0
   const check = (value: unknown, label: string): void => { assert.ok(value, label); checks += 1 }
-  const settle = (call: AcpToolCallFields, update: Partial<AcpToolCallFields> = {}): AgentEvent[] => {
-    const translator = new AcpTranslator('cards')
+  const settle = (call: AcpToolCallFields, update: Partial<AcpToolCallFields> = {}, paths?: { readonly cwd: string; readonly home: string }): AgentEvent[] => {
+    const translator = new AcpTranslator('cards', paths)
     return [
       ...translator.update({ sessionUpdate: 'tool_call', ...call }),
       ...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: call.toolCallId, status: 'completed', ...update }),
@@ -66,6 +66,22 @@ export async function verifyAcpPresentation(): Promise<number> {
   check(late.some(e => e.type === 'tool.call' && e.presentation?.card === 'generic') && late.some(e => e.type === 'tool.result' && e.presentation?.card === 'diff'), 'result-only diff upgrades a generic card')
   const read = settle({ toolCallId: 'read', kind: 'read', locations: [{ path: diff.path }] }, { content: [{ type: 'content', content: { type: 'text', text: 'file body' } }] })
   check(read.some(e => e.type === 'tool.result' && e.presentation?.card === 'read' && e.presentation.path === diff.path && e.presentation.content?.[0]?.text === 'file body'), 'read pairs observed path and text')
+  const checkPath = (path: string, shown: string, paths: { readonly cwd: string; readonly home: string }, location = false): void => {
+    const input: AcpToolCallFields = { toolCallId: 'path', kind: 'read', title: `File ${path}`, rawInput: location ? { keep: true } : { file_path: path, keep: true }, ...(location ? { locations: [{ path }] } : {}) }
+    const events = settle(input, { content: [{ type: 'content', content: { type: 'text', text: 'file body' } }] }, paths)
+    const called = events.find(e => e.type === 'tool.call')
+    const ended = events.find(e => e.type === 'tool.result')
+    assert.deepEqual({
+      call: called?.type === 'tool.call' && called.presentation?.card === 'generic' ? [called.presentation.title, called.presentation.filePath] : undefined,
+      result: ended?.type === 'tool.result' && ended.presentation?.card === 'read' ? [ended.presentation.title, ended.presentation.path] : undefined,
+      args: called?.type === 'tool.call' ? JSON.parse(called.argsJson) : undefined,
+    }, { call: [`Read ${shown}`, shown], result: [`Read ${shown}`, shown], args: { file_path: path, path, keep: true } }, 'read path display and file target: ' + path)
+    checks += 1
+  }
+  checkPath('/work/project/src/中文 file.ts', 'src/中文 file.ts', { cwd: '/work/project', home: '/home/person' })
+  checkPath('/shared/data.json', '/shared/data.json', { cwd: '/work/project', home: '/home/person' })
+  checkPath('C:\\Users\\Person\\.gemini\\guide.txt', '~/.gemini/guide.txt', { cwd: 'D:\\code\\project', home: 'C:\\Users\\Person' })
+  checkPath('/C:/shared/data.json', 'C:/shared/data.json', { cwd: 'C:/work/project', home: 'C:/Users/Person' }, true)
   const search = settle({ toolCallId: 'search', kind: 'search', rawInput: { query: 'needle' } }, { rawOutput: { paths: ['a.txt', '中文.txt'], total: 2, truncated: false } })
   check(search.some(e => e.type === 'tool.call' && JSON.parse(e.argsJson).pattern === 'needle') && search.some(e => e.type === 'tool.result' && e.presentation?.card === 'search' && e.presentation.shape === 'paths' && e.presentation.total === 2), 'explicit search shape and pattern map')
   const unknownSearch = settle({ toolCallId: 'search-unknown', kind: 'search' }, { rawOutput: { paths: ['a.txt'] } })

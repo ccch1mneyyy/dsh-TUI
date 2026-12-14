@@ -1,8 +1,14 @@
+import { posix, win32 } from 'node:path'
 import type { ToolCallPresentation, ToolPresentationMeta, ToolResultPresentation } from '../../agent/presentation.js'
 import type { AcpToolCallFields } from './protocol.js'
 
 const record = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
+
+export interface AcpPresentationPaths {
+  readonly cwd: string
+  readonly home: string
+}
 
 /** agy reports an MCP call as title `MCP Tool <tool>` with rawInput `{ ServerName, ToolName, Arguments }`. */
 function mcpTool(call: AcpToolCallFields): { name: string; title: string; args: unknown } | undefined {
@@ -58,10 +64,32 @@ function title(call: AcpToolCallFields): string {
   return call.title ?? string(input?.file_path) ?? string(input?.pattern) ?? acpToolName(call)
 }
 
-export function acpCallPresentation(call: AcpToolCallFields): ToolCallPresentation {
+/** A single-file read shows its path relative to cwd (else under `~/`); the card opens that same path. */
+function readPath(call: AcpToolCallFields, context: AcpPresentationPaths | undefined): string | undefined {
+  if (context === undefined || call.kind !== 'read' || (call.locations?.length ?? 0) > 1) return undefined
+  const reported = string(record(acpToolInput(call))?.file_path)
+  if (!reported || /^[a-z][a-z\d+.-]*:\/\//iu.test(reported)) return undefined
+  const windows = win32.isAbsolute(context.cwd) && !posix.isAbsolute(context.cwd)
+  const paths = windows ? win32 : posix
+  // agy can report `C:/x` as the URL pathname `/C:/x`.
+  const absolute = paths.resolve(context.cwd, windows ? reported.replace(/^\/(?=[A-Za-z]:[\\/])/u, '') : reported)
+  const slashes = (path: string): string => windows ? path.replace(/\\/gu, '/') : path
+  const under = (base: string): string | undefined => {
+    const relative = paths.relative(base, absolute)
+    return relative === '..' || relative.startsWith('..' + paths.sep) || paths.isAbsolute(relative) ? undefined : slashes(relative)
+  }
+  const local = under(context.cwd)
+  if (local !== undefined) return local || '.'
+  const home = under(context.home)
+  if (home !== undefined) return home === '' ? '~' : '~/' + home
+  return slashes(absolute)
+}
+
+export function acpCallPresentation(call: AcpToolCallFields, paths?: AcpPresentationPaths): ToolCallPresentation {
   const mcp = mcpTool(call)
   if (mcp !== undefined) return { card: 'generic', title: mcp.title, category: 'other' }
-  const label = title(call)
+  const filePath = readPath(call, paths)
+  const label = filePath === undefined ? title(call) : `Read ${filePath}`
   const meta = kind(call)[1]
   if (call.kind === 'execute') {
     const cwd = string(record(call.rawInput)?.cwd)
@@ -69,7 +97,7 @@ export function acpCallPresentation(call: AcpToolCallFields): ToolCallPresentati
   }
   const diffs = acpDiffs(call)
   if (diffs.length > 0 && ['edit', 'delete', 'move'].includes(call.kind ?? '')) return { card: 'diff', title: label, diffs, ...meta }
-  return { card: 'generic', title: label, ...meta }
+  return { card: 'generic', title: label, ...(filePath === undefined ? {} : { filePath }), ...meta }
 }
 
 function searchResult(raw: unknown): Extract<ToolResultPresentation, { card: 'search' }> | undefined {
@@ -94,13 +122,14 @@ function searchResult(raw: unknown): Extract<ToolResultPresentation, { card: 'se
   return { card: 'search', shape: 'matches', files, total: result.total, truncated: result.truncated }
 }
 
-export function acpResultPresentation(call: AcpToolCallFields, text: string, isError: boolean): ToolResultPresentation {
+export function acpResultPresentation(call: AcpToolCallFields, text: string, isError: boolean, paths?: AcpPresentationPaths): ToolResultPresentation {
   const content = text === '' ? [] : [{ type: 'text', text }]
   const mcp = mcpTool(call)
   if (mcp !== undefined) return { card: 'generic', title: mcp.title, content, category: 'other' }
-  const label = title(call)
+  const filePath = readPath(call, paths)
+  const label = filePath === undefined ? title(call) : `Read ${filePath}`
   const meta = kind(call)[1]
-  const generic: ToolResultPresentation = { card: 'generic', title: label, content, ...meta }
+  const generic: ToolResultPresentation = { card: 'generic', title: label, content, ...(filePath === undefined ? {} : { filePath }), ...meta }
   const diffs = acpDiffs(call)
   if (diffs.length > 0) return { card: 'diff', title: label, diffs, ...meta }
   const hasText = call.content?.some(item => item.type === 'content' && item.content.type === 'text') === true || typeof call.rawOutput === 'string'
@@ -109,7 +138,7 @@ export function acpResultPresentation(call: AcpToolCallFields, text: string, isE
     return { card: 'terminal', title: label, output: text, ...meta }
   }
   if (call.kind === 'read' && hasText && !isError) {
-    const path = string(record(acpToolInput(call))?.file_path)
+    const path = filePath ?? string(record(acpToolInput(call))?.file_path)
     if (path !== undefined && (call.locations?.length ?? 0) <= 1) return { card: 'read', title: label, path, content, ...meta }
   }
   if (call.kind === 'search' && !isError) {
