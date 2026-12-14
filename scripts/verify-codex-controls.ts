@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict'
 import type { AgentEvent } from '../src/agent/events.js'
 import { getLang, setLang } from '../src/i18n.js'
-import { memoryCodexPrefs } from '../src/backends/codex/prefs.js'
+import { memoryCodexChannels, type CodexChannels } from '../src/backends/codex/channels.js'
+import { memoryCodexPrefs, type CodexPrefs } from '../src/backends/codex/prefs.js'
 import { CLIENT, NOTIFY } from '../src/backends/codex/protocol/index.js'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -22,6 +23,7 @@ const sourceUrl = (path: string): string => pathToFileURL(resolve(runtimeRoot, p
 const { createCodexHub } = await import(sourceUrl('src/backends/codex/rpc/hub.js')) as typeof import('../src/backends/codex/rpc/hub.js')
 const { createCodexControls } = await import(sourceUrl('src/backends/codex/session/controls.js')) as typeof import('../src/backends/codex/session/controls.js')
 const { openCodexSession } = await import(sourceUrl('src/backends/codex/session/session.js')) as typeof import('../src/backends/codex/session/session.js')
+const { prepareCodexRuntime } = await import(sourceUrl('src/backends/codex/backend.js')) as typeof import('../src/backends/codex/backend.js')
 const runtimeI18n = await import(sourceUrl('src/i18n.js')) as typeof import('../src/i18n.js')
 runtimeI18n.setLang('en')
 let passed = 0
@@ -70,6 +72,87 @@ async function scenario(name: string, run: () => Promise<void>): Promise<void> {
   console.log('\n' + name)
   try { await run() } catch (error) { failures.push(name); console.error('FAIL', name, error) }
 }
+
+let channelFixtureId = 0
+async function channelFixture(channels: CodexChannels, prefs: CodexPrefs, options: { readonly resume?: boolean; duringPrepare?(): void } = {}) {
+  const fake = createFakeAppServer()
+  const clock = manualClock()
+  const target = options.resume ? { kind: 'resume' as const, sessionId: THREAD, cwd: CWD } : { kind: 'create' as const, cwd: CWD }
+  const host = { cwd: CWD, debug: () => {}, warn: () => {}, locale: getLang }
+  fake.on(CLIENT.configRead, () => ({ config: { model_provider: 'relay' } }))
+  fake.on(CLIENT.accountRead, () => ({ account: null, requiresOpenaiAuth: false }))
+  const answer = (params: Rec): Rec => threadAnswer({ model: params.model ?? 'native-model', initialTurnsPage: { data: [], nextCursor: null } })
+  fake.on(CLIENT.threadStart, answer)
+  fake.on(CLIENT.threadResume, answer)
+  fake.on(CLIENT.threadUnsubscribe, () => ({}))
+  fake.on(CLIENT.modelList, () => ({ data: [], nextCursor: null }))
+  fake.on(CLIENT.threadSettingsUpdate, () => ({}))
+  const preparing = prepareCodexRuntime(target, host, {
+    channels, env: {}, executable: { path: '/fake/channel-models-' + ++channelFixtureId, source: 'env', version: '0.177.4' },
+    hubDeps: { transportFactory: fake.transportFactory, clock },
+  })
+  options.duringPrepare?.()
+  const runtime = await preparing
+  let session: Awaited<ReturnType<typeof openCodexSession>>
+  try { session = await openCodexSession({ ...runtime, target, prefs, host, clock }) }
+  catch (error) { await runtime.hub.close(); throw error }
+  const last = (method: string): Rec => fake.requests.filter(request => request.method === method).at(-1)?.params ?? {}
+  return { fake, clock, runtime, session, last, close: async () => { await session.dispose(); await runtime.hub.close() } }
+}
+
+const channelProfiles = () => [
+  { id: 'a', name: 'Channel A', baseUrl: 'http://localhost:18801/v1', models: { alias: 'served-a', 'served-a': 'other-a' } },
+  { id: 'b', name: 'Channel B', baseUrl: 'http://localhost:18802/v1', models: { alias: 'served-b' } },
+]
+
+await scenario('remembered channel aliases resolve on create and explicit resume', async () => {
+  const store = memoryCodexChannels({ active: 'a', channels: channelProfiles() })
+  const prefs = memoryCodexPrefs()
+  const first = await channelFixture(store, prefs)
+  try {
+    check('channel without a remembered model keeps native default selection', Object.hasOwn(first.last(CLIENT.threadStart), 'model'), false)
+    await first.session.capabilities.models!.set({ model: 'alias' })
+    check('channel selection sends actual model and persists alias', [first.last(CLIENT.threadSettingsUpdate).model, prefs.read().model], ['served-a', 'alias'])
+  } finally { await first.close() }
+  for (const resume of [false, true]) {
+    const reopened = await channelFixture(store, prefs, { resume })
+    try {
+      check('remembered alias translated once on ' + (resume ? 'resume' : 'create'), reopened.last(resume ? CLIENT.threadResume : CLIENT.threadStart).model, 'served-a')
+      check('opening leaves the remembered alias intact ' + resume, prefs.read().model, 'alias')
+    } finally { await reopened.close() }
+  }
+  for (const value of ['unmapped-model', 'served-b']) {
+    const direct = await channelFixture(store, memoryCodexPrefs({ model: value }))
+    try { check('unmapped model remains unchanged: ' + value, direct.last(CLIENT.threadStart).model, value) }
+    finally { await direct.close() }
+  }
+  const native = await channelFixture(memoryCodexChannels(), memoryCodexPrefs({ model: 'alias' }))
+  try { check('native session does not borrow a channel mapping', native.last(CLIENT.threadStart).model, 'alias') }
+  finally { await native.close() }
+})
+
+await scenario('channel models stay with the route captured before initialization', async () => {
+  const store = memoryCodexChannels({ active: 'a', channels: channelProfiles() })
+  const prefs = memoryCodexPrefs({ model: 'alias' })
+  const first = await channelFixture(store, prefs, { duringPrepare: () => store.setActive('b') })
+  try {
+    check('initialization keeps the A endpoint', first.fake.spawns[0]!.args.some(arg => arg.endsWith('.base_url="http://localhost:18801/v1"')))
+    check('initialization keeps the A model', first.last(CLIENT.threadStart).model, 'served-a')
+    check('old session lists its own captured aliases', (await first.session.capabilities.models!.list()).find(row => row.id === 'alias')?.label, 'served-a')
+    await first.session.capabilities.models!.set({ model: 'alias' })
+    check('old session sends its own actual model after a global switch', first.last(CLIENT.threadSettingsUpdate).model, 'served-a')
+    first.fake.crash()
+    await settle()
+    first.clock.advance(1000)
+    await first.fake.waitForRequest(CLIENT.threadResume)
+    check('reconnect uses the resolved actual model without remapping', first.last(CLIENT.threadResume).model, 'served-a')
+    const next = await channelFixture(store, prefs)
+    try {
+      check('new session uses the new endpoint', next.fake.spawns[0]!.args.some(arg => arg.endsWith('.base_url="http://localhost:18802/v1"')))
+      check('new session resolves the remembered alias in the new channel', next.last(CLIENT.threadStart).model, 'served-b')
+    } finally { await next.close() }
+  } finally { await first.close() }
+})
 
 await scenario('models pagination/cache/mapping + effort defaults', async () => {
   const f = await fixture({ configure: fake => fake.on(CLIENT.modelList, params => params.cursor === undefined
