@@ -523,6 +523,7 @@ async function verifyAgyAuthentication(): Promise<number> {
     await preserved.submit({ text: 'old session still usable', clientMessageId: 'preserved' }, 'turn')
     await preserveEvents.until(() => preserveEvents.events.some(event => event.type === 'turn.end'))
     ok(restore.trace().filter(row => row.method === 'session/prompt').at(-1)?.keyTag === 'one' && preserveEvents.events.some(event => event.type === 'turn.end' && event.reason.kind === 'completed'), 'the previous authenticated process remains usable after candidate restore fails')
+    restoreEnv.GEMINI_API_KEY = 'fixture-key-one'
     await preservedBackend.detect(restore.host)
     ok((await preservedBackend.catalog!.list())[0]?.title.text === 'one'
       && restore.trace().at(-1)?.pid === restore.trace().find(row => row.method === 'session/new')?.pid,

@@ -63,7 +63,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let authentication: ReturnType<typeof createAcpAuth>
   const agy = agentKey === 'agy'
   const savedMethod = agy ? selectedAgyAuth(host, launch) : undefined
-  const initialLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
+  const selectedLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
+  const initialLaunch = { ...selectedLaunch, env: { ...selectedLaunch.env } }
   const candidates = new Set<AcpConnection>()
 
   const publish = createAcpEventEmitter(listeners)
@@ -244,7 +245,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     locale: () => host.locale(), idle: () => status === 'idle',
     authenticate: (methodId, ask) => agy
       ? authenticateAgy(methodId, launch, host, ask, async (next, id, signal, confirmed) => {
-        const candidate = startConnection(next)
+        const env = { ...next.env }
+        const candidate = startConnection({ ...next, env })
         candidates.add(candidate)
         const abort = (): void => { void candidate.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
         signal.addEventListener('abort', abort, { once: true })
@@ -271,7 +273,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             init = candidateInit
             discovery.init = init
             discovery.connections ??= new Map()
-            discovery.connections.set(connection, { init, host })
+            discovery.connections.set(connection, { init, host, env })
             const settled = [...settleAll(), ...translator.connectionReplaced()]
             status = 'idle'
             emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])
@@ -345,7 +347,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   if (connection.alive) {
     discovery.connections ??= new Map()
-    discovery.connections.set(connection, { init, host })
+    discovery.connections.set(connection, { init, host, env: initialLaunch.env })
   }
   return {
     ref: { backendId, sessionId },

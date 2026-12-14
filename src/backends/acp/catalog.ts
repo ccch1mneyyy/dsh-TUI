@@ -10,7 +10,7 @@ const QUERY_TIMEOUT_MS = 10_000
 /** Negotiation and current session connections for one executable version. */
 export interface AcpDiscovery {
   init?: AcpInitializeResult
-  connections?: Map<AcpConnection, { readonly init: AcpInitializeResult; readonly host: BackendHost }>
+  connections?: Map<AcpConnection, { readonly init: AcpInitializeResult; readonly host: BackendHost; readonly env: Readonly<Record<string, string>> }>
 }
 
 /** One explicit detect/open selection, captured once by each listing. */
@@ -101,19 +101,22 @@ function sessionSummary(value: unknown, backendId: string): SessionSummary | und
 
 export function createAcpCatalog(backendId: string, getContext: () => AcpCatalogContext | undefined): SessionCatalog {
   return {
-    list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
+    async list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
       const context = getContext()
       if (context === undefined) return Promise.reject(new Error(`${backendId}: session catalog is unavailable`))
       const { launch, host, discovery } = context
+      // Resolve host getters once for this query, including a temporary fallback.
+      const env = { ...launch.env }
       let borrowed: { connection: AcpConnection; init: AcpInitializeResult } | undefined
       let live = false
-      for (const [connection, { init, host: owner }] of discovery.connections ?? []) {
-        if (owner !== host || !connection.alive) continue
+      for (const [connection, { init, host: owner, env: started }] of discovery.connections ?? []) {
+        if (owner !== host || !connection.alive || Object.keys(env).length !== Object.keys(started).length
+          || Object.entries(env).some(([name, value]) => started[name] !== value)) continue
         live = true
         if (supportsAcpList(init)) borrowed = { connection, init }
       }
       if (borrowed === undefined && (live || (discovery.init !== undefined && !supportsAcpList(discovery.init)))) return Promise.resolve([])
-      return withAcpAgent(launch, host, async (connection, init, signal) => {
+      return withAcpAgent({ ...launch, env }, host, async (connection, init, signal) => {
         discovery.init = init
         if (!supportsAcpList(init)) return []
         const cwd = scope.allProjects === true ? undefined : scope.cwd ?? host.cwd
