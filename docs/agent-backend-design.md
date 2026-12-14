@@ -392,7 +392,8 @@ diff 结果规范为 `{ path, oldText, newText }`，未知旧文本为 `null`，
 可选 signal 取消初始化阶段；返回句柄后的取消由问卷或 dispose 负责。这样首次
 `session/new` 要求认证时，登录不会等待一个尚未返回的聊天会话，也不需要假 session id。
 
-`methods` 每项为 `{ id, name, description, requiresKey, providesLink }`，来自 agent 实际
+`methods` 每项为 `{ id, name, label, description, requiresKey, providesLink }`，label 保留 agent
+声明的 name，供主机登录页显示；name 字段继续兼容已有调用方。列表来自 agent 实际
 声明；只有 `gemini-api-key` 标记 `requiresKey: true`。`providesLink` 当前均为 false：
 它表示本客户端能否交付链接，不是断言 agent 不会在主机打开浏览器。
 `login()` 返回 true 只说明本次认证请求完成，false 表示取消，失败抛错；不证明账户身份、
@@ -409,7 +410,9 @@ methodId；有 `host.dataDir` 时持久化，没有时仅在同一 host 对象�
 
 已打开 agy 会话的 `/login` 复用这条问卷与存储路线。候选进程先初始化、认证，再按声明
 恢复同一个真实 session id；恢复回复处才接替旧连接。加载回放不再次加入现有历史，
-回复后的实时通知继续进入原翻译器。失败时保留旧连接，取消只关闭候选进程；没有自动
+回复后的实时通知继续进入原翻译器。接替时先取消旧连接的待处理审批、收口其缓冲用户
+内容和未结束回合，再发出结算事件；新连接紧接着提出的审批仍归新连接。失败时保留
+旧连接及其有效审批，取消只关闭候选进程；没有自动
 新建会话、重发 prompt 或切到别的协议。Key 已保存与候选认证/恢复成功仍是不同结果。
 
 Google 的 `oauth-personal` 只发送已声明的方法，由 agent 拥有浏览器流程；当前官方

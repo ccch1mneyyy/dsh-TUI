@@ -17,6 +17,8 @@ const memory = new WeakMap<BackendHost, string>()
 export interface AgyAuthMethodView {
   readonly id: string
   readonly name: string
+  /** Display label for hosts; preserves the agent-advertised name. */
+  readonly label: string
   readonly description: string
   readonly requiresKey: boolean
   /** True only when this client can actually deliver a login URL. */
@@ -83,7 +85,7 @@ export function supportsAgyLogout(init: AcpInitializeResult): boolean {
  * fresh process with this launch, and respect cancellation before adopting it. */
 export async function authenticateAgy(methodId: string, launch: AcpLaunch, host: BackendHost, ask: AcpAuthAsk,
   emit: (events: readonly AgentEvent[]) => void,
-  run: (launch: AcpLaunch, methodId: string, signal: AbortSignal, confirmed: () => void) => Promise<void>,
+  run: (launch: AcpLaunch, methodId: string, signal: AbortSignal, confirmed: () => () => void) => Promise<void>,
 ): Promise<boolean> {
   const text = (key: Parameters<typeof acpText>[1]) => acpText(host.locale(), key)
   let authenticatedLaunch: AcpLaunch
@@ -115,7 +117,8 @@ export async function authenticateAgy(methodId: string, launch: AcpLaunch, host:
       // Once the agent's success is adopted, cancellation must not kill the
       // newly active process while the previous process is being reaped.
       finished = true
-      waiting.withdraw()
+      // The owner retires old work before notifying synchronous UI listeners.
+      return waiting.withdraw
     })
     if (controller.signal.aborted) return false
     return true
@@ -190,7 +193,7 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
     throw error
   } finally { signal?.removeEventListener('abort', abort) }
   const methods = acpAuthMethods(init.authMethods).map(method => ({
-    id: method.id, name: method.name, description: typeof method.description === 'string' ? method.description : '',
+    id: method.id, name: method.name, label: method.name, description: typeof method.description === 'string' ? method.description : '',
     requiresKey: method.id === 'gemini-api-key', providesLink: false,
   }))
   auth = createAcpAuth(init.authMethods, {
@@ -207,10 +210,11 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
         await agent.request('authenticate', { methodId: id })
         signal.throwIfAborted()
         if (closed) throw new Error('Authentication handle was closed')
-        confirmed()
+        const releaseQuestion = confirmed()
         const previous = current
         current = agent
         init = candidate
+        releaseQuestion()
         await close(previous).catch(() => host.warn(acpText(host.locale(), 'agy-close-failed')))
       } finally {
         signal.removeEventListener('abort', cancel)

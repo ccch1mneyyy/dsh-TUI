@@ -171,8 +171,10 @@ the returned handle uses question cancellation or dispose. A first-time login
 therefore does not await a conversation that itself requires authentication,
 and no synthetic session ID is needed.
 
-`methods` contains `{ id, name, description, requiresKey, providesLink }` from
-the actual advertisement. Only `gemini-api-key` requires a key. `providesLink`
+`methods` contains `{ id, name, label, description, requiresKey, providesLink }`
+from the actual advertisement. `label` preserves the advertised name for host
+login pages; `name` remains compatible with existing callers. Only
+`gemini-api-key` requires a key. `providesLink`
 is currently false for all methods: it describes this client's URL delivery,
 not whether the agent opens a browser on the host. `login()` returns true when
 this request completes, false when cancelled, and rejects on failure. It does
@@ -195,8 +197,11 @@ keeping the stored key for a later explicit choice.
 An already-open agy session uses the same flow for `/login`. A candidate process
 initializes, authenticates, and restores the same real session ID before taking
 over at the restore response. Replay is not appended again; later live updates
-use the existing translator. Failure keeps the old connection. Cancellation
-closes the candidate. Neither path creates a replacement conversation, retries
+use the existing translator. Adoption first cancels old pending approvals and
+seals buffered user content and unfinished turns before publishing settlements.
+An immediately following approval from the replacement belongs to that new
+connection. Failure keeps the old connection and its valid approvals.
+Cancellation closes the candidate. Neither path creates a replacement conversation, retries
 the prompt, or switches protocol. Saving a key and completing authentication
 and restoration remain separate outcomes.
 

@@ -201,6 +201,12 @@ export class AcpTranslator {
     return this.closeTurn({ kind: 'error', message })
   }
 
+  /** Seal the old connection before authentication adopts a replacement.
+   * Buffered user chunks and unfinished tools cannot cross that boundary. */
+  connectionReplaced(): AgentEvent[] {
+    return [...this.flushUser(), ...this.closeTurn({ kind: 'interrupted' })]
+  }
+
   /** End of a `session/load` replay: settle whatever is still open. */
   replayEnd(): AgentEvent[] {
     return [...this.flushUser(), ...this.closeTurn({ kind: 'completed' })]

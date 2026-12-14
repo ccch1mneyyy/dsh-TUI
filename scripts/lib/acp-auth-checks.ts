@@ -291,7 +291,7 @@ rl.on('line', line => {
 `
 
 interface AgyAuthHandle {
-  readonly methods: readonly { readonly id: string; readonly name: string; readonly description?: string; readonly requiresKey: boolean; readonly providesLink: boolean }[]
+  readonly methods: readonly { readonly id: string; readonly name: string; readonly label: string; readonly description?: string; readonly requiresKey: boolean; readonly providesLink: boolean }[]
   readonly capabilities: Pick<SessionCapabilities, 'auth' | 'questions'>
   login(methodId: string): Promise<boolean>
   subscribe(listener: (events: readonly AgentEvent[]) => void): () => void
@@ -365,6 +365,7 @@ async function verifyAgyAuthentication(): Promise<number> {
     const handle = await openAuth(first.spec, first.host)
     handles.push(handle)
     ok(handle.methods.map(method => method.id).join(',') === 'oauth-personal,gemini-api-key,agent-platform', 'the headless login handle exposes the actual advertised methods')
+    ok(handle.methods.every(method => method.label === method.name && typeof method.description === 'string'), 'host method labels preserve advertised names without removing the existing name field')
     ok(handle.methods.map(method => method.requiresKey).join(',') === 'false,true,false' && handle.methods.every(method => method.providesLink === false), 'method flags identify the key route without promising an unobserved OAuth URL')
     ok(!first.trace().some(row => row.method.startsWith('session/')), 'method discovery does not create or load a session')
     const watched = watchAuth(handle, 'gemini-api-key', 'fixture-key-one')

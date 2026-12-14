@@ -117,9 +117,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         if (status === 'disposed') return
         // Closed before the final events go out, so a listener reacting to them cannot submit.
         status = 'disposed'
-        settleAll()
         const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
-        emit([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
+        emit([...settleAll(), ...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
       },
     })
     return agent
@@ -129,12 +128,15 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   // A function, so a check after an await is not narrowed by the claim above it.
   const disposed = (): boolean => status === 'disposed'
 
-  function settleAll(): void {
-    for (const [requestId, pending] of permissions) {
-      pending.settle({ outcome: 'cancelled' })
-      emit([{ type: 'permission.settled', requestId, outcome: 'cancelled' }])
-    }
+  function settleAll(): AgentEvent[] {
+    const pending = [...permissions]
+    // Retire ownership before emitting: a synchronous listener may answer a
+    // stale question, but must not settle it twice or restore running status.
     permissions.clear()
+    return pending.map<AgentEvent>(([requestId, pending]) => {
+      pending.settle({ outcome: 'cancelled' })
+      return { type: 'permission.settled', requestId, outcome: 'cancelled' }
+    })
   }
 
   let init: AcpInitializeResult
@@ -232,12 +234,15 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             if (state.sessionId !== undefined && state.sessionId !== sessionId) throw new Error('The agent returned a different session')
             // Adopt exactly where the restore reply arrives. Any replay before
             // it is ignored; subsequent live updates belong to this process.
-            confirmed()
+            const releaseQuestion = confirmed()
             previous = connection
             candidates.add(previous)
             connection = candidate
             init = candidateInit
-            emit(config.seed(state))
+            const settled = [...settleAll(), ...translator.connectionReplaced()]
+            status = 'idle'
+            emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])
+            releaseQuestion()
           }), SETUP_TIMEOUT_MS, resume)
         } finally {
           signal.removeEventListener('abort', abort)
@@ -341,10 +346,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       let finished = false
       const finish = (events: readonly AgentEvent[]): void => {
         finished = true
-        settleAll()
-        if (status === 'disposed') return emit(events)
+        const settled = settleAll()
+        if (status === 'disposed') return emit([...settled, ...events])
         status = 'idle'
-        emit([...events, { type: 'session.status', status: 'idle' }])
+        emit([...settled, ...events, { type: 'session.status', status: 'idle' }])
       }
       const failed = (error: unknown): void => {
         if (!isAcpAuthRequired(error)) return finish(translator.promptFailed(errorText(error)))
@@ -366,7 +371,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         if (status === 'running') status = 'idle'
       } else if (status === 'running' || status === 'requires-action') {
         connection.notify('session/cancel', { sessionId })
-        settleAll()
+        emit(settleAll())
       }
       return Promise.resolve({ stillQueued: [], outcome: 'confirmed' })
     },
@@ -377,7 +382,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       }
       authentication?.dispose()
       status = 'disposed'
-      settleAll()
+      emit(settleAll())
       listeners.clear()
       await Promise.all([connection.close(), ...[...candidates].map(candidate => candidate.close())])
     },
