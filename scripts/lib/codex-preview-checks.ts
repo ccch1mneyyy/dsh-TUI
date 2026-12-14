@@ -131,29 +131,32 @@ export async function verifyCodexSessionPreview(): Promise<number> {
       && !running.events.some(event => event.type === 'tool.result' && event.callId === 'call-preview')
       && !running.events.some(event => event.type === 'turn.end' && event.turn === 2))
     // An implicit turn has an upstream default status, not recorded terminal
-    // evidence. Re-read three snapshots of the same physical legacy rollout.
+    // evidence. Re-read successive snapshots of the same physical rollout.
     const implicitUser = [meta(ids.legacy, 'legacy'), user('implicit question')]
     save(paths.legacy, implicitUser)
     const userOnly = await catalog.preview!(ids.legacy)
     const implicitBegin = [...implicitUser, event('exec_command_begin', { ...command, call_id: 'call-preview', turn_id: 'rollout-1', started_at_ms: 200010 })]
     save(paths.legacy, implicitBegin)
     const beginOnly = await catalog.preview!(ids.legacy)
-    save(paths.legacy, [...implicitBegin,
+    const implicitTurnEnded = [...implicitBegin, end('rollout-1', 201)]
+    save(paths.legacy, implicitTurnEnded)
+    const turnEndedBeforeCommand = await catalog.preview!(ids.legacy)
+    save(paths.legacy, [...implicitTurnEnded,
       event('exec_command_end', { ...command, call_id: 'call-preview', turn_id: 'rollout-1', completed_at_ms: 200011, aggregated_output: 'preview\n', exit_code: 0, duration: { secs: 0, nanos: 1000000 }, status: 'completed' }),
-      end('rollout-1', 201),
     ])
     const implicitClosed = previewOf(await catalog.preview!(ids.legacy))
     const implicitExpected = replayTurns([{ id: 'rollout-1', status: 'completed', completedAt: 201, items: [
       { type: 'userMessage', id: 'item-1', content: input('implicit question') },
       { type: 'commandExecution', id: 'call-preview', command: 'echo preview', cwd, source: 'agent', status: 'completed', commandActions: [], aggregatedOutput: 'preview\n', exitCode: 0, durationMs: 1 },
     ] }], createItemContext({ cwd }))
-    check('preview: recorded implicit command and turn completion restore one pair with formal replay identities',
+    check('preview: a command end arriving after turn completion restores one pair with formal replay identities',
       implicitClosed.events.filter(event => event.type === 'tool.call' && event.callId === 'call-preview').length === 1
       && implicitClosed.events.filter(event => event.type === 'tool.result' && event.callId === 'call-preview' && !event.isError).length === 1
       && JSON.stringify(identities(implicitClosed.events)) === JSON.stringify(identities(implicitExpected)))
-    console.log('Codex implicit EOF snapshots:', JSON.stringify({ userOnlyUnavailable: userOnly === undefined, beginOnlyUnavailable: beginOnly === undefined }))
+    console.log('Codex implicit EOF snapshots:', JSON.stringify({ userOnlyUnavailable: userOnly === undefined, beginOnlyUnavailable: beginOnly === undefined, turnEndedBeforeCommandUnavailable: turnEndedBeforeCommand === undefined }))
     check('preview: implicit user-only EOF is unavailable without terminal evidence', userOnly === undefined)
     check('preview: implicit command-begin EOF is unavailable without a settlement', beginOnly === undefined)
+    check('preview: turn completion cannot stand in for an absent command settlement', turnEndedBeforeCommand === undefined)
     save(paths.paginated, [meta(ids.paginated, 'paginated', { history_base: { thread_id: ids.legacy, end_ordinal_exclusive: 3, end_byte_offset: 100 } }), ...paginated.slice(1)])
     check('preview: unhandled inherited history is unavailable instead of a false empty transcript', await catalog.preview!(ids.paginated) === undefined)
     check('preview: a missing local session is unavailable without starting a runtime', await catalog.preview!('33333333-3333-4333-8333-333333333333') === undefined)
