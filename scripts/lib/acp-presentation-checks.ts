@@ -95,6 +95,21 @@ export async function verifyAcpPresentation(): Promise<number> {
     check(events.some(e => e.type === 'tool.result' && (e.structured as { terminals?: string[] })?.terminals?.[0] === 'unreleased'), 'pending terminal identity survives ' + boundary)
   }
 
+  const named = (uri: string) => ({ type: 'resource_link', name: '设计 说明 (初稿)', uri })
+  const links = [named('https://example.test/a.txt'), named('https://example.test/b.txt')]
+  const chat = new AcpTranslator('resource-links')
+  const said = [
+    ...chat.update({ sessionUpdate: 'agent_message_chunk', content: links[0] }),
+    ...chat.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n' } }),
+    ...chat.update({ sessionUpdate: 'agent_message_chunk', content: links[1] }),
+    ...chat.promptEnd({ stopReason: 'end_turn' }),
+  ].find(e => e.type === 'assistant.message')
+  const listed = settle({ toolCallId: 'resource-links', kind: 'other' }, { content: links.map(content => ({ type: 'content' as const, content })) }).find(e => e.type === 'tool.result')
+  const shown = '设计 说明 (初稿) — https://example.test/a.txt\n设计 说明 (初稿) — https://example.test/b.txt'
+  assert.deepEqual([said?.type === 'assistant.message' ? said.blocks : undefined, listed?.type === 'tool.result' ? listed.text : undefined],
+    [[{ type: 'text', text: shown }], shown], 'same-name resource links keep their distinct URIs in assistant text and tool results')
+  checks += 1
+
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0N8AAAAASUVORK5CYII='
   const image = { type: 'image', data, mimeType: 'image/jpeg' } as const
   const translated = new AcpTranslator('images')
