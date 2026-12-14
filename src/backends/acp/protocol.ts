@@ -15,6 +15,15 @@ export type AcpContentBlock =
   | { readonly type: 'resource'; readonly resource: { readonly uri: string; readonly text?: string; readonly mimeType?: string } }
   | { readonly type: string; readonly [key: string]: unknown }
 
+export interface AcpAuthMethod {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  /** Missing type means agent-owned authenticate; terminal methods use a separate process. */
+  readonly type?: string
+  readonly _meta?: Readonly<Record<string, unknown>> | null
+}
+
 export interface AcpInitializeResult {
   readonly protocolVersion: number
   readonly agentCapabilities?: {
@@ -22,7 +31,7 @@ export interface AcpInitializeResult {
     readonly promptCapabilities?: { readonly image?: boolean; readonly audio?: boolean; readonly embeddedContext?: boolean }
     readonly sessionCapabilities?: { readonly list?: unknown; readonly resume?: unknown }
   }
-  readonly authMethods?: readonly { readonly id: string; readonly name: string; readonly description?: string }[]
+  readonly authMethods?: readonly AcpAuthMethod[]
   readonly agentInfo?: { readonly name?: string; readonly title?: string; readonly version?: string }
 }
 

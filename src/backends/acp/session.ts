@@ -12,6 +12,8 @@ import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, CancelR
 import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpPromptResult, type AcpSessionState, type AcpSessionUpdate } from './protocol.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { AcpTranslator } from './translate.js'
+import { createAcpAuth, isAcpAuthRequired } from './auth.js'
+import { acpText } from './text.js'
 
 const INITIALIZE_TIMEOUT_MS = 60_000
 
@@ -46,6 +48,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let translator = new AcpTranslator(sessionId)
   let commands: readonly CommandInfo[] = []
   let permissionSeq = 0
+  let authentication: ReturnType<typeof createAcpAuth>
 
   const emit = (events: readonly AgentEvent[], wake: AgentEventMeta['wake'] = 'sync'): void => {
     if (events.length === 0) return
@@ -84,6 +87,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     stderr: line => host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`),
     exit(info) {
+      authentication?.dispose()
       settleAll()
       if (status === 'disposed') return
       const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
@@ -119,6 +123,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     }
   } catch (error) {
     await connection.close()
+    if (isAcpAuthRequired(error)) throw new Error(acpText(host.locale(), 'auth-open-required'))
     throw error
   }
   if (sessionId === '') {
@@ -133,6 +138,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   if (modeId !== undefined) head.push({ type: 'mode.changed', modeId })
   history.unshift(...head)
   status = 'idle'
+  authentication = createAcpAuth(init.authMethods, {
+    locale: () => host.locale(), idle: () => status === 'idle',
+    authenticate: methodId => connection.request('authenticate', { methodId }), emit,
+  })
 
   const images = init.agentCapabilities?.promptCapabilities?.image === true
 
@@ -149,6 +158,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   const capabilities: SessionCapabilities = {
     native: {},
+    ...(authentication === undefined ? {} : { auth: authentication.capability, ...(authentication.questions === undefined ? {} : { questions: authentication.questions }) }),
     permissions: {
       respond(requestId: string, decision: PermissionDecision) {
         const pending = permissions.get(requestId)
@@ -210,7 +220,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     async submit(input: AgentInput, placement: SubmitPlacement) {
       if (status === 'disposed') return { accepted: false, reason: 'disposed', dropped: true }
-      if (status !== 'idle' || placement === 'steer' || placement === 'followup') return { accepted: false, reason: 'busy', dropped: true }
+      if (status !== 'idle' || authentication?.busy === true || placement === 'steer' || placement === 'followup') return { accepted: false, reason: 'busy', dropped: true }
       // Claim the session before the first await, so a second submission in
       // the same tick is refused too.
       status = 'running'
@@ -232,7 +242,12 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       }
       connection.request<AcpPromptResult>('session/prompt', { sessionId, prompt }).then(
         result => finish(translator.promptEnd(result)),
-        (error: unknown) => finish(translator.promptFailed(errorText(error))),
+        (error: unknown) => {
+          if (!isAcpAuthRequired(error)) return finish(translator.promptFailed(errorText(error)))
+          authentication?.required()
+          const message = acpText(host.locale(), authentication === undefined ? 'auth-open-required' : 'auth-required')
+          finish([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }])
+        },
       )
       return { accepted: true }
     },
@@ -245,6 +260,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     async dispose() {
       if (status === 'disposed') return
+      authentication?.dispose()
       settleAll()
       status = 'disposed'
       listeners.clear()
