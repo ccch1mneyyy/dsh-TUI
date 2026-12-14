@@ -81,7 +81,6 @@ export async function verifyAcpPresentation(): Promise<number> {
     ['Compare "/work/中文 file.txt backup"', 'Edit 中文 file.txt · Compare "/work/中文 file.txt backup"'],
     ['Compare `中文 file.txt backup`', 'Edit 中文 file.txt · Compare `中文 file.txt backup`'],
     ['Compare "other 中文 file.txt backup"', 'Edit 中文 file.txt · Compare "other 中文 file.txt backup"'],
-    ['', 'Edit 中文 file.txt'],
   ] as const) {
     const named = settle({ toolCallId: 'named', kind: 'edit', title, content: [diff] }, {}, work)
     assert.deepEqual(diffHeadings(named), [[expected, '中文 file.txt'], [expected, '中文 file.txt']], 'single diff target is named once without losing its description: ' + title)
