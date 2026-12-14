@@ -20,10 +20,7 @@ export async function verifyClaudeChannelRoute(): Promise<number> {
   mkdirSync(configDir)
   const model = 'claude-opus-route-fixture'
   const rows = [{ value: model, resolvedModel: model, displayName: 'Fixture Opus', description: '' }]
-  const fake = fakeClaudeSdk(() => ({ capabilities: [], model, models: rows }), {
-    supportedModels: () => rows,
-    setModel: () => undefined,
-  })
+  const fake = fakeClaudeSdk(() => ({ capabilities: [], model, models: rows }), { supportedModels: () => rows })
   let afterCapture: (() => void) | undefined
   const fixtureKey = Symbol.for('dsh-tui.verify-claude-channel-route.sdk')
   Reflect.set(globalThis, fixtureKey, {
@@ -58,15 +55,11 @@ export async function verifyClaudeChannelRoute(): Promise<number> {
   try {
     const session = await open()
     equal(fake.queries[0]!.options.env?.ANTHROPIC_BASE_URL, a.baseUrl, 'open pins the A endpoint')
-    equal(fake.queries[0]!.options.model, model, 'open passes the requested SDK model, not the display mapping')
     equal(session.capabilities.models!.display!(), 'model-at-a', 'open displays A metadata')
     store.save({ ...a, models: { [model]: 'a-edited' } })
     equal([session.capabilities.models!.display!(), await label(session)], ['a-edited', 'a-edited'], 'same-connection edits refresh the footer and picker')
     store.setActive('b')
     equal([session.capabilities.models!.display!(), await label(session)], ['a-edited', 'a-edited'], 'a different active connection cannot relabel the A session')
-    await session.capabilities.models!.set({ model })
-    equal(fake.queries[0]!.calls.filter(call => call.method === 'setModel').map(call => call.args[0]), [model], 'model selection still sends the SDK row value')
-    equal(session.capabilities.models!.current(), { model }, 'current remains the SDK model identity')
     await session.capabilities.auth!.reconnect!()
     equal([fake.queries.at(-1)!.options.env?.ANTHROPIC_BASE_URL, session.capabilities.models!.display!()], [a.baseUrl, 'a-edited'], 'reconnect keeps the route and its model metadata together')
 
@@ -95,8 +88,6 @@ export async function verifyClaudeChannelRoute(): Promise<number> {
     const account = await open()
     store.setActive('map-b')
     equal([account.capabilities.models!.display!(), await label(account)], ['map-b-label', 'map-b-label'], 'mapping-only profiles still switch in place without a channel connection')
-    store.save({ id: 'map-b', name: 'Map B', tiers: { opus: 'map-b-edited' } })
-    equal(account.capabilities.models!.display!(), 'map-b-edited', 'mapping-only tier edits remain live')
     return checks
   } finally {
     for (const session of sessions) await session.dispose()

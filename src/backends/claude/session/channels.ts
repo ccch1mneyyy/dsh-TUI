@@ -68,7 +68,7 @@ export function createSessionControls(context: {
         configDir(),
         context.authPlan.env,
         dataDir === undefined ? {} : readLocalModelNames(dataDir),
-        source === undefined ? undefined : { models: source.models, tiers: source.tiers },
+        source,
         injectedEnvKeys(),
       )
     },
