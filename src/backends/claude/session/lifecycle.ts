@@ -270,6 +270,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
           permissionMode: (translator.mode ?? deps.start.mode) as StartPermissionMode['mode'],
           executable: deps.executable.path,
           env: authPlan.env,
+          mcpServers: deps.host.mcpServers,
           ...(flagSettings === undefined ? {} : { settingsFile: flagSettings.path }),
           canUseTool: bridge.canUseTool,
           onElicitation: dialogs.onElicitation,

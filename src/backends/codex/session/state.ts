@@ -1,5 +1,5 @@
 /** Dependencies and start-up facts of one Codex session (a thread). */
-import type { BackendLocale, OpenTarget } from '../../../agent/backend.js'
+import type { BackendLocale, HostMcpServer, OpenTarget } from '../../../agent/backend.js'
 import type { CodexAuthRuntime } from '../auth/external-tokens.js'
 import type { CodexChannelsRuntime } from '../channels.js'
 import type { Rec } from '../narrow.js'
@@ -25,6 +25,7 @@ export interface CodexSessionDeps {
   readonly host: {
     debug(message: string): void
     readonly sandboxAvailable?: boolean
+    readonly mcpServers?: readonly HostMcpServer[]
     /** The host's live language, when the caller has one: a session the host
      *  opened has already installed it in `detect()`/`open()`, and a caller
      *  that builds the deps itself (a regression fixture) says so here or

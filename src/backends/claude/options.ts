@@ -10,6 +10,7 @@
  * fails `tsc` here until someone decides what the profile does with it.
  */
 import type { CanUseTool, OnElicitation, OnUserDialog, Options, PermissionMode, SettingSource } from '@anthropic-ai/claude-agent-sdk'
+import type { HostMcpServer } from '../../agent/backend.js'
 import type { ClaudeSdkModule } from './sdk.js'
 // Side-effect import: the canUseTool-shadow warning filter must be installed
 // before the first query() construction (this module is in that chain).
@@ -66,8 +67,8 @@ export const OPTION_POLICY = {
   maxTurns: 'side', // the side query: one turn
   maxBudgetUsd: 'omit',
   taskBudget: 'omit',
-  mcpServers: 'omit',
-  mcpServersDelivery: 'omit', // no `mcpServers` to deliver
+  mcpServers: 'set',
+  mcpServersDelivery: 'omit', // the SDK's initialize default
   model: 'set', // the persisted `/model` choice
   outputFormat: 'omit',
   pathToClaudeCodeExecutable: 'set',
@@ -189,6 +190,7 @@ export type ProfileInput = {
   readonly permissionMode: PermissionMode
   readonly executable: string | undefined
   readonly env: Record<string, string>
+  readonly mcpServers?: readonly HostMcpServer[]
   readonly canUseTool: CanUseTool
   /** MCP elicitation and the CLI's user dialogs (dialogs.ts); absent = the
    *  SDK defaults (elicitation declined, no dialog kinds declared). */
@@ -264,6 +266,9 @@ export function buildQueryOptions(input: ProfileInput): Options {
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     settingSources: SETTING_SOURCES,
     tools: { type: 'preset', preset: 'claude_code' },
+    ...(input.mcpServers?.length ? {
+      mcpServers: Object.fromEntries(input.mcpServers.map(({ name, command, args, env }) => [name, { type: 'stdio' as const, command, args: [...args], env }])),
+    } : {}),
     // Additive + pre-approval only (see TODO_PANEL_TOOLS): the preset above
     // stays the base set; this frees the todo-panel family from approval
     // prompts and surfaces it where the native build defers it.
