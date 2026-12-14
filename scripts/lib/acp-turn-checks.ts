@@ -16,15 +16,28 @@ const update = u => ({ method: 'session/update', params: { sessionId: 'turns', u
 const tool = (sessionUpdate, toolCallId, status) => update({ sessionUpdate, toolCallId, title: toolCallId, kind: 'read', status,
   ...(status === 'completed' ? { content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] } : {}) })
 const seen = []
+let pendingPrompt
+let earlyCancel = false
 rl.on('line', line => {
   const m = JSON.parse(line)
+  if (process.env.ACP_TURN_TRACE) require('node:fs').appendFileSync(process.env.ACP_TURN_TRACE, JSON.stringify(m) + '\n')
   // Exit only once the client has read everything before the barrier.
   if (m.method === undefined && m.id === 'barrier') process.exit(7)
   if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } })
   if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 'turns' } })
+  if (m.method === 'session/cancel') {
+    if (pendingPrompt === undefined) earlyCancel = true
+    else { send({ id: pendingPrompt, result: { stopReason: 'cancelled' } }); pendingPrompt = undefined }
+    return
+  }
   if (m.method !== 'session/prompt') return
   const text = m.params.prompt[0].text
   seen.push(text)
+  if (text === 'cancel-from-event') {
+    if (earlyCancel) return send({ id: m.id, result: { stopReason: 'end_turn' } })
+    pendingPrompt = m.id
+    return
+  }
   if (text === 'bye') return send({ id: m.id, result: { stopReason: 'end_turn' } }, tool('tool_call', 'bye-tool', 'in_progress'), { id: 'barrier', method: '_barrier', params: {} })
   // The reply and the agent's next, unsolicited output share one stdout write.
   send(
@@ -132,6 +145,33 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
     ok(retry?.accepted === false && retry.reason === 'disposed', 'a listener of the final events cannot submit to an exited agent')
     const tail = events.slice(from).map(event => event.type === 'tool.result' ? `result:${event.callId}` : failure(event) ? 'failed' : event.type)
     ok(tail.indexOf('result:bye-tool') >= 0 && tail.indexOf('result:bye-tool') < tail.indexOf('failed') && tail.indexOf('failed') < tail.indexOf('session.status', tail.indexOf('failed')), 'the pending tool and the turn settle before the session reports disposed')
+
+    // A synchronous observer can cancel as soon as the accepted input is published.
+    const traceFile = join(dir, 'submit-cancel.jsonl')
+    writeFileSync(traceFile, '')
+    const observed = await createAcpBackend({ key: 'turns', label: 'Turns', command: process.execPath, args: [agentFile], env: { ACP_TURN_TRACE: traceFile } }).open({ kind: 'create', cwd: dir }, host)
+    let resolveEnd!: (reason: string) => void
+    let cancelTimer: ReturnType<typeof setTimeout> | undefined
+    const cancelledAtStart = new Promise<string>((resolve, reject) => {
+      resolveEnd = resolve
+      cancelTimer = setTimeout(() => reject(new Error('cancelled prompt did not end')), 10_000)
+    })
+    observed.subscribe(batch => {
+      if (batch.some(event => event.type === 'user.message')) void observed.cancel('user')
+      for (const event of batch) if (event.type === 'turn.end') resolveEnd(event.reason.kind)
+    })
+    try {
+      const accepted = await observed.submit({ text: 'cancel-from-event', clientMessageId: 'cancel-from-event' }, 'turn')
+      const reason = await cancelledAtStart
+      const wire = readFileSync(traceFile, 'utf8').trim().split('\n').map(line => (JSON.parse(line) as { method: string }).method)
+      assert.deepEqual({ accepted: accepted.accepted, wire, reason }, {
+        accepted: true, wire: ['initialize', 'session/new', 'session/prompt', 'session/cancel'], reason: 'interrupted',
+      }, 'the accepted prompt reaches the agent before cancellation requested by its own event listener')
+      checks += 1
+    } finally {
+      clearTimeout(cancelTimer)
+      await observed.dispose()
+    }
 
     // Cancelled or disposed while the prompt's images are still being read: nothing is sent.
     const late = await backend.open({ kind: 'create', cwd: dir }, host)
