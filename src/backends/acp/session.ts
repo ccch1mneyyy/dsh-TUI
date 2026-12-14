@@ -12,6 +12,7 @@ import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, CancelR
 import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpPromptResult, type AcpSessionState, type AcpSessionUpdate } from './protocol.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { AcpTranslator } from './translate.js'
+import { AcpConfig } from './config.js'
 
 const INITIALIZE_TIMEOUT_MS = 60_000
 
@@ -61,6 +62,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
+  const config = new AcpConfig((method, params) => connection.request(method, { sessionId, ...params }), emit)
 
   const connection = new AcpConnection(launch, {
     notification(method, params) {
@@ -68,7 +70,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       const { sessionId: target, update } = params as { sessionId: string; update: AcpSessionUpdate }
       if (target !== sessionId && sessionId !== '') return
       const events = translator.update(update)
-      emit(events, update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
+      const configuration = config.update(update)
+      emit(configuration === undefined ? events : [...events.filter(event => event.type !== 'mode.changed'), ...configuration], update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
     },
     request(method, params) {
       if (method !== 'session/request_permission') return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`))
@@ -127,10 +130,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }
 
   const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
-  let modelId = state.models?.currentModelId
-  let modeId = state.modes?.currentModeId
-  const head: AgentEvent[] = [{ type: 'session.ready', sessionId, cwd, model: modelId ?? '', ...(init.agentInfo?.version ? { backendVersion: init.agentInfo.version } : {}) }]
-  if (modeId !== undefined) head.push({ type: 'mode.changed', modeId })
+  // The setup response is newer than configuration events in a loaded transcript.
+  emit(config.seed(state))
+  const head: AgentEvent[] = [{ type: 'session.ready', sessionId, cwd, model: config.model ?? '', ...(init.agentInfo?.version ? { backendVersion: init.agentInfo.version } : {}) }]
   history.unshift(...head)
   status = 'idle'
 
@@ -166,33 +168,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     commands: { list: () => Promise.resolve(commands) },
     ...(images ? { images: { limits: IMAGE_LIMITS } } : {}),
-    ...(state.models ? {
-      models: {
-        list: () => Promise.resolve((state.models?.availableModels ?? []).map(m => ({ id: m.modelId, label: m.name, ...(m.description ? { description: m.description } : {}) }))),
-        current: () => ({ model: modelId ?? '' }),
-        async set(ref) {
-          try {
-            await connection.request('session/set_model', { sessionId, modelId: ref.model })
-          } catch (error) {
-            return { kind: 'refused', reason: errorText(error) }
-          }
-          modelId = ref.model
-          emit([{ type: 'model.changed', model: ref.model, source: 'user' }])
-          return { kind: 'switched' }
-        },
-      },
-    } : {}),
-    ...(state.modes ? {
-      modes: {
-        list: () => (state.modes?.availableModes ?? []).map(m => ({ id: m.id, label: m.name, ...(m.description ? { description: m.description } : {}) })),
-        current: () => modeId ?? '',
-        async set(id: string) {
-          await connection.request('session/set_mode', { sessionId, modeId: id })
-          modeId = id
-          emit([{ type: 'mode.changed', modeId: id }])
-        },
-      },
-    } : {}),
+    get models() { return config.models },
+    get modes() { return config.modes },
+    get effort() { return config.effort },
   }
 
   return {

@@ -41,6 +41,8 @@ export interface AcpSessionState {
   readonly sessionId?: string
   readonly modes?: AcpModeState | null
   readonly models?: AcpModelState | null
+  /** Config selectors are validated at the boundary; unknown types are ignored. */
+  readonly configOptions?: readonly unknown[] | null
 }
 
 export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
@@ -74,6 +76,7 @@ export type AcpSessionUpdate =
   | { readonly sessionUpdate: 'plan'; readonly entries: readonly { readonly content: string; readonly status: string; readonly priority?: string }[] }
   | { readonly sessionUpdate: 'available_commands_update'; readonly availableCommands: readonly { readonly name: string; readonly description?: string; readonly input?: { readonly hint?: string } | null }[] }
   | { readonly sessionUpdate: 'current_mode_update'; readonly currentModeId: string }
+  | { readonly sessionUpdate: 'config_option_update'; readonly configOptions: readonly unknown[] }
   | { readonly sessionUpdate: 'session_info_update'; readonly title?: string | null }
   | { readonly sessionUpdate: 'usage_update'; readonly used?: number; readonly size?: number }
   | { readonly sessionUpdate: string; readonly [key: string]: unknown }
