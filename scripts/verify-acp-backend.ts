@@ -20,6 +20,7 @@ import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
 import { createAcpBackend } from '../src/backends/acp/backend.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
+import { verifyAcpRpcEnvelopes } from './lib/acp-rpc-envelope-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -268,6 +269,7 @@ try {
     try { process.kill(pid, 0); return false } catch { return true }
   }), 'successful and failed catalog processes are gone when the operation settles')
 
+  checks += verifyAcpRpcEnvelopes()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
