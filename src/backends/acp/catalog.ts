@@ -7,6 +7,11 @@ import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 
 const QUERY_TIMEOUT_MS = 10_000
 
+/** Negotiated capabilities and auth methods for one executable version. */
+export interface AcpDiscovery {
+  init?: AcpInitializeResult
+}
+
 /** Capability objects advertise support; omitted, null, and malformed values do not. */
 const advertised = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value)
 export const supportsAcpList = (init: AcpInitializeResult): boolean => advertised(init.agentCapabilities?.sessionCapabilities?.list)
@@ -24,6 +29,7 @@ export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use:
     exit() {},
   })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let active = true
   try {
     return await Promise.race([
       (async () => {
@@ -32,14 +38,19 @@ export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use:
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
           clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
         })
+        if (!active) throw new Error('ACP session discovery timed out')
         if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new Error(`Unsupported ACP protocol version: ${init.protocolVersion}`)
         return use(connection, init)
       })(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('ACP session discovery timed out')), QUERY_TIMEOUT_MS)
+        timer = setTimeout(() => {
+          active = false
+          reject(new Error('ACP session discovery timed out'))
+        }, QUERY_TIMEOUT_MS)
       }),
     ])
   } finally {
+    active = false
     clearTimeout(timer)
     await connection.close()
   }
@@ -71,11 +82,13 @@ function sessionSummary(value: unknown, backendId: string): SessionSummary | und
   }
 }
 
-export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: BackendHost): SessionCatalog {
+export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: BackendHost, discovery: AcpDiscovery = {}): SessionCatalog {
   return {
     list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
+      if (discovery.init !== undefined && !supportsAcpList(discovery.init)) return Promise.resolve([])
       return withAcpAgent(launch, host, async (connection, init) => {
-        if (!supportsAcpList(init)) throw new Error(`${backendId} does not support session/list`)
+        discovery.init = init
+        if (!supportsAcpList(init)) return []
         const cwd = scope.allProjects === true ? undefined : scope.cwd ?? host.cwd
         const rows = new Map<string, SessionSummary>()
         const cursors = new Set<string>()
