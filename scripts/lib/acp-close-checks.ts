@@ -25,9 +25,10 @@ const gone = (pid: number): boolean => {
 
 // A descendant keeps stdio open, but only writes after the parent's exit
 // callback releases it. The order does not depend on a sleep duration.
+// Detached, so Windows does not end it together with the exiting agent.
 const DRAINING_AGENT = String.raw`
 require('node:readline').createInterface({ input: process.stdin }).on('line', () => process.exit(7))
-const child = require('node:child_process').spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', process.stdout, process.stderr, 'ipc'] })
+const child = require('node:child_process').spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', process.stdout, process.stderr, 'ipc'], detached: true, windowsHide: true })
 child.once('message', () => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'before' }) + '\n'))
 child.on('error', () => process.exit(8))
 `
