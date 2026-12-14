@@ -21,13 +21,18 @@ const rl = require('node:readline').createInterface({ input: process.stdin })
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
 const trace = row => fs.appendFileSync(process.env.AGY_MODE_TRACE, JSON.stringify({ pid: process.pid, ...row }) + '\n')
 let mode = 'default'
+let model = 'model-a'
+let thought = 'low'
 let asked = 0
 const configOptions = () => [{ id: 'mode', name: 'Mode', type: 'select', category: 'mode', currentValue: mode, options: [
   { value: 'default', name: 'Default', description: 'Ask before edits and commands.' },
   { value: 'accept-edits', name: 'Accept edits' },
   { value: 'auto', name: 'Auto', description: 'Ask before irreversible actions.' },
   { value: 'plan', name: 'Plan' },
-] }]
+] }, { id: 'model-option', name: 'Model', type: 'select', category: 'model', currentValue: model,
+  options: ['model-a', 'model-b'].map(value => ({ value, name: value })) },
+{ id: 'thought-option', name: 'Thinking', type: 'select', category: 'thought_level', currentValue: thought,
+  options: (model === 'model-b' ? ['low', 'high'] : ['low']).map(value => ({ value, name: value })) }]
 const waiting = new Map()
 rl.on('line', line => {
   const m = JSON.parse(line)
@@ -40,7 +45,11 @@ rl.on('line', line => {
     case 'session/new': return reply({ sessionId: 'agy-mode', configOptions: configOptions() })
     case 'session/load': case 'session/resume': return reply({ configOptions: configOptions() })
     case 'session/set_config_option':
-      mode = m.params.value
+      const option = configOptions().find(option => option.id === m.params.configId)
+      if (!option?.options.some(choice => choice.value === m.params.value)) return send({ id: m.id, error: { code: -32602, message: 'unavailable choice' } })
+      if (option.category === 'mode') mode = m.params.value
+      else if (option.category === 'model') { model = m.params.value; thought = 'low' }
+      else thought = m.params.value
       return reply({ configOptions: configOptions() })
     case 'session/prompt': {
       const id = 'ask-' + ++asked
@@ -66,7 +75,7 @@ export async function verifyAcpAgyModes(): Promise<number> {
   const rows = (): Row[] => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Row)
   /** The process that last opened or restored the conversation (a resume also starts a short-lived history loader). */
   const opened = (): number => rows().filter(row => row.method === 'session/new' || row.method === 'session/resume').at(-1)!.pid
-  const modeSets = (pid: number): string[] => rows().filter(row => row.pid === pid && row.method === 'session/set_config_option').map(row => row.params?.value ?? '')
+  const modeSets = (pid: number): string[] => rows().filter(row => row.pid === pid && row.method === 'session/set_config_option' && row.params?.configId === 'mode').map(row => row.params?.value ?? '')
   const answers = (): string[] => rows().filter(row => row.answer !== undefined).map(row => row.answer?.outcome?.optionId ?? row.answer?.outcome?.outcome ?? '')
   const host: BackendHost = { cwd: dir, dataDir: join(dir, 'data'), locale: () => 'en', debug() {}, warn() {} }
   const spec = { key: 'agy', label: 'Antigravity', command: process.execPath, args: [script], env: { AGY_MODE_TRACE: traceFile, GEMINI_API_KEY: '' } }
@@ -122,26 +131,36 @@ export async function verifyAcpAgyModes(): Promise<number> {
     ok(answers().at(-1) === 'allow', 'the agent was told allow once')
     ok(bypassed.events.filter(event => event.type === 'mode.changed').every(event => event.modeId === 'bypassPermissions'), "agy's next config snapshot still shows bypass")
 
+    assert.equal((await live.session.capabilities.models!.set({ model: 'model-b' })).kind, 'switched')
+    await live.session.capabilities.effort!.set('high')
     await live.session.capabilities.auth!.login!()
     const loginPid = opened()
     ok(loginPid !== agyPid && modeSets(loginPid).at(-1) === 'auto', 'after /login replaces the agy process, its mode is set again')
     ok(modes.current() === 'bypassPermissions' && !(await turn(live)).asked, 'and bypass still answers for it')
+    assert.deepEqual({ model: live.session.capabilities.models!.current().model, effort: live.session.capabilities.effort!.current() },
+      { model: 'model-b', effort: 'high' }, 'login restores the picked model, then its available thought level')
+    checks += 1
 
     const resumed = await open({ kind: 'resume', sessionId: 'agy-mode', cwd: dir })
     const resumedPid = opened()
-    ok(modeSets(resumedPid).at(-1) === 'auto' && resumed.session.capabilities.modes!.current() === 'bypassPermissions', 'a resumed session gets its picked mode back')
+    ok(modeSets(resumedPid).at(-1) === 'auto' && resumed.session.capabilities.modes!.current() === 'bypassPermissions'
+      && resumed.session.capabilities.models!.current().model === 'model-b' && resumed.session.capabilities.effort!.current() === 'high', 'a resumed session gets its picked mode, model and thought level back')
     ok(!(await turn(resumed)).asked, 'and does not ask in it')
 
     await resumed.session.capabilities.modes!.set('plan')
     ok(resumed.session.capabilities.modes!.current() === 'plan' && (await turn(resumed)).asked, 'leaving bypass asks again')
     await resumed.session.dispose()
+    // Earlier versions stored just the mode string in the same file.
+    writeFileSync(join(dir, 'data', 'agy-modes.json'), JSON.stringify({ 'agy-mode': 'plan' }))
     const planned = await open({ kind: 'resume', sessionId: 'agy-mode', cwd: dir })
     ok(modeSets(opened()).at(-1) === 'plan' && planned.session.capabilities.modes!.current() === 'plan', 'an agent mode picked here is restored too')
 
     await planned.session.capabilities.modes!.set('default')
     await planned.session.dispose()
+    writeFileSync(join(dir, 'data', 'agy-modes.json'), JSON.stringify({ 'agy-mode': { mode: 'default', model: 'removed-model', effort: 'low' } }))
     const plain = await open({ kind: 'resume', sessionId: 'agy-mode', cwd: dir })
-    ok(modeSets(opened()).length === 0 && plain.session.capabilities.modes!.current() === 'default', 'the default mode needs nothing sent')
+    ok(modeSets(opened()).length === 0 && plain.session.capabilities.modes!.current() === 'default'
+      && !rows().some(row => row.pid === opened() && row.method === 'session/set_config_option'), 'the default mode and matching effort need nothing sent; an unavailable model is skipped')
     return checks
   } finally {
     for (const session of sessions) await session.dispose()
