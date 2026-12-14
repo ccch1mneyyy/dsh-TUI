@@ -277,8 +277,9 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     // late review/start answer; neither may reopen the input wait gate.
     if (seenTurns.get(id)?.ended !== true) input.onReviewStarted(id)
   }
+  const accountUsage = deps.auth?.source !== 'channel'
   const commands = createCodexCommands({
-    hub, ctx, cwd: opened.cwd, threadId: () => threadId, busy: () => input.busy(), emit,
+    hub, ctx, cwd: opened.cwd, accountUsage, threadId: () => threadId, busy: () => input.busy(), emit,
     lastDiff: () => lastDiff, planSupported: () => controls.planSupported,
     setPlan: () => controls.capabilities.modes!.set('plan'),
     exitPlan: async () => {
@@ -618,6 +619,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     commands.note(method)
     controls.note(method, params)
     if (method === NOTIFY.accountRateLimitsUpdated) {
+      if (!accountUsage) return
       const { view, reached } = rateLimitOf(params)
       const events: AgentEvent[] = []
       if (view !== undefined) events.push({ type: 'rate-limit', info: view })

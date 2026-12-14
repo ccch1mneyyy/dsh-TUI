@@ -25,6 +25,7 @@ interface CommandDeps {
   readonly hub: CodexHub
   readonly ctx: ItemContext
   readonly cwd: string
+  readonly accountUsage: boolean
   threadId(): string
   busy(): boolean
   emit(events: readonly AgentEvent[]): void
@@ -166,6 +167,11 @@ export function createCodexCommands(deps: CommandDeps) {
           return { accepted: true }
         }
         case 'usage': {
+          if (!deps.accountUsage) {
+            output(codexText('codex-usage-unavailable'), 'usage')
+            claim(input)
+            return { accepted: true }
+          }
           const response = rec(await deps.hub.call(CLIENT.accountRateLimitsRead, {})) ?? {}
           const { view } = rateLimitOf(response)
           const buckets = Object.entries(rec(response.rateLimitsByLimitId) ?? {}).flatMap(([id, raw]) => {
