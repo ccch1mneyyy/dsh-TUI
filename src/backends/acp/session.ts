@@ -44,7 +44,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost, agentKey: string, discovery?: AcpDiscovery): Promise<AgentSession> {
+export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost, agentKey: string, discovery: AcpDiscovery): Promise<AgentSession> {
   const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
   const paths = { cwd, home: homedir() }
   const listeners = new Set<(batch: readonly AgentEvent[], meta: AgentEventMeta) => void>()
@@ -187,7 +187,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }))
   try {
     init = await initialize(connection)
-    if (discovery !== undefined) discovery.init = init
+    discovery.init = init
     if (agy && savedMethod === 'gemini-api-key') {
       requireAgyAuthMethod(init, savedMethod)
       await withTimeout(connection.request('authenticate', { methodId: savedMethod }), SETUP_TIMEOUT_MS, 'authenticate')
@@ -267,7 +267,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             candidates.add(previous)
             connection = candidate
             init = candidateInit
-            if (discovery !== undefined) discovery.init = init
+            discovery.init = init
             const settled = [...settleAll(), ...translator.connectionReplaced()]
             status = 'idle'
             emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])

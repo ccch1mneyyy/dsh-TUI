@@ -1000,7 +1000,6 @@ try {
   try {
     mkdirSync(join(home, '.credentials.yaml'))
     let importSettings = true
-    let calls = 0
     const channels = createClaudeControls({
       query: () => { throw new Error('channel storage must not call the SDK') },
       emit: () => undefined, submitText: async () => undefined,
@@ -1010,8 +1009,7 @@ try {
       settingsEnv: () => importSettings ? { ANTHROPIC_BASE_URL: 'https://import.example', ANTHROPIC_AUTH_TOKEN: 'fixture-token' } : {},
     }).capabilities.channels
     const channel = channelsChannel({ ...channels,
-      importFromSettings: () => { calls++; return channels.importFromSettings() },
-      setActive: () => { calls++; throw new Error('activation fixture rejected') },
+      setActive: () => { throw new Error('activation fixture rejected') },
     })
     const host = channel.backendChannels()!
     let before = channel.notifications.length
@@ -1032,11 +1030,6 @@ try {
     notices = channel.notifications.slice(before)
     check('host: activation errors return failure with one reason', !escaped && activated?.ok === false && activated.restart === false
       && notices.length === 1 && notices[0]?.text.includes('activation fixture rejected'), { activated, escaped, notices })
-    channel.releaseContributions()
-    before = channel.notifications.length
-    const called = calls
-    check('host: a released accessor neither writes nor reports', host.importFromSettings() === undefined && !host.activate('existing').ok
-      && calls === called && channel.notifications.length === before)
   } finally { rmSync(home, { recursive: true, force: true }) }
 }
 

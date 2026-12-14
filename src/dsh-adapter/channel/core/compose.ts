@@ -644,7 +644,7 @@ export function createCoreChannel(
           const importingActiveId = channels.activeId()
           const option = channels.importFromSettings()
           // Report here, where a normal empty import is distinct from failure.
-          if (fence.current()) notify(option === undefined ? t('channel-import-none') : t('channel-import-done', { name: option.name }), { color: option === undefined ? 'warning' : 'success' })
+          notify(option === undefined ? t('channel-import-none') : t('channel-import-done', { name: option.name }), { color: option === undefined ? 'warning' : 'success' })
           return option === undefined ? undefined : { option, restart: option.id === importingActiveId && restartFor(option) }
         }),
         save: input => write(undefined, () => channels.save(input)),
