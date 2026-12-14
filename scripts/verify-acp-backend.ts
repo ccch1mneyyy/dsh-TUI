@@ -424,10 +424,10 @@ try {
   }), 'successful and failed catalog processes are gone when the operation settles')
 
   const primed = catalogBackend()
-  await primed.detect(host)
   const primeSession = await primed.open({ kind: 'create', cwd: dir }, host)
   await primeSession.dispose()
   const afterSession = boots().length
+  await primed.detect(host)
   assert.deepEqual(await primed.catalog!.list(), [], 'a real session initialization also populates discovery')
   ok(boots().length === afterSession, 'known unsupported discovery does not launch a probe after a session closes')
   checks += 1

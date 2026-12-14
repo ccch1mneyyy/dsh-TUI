@@ -2,8 +2,8 @@
  * A generic Agent Client Protocol backend: any agent that serves ACP over
  * stdio (`agy acp`, `opencode acp`, `gemini --experimental-acp`, …) becomes
  * an `AgentBackend` with the id `acp:<agent>` (the TUI registers presets as
- * `acp-<agent>`). Detection resolves the command and negotiates capabilities
- * in a short-lived process; sign-in stays the agent's own (`auth: 'unknown'`).
+ * `acp-<agent>`). Detection resolves the command and reads its version;
+ * capabilities wait until use, and sign-in stays the agent's own.
  */
 import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync, statSync } from 'node:fs'
@@ -11,7 +11,7 @@ import { isAbsolute } from 'node:path'
 import type { AgentBackend, BackendDetection, BackendHost, OpenTarget, SessionCatalog } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
 import { spawnCommand } from '../shared/spawn-command.js'
-import { createAcpCatalog, supportsAcpList, withAcpAgent } from './catalog.js'
+import { createAcpCatalog, type AcpDiscovery } from './catalog.js'
 import { openAcpSession } from './session.js'
 import { acpSessionPrefs } from './prefs.js'
 import { openAgyAuthenticationProcess, type AgyAuthentication } from './agy-auth.js'
@@ -84,6 +84,17 @@ function readVersion(executable: string, args: readonly string[], cwd: string, e
 export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBackend {
   const id = hostId ?? `acp:${spec.key}`
   let catalog: SessionCatalog | undefined
+  let detected: { command: string; version: string | undefined } | undefined
+  const discoveries = new Map<string, AcpDiscovery>()
+  const discovery = (command: string, version: string | undefined): AcpDiscovery => {
+    const key = JSON.stringify([command, version])
+    let cached = discoveries.get(key)
+    if (cached === undefined) {
+      cached = {}
+      discoveries.set(key, cached)
+    }
+    return cached
+  }
   return {
     id,
     descriptor: { label: spec.label },
@@ -103,17 +114,14 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
     }),
     async detect(host: BackendHost): Promise<BackendDetection> {
       catalog = undefined
+      detected = undefined
       const env = { ...process.env, ...spec.env }
       const resolved = await which(spec.command, host.cwd, env)
       if (resolved === undefined) return { installed: false, ...(spec.hint ? { hint: spec.hint } : {}) }
       const version = spec.versionArgs === undefined ? undefined : await readVersion(resolved, spec.versionArgs, host.cwd, env)
       const launch = { command: resolved, args: spec.args, cwd: host.cwd, ...(spec.env ? { env: spec.env } : {}) }
-      try {
-        const supported = await withAcpAgent(launch, host, async (_connection, init) => supportsAcpList(init))
-        if (supported) catalog = createAcpCatalog(id, launch, host)
-      } catch (error) {
-        host.debug(`${id}: capability discovery failed: ${error instanceof Error ? error.message : String(error)}`)
-      }
+      detected = { command: resolved, version }
+      catalog = createAcpCatalog(id, launch, host, discovery(resolved, version))
       return { installed: true, auth: 'unknown', loginInSession: true, ...(version === undefined ? {} : { version }) }
     },
     async open(target: OpenTarget, host: BackendHost): Promise<AgentSession> {
@@ -121,7 +129,9 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
       // A target can use a different cwd than detect; relative commands and
       // PATH entries must be resolved again for the process being opened.
       const command = await which(spec.command, cwd, { ...process.env, ...spec.env }) ?? spec.command
-      return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host, spec.key)
+      const version = detected?.command === command ? detected.version
+        : spec.versionArgs === undefined ? undefined : await readVersion(command, spec.versionArgs, cwd, { ...process.env, ...spec.env })
+      return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host, spec.key, discovery(command, version))
     },
   }
 }
