@@ -7,8 +7,10 @@
  * the attempt settles into one `assistant.message` when a tool call starts,
  * the turn ends, or (replay) the next user message arrives.
  */
-import type { AgentEvent, ContentBlockView, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
+import type { AgentEvent, ContentBlockView, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
+import { acpImage } from './images.js'
+import { acpCallPresentation, acpResultPresentation, acpToolInput, acpToolName } from './presentation.js'
 
 const now = (): number => Date.now()
 
@@ -45,15 +47,17 @@ interface OpenTool {
   name: string
   input: unknown
   settled: boolean
+  call: AcpToolCallFields
 }
 
 export class AcpTranslator {
   private seq = 0
   private turn = 0
   private step = 0
-  private attempt: { id: string; text: string; reasoning: string; index: number } | undefined
+  private attempt: { id: string; text: string; reasoning: string; index: number; images: ImageRef[] } | undefined
   private afterTool = false
   private userText: string | undefined
+  private userImages: ImageRef[] = []
   private readonly tools = new Map<string, OpenTool>()
   private turnOpen = false
 
@@ -62,14 +66,14 @@ export class AcpTranslator {
   get currentTurn(): number { return this.turn }
 
   /** A live user prompt opens a turn. */
-  userPrompt(id: string, text: string, blocks: readonly ContentBlockView[]): AgentEvent[] {
+  userPrompt(id: string, text: string, blocks: readonly ContentBlockView[], images: readonly ImageRef[] = []): AgentEvent[] {
     const events = this.closeTurn({ kind: 'completed' })
     this.turn += 1
     this.step = 0
     this.turnOpen = true
     const time = now()
     events.push({ type: 'turn.start', turn: this.turn, origin: 'user', userMessageId: id, time })
-    events.push({ type: 'user.message', id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: 'user', text, blocks })
+    events.push({ type: 'user.message', id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: 'user', text, blocks, ...(images.length === 0 ? {} : { images }) })
     return events
   }
 
@@ -81,15 +85,22 @@ export class AcpTranslator {
     switch (update.sessionUpdate) {
       case 'user_message_chunk': {
         // Replay (`session/load`): consecutive chunks are one message.
-        this.userText = (this.userText ?? '') + blockText((update as { content: AcpContentBlock }).content)
+        const content = (update as { content: AcpContentBlock }).content
+        this.userText = (this.userText ?? '') + blockText(content)
+        const image = acpImage(content)
+        if (image !== undefined) this.userImages.push(image)
         return []
       }
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
-        const text = blockText((update as { content: AcpContentBlock }).content)
-        if (text === '') return []
+        const content = (update as { content: AcpContentBlock }).content
+        const text = blockText(content)
+        const image = acpImage(content)
+        if (text === '' && image === undefined) return []
         const events = this.ensureAttempt()
         const attempt = this.attempt!
+        if (image !== undefined) attempt.images.push(image)
+        if (text === '') return events
         const reasoning = update.sessionUpdate === 'agent_thought_chunk'
         if (reasoning) attempt.reasoning += text
         else attempt.text += text
@@ -163,8 +174,10 @@ export class AcpTranslator {
     const text = this.userText
     if (text === undefined) return []
     this.userText = undefined
+    const images = this.userImages
+    this.userImages = []
     const id = `${this.sessionId}#u${this.turn + 1}`
-    return this.userPrompt(id, text, [{ type: 'text', text }])
+    return this.userPrompt(id, text, text === '' ? [] : [{ type: 'text', text }], images)
   }
 
   private ensureAttempt(): AgentEvent[] {
@@ -181,7 +194,7 @@ export class AcpTranslator {
     this.afterTool = false
     events.push({ type: 'step.start', turn: this.turn, step: this.step })
     const id = `${this.sessionId}#${this.turn}.${this.step}`
-    this.attempt = { id, text: '', reasoning: '', index: 0 }
+    this.attempt = { id, text: '', reasoning: '', index: 0, images: [] }
     events.push({ type: 'assistant.attempt.start', attemptId: id, turn: this.turn, step: this.step })
     return events
   }
@@ -194,7 +207,7 @@ export class AcpTranslator {
     if (attempt.reasoning !== '') blocks.push({ type: 'reasoning', text: attempt.reasoning })
     if (attempt.text !== '') blocks.push({ type: 'text', text: attempt.text })
     return [
-      { type: 'assistant.message', seq: ++this.seq, anchor: attempt.id, turn: this.turn, step: this.step, attemptId: attempt.id, time: now(), blocks, canonical: true },
+      { type: 'assistant.message', seq: ++this.seq, anchor: attempt.id, turn: this.turn, step: this.step, attemptId: attempt.id, time: now(), blocks, canonical: true, ...(attempt.images.length === 0 ? {} : { images: attempt.images }) },
       { type: 'assistant.attempt.end', attemptId: attempt.id, outcome: 'committed' },
     ]
   }
@@ -212,10 +225,10 @@ export class AcpTranslator {
       events.push({ type: 'step.start', turn: this.turn, step: this.step })
     }
     this.afterTool = true
-    const name = call.title ?? call.kind ?? 'tool'
-    const tool: OpenTool = { step: this.step, name, input: call.rawInput ?? {}, settled: false }
+    const name = acpToolName(call)
+    const tool: OpenTool = { step: this.step, name, input: acpToolInput(call), settled: false, call }
     this.tools.set(call.toolCallId, tool)
-    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(tool.input), time: now() })
+    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(tool.input), presentation: acpCallPresentation(call), time: now() })
     if (call.status === 'completed' || call.status === 'failed') events.push(...this.toolUpdate(call))
     return events
   }
@@ -223,16 +236,19 @@ export class AcpTranslator {
   private toolUpdate(call: AcpToolCallFields): AgentEvent[] {
     const tool = this.tools.get(call.toolCallId)
     if (tool === undefined) return call.status == null ? [] : this.toolCall({ ...call, status: call.status })
-    if (typeof call.title === 'string') tool.name = call.title
-    if (call.rawInput !== undefined) tool.input = call.rawInput
+    tool.call = { ...tool.call, ...Object.fromEntries(Object.entries(call).filter(([, value]) => value != null)) }
+    tool.input = acpToolInput(tool.call)
     if (tool.settled || (call.status !== 'completed' && call.status !== 'failed')) {
       const text = toolContentText(call.content)
       return text === '' || tool.settled ? [] : [{ type: 'tool.output', callId: call.toolCallId, text, time: now() }]
     }
     tool.settled = true
     const isError = call.status === 'failed'
-    const text = toolContentText(call.content) || (typeof call.rawOutput === 'string' ? call.rawOutput : call.rawOutput === undefined ? '' : JSON.stringify(call.rawOutput))
-    const diffs = (call.content ?? []).filter(item => item.type === 'diff')
+    const complete = tool.call
+    const text = toolContentText(complete.content) || (typeof complete.rawOutput === 'string' ? complete.rawOutput : complete.rawOutput == null ? '' : JSON.stringify(complete.rawOutput))
+    const diffs = (complete.content ?? []).filter(item => item.type === 'diff')
+    const terminals = (complete.content ?? []).flatMap(item => item.type === 'terminal' ? [item.terminalId] : [])
+    const images = (complete.content ?? []).flatMap(item => item.type === 'content' ? acpImage(item.content) ?? [] : [])
     return [{
       type: 'tool.result',
       seq: ++this.seq,
@@ -244,7 +260,9 @@ export class AcpTranslator {
       content: text === '' ? [] : [{ type: 'text', text }],
       text,
       ...(isError ? { errorText: text } : {}),
-      ...(diffs.length > 0 ? { structured: { diffs } } : {}),
+      ...(diffs.length > 0 || terminals.length > 0 ? { structured: { ...(diffs.length > 0 ? { diffs } : {}), ...(terminals.length > 0 ? { terminals } : {}) } } : {}),
+      ...(images.length > 0 ? { images } : {}),
+      presentation: acpResultPresentation(complete, text, isError),
     }]
   }
 
