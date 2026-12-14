@@ -62,8 +62,28 @@ export async function verifyAcpPresentation(): Promise<number> {
   check(editCall?.type === 'tool.call' && JSON.parse(editCall.argsJson).path === diff.path, 'file location also supplies the native path alias')
   const structured = editResult?.type === 'tool.result' ? editResult.structured as { diffs?: unknown[] } : undefined
   check(JSON.stringify(structured?.diffs) === JSON.stringify([{ path: diff.path, oldText: null, newText: diff.newText }]), 'structured diffs use the shared before/after shape')
-  const late = settle({ toolCallId: 'late', kind: 'move', title: 'Move later' }, { content: [{ ...diff, oldText: 'old' }] })
+  assert.deepEqual({
+    call: editCall?.type === 'tool.call' && editCall.presentation?.card === 'diff' ? [editCall.presentation.title, editCall.presentation.filePath] : undefined,
+    result: editResult?.type === 'tool.result' && editResult.presentation?.card === 'diff' ? [editResult.presentation.title, editResult.presentation.filePath] : undefined,
+  }, { call: [`Edit ${diff.path} · Patch file`, diff.path], result: [`Edit ${diff.path} · Patch file`, diff.path] }, 'single-file diff title and file target preserve the description')
+  checks += 1
+  const late = settle({ toolCallId: 'late', kind: 'move', title: 'Move later' }, { content: [{ ...diff, oldText: 'old' }] }, { cwd: '/work', home: '/home/person' })
   check(late.some(e => e.type === 'tool.call' && e.presentation?.card === 'generic') && late.some(e => e.type === 'tool.result' && e.presentation?.card === 'diff'), 'result-only diff upgrades a generic card')
+  const lateCall = late.find(e => e.type === 'tool.call')
+  const lateResult = late.find(e => e.type === 'tool.result')
+  assert.deepEqual({
+    call: lateCall?.type === 'tool.call' && lateCall.presentation?.card === 'generic' ? [lateCall.presentation.title, JSON.parse(lateCall.argsJson)] : undefined,
+    result: lateResult?.type === 'tool.result' && lateResult.presentation?.card === 'diff' ? [lateResult.presentation.title, lateResult.presentation.filePath, lateResult.presentation.diffs] : undefined,
+  }, { call: ['Move later', {}], result: ['Edit 中文 file.txt · Move later', '中文 file.txt', [{ path: diff.path, oldText: 'old', newText: diff.newText }]] }, 'result-only diff adds a visible relative file target without changing arguments or diff data')
+  checks += 1
+  const secondDiff = { ...diff, path: '/work/other.txt', oldText: 'previous content' }
+  const multiple = settle({ toolCallId: 'multiple', kind: 'edit', title: 'Patch two files', content: [diff, secondDiff] })
+  const expectedMultiple = { title: 'Patch two files', filePath: undefined, diffs: [{ path: diff.path, oldText: null, newText: diff.newText }, { path: secondDiff.path, oldText: secondDiff.oldText, newText: secondDiff.newText }] }
+  assert.deepEqual(multiple.flatMap(event =>
+    (event.type === 'tool.call' || event.type === 'tool.result') && event.presentation?.card === 'diff'
+      ? [{ title: event.presentation.title, filePath: event.presentation.filePath, diffs: event.presentation.diffs }]
+      : []), [expectedMultiple, expectedMultiple], 'multiple diffs retain their description and data without adding a single-file target')
+  checks += 1
   const read = settle({ toolCallId: 'read', kind: 'read', locations: [{ path: diff.path }] }, { content: [{ type: 'content', content: { type: 'text', text: 'file body' } }] })
   check(read.some(e => e.type === 'tool.result' && e.presentation?.card === 'read' && e.presentation.path === diff.path && e.presentation.content?.[0]?.text === 'file body'), 'read pairs observed path and text')
   const checkPath = (path: string, shown: string, paths: { readonly cwd: string; readonly home: string }, location = false): void => {
