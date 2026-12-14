@@ -137,6 +137,8 @@ const texts = {
   'claude-model-fallback': { zh: '{{original}} 拒绝了这次请求{{category}}，已改用 {{model}} 重试（本会话之后都用它）', en: '{{original}} declined this request{{category}}; retried on {{model}} (the session continues on it)' },
   'claude-model-fallback-local': { zh: '一个子任务改由 {{model}} 回答（{{original}} 拒绝了它），会话模型不变', en: 'A side task was answered by {{model}} ({{original}} declined it); the session model is unchanged' },
   'claude-model-refused': { zh: '{{model}} 拒绝了这次请求{{category}}，没有可用的回退模型', en: '{{model}} declined this request{{category}} and no fallback model is available' },
+  'claude-writes-lost-transcript': { zh: '磁盘写入失败（{{code}}）：会话记录没能保存，重开或恢复时可能缺少这部分内容', en: 'A disk write failed ({{code}}): the session transcript was not saved and may miss this part when reopened or resumed' },
+  'claude-writes-lost-config': { zh: '磁盘写入失败（{{code}}）：Claude 的全局配置没能保存', en: 'A disk write failed ({{code}}): the Claude global config was not saved' },
   'claude-refusal-category-suffix': { zh: '（类别：{{category}}）', en: ' (category: {{category}})' },
   'claude-rate-limit-warning': { zh: '订阅用量接近{{window}}上限（{{percent}}%）{{resets}}', en: 'Approaching the {{window}} usage limit ({{percent}}%){{resets}}' },
   'claude-rate-limit-rejected': { zh: '已达到{{window}}用量上限{{resets}}', en: 'The {{window}} usage limit is reached{{resets}}' },

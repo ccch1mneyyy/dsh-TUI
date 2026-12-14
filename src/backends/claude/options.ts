@@ -51,6 +51,7 @@ export const OPTION_POLICY = {
   onUserDialog: 'set', // the refusal-fallback dialog (dialogs.ts)
   supportedDialogKinds: 'set', // exactly the kinds dialogs.ts renders
   perTaskStopAffordance: 'set',
+  askWhenAutoModeCannotCheck: 'omit', // auto mode without its safety check stays refused (the CLI default)
   persistSession: 'side', // the side query writes no transcript
   sessionStore: 'omit',
   sessionStoreFlush: 'omit',
@@ -66,6 +67,7 @@ export const OPTION_POLICY = {
   maxBudgetUsd: 'omit',
   taskBudget: 'omit',
   mcpServers: 'omit',
+  mcpServersDelivery: 'omit', // no `mcpServers` to deliver
   model: 'set', // the persisted `/model` choice
   outputFormat: 'omit',
   pathToClaudeCodeExecutable: 'set',
@@ -85,6 +87,7 @@ export const OPTION_POLICY = {
   sandbox: 'omit',
   settings: 'set', // the auth plan's flag layer, as a private file (flag-settings.ts)
   managedSettings: 'omit',
+  settingsDelivery: 'omit', // `settings` is a file path, which always goes on the command line
   settingSources: 'set',
   skills: 'omit',
   debug: 'omit',

@@ -377,6 +377,12 @@ export function createSystemTranslator(context: {
         out.push({ type: 'notice', level: 'warning', key: 'model-fallback', text: claudeText('claude-model-fallback', { model, original, category: category === undefined || category === '' ? '' : claudeText('claude-refusal-category-suffix', { category }) }) })
         return out
       }
+      case 'session_writes_lost': {
+        // The disk refused a write (ENOSPC / EDQUOT): the transcript on disk,
+        // the history's source of truth, may now miss what the screen shows.
+        const code = str(message.error_code) ?? ''
+        return [{ type: 'notice', level: 'warning', key: 'session-writes-lost', text: claudeText(arr(message.lost).includes('transcript') ? 'claude-writes-lost-transcript' : 'claude-writes-lost-config', { code }) }]
+      }
       case 'model_refusal_no_fallback': {
         const model = str(message.original_model) ?? context.currentModel
         const category = str(message.api_refusal_category)

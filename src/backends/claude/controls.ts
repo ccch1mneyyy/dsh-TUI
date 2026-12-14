@@ -266,11 +266,13 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
         // (options.ts) and the CLI is the authority on what it accepts. A
         // refusal comes back as a rejection and is reported by the channel's
         // guarded setMode, never swallowed here.
-        await deps.query().setPermissionMode(id as never)
+        // The answer names the mode now in effect, which the CLI may have
+        // changed from the pick; an answer without one leaves the pick.
+        const mode = (await deps.query().setPermissionMode(id as never))?.mode ?? id
         // The pick is remembered (prefs.ts): the next session starts where
         // this one ended — the same best-effort write model / effort ride.
-        deps.prefs.write({ permissionMode: id })
-        deps.emit(deps.noteMode(id))
+        deps.prefs.write({ permissionMode: mode })
+        deps.emit(deps.noteMode(mode))
       },
     },
     channels: {

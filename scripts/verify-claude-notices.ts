@@ -8,6 +8,7 @@
  *  api_retry (toast, key `api-retry`, the HTTP status when known) ·
  *  model_refusal_fallback (session: the model switches + a warning; local
  *  scope: a row only, the model unchanged) · model_refusal_no_fallback ·
+ *  session_writes_lost (a warning: the transcript, or only the config) ·
  *  informational levels (info/notice → row, suggestion → toast, warning →
  *  both; a tool use's messages share a key) · notification priorities
  *  (low → row, medium → toast, high/immediate → warning; the CLI's key) ·
@@ -76,6 +77,10 @@ const only = (events: readonly AgentEvent[]): Notice | undefined => notices(even
   check('model_refusal_fallback (local scope) → a row only; the session model is unchanged', !local.some(event => event.type === 'model.changed') && only(local)?.level === 'info' && only(local)?.text === claudeText('claude-model-fallback-local', { model: 'claude-opus-4-8', original: 'claude-fable-5-1' }))
   const refused = only(run('model_refusal_no_fallback'))
   check('model_refusal_no_fallback → a warning keyed model-refusal', refused?.level === 'warning' && refused.key === 'model-refusal' && refused.text === claudeText('claude-model-refused', { model: 'claude-fable-5-1', category: claudeText('claude-refusal-category-suffix', { category: 'bio' }) }), refused)
+  const lost = only(run('session_writes_lost'))
+  check('session_writes_lost (transcript) → a warning keyed session-writes-lost naming the error code', lost?.level === 'warning' && lost.key === 'session-writes-lost' && lost.text === claudeText('claude-writes-lost-transcript', { code: 'ENOSPC' }), lost)
+  const lostConfig = only(run('session_writes_lost_config'))
+  check('session_writes_lost (global config only) → the config wording, same key', lostConfig?.key === 'session-writes-lost' && lostConfig.text === claudeText('claude-writes-lost-config', { code: 'EDQUOT' }), lostConfig)
 }
 {
   const level = (kind: string): string | undefined => only(run(kind))?.level

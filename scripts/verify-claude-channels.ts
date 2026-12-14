@@ -1302,9 +1302,9 @@ try {
 // credential sentinel on one of the three keys (plus an old base URL, the
 // cc-switch shape), the active channel points at a 127.0.0.1 listener, and
 // no outbound request may carry the old sentinel: with a token, only the
-// channel sentinel travels; tokenless, the requests are anonymous
-// (production refuses to spawn that shape at all; the pin must hold even
-// for it). One control cell runs first: the same settings with the
+// channel sentinel travels; tokenless, the requests are anonymous, or
+// absent on a CLI that refuses to send without a credential (production
+// refuses to spawn that shape at all; the pin must hold even for it). One control cell runs first: the same settings with the
 // listener URL and no channel, where the sentinel must arrive. That shows
 // both that the CLI applies the user settings env over the child env (the
 // leak being guarded) and that the listener detects sentinels (otherwise
@@ -1448,7 +1448,10 @@ try {
             requests > 0 && seenOld && !seenChannel, { requests })
           return
         }
-        check(`loopback ${label}: no outbound request carries the OLD settings sentinel`, requests > 0 && !seenOld, { requests })
+        // Tokenless, CLI 2.1.346 stops at "Not logged in" before any request
+        // (2.1.287 still sent anonymous ones): no request is then the pin
+        // holding, since the old credential would have reached the listener.
+        check(`loopback ${label}: no outbound request carries the OLD settings sentinel`, (requests > 0 || mode.token === undefined) && !seenOld, { requests })
         if (mode.token !== undefined) check(`loopback ${label}: the channel token is the credential that travels`, seenChannel)
         const settingsArg = argv[argv.indexOf('--settings') + 1] ?? ''
         if (inline) {
