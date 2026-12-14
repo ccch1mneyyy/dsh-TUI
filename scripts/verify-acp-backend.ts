@@ -6,17 +6,22 @@
  *   3. 回合进行中再提交被拒（ACP 没有输入队列，不在这里排队重放）；
  *   4. 取消：发 session/cancel，回合以 interrupted 结束，挂起的权限按 cancelled 结算；
  *   5. session/load：回放进历史（用户消息合并、助手消息、回合收尾），之后可续聊；
- *   6. agent 进程意外退出：回合以 error 结束，会话进入 disposed。
+ *   6. agent 进程意外退出：回合以 error 结束，会话进入 disposed；
+ *   7. 预设的宿主身份、未安装提示、选择器禁用与启动记忆隔离。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { BackendHost } from '../src/agent/backend.js'
+import type { AgentBackend, BackendDetection, BackendHost } from '../src/agent/backend.js'
+import type { KernelBackendId } from '../src/kernelPrefs.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
-import { createAcpBackend } from '../src/backends/acp/backend.js'
+import { ACP_PRESETS, createAcpBackend } from '../src/backends/acp/backend.js'
+import { manifest as acpManifests } from '../src/backends/acp/manifest.js'
+import { GENERATED_BACKENDS } from '../src/dsh-adapter/backends.generated.js'
+import { buildKernelCatalog, kernelEntriesOf } from '../src/components/kernelCatalog.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -180,6 +185,68 @@ try {
   await new Promise(resolve => setTimeout(resolve, 50))
   ok(resumed.status === 'disposed', 'an exited agent leaves the session disposed')
   ok(!(await resumed.submit({ text: 'x', clientMessageId: 'c5' }, 'turn')).accepted, 'a disposed session refuses input')
+
+  // 7. TUI identities stay filename-safe without changing the headless API.
+  ok(backend.launch === undefined, 'a headless custom agent does not claim a TUI launch id')
+  const presets = GENERATED_BACKENDS.filter(entry => entry.manifest.id.startsWith('acp-'))
+  assert.deepEqual(presets.map(entry => entry.manifest.id), ACP_PRESETS.map(spec => `acp-${spec.key}`))
+  ok(presets.length === acpManifests.length, 'the generated index carries every ACP preset exactly once')
+  const statuses: Record<string, BackendDetection> = {}
+  const savedPath = process.env.PATH
+  try {
+    process.env.PATH = dir
+    for (const entry of presets) {
+      const module = await entry.load!()
+      const preset = module[entry.manifest.backendExport!] as AgentBackend
+      ok(preset.id === entry.manifest.id && preset.launch !== undefined, 'the lazy handler matches its registered id and supports startup')
+      statuses[preset.id] = await preset.detect(host)
+      ok(!statuses[preset.id]!.installed && Boolean(statuses[preset.id]!.hint), 'a missing preset reports its installation hint')
+    }
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH
+    else process.env.PATH = savedPath
+  }
+  const entries = kernelEntriesOf(presets.map(entry => ({
+    id: entry.manifest.id as KernelBackendId,
+    manifest: entry.manifest,
+    installable: false,
+  })))
+  const missing = buildKernelCatalog({ current: 'acp-agy', entries, statuses, canInstallSdk: true })
+  ok(missing.every(row => !row.selectable && row.installable === undefined && Boolean(row.hint)), 'missing ACP commands remain disabled with hints and no SDK install action')
+  const selected = buildKernelCatalog({ current: 'acp-agy', entries, statuses: { ...statuses, 'acp-agy': { installed: true, auth: 'unknown' } } })
+  ok(selected.find(row => row.id === 'acp-agy')?.selectable && selected.find(row => row.id === 'acp-agy')?.current, 'an installed ACP command is selectable under its own id')
+
+  const registered = createAcpBackend({ key: 'fake', label: 'Fake', command: process.execPath, args: [agentFile] }, 'acp-fake')
+  const opened = await registered.open({ kind: 'create', cwd: dir }, host)
+  try {
+    ok(opened.ref.backendId === 'acp-fake' && opened.ref.sessionId === 's1', 'the registered host id reaches the session without rewriting its ACP session id')
+  } finally {
+    await opened.dispose()
+  }
+  const launch = registered.launch!
+  const dataDir = join(dir, 'acp-fake')
+  const prefsHost = { ...host, dataDir }
+  const prefs = launch.sessionPrefs(prefsHost)
+  prefs.setLastSession('s1')
+  prefs.touch('s1')
+  ok(launch.sessionPrefs(prefsHost).lastSession() === 's1', 'the launcher marker survives a fresh prefs handle')
+  const other = launch.sessionPrefs({ ...host, dataDir: join(dir, 'acp-other') })
+  ok(other.lastSession() === undefined, 'another backend data directory cannot inherit the marker')
+  prefs.forget('another-session')
+  ok(prefs.lastSession() === 's1', 'forgetting another session preserves the launch marker')
+  prefs.forget('s1')
+  ok(prefs.lastSession() === undefined, 'forgetting the current session clears its marker')
+  for (let index = 0; index < 205; index += 1) prefs.touch(`used-${index}`)
+  const stored = JSON.parse(readFileSync(join(dataDir, 'prefs.json'), 'utf8')) as { lastUsed: Record<string, number> }
+  ok(Object.keys(stored.lastUsed).length === 200 && stored.lastUsed['used-204'] !== undefined, 'MRU storage stays bounded and retains the newest touch')
+  const memory = launch.sessionPrefs(host)
+  memory.setLastSession('memory-only')
+  ok(memory.lastSession() === 'memory-only' && launch.sessionPrefs(host).lastSession() === undefined, 'a host without dataDir keeps only its own in-memory marker')
+  writeFileSync(join(dataDir, 'prefs.json'), '{broken')
+  ok(prefs.lastSession() === undefined, 'a corrupt optional marker reads as absent')
+  prefs.setLastSession('repaired')
+  ok(launch.sessionPrefs(prefsHost).lastSession() === 'repaired', 'a later marker write repairs corrupt prefs')
+  ok(launch.resumeCommand('s1') === "dsh-tui --backend acp-fake --resume 's1'", 'the resume command names the same registered backend')
 
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {

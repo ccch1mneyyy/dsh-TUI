@@ -44,8 +44,8 @@ export function acpSessionPrefs(host: BackendHost): BackendSessionPrefs {
     setLastSession: sessionId => { save({ ...read(), lastSession: sessionId }) },
     touch(sessionId) {
       const current = read()
-      const lastUsed = Object.fromEntries(Object.entries({ ...current.lastUsed, [sessionId]: Date.now() })
-        .sort((a, b) => b[1] - a[1]).slice(0, 200))
+      const entries: [string, number][] = [[sessionId, Date.now()], ...Object.entries(current.lastUsed ?? {}).filter(([id]) => id !== sessionId)]
+      const lastUsed = Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, 200))
       save({ ...current, lastUsed })
     },
     forget(sessionId) {
