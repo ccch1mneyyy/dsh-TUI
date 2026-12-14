@@ -284,7 +284,9 @@ export class AcpTranslator {
     if (appended !== '') tool.output = text
     const events: AgentEvent[] = appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
     // Raw output alone may still be followed by the formatted content (pi-acp).
-    if (this.live && isTerminal(tool.call) && (tool.call.content?.length ?? 0) > 0) {
+    // Todo snapshots settle at the same boundaries live and in replay, so
+    // interleaved completions cannot reverse their replacement order.
+    if (this.live && !tool.todo && isTerminal(tool.call) && (tool.call.content?.length ?? 0) > 0) {
       events.push(...this.settle(call.toolCallId, tool, { kind: 'completed' }))
       this.tools.delete(call.toolCallId)
     }
