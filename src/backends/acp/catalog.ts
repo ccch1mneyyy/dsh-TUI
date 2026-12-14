@@ -10,7 +10,7 @@ const QUERY_TIMEOUT_MS = 10_000
 /** Negotiation and current session connections for one executable version. */
 export interface AcpDiscovery {
   init?: AcpInitializeResult
-  connections?: Map<AcpConnection, AcpInitializeResult>
+  connections?: Map<AcpConnection, { readonly init: AcpInitializeResult; readonly host: BackendHost }>
 }
 
 /** Capability objects advertise support; omitted, null, and malformed values do not. */
@@ -97,8 +97,8 @@ export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: Bac
     list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
       let borrowed: { connection: AcpConnection; init: AcpInitializeResult } | undefined
       let live = false
-      for (const [connection, init] of discovery.connections ?? []) {
-        if (!connection.alive) continue
+      for (const [connection, { init, host: owner }] of discovery.connections ?? []) {
+        if (owner !== host || !connection.alive) continue
         live = true
         if (supportsAcpList(init)) borrowed = { connection, init }
       }
@@ -113,7 +113,7 @@ export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: Bac
         const snapshot = (): SessionSummary[] => [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)
         const current = (): void => {
           signal.throwIfAborted()
-          if (borrowed !== undefined && (!connection.alive || discovery.connections?.get(connection) !== init)) {
+          if (borrowed !== undefined && (!connection.alive || discovery.connections?.get(connection)?.init !== init)) {
             throw new Error('ACP session discovery connection is no longer current')
           }
         }

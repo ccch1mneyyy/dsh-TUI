@@ -272,7 +272,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             if (discovery !== undefined) {
               discovery.init = init
               discovery.connections ??= new Map()
-              discovery.connections.set(connection, init)
+              discovery.connections.set(connection, { init, host })
             }
             const settled = [...settleAll(), ...translator.connectionReplaced()]
             status = 'idle'
@@ -347,7 +347,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   if (discovery !== undefined && connection.alive) {
     discovery.connections ??= new Map()
-    discovery.connections.set(connection, init)
+    discovery.connections.set(connection, { init, host })
   }
   return {
     ref: { backendId, sessionId },

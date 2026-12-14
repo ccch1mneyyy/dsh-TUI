@@ -68,18 +68,19 @@ Pi RPC turn after a failure.
 Detection only resolves the executable and reads its configured version; it does
 not start the ACP server. An installed agent exposes `catalog` immediately. The
 catalog borrows the most recently established live connection advertising list
-support for that executable path and version, retaining its authentication.
+support for the same `BackendHost` object, executable path and version, retaining
+its authentication. Authenticated connections are never borrowed across hosts.
 Replaced, disposed, or exited connections are no longer borrowed. With no live
-connection, listing initializes a short-lived process and caches capabilities and
-auth methods within that backend instance. Real session initialization also fills
-this cache. Missing `sessionCapabilities.list` yields an
-empty list without more probes for that version; handshake failures still reject.
+connection for this host, listing initializes a short-lived process and caches
+capabilities and auth methods within that backend instance. Real session
+initialization also fills this cache. Missing `sessionCapabilities.list` yields
+an empty list without more probes for that version; handshake failures still reject.
 Listing only reads `session/list`, follows opaque pagination cursors, and enforces
 an overall timeout. Timeout removes only that query's waiters; late replies cannot
 publish more rows. A borrowed connection stays open and no session cancellation
 is sent. Only a temporary process created by the query is closed. Missing
-transcript, lineage, and token counts
-remain unknown. Titles do not become invented history, and probing does not
+transcript, lineage, and token counts remain unknown. Titles do not become
+invented history, and probing does not
 create a session.
 
 | Advertised support | Restoration path | `history()` source |
