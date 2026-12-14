@@ -82,7 +82,7 @@ come from `user_message_chunk`.
 `tool_call_update.content` replaces the previous snapshot. It is not an append
 delta. Only prefix growth relative to already emitted text becomes `tool.output`;
 non-prefix changes appear in the final result. A live tool with terminal status
-and displayable text settles immediately. Replay, or terminal status with only
+and non-empty content (including an image or terminal reference) settles immediately. Replay, or terminal status with only
 rawOutput, waits for formatted content and settles when the agent moves to other
 output or reaches the prompt/load boundary. Settled ids remain as session-level
 tombstones; tool payloads are released at settlement. Late duplicates cannot
@@ -94,8 +94,7 @@ prove two distinct inputs. Late revisions after live settlement do not emit a
 second result. For example, search rawOutput arriving after terminal text can
 leave live output with a generic card while replay incorporates a search card.
 Equivalent results therefore require complete content and presentation metadata
-before the settlement signal. Image-only terminal content currently settles at
-the turn boundary; immediate display is not yet guaranteed.
+before the settlement signal.
 
 | ACP kind | Native name / presentation | Insufficient content |
 | --- | --- | --- |
