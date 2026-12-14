@@ -34,7 +34,7 @@ try {
   compile(entry)
   const { verifyAcpLinuxLaunch } = await import(pathToFileURL(join(directory, entry)).href)
   const checks = verifyAcpLinuxLaunch()
-  console.log(`verify:acp-linux-launch OK (${checks} checks; ${process.platform}/${process.arch}; Node ${process.version})`)
+  console.log(`verify:acp-linux-launch ${process.platform === 'linux' ? 'OK' : 'NOT_RUN'} (${checks} checks; ${process.platform}/${process.arch}; Node ${process.version})`)
 } finally {
   rmSync(directory, { recursive: true, force: true })
 }

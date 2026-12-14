@@ -35,7 +35,7 @@ if (version) {
   const send = value => {
     outbound = outbound.then(async () => {
       const bytes = wire(value)
-      // Separate writes include UTF-8 characters and a frame larger than a pipe.
+      // Separate writes include UTF-8 characters and a large protocol frame.
       // The OS may coalesce writes; no test assumes a particular read chunk size.
       const width = fixture.large ? 4093 : 17
       for (let at = 0; at < bytes.length; at += width) {
@@ -95,6 +95,17 @@ mkdirSync(relativeBin)
 symlinkSync(process.execPath, join(relativeBin, 'node'))
 writeFileSync(join(relativeBin, executable), source)
 chmodSync(join(relativeBin, executable), 0o755)
+const external = join(root, 'outside tree')
+const externalBin = join(external, 'expected bin 中文')
+mkdirSync(join(external, 'child'), { recursive: true })
+mkdirSync(externalBin)
+symlinkSync(join(external, 'child'), join(cwd, 'link'))
+symlinkSync(process.execPath, join(externalBin, 'node'))
+const externalScript = join(externalBin, 'payload.cjs')
+writeFileSync(externalScript, source)
+// Use a native executable for this kernel-path case: Node resolves a script
+// entry path itself, so a shebang would additionally exercise Node's loader.
+symlinkSync(process.execPath, join(externalBin, executable))
 const fixturePath = join(root, 'fixture.json')
 const tracePath = join(root, 'wire.jsonl')
 writeFileSync(tracePath, '')
@@ -102,12 +113,13 @@ const large = name === 'absolute-unicode'
 const input = '输入 中文 😀' + (large ? 'i'.repeat(131072) : '')
 const output = '回复 中文 😀' + (large ? 'o'.repeat(131072) : '')
 const command = name === 'absolute-unicode' ? join(bin, executable) : name === 'relative-command' || name === 'changed-cwd' ? './' + executable : executable
-const launchPath = name === 'relative-path' ? 'bin 相对' : name === 'empty-path' ? '' : name === 'skip-nonexecutable' ? wrong + ':' + bin : bin
+const launchPath = name === 'relative-path' ? 'bin 相对' : name === 'symlink-parent-path' ? 'link/../expected bin 中文' : name === 'empty-path' ? '' : name === 'skip-nonexecutable' ? wrong + ':' + bin : bin
 if (name === 'skip-nonexecutable') chmodSync(join(wrong, executable), 0o644)
 if (name === 'inherited-path') process.env.PATH = bin
 if (name === 'shadowed-path') process.env.PATH = wrong + ':' + (process.env.PATH ?? '/usr/bin:/bin')
 const env = { HOME: home, TMPDIR: tmp, ...(name === 'inherited-path' ? {} : { PATH: launchPath }) }
 const args = ['', 'argument with spaces', '中文参数', '$HOME;literal', 'quote"inside', 'trailing\\']
+const entry = name === 'symlink-parent-path' ? [externalScript] : []
 const detectCwd = name === 'changed-cwd' ? wrong : cwd
 const fixture = { cwd: detectCwd, home, tmp, path: launchPath, trace: tracePath, input, output, large }
 writeFileSync(fixturePath, JSON.stringify(fixture))
@@ -116,7 +128,7 @@ let checks = 0
 const check = (condition, label) => { checks++; if (!condition) failures.push(label) }
 const stderr = []
 const host = { cwd: detectCwd, locale: () => 'en', debug() {}, warn() {}, stderr: line => stderr.push(line) }
-const backend = createAcpBackend({ key: 'linux-launch', label: 'Linux launch', command, args: ['--fixture', fixturePath, ...args], versionArgs: ['--version', fixturePath], env })
+const backend = createAcpBackend({ key: 'linux-launch', label: 'Linux launch', command, args: [...entry, '--fixture', fixturePath, ...args], versionArgs: [...entry, '--version', fixturePath], env })
 let session
 try {
   const detected = await backend.detect(host)
@@ -176,7 +188,7 @@ export function verifyAcpLinuxLaunch(): number {
   try {
     const driver = join(root, 'driver.mjs')
     writeFileSync(driver, DRIVER)
-    for (const name of ['absolute-unicode', 'configured-path', 'inherited-path', 'shadowed-path', 'relative-command', 'relative-path', 'empty-path', 'skip-nonexecutable', 'changed-cwd']) {
+    for (const name of ['absolute-unicode', 'configured-path', 'inherited-path', 'shadowed-path', 'relative-command', 'relative-path', 'symlink-parent-path', 'empty-path', 'skip-nonexecutable', 'changed-cwd']) {
       const directory = join(root, name)
       mkdirSync(directory)
       writeFileSync(join(directory, 'agent-source.cjs'), FAKE_AGENT)

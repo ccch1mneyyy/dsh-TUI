@@ -6,7 +6,7 @@
  * in a short-lived process; sign-in stays the agent's own (`auth: 'unknown'`).
  */
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { AgentBackend, BackendDetection, BackendHost, OpenTarget, SessionCatalog } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
@@ -29,12 +29,28 @@ export interface AcpAgentSpec {
   readonly hint?: string
 }
 
-function which(command: string): Promise<string | undefined> {
+function which(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (process.platform === 'linux') {
+    // Match spawn's effective PATH and child cwd, without requiring `which`
+    // in minimal Linux installations. Empty PATH entries mean the child cwd.
+    // Preserve symlink/.. components for the kernel; path.resolve would change them.
+    const base = isAbsolute(cwd) ? cwd : `${process.cwd()}/${cwd}`
+    const absolute = (path: string): string => isAbsolute(path) ? path : `${base}/${path}`
+    const candidates = command.includes('/') ? [absolute(command)]
+      : (env.PATH ?? '/usr/bin:/bin').split(':').map(directory => absolute(directory === '' ? command : `${directory}/${command}`))
+    for (const candidate of candidates) {
+      try {
+        accessSync(candidate, constants.X_OK)
+        if (statSync(candidate).isFile()) return Promise.resolve(candidate)
+      } catch { /* Continue past absent or non-executable PATH entries. */ }
+    }
+    return Promise.resolve(undefined)
+  }
   // A custom agent given by path is found where it says it is.
   if (isAbsolute(command)) return Promise.resolve(existsSync(command) ? command : undefined)
   const win = process.platform === 'win32'
   return new Promise(resolve => {
-    execFile(win ? 'where' : 'which', [command], { timeout: 5000, windowsHide: true }, (error, stdout) => {
+    execFile(win ? 'where' : 'which', [command], { cwd, env, timeout: 5000, windowsHide: true }, (error, stdout) => {
       if (error) return resolve(undefined)
       const paths = stdout.split(/\r?\n/u).map(line => line.trim()).filter(line => line !== '')
       // `where` lists the extensionless npm shim first; only .exe/.cmd spawn.
@@ -43,10 +59,10 @@ function which(command: string): Promise<string | undefined> {
   })
 }
 
-function readVersion(executable: string, args: readonly string[]): Promise<string | undefined> {
+function readVersion(executable: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
   return new Promise(resolve => {
     const shim = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(executable)
-    execFile(executable, [...args], { timeout: 10_000, windowsHide: true, shell: shim }, (error, stdout) => {
+    execFile(executable, [...args], { cwd, env, timeout: 10_000, windowsHide: true, shell: shim }, (error, stdout) => {
       if (error) return resolve(undefined)
       resolve(/\d+\.\d+[\w.+-]*/u.exec(stdout)?.[0])
     })
@@ -57,7 +73,6 @@ function readVersion(executable: string, args: readonly string[]): Promise<strin
  *  existing `acp:<key>` identity. ACP session ids are unchanged in either case. */
 export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBackend {
   const id = hostId ?? `acp:${spec.key}`
-  let resolved: string | undefined
   let catalog: SessionCatalog | undefined
   return {
     id,
@@ -78,9 +93,10 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
     }),
     async detect(host: BackendHost): Promise<BackendDetection> {
       catalog = undefined
-      resolved = await which(spec.command)
+      const env = { ...process.env, ...spec.env }
+      const resolved = await which(spec.command, host.cwd, env)
       if (resolved === undefined) return { installed: false, ...(spec.hint ? { hint: spec.hint } : {}) }
-      const version = spec.versionArgs === undefined ? undefined : await readVersion(resolved, spec.versionArgs)
+      const version = spec.versionArgs === undefined ? undefined : await readVersion(resolved, spec.versionArgs, host.cwd, env)
       const launch = { command: resolved, args: spec.args, cwd: host.cwd, ...(spec.env ? { env: spec.env } : {}) }
       try {
         const supported = await withAcpAgent(launch, host, async (_connection, init) => supportsAcpList(init))
@@ -91,8 +107,10 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
       return { installed: true, auth: 'unknown', loginInSession: true, ...(version === undefined ? {} : { version }) }
     },
     async open(target: OpenTarget, host: BackendHost): Promise<AgentSession> {
-      const command = resolved ?? await which(spec.command) ?? spec.command
       const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
+      // A target can use a different cwd than detect; relative commands and
+      // PATH entries must be resolved again for the process being opened.
+      const command = await which(spec.command, cwd, { ...process.env, ...spec.env }) ?? spec.command
       return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host)
     },
   }
