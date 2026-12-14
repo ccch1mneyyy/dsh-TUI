@@ -32,6 +32,17 @@ export async function verifyAcpPresentation(): Promise<number> {
     check(event?.type === 'tool.call' && event.name === name, kind + ': a stable tool name')
     check(event?.type === 'tool.call' && event.presentation?.card === card && 'category' in event.presentation && event.presentation.category === category && event.presentation.displayKey === displayKey, kind + ': shared card metadata')
   }
+  const ask = { ServerName: 'dsh', ToolName: 'ask_dsh', Arguments: { question: '中文', command: 'an argument, not a shell command' } }
+  const mcp = settle({ toolCallId: 'mcp', kind: 'execute', title: 'MCP Tool ask_dsh', rawInput: ask }, { status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'boom' } }] })
+  const mcpCall = mcp.find(e => e.type === 'tool.call')
+  const mcpResult = mcp.find(e => e.type === 'tool.result')
+  check(mcpCall?.type === 'tool.call' && mcpCall.name === 'mcp__dsh__ask_dsh' && JSON.stringify(JSON.parse(mcpCall.argsJson)) === JSON.stringify(ask.Arguments), 'an agy MCP envelope keeps its MCP name and unwrapped arguments')
+  check(mcpCall?.type === 'tool.call' && mcpCall.presentation?.card === 'generic' && mcpCall.presentation.title === 'dsh › ask_dsh' && mcpCall.presentation.displayKey === undefined, 'an MCP call renders as an MCP card, not Bash')
+  check(mcpResult?.type === 'tool.result' && mcpResult.presentation?.card === 'generic' && mcpResult.presentation.title === 'dsh › ask_dsh' && mcpResult.presentation.displayKey === undefined && mcpResult.isError && mcpResult.text === 'boom', 'an MCP result keeps its card, failure and output')
+  for (const [title, rawInput] of [['MCP Tool ask_dsh', { command: 'echo hi' }], ['Ordinary wrapper', ask]] as const) {
+    const event = settle({ toolCallId: title, kind: 'execute', title, rawInput }).find(e => e.type === 'tool.call')
+    check(event?.type === 'tool.call' && event.name === 'Bash' && event.presentation?.card === 'terminal', 'a partial MCP match stays a command: ' + title)
+  }
   const input = { extra: { keep: true }, cmd: 'printf hello', cwd: '/work/中文 dir' }
   const command = settle({ toolCallId: 'cmd', kind: 'execute', title: 'Print greeting', rawInput: input }, { title: 'Finished greeting', content: [{ type: 'content', content: { type: 'text', text: 'hello' } }] })
   const call = command.find(e => e.type === 'tool.call')

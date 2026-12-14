@@ -4,6 +4,15 @@ import type { AcpToolCallFields } from './protocol.js'
 const record = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
 
+/** agy reports an MCP call as title `MCP Tool <tool>` with rawInput `{ ServerName, ToolName, Arguments }`. */
+function mcpTool(call: AcpToolCallFields): { name: string; title: string; args: unknown } | undefined {
+  const input = record(call.rawInput)
+  const server = string(input?.ServerName)
+  const tool = string(input?.ToolName)
+  if (!server || !tool || call.title !== `MCP Tool ${tool}`) return undefined
+  return { name: `mcp__${server}__${tool}`, title: `${server} › ${tool}`, args: input?.Arguments ?? {} }
+}
+
 const KINDS: Readonly<Record<string, readonly [string, ToolPresentationMeta]>> = {
   execute: ['Bash', { displayKey: 'tool-name-bash', category: 'exec' }],
   read: ['Read', { displayKey: 'tool-name-read', category: 'other' }],
@@ -16,10 +25,12 @@ const KINDS: Readonly<Record<string, readonly [string, ToolPresentationMeta]>> =
 
 const kind = (call: AcpToolCallFields): readonly [string, ToolPresentationMeta] => call.kind != null && Object.hasOwn(KINDS, call.kind) ? KINDS[call.kind]! : [call.kind ?? 'tool', { category: 'other' }]
 
-export const acpToolName = (call: AcpToolCallFields): string => kind(call)[0]
+export const acpToolName = (call: AcpToolCallFields): string => mcpTool(call)?.name ?? kind(call)[0]
 
 /** Preserve native arguments, adding only aliases backed by reported values. */
 export function acpToolInput(call: AcpToolCallFields): unknown {
+  const mcp = mcpTool(call)
+  if (mcp !== undefined) return mcp.args
   const raw = call.rawInput
   const input = record(raw)
   if (input === undefined && raw != null) return raw
@@ -48,6 +59,8 @@ function title(call: AcpToolCallFields): string {
 }
 
 export function acpCallPresentation(call: AcpToolCallFields): ToolCallPresentation {
+  const mcp = mcpTool(call)
+  if (mcp !== undefined) return { card: 'generic', title: mcp.title, category: 'other' }
   const label = title(call)
   const meta = kind(call)[1]
   if (call.kind === 'execute') {
@@ -82,9 +95,11 @@ function searchResult(raw: unknown): Extract<ToolResultPresentation, { card: 'se
 }
 
 export function acpResultPresentation(call: AcpToolCallFields, text: string, isError: boolean): ToolResultPresentation {
+  const content = text === '' ? [] : [{ type: 'text', text }]
+  const mcp = mcpTool(call)
+  if (mcp !== undefined) return { card: 'generic', title: mcp.title, content, category: 'other' }
   const label = title(call)
   const meta = kind(call)[1]
-  const content = text === '' ? [] : [{ type: 'text', text }]
   const generic: ToolResultPresentation = { card: 'generic', title: label, content, ...meta }
   const diffs = acpDiffs(call)
   if (diffs.length > 0) return { card: 'diff', title: label, diffs, ...meta }
