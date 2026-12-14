@@ -4,7 +4,8 @@
 import fakeHome from './lib/fake-home.mjs'
 import './lib/default-lang-zh.mjs'
 import assert from 'node:assert/strict'
-import { existsSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { SessionSummary } from '../src/adapter/ports/channel-session.js'
@@ -335,6 +336,80 @@ else {
       else process.env[key] = value
     }
     rmSync(fakeHome, { recursive: true, force: true })
+  }
+}
+{
+  const { codexBackend, openCodexBackendSession } = await import('../src/backends/codex/backend.js')
+  const { fileCodexChannels } = await import('../src/backends/codex/channels.js')
+  const dir = mkdtempSync(join(tmpdir(), 'codex-catalog-source-'))
+  const homeA = join(dir, 'home-a'), sqliteA = join(dir, 'sqlite-a')
+  const homeB = join(dir, 'home-b'), sqliteB = join(dir, 'sqlite-b')
+  const versionProgram = join(dir, 'version.cjs')
+  const executable = join(dir, process.platform === 'win32' ? 'version.cmd' : 'version')
+  const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'"
+  // This reports a fixture version only. App-server I/O always uses the fake
+  // transport, including catalog preparation through the production registry.
+  writeFileSync(versionProgram, "if (process.argv.length === 3 && process.argv[2] === '--version') process.stdout.write('codex-cli 0.177.4\\n'); else process.exitCode = 91;\n")
+  writeFileSync(executable, process.platform === 'win32'
+    ? `@"${process.execPath}" "${versionProgram}" %*\r\n`
+    : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(versionProgram)} "$@"\n`, { mode: 0o755 })
+  const saved = { CODEX_EXECUTABLE: process.env.CODEX_EXECUTABLE, CODEX_HOME: process.env.CODEX_HOME, CODEX_SQLITE_HOME: process.env.CODEX_SQLITE_HOME }
+  const host = { cwd: dir, dataDir: join(dir, 'backend'), debug: () => {}, warn: () => {}, locale: () => 'en' as const }
+  const channels = fileCodexChannels(host.dataDir)
+  const sessions: Awaited<ReturnType<typeof openCodexBackendSession>>[] = []
+  const fakeFor = (id: string, home: string) => {
+    const fake = createFakeAppServer({ initialize: { userAgent: 'catalog-fixture', codexHome: home } })
+    fake.on('config/read', () => ({ config: { model_provider: 'dshtui-' + id } }))
+    fake.on('account/read', () => ({ account: null, requiresOpenaiAuth: false }))
+    fake.on('thread/start', () => threadAnswer({ cwd: dir, thread: { id: 'session-' + id, cwd: dir, turns: [] } }))
+    fake.on('thread/unsubscribe', () => ({}))
+    fake.on('model/list', () => ({ data: [], nextCursor: null }))
+    fake.on('thread/list', () => ({ data: [row('row-' + id, { cwd: dir })], nextCursor: null }))
+    return fake
+  }
+  const a = fakeFor('a', homeA), b = fakeFor('b', homeB)
+  try {
+    process.env.CODEX_EXECUTABLE = executable
+    process.env.CODEX_HOME = homeA
+    process.env.CODEX_SQLITE_HOME = sqliteA
+    channels.save({ id: 'a', name: 'A', baseUrl: 'http://localhost:18801/v1', env: { CODEX_HOME: homeA, CODEX_SQLITE_HOME: sqliteA } })
+    channels.save({ id: 'b', name: 'B', baseUrl: 'http://localhost:18802/v1', env: { CODEX_HOME: homeB, CODEX_SQLITE_HOME: sqliteB } })
+    channels.setActive('a')
+    // Supplying options.env/executable would bypass catalog-runtime registration.
+    sessions.push(await openCodexBackendSession({ kind: 'create', cwd: dir }, host, { hubDeps: { transportFactory: a.transportFactory } }))
+    const catalog = codexBackend.catalog!
+    const keyA = catalog.snapshotKey!()
+    channels.setActive('b')
+    sessions.push(await openCodexBackendSession({ kind: 'create', cwd: dir }, host, { hubDeps: { transportFactory: b.transportFactory } }))
+    assert.deepEqual([b.spawns[0]?.env.CODEX_HOME, b.spawns[0]?.env.CODEX_SQLITE_HOME], [homeB, sqliteB], 'the actual B launch uses the selected channel roots')
+    const preparedBefore = b.requests.filter(request => request.method === 'config/read').length
+    const firstB = await catalog.list({ allProjects: true })
+    const extraPreparation = b.requests.filter(request => request.method === 'config/read').length - preparedBefore
+    channels.setActive('a')
+    await catalog.list({ allProjects: true })
+    channels.setActive('b')
+    const switchedB = await catalog.list({ allProjects: true })
+    const keyB = catalog.snapshotKey!()
+    const observed = {
+      firstB: firstB.map(row => row.id), extraPreparation,
+      switchedB: switchedB.map(row => row.id),
+      sourceB: keyB === undefined ? undefined : JSON.parse(keyB) as unknown,
+      isolatedSnapshot: keyA !== keyB,
+    }
+    console.log('catalog channel source observations', JSON.stringify(observed))
+    assert.deepEqual(observed, {
+      firstB: ['row-b'], extraPreparation: 0, switchedB: ['row-b'],
+      sourceB: ['codex', homeB, sqliteB], isolatedSnapshot: true,
+    }, 'catalog borrowing and snapshot identity follow the active channel store')
+    check('catalog channel stores: A/B switches select the correct hub and snapshot without re-preparing an active B hub', true)
+  } finally {
+    for (const session of sessions) await session.dispose()
+    await closeAllCodexHubs()
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 console.log('\nverify-codex-catalog-history OK (' + passed + ' checks)')

@@ -16,7 +16,7 @@ import { codexLocale, codexText, installCodexLocale } from './text.js'
 import { CODEX_BACKEND_ID, CODEX_BACKEND_LABEL, codexResumeCommand, codexVersionSupported, MIN_CODEX_VERSION } from './contract.js'
 import { acquireCodexAuth, CODEX_OAUTH_PROVIDER, type CodexAuthRuntime } from './auth/external-tokens.js'
 import { codexAuthRoute } from './auth/route.js'
-import { codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
+import { activeProfileOf, codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
 import { createCodexCatalog } from './catalog.js'
 import { codexHomeDir, detectCodex } from './detect.js'
 import { errorText, rec, str, type Rec } from './narrow.js'
@@ -218,6 +218,11 @@ function catalogSource(env: NodeJS.ProcessEnv = process.env, actualHome?: string
   return JSON.stringify(['codex', normalize(home), sqlite ? normalize(sqlite) : null])
 }
 
+function selectedCatalogSource(host: BackendHost | undefined): string | undefined {
+  const profile = host?.dataDir === undefined ? undefined : activeProfileOf(fileCodexChannels(host.dataDir, host.debug).read())
+  return catalogSource(buildCodexEnv(process.env, profile?.env))
+}
+
 function rememberCatalogRuntime(runtime: CodexRuntime, host: BackendHost): void {
   const source = runtime.catalogSource
   if (source !== undefined) catalogRuntime = { source, host, hub: runtime.hub }
@@ -276,7 +281,7 @@ export const codexBackend: AgentBackend = {
       // this backend's locale without guessing a host data directory.
       const host = catalogHost ?? { cwd: process.cwd(), debug: () => undefined, warn: () => undefined, locale: codexLocale }
       catalogHost = host
-      const source = catalogSource()
+      const source = selectedCatalogSource(host)
       const known = catalogRuntime
       // Metadata listing needs the native store, not another executable probe,
       // config read or auth startup. Borrow the already-running session hub.
@@ -289,7 +294,7 @@ export const codexBackend: AgentBackend = {
     },
     cwd: () => catalogHost?.cwd ?? process.cwd(),
     lastUsed: () => catalogPrefs()?.read().lastUsed ?? {},
-    snapshotKey: catalogSource,
+    snapshotKey: () => selectedCatalogSource(catalogHost),
   }),
 
   launch: {
