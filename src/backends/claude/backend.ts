@@ -205,8 +205,25 @@ export const claudeBackend: AgentBackend = {
       }
     }
     let auth: 'ok' | 'missing' | 'unknown' = 'unknown'
+    let authHint: string | undefined
     try {
-      auth = await detectClaudeAuth(process.env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
+      const active = host.dataDir === undefined ? undefined : activeProfileOf(fileClaudeChannels(host.dataDir, host.debug).read())
+      if (active !== undefined && hasChannelConnection(active)) {
+        const connection: ClaudeChannelConnectionInput = {
+          ...(active.baseUrl === undefined ? {} : { baseUrl: active.baseUrl }),
+          ...(active.tokenRef === undefined ? {} : { token: fileClaudeChannelTokens(undefined, host.debug).read(active.tokenRef) }),
+          ...(active.env === undefined ? {} : { env: active.env }),
+        }
+        if (channelMissingCredential(connection)) {
+          auth = 'missing'
+          authHint = claudeText('claude-channel-token-missing', { name: active.name, host: originHost(active.baseUrl ?? '') })
+        } else {
+          const plan = await resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion }), undefined, { channel: connection })
+          auth = await detectClaudeAuth(plan.env, undefined)
+        }
+      } else {
+        auth = await detectClaudeAuth(process.env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
+      }
     } catch (error) {
       host.debug(`claude: credential detection failed (${errorText(error)})`)
     }
@@ -215,9 +232,9 @@ export const claudeBackend: AgentBackend = {
       const version = await resolvedCliVersion(executable, host)
       const drift = cliVersionDrift(version) ?? sdkVersionDrift(installedSdkVersion())
       // The picker never blocks on a missing credential (the probe cannot see
-      // a settings-file env, an apiKeyHelper or a relay token), and `/login`
+      // a settings-file env or an apiKeyHelper), and `/login`
       // plus `/channel` work in-session: offer the sign-in-after-start note.
-      return { installed: true, auth, loginInSession: true, ...(version === undefined ? {} : { version }), ...(drift === undefined ? {} : { drift }), ...(auth === 'missing' ? { hint: claudeText('claude-auth-missing-hint') } : {}) }
+      return { installed: true, auth, loginInSession: true, ...(version === undefined ? {} : { version }), ...(drift === undefined ? {} : { drift }), ...(auth === 'missing' ? { hint: authHint ?? claudeText('claude-auth-missing-hint') } : {}) }
     } catch (error) {
       host.debug(`claude: detection failed (${errorText(error)})`)
       return { installed: true, auth, loginInSession: true }
