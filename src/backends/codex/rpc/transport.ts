@@ -131,8 +131,6 @@ export function spawnTransport(options: TransportOptions): Transport {
   child.stderr?.setEncoding('utf8')
   child.stderr?.on('data', (chunk: string) => stderr.push(chunk))
   child.stderr?.on('end', () => stderr.end())
-  // A broken pipe while writing is the child dying; its exit reports it.
-  child.stdin?.on('error', () => undefined)
   child.on('error', error => reportExit({ code: null, signal: null, error }))
   child.on('exit', (code, signal) => reportExit({ code, signal }))
 
@@ -181,7 +179,7 @@ export function spawnTransport(options: TransportOptions): Transport {
     child.stdin?.on('drain', () => { draining = false; flush() })
   }
 
-  return {
+  const transport: Transport = {
     get pid() { return child.pid },
     write(line: string): void {
       if (exited || closing !== undefined || child.stdin === null || child.stdin.destroyed) return
@@ -209,4 +207,11 @@ export function spawnTransport(options: TransportOptions): Transport {
       return closing
     },
   }
+  child.stdin?.on('error', error => {
+    // A child can close its input and stay alive. Reap it through the normal
+    // shutdown path so the hub rejects pending calls on actual exit.
+    void transport.close()
+    options.onStderr(`dsh-tui: Codex input pipe failed (${error.message})`)
+  })
+  return transport
 }

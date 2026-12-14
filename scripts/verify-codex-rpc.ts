@@ -12,7 +12,8 @@
  *    dropped without growing;
  *  - transport: a real child (node) echoes lines, its stderr arrives by line,
  *    stdin EOF ends it, a child that ignores EOF is terminated, a missing
- *    executable reports through `onExit`.
+ *    executable reports through `onExit`, and a closed input pipe settles
+ *    pending RPC calls through child shutdown rather than request timeouts.
  *
  * Run: node --import tsx/esm scripts/verify-codex-rpc.ts
  */
@@ -195,6 +196,64 @@ process.stdin.on('end', () => { setTimeout(() => process.exit(0), 10) })
   spawnTransport({ executable: join(dir, 'no-such-codex'), args: ['app-server'], env: {}, cwd: dir, onLine: () => undefined, onStderr: () => undefined, onExit: info => { missingExit = info } })
   for (let i = 0; i < 50 && missingExit === undefined; i++) await tick(20)
   check('transport: a missing executable reports through onExit with the error', missingExit?.error !== undefined && /ENOENT/u.test(missingExit.error.message), missingExit)
+
+  if (process.platform !== 'win32') {
+    const broken = join(dir, 'closed-input.cjs')
+    writeFileSync(broken, String.raw`
+const fs = require('node:fs')
+const send = message => process.stdout.write(JSON.stringify(message) + '\n')
+setInterval(() => {}, 1000)
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line)
+  if (message.method === 'turn/start') send({ method: 'held' })
+  if (message.method === 'close-input') {
+    process.stdin.destroy()
+    fs.closeSync(0)
+    let fdClosed = false
+    try { fs.fstatSync(0) } catch (error) { fdClosed = error.code === 'EBADF' }
+    send({ method: 'fd-closed', params: { fdClosed } })
+  }
+})
+`)
+    const errors: string[] = []
+    const exits: TransportExit[] = []
+    const pipe = spawnTransport({ executable: process.execPath, args: [broken], env: {}, cwd: dir,
+      onLine: line => client.receive(line), onStderr: line => errors.push(line),
+      onExit: info => { exits.push(info); client.close(new Error('transport exited')) },
+    })
+    // Never advance request deadlines: completion must come from actual exit.
+    const client = createRpcClient({ write: line => pipe.write(line), debug: () => undefined, clock: manualClock() })
+    let held = false
+    let fdClosed = false
+    client.onNotification((method, params) => {
+      if (method === 'held') held = true
+      if (method === 'fd-closed') fdClosed = params.fdClosed === true
+    })
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      const first = client.call('turn/start').catch((error: unknown) => error)
+      for (let i = 0; i < 100 && !held; i += 1) await tick(20)
+      assert.ok(held, 'the pending turn reached the child before closing input')
+      client.notify('close-input')
+      for (let i = 0; i < 100 && !fdClosed; i += 1) await tick(20)
+      check('transport: the live child actually closed its OS input descriptor', fdClosed)
+      const second = client.call('model/list').catch((error: unknown) => error)
+      const outcomes = await Promise.race([
+        Promise.all([first, second]),
+        new Promise<never>((_resolve, reject) => { deadline = setTimeout(() => reject(new Error('failed input pipe left RPC calls pending')), 7000) }),
+      ])
+      await Promise.all([pipe.close(), pipe.close()])
+      let childAlive = false
+      try { process.kill(pipe.pid!, 0); childAlive = true } catch { /* fixture has exited */ }
+      check('transport: input failure closes the child once and rejects pending calls without their deadlines',
+        outcomes.every(error => error instanceof Error && error.message === 'transport exited') && client.pending === 0 && client.closed
+          && exits.length === 1 && !childAlive && errors.length === 1, { outcomes, exits, errors })
+    } finally {
+      clearTimeout(deadline)
+      await pipe.close()
+      rmSync(broken, { force: true })
+    }
+  } else console.log('transport input-pipe failure NOT_RUN (POSIX descriptor fixture)')
 }
 
 // ── npm shims: spawn the native binary, not codex.cmd (review fix) ──────
