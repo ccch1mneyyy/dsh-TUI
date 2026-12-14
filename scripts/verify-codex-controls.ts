@@ -113,11 +113,13 @@ await scenario('remembered channel aliases resolve on create and explicit resume
     check('channel without a remembered model keeps native default selection', Object.hasOwn(first.last(CLIENT.threadStart), 'model'), false)
     await first.session.capabilities.models!.set({ model: 'alias' })
     check('channel selection sends actual model and persists alias', [first.last(CLIENT.threadSettingsUpdate).model, prefs.read().model], ['served-a', 'alias'])
+    check('channel selection displays the resolved model without remapping', [first.session.capabilities.models!.current()?.model, first.session.capabilities.models!.display?.()], ['served-a', 'served-a'])
   } finally { await first.close() }
   for (const resume of [false, true]) {
     const reopened = await channelFixture(store, prefs, { resume })
     try {
       check('remembered alias translated once on ' + (resume ? 'resume' : 'create'), reopened.last(resume ? CLIENT.threadResume : CLIENT.threadStart).model, 'served-a')
+      check('reopened model display agrees with the actual model ' + resume, [reopened.session.capabilities.models!.current()?.model, reopened.session.capabilities.models!.display?.()], ['served-a', 'served-a'])
       check('opening leaves the remembered alias intact ' + resume, prefs.read().model, 'alias')
     } finally { await reopened.close() }
   }
