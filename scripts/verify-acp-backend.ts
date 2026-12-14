@@ -86,7 +86,7 @@ rl.on('line', line => {
     case 'authenticate':
       return send({ id: m.id, result: {} })
     case 'session/list': {
-      if (catalog === 'environment') return send({ id: m.id, result: { sessions: [{ sessionId: process.env.GEMINI_API_KEY, cwd: p.cwd }] } })
+      if (catalog === 'environment') return send({ id: m.id, result: { sessions: [{ sessionId: process.env.GEMINI_API_KEY, cwd: p.cwd, title: process.env.ACP_TEST_PARENT_VALUE }] } })
       if (catalog === 'shared' && p.cwd === '/deferred') { deferredLists.push(m.id); process.stderr.write('catalog-waiting\n'); return }
       if (catalog === 'invalid-result') return send({ id: m.id, result: {} })
       if (catalog === 'repeated-cursor') return send({ id: m.id, result: { sessions: [], nextCursor: 'same' } })
@@ -533,6 +533,8 @@ try {
 
   // A host can select a new key through its env getter without detecting again.
   let selectedKey = 'fixture-key-a'
+  const previousParent = process.env.ACP_TEST_PARENT_VALUE
+  process.env.ACP_TEST_PARENT_VALUE = 'parent-a'
   const changing = createAcpBackend({
     key: 'agy', label: 'Changing environment', command: process.execPath, args: [agentFile],
     env: {
@@ -558,10 +560,25 @@ try {
     const temporaryPid = trace().at(-1)!.pid
     assert.throws(() => process.kill(temporaryPid, 0), 'the temporary listing process closes after the query')
     checks += 1
+    // Match the old explicit key again; only the inherited environment changes.
+    selectedKey = 'fixture-key-a'
+    process.env.ACP_TEST_PARENT_VALUE = 'parent-b'
+    const beforeParent = boots().length
+    const parentStart = trace().length
+    const inherited = await changing.catalog!.list()
+    assert.deepEqual({
+      ids: inherited.map(row => row.id), titles: inherited.map(row => row.title.text),
+      spawned: boots().length - beforeParent,
+      borrowedOriginal: trace().slice(parentStart).some(row => row.pid === originalPid),
+    }, { ids: ['fixture-key-a'], titles: ['parent-b'], spawned: 1, borrowedOriginal: false },
+    'a changed inherited environment also excludes the old live connection')
+    checks += 1
     await unchanged.capabilities.models!.set({ model: 'm2' })
     ok(unchanged.status === 'idle' && trace().at(-1)!.pid === originalPid,
       'changing the catalog environment leaves the original session usable on its own connection')
   } finally {
+    if (previousParent === undefined) delete process.env.ACP_TEST_PARENT_VALUE
+    else process.env.ACP_TEST_PARENT_VALUE = previousParent
     await unchanged.dispose()
   }
 
