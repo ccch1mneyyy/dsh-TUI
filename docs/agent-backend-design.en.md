@@ -255,9 +255,9 @@ Passing a Google sign-in link to a remote phone remains unimplemented.
 The waiting question can carry a `link`: a supplied URL replaces it under a new
 question ID while preserving the same login's cancellation and completion.
 A stale answer cannot cancel the replacement, and a late URL cannot reopen a
-finished question. The output extractor `agyAuthLink` currently returns
-`undefined`; its source will be connected once actual agent frames establish
-the contract. This does not provide a Google URL yet, and `providesLink` stays false.
+finished question. No agent output is wired to supply the URL until actual
+agent frames establish the contract, so this does not provide a Google URL yet
+and `providesLink` stays false.
 
 Only `agentCapabilities.auth.logout: {}` enables backend `auth.logout()`, which
 sends `logout` with `{}`. The host explicitly prefers a supplied backend logout;

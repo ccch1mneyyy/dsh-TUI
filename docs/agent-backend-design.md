@@ -450,9 +450,8 @@ Google 的 `oauth-personal` 只发送已声明的方法，由 agent 拥有浏览
 
 等待问题已预留 `link` 的交付路径：认证流程提供链接时，以新问题 ID 替换原等待
 问题，保留同一次登录的取消与完成关系。旧问题的迟到回答不能取消替换后的问题，
-登录结束后也不会因迟到链接重新提问。输出提取函数 `agyAuthLink` 当前返回
-`undefined`，等待实际 agent 帧确定来源后再接线；这不表示已能取得 Google URL，
-`providesLink` 仍为 false。
+登录结束后也不会因迟到链接重新提问。链接来源要等实际 agent 帧确定后再接线；
+这不表示已能取得 Google URL，`providesLink` 仍为 false。
 
 仅声明 `agentCapabilities.auth.logout: {}` 时提供后端 `auth.logout()`，发送
 `logout`、参数 `{}`。宿主优先调用显式的后端 logout；其他后端保留原有宿主 OAuth
