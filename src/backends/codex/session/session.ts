@@ -776,7 +776,13 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       if (disposing) return Promise.reject(new Error(codexText('codex-session-closed')))
       if (permanentlyLost) return Promise.reject(new Error(codexText('codex-connection-failed', { err: '' })))
       planReview.withdraw()
-      return commands.submit(next, placement).then(result => result ?? input.submit(next, placement))
+      return commands.submit(next, placement).then(async result => {
+        if (result !== undefined) return result
+        if (deps.target.kind === 'create' && opened.provider === 'openai' && await deps.auth?.requiresLogin() === true) {
+          return { accepted: false, dropped: true, reason: codexText('codex-auth-login-needed') }
+        }
+        return input.submit(next, placement)
+      })
     },
     async cancel(cause: CancelCause) {
       if (disposing) return { stillQueued: [], outcome: 'unknown' }

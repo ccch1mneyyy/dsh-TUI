@@ -30,6 +30,8 @@ export interface CodexAuthRuntime {
   /** External auth failed after injection; this hub is not verified native. */
   readonly managedFailed: boolean
   start(): Promise<void>
+  /** Confirm missing native credentials for a new default OpenAI thread. */
+  requiresLogin(): Promise<boolean>
   reconnect(): Promise<void>
   status(): Promise<SessionAuthView>
   account(): Promise<AccountView>
@@ -87,6 +89,7 @@ export function createCodexAuth(deps: CodexAuthDeps): CodexAuthRuntime {
   let skipStoredCredential = deps.skipStoredCredential === true
   let epoch = 0
   let starting: Promise<void> | undefined
+  let loginCheck: Promise<boolean> | undefined
   let startedGeneration = 0
   const listeners = new Set<(notice: CodexAuthNotice) => void>()
   const notices = new Map<string, CodexAuthNotice>()
@@ -119,10 +122,21 @@ export function createCodexAuth(deps: CodexAuthDeps): CodexAuthRuntime {
     finally { clock.clearTimeout(timer) }
   }
 
-  const readOwnAccount = async (): Promise<void> => {
-    if (deps.channel !== undefined) { ownSource = 'channel'; source = 'channel'; return }
+  const defaultOpenai = (value: Rec | undefined): boolean => {
+    const profiles = rec(value?.profiles)
+    return value !== undefined && codexAuthRoute(value, env, deps.channel !== undefined).firstParty
+      && (value.model_provider == null || value.model_provider === 'openai')
+      && rec(value.model_providers)?.openai === undefined && value.profile == null
+      && (value.profiles == null || (profiles !== undefined && Object.keys(profiles).length === 0))
+  }
+
+  const readOwnAccount = async (): Promise<boolean> => {
+    if (deps.channel !== undefined) { ownSource = 'channel'; source = 'channel'; return false }
+    const version = epoch
+    const generation = hub.generation
     try {
       const result = rec(await hub.call(CLIENT.accountRead, { refreshToken: false }))
+      if (epoch !== version || hub.generation !== generation) return false
       const account = rec(result?.account)
       if (account?.type === 'apiKey') ownSource = 'api-key'
       else if (account?.type === 'chatgpt') ownSource = 'codex-login'
@@ -132,7 +146,8 @@ export function createCodexAuth(deps: CodexAuthDeps): CodexAuthRuntime {
         source = ownSource
         subscription = str(account?.planType)
       }
-    } catch { debug('codex auth: account/read failed') }
+      return result?.account === null && result.requiresOpenaiAuth === true
+    } catch { debug('codex auth: account/read failed'); return false }
   }
 
   const refresh = async (request: HubServerRequest): Promise<void> => {
@@ -204,6 +219,30 @@ export function createCodexAuth(deps: CodexAuthDeps): CodexAuthRuntime {
         starting = select()
       }
       return starting
+    },
+    requiresLogin() {
+      // Share the pending observation before inspecting source: a login or
+      // account update during it must not let a later input pass an earlier one.
+      if (loginCheck !== undefined) return loginCheck
+      if (source !== 'missing' || managedFailed || injected !== undefined || !defaultOpenai(deps.config) || !defaultOpenai(config)) return Promise.resolve(false)
+      const version = epoch
+      const generation = hub.generation
+      const current = (): boolean => epoch === version && hub.generation === generation && source === 'missing' && injected === undefined && !managedFailed
+      const check = (async (): Promise<boolean> => {
+        try {
+          await runtime.start()
+          if (!current()) return false
+          const latest = rec(rec(await hub.call(CLIENT.configRead, { includeLayers: false, cwd: deps.cwd }))?.config)
+          if (!current() || !defaultOpenai(latest) || !await readOwnAccount()) return false
+          if (!current()) return false
+          const status = rec(await hub.call(CLIENT.getAuthStatus, { includeToken: false, refreshToken: false }))
+          return current() && status?.authMethod === null && status.requiresOpenaiAuth === true
+        } catch { debug('codex auth: login requirement could not be confirmed'); return false }
+      })()
+      loginCheck = check
+      const clear = (): void => { if (loginCheck === check) loginCheck = undefined }
+      void check.then(clear, clear)
+      return check
     },
     async reconnect() {
       skipStoredCredential = false
