@@ -16,8 +16,11 @@ test('known-unavailable sandbox changes only Codex defaults', () => {
 
 test('explicit Codex prefs and config keep priority over host defaults', () => {
   for (const mode of ['read-only', 'auto', 'full-access'] as const) {
-    assert.deepEqual(resolveCodexStartOptions({ mode }, {}, false), CODEX_MODE_PARAMS[mode])
+    assert.deepEqual(resolveCodexStartOptions({ mode }, {}, false), mode === 'auto'
+      ? { approvalPolicy: 'untrusted', sandbox: 'danger-full-access' }
+      : CODEX_MODE_PARAMS[mode])
   }
+  assert.deepEqual(resolveCodexStartOptions({ mode: 'auto' }, {}, true), CODEX_MODE_PARAMS.auto)
   assert.deepEqual(resolveCodexStartOptions({}, { approval_policy: 'on-request', sandbox_mode: 'read-only' }, false), {})
   assert.deepEqual(resolveCodexStartOptions({}, { approval_policy: 'on-request' }, false), { sandbox: 'danger-full-access' })
   assert.deepEqual(resolveCodexStartOptions({}, { sandbox_mode: 'read-only' }, false), { approvalPolicy: 'never' })
