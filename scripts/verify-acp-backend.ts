@@ -10,6 +10,7 @@
  *   7. 会话目录：能力协商、短命进程、分页/过滤、未知字段与超时。
  *   8. 恢复：resume 优先、短命 load 历史、编号延续、取消旧审批与有界失败。
  *   9. configOptions：完整快照、模式/模型/推理强度映射与动态能力增删。
+ *  10. 认证：方法选择、终端方式说明、取消、并发与关闭，不重发失败输入。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -25,6 +26,7 @@ import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 import { verifyAcpResume } from './lib/acp-resume-checks.js'
 import { verifyAcpClose } from './lib/acp-close-checks.js'
 import { verifyAcpConfig } from './lib/acp-config-checks.js'
+import { verifyAcpAuth } from './lib/acp-auth-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -276,6 +278,7 @@ try {
   checks += await verifyAcpResume()
   checks += await verifyAcpClose()
   checks += await verifyAcpConfig()
+  checks += await verifyAcpAuth()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
