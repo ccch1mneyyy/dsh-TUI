@@ -117,7 +117,7 @@ export function createCodexCommands(deps: CommandDeps) {
       const args = match[2] ?? ''
       switch (name) {
         case 'review': {
-          if (deps.busy()) return { accepted: false, reason: codexText('codex-command-idle') }
+          if (deps.busy()) return { accepted: false, reason: codexText('codex-command-idle'), dropped: true }
           const failStart = deps.beginReview()
           try {
             const result = rec(await deps.hub.call(CLIENT.reviewStart, { threadId: deps.threadId(), target: reviewTarget(args), delivery: 'inline' }))
