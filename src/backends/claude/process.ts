@@ -82,7 +82,7 @@ function shimTarget(shim: string): string | undefined {
     fd = openSync(shim, 'r')
     const buffer = Buffer.allocUnsafe(64 * 1024)
     const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
-    text = buffer.toString('latin1', 0, bytesRead)
+    text = buffer.toString('utf8', 0, bytesRead)
   } catch {
     return undefined
   } finally {
