@@ -29,6 +29,7 @@ const { openCodexSession } = await import(sourceUrl('src/backends/codex/session/
 const { createCodexAuth } = await import(sourceUrl('src/backends/codex/auth/external-tokens.js')) as typeof import('../src/backends/codex/auth/external-tokens.js')
 const { codexText } = await import(sourceUrl('src/backends/codex/text.js')) as typeof import('../src/backends/codex/text.js')
 const { prepareCodexRuntime } = await import(sourceUrl('src/backends/codex/backend.js')) as typeof import('../src/backends/codex/backend.js')
+const { manifest: codexManifest } = await import(sourceUrl('src/backends/codex/manifest.js')) as typeof import('../src/backends/codex/manifest.js')
 const runtimeI18n = await import(sourceUrl('src/i18n.js')) as typeof import('../src/i18n.js')
 runtimeI18n.setLang('en')
 let passed = 0
@@ -600,6 +601,7 @@ await scenario('inventory keeps native MCP states, skill metadata and session in
   })
   try {
     check('Codex session exposes inventory', typeof f.session.capabilities.inventory, 'function')
+    check('Codex session stays within its declared capability set', Object.keys(f.session.capabilities).filter(key => !codexManifest.capabilities?.includes(key)), [])
     if (f.session.capabilities.inventory === undefined) return
     const inventory = await f.session.capabilities.inventory()
     check('inventory has exactly the four agreed arrays', Object.keys(inventory).sort(), ['instructionFiles', 'mcpServers', 'skills', 'subagents'])
