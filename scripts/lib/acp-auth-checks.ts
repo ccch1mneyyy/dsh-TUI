@@ -8,6 +8,8 @@ import type { AgentEvent } from '../../src/agent/events.js'
 import type { AgentSession } from '../../src/agent/session.js'
 import { createAcpBackend, openAgyAuthentication as openAuth, type AcpAgentSpec } from '../../src/backends/acp/backend.js'
 import type { AgyAuthentication as AgyAuthHandle } from '../../src/backends/acp/agy-auth.js'
+import { authenticateAgy } from '../../src/backends/acp/agy-auth.js'
+import { createAcpAuth } from '../../src/backends/acp/auth.js'
 
 const FAKE_AGENT = String.raw`
 const fs = require('node:fs')
@@ -192,7 +194,7 @@ export async function verifyAcpAuth(): Promise<number> {
     ok(inflight.trace().filter(row => row.method === 'authenticate').length === 1 && !inflight.events.some(e => e.type === 'notice' && e.text.includes('completed')), 'disposing an in-flight authentication settles without a success notice or a second request')
     await assert.rejects(scenario('new-required'), /sign in.*outside|external.*sign|sign.*agent.*again/iu)
     checks += 1
-    return checks + await verifyAgyAuthentication()
+    return checks + await verifyAgyAuthentication() + await verifyAgyAuthLink()
   } finally {
     await Promise.all(sessions.map(session => session.dispose()))
     rmSync(dir, { recursive: true, force: true })
@@ -289,6 +291,52 @@ rl.on('line', line => {
 `
 
 interface AgyAuthTrace { readonly pid: number; readonly method: string; readonly params?: Record<string, unknown>; readonly keyTag: string; readonly id?: string | number; readonly result?: { readonly outcome?: { readonly outcome?: string; readonly optionId?: string } } }
+
+/** One login keeps its cancellation lifetime when a host-visible link arrives. */
+async function verifyAgyAuthLink(): Promise<number> {
+  const events: AgentEvent[] = []
+  const emit = (batch: readonly AgentEvent[]): void => { events.push(...batch) }
+  const host: BackendHost = { cwd: tmpdir(), locale: () => 'en', debug() {}, warn() {} }
+  const reached = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let signal: AbortSignal | undefined
+  let offerLink: ((link: string) => void) | undefined
+  const auth = createAcpAuth([{ id: 'oauth-personal', name: 'Google' }], {
+    locale: () => 'en', idle: () => true, interactive: true, emit,
+    authenticate: (id, ask) => authenticateAgy(id, { command: process.execPath, args: [], cwd: host.cwd }, host, ask, emit,
+      async (_launch, _method, abort, _confirmed, link) => {
+        signal = abort
+        offerLink = link
+        link?.('https://auth.example.test/authorize')
+        reached.resolve()
+        await release.promise
+      }),
+  })!
+  const login = auth.login('oauth-personal')
+  try {
+    await reached.promise
+    const requests = events.filter((event): event is Extract<AgentEvent, { type: 'question.request' }> => event.type === 'question.request')
+    const old = requests[0]!.request
+    const current = requests.at(-1)!.request
+    assert.ok(current.requestId !== old.requestId && current.questions[0]?.link === 'https://auth.example.test/authorize'
+      && events.some(event => event.type === 'question.settled' && event.requestId === old.requestId), 'a login link replaces the waiting question for stores that ignore duplicate ids')
+    auth.questions!.cancel(old.requestId)
+    await Promise.resolve()
+    assert.equal(signal?.aborted, false, 'a stale question cannot cancel the replacement')
+    auth.questions!.cancel(current.requestId)
+    await Promise.resolve()
+    release.resolve()
+    const completed = await login
+    const count = events.length
+    offerLink?.('https://auth.example.test/late')
+    assert.ok(signal?.aborted && !completed && events.length === count, 'the current question cancels the login and a late link cannot reopen it')
+    return 3
+  } finally {
+    auth.dispose()
+    release.resolve()
+    await login.catch(() => undefined)
+  }
+}
 
 async function verifyAgyAuthentication(): Promise<number> {
   let checks = 0
