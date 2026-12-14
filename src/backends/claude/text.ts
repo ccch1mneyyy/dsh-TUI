@@ -89,6 +89,8 @@ const texts = {
   'claude-route-api-key-helper': { zh: '设置中的 apiKeyHelper', en: 'apiKeyHelper in settings' },
   'claude-route-settings-unreadable': { zh: '无法读取 Claude 设置，无法确认连接方式', en: 'Claude settings could not be read, so the connection route is unknown' },
   'claude-auth-source': { zh: '凭证来源：{{source}}', en: 'Credential: {{source}}' },
+  'claude-auth-source-channel': { zh: '渠道配置', en: 'Channel configuration' },
+  'claude-auth-channel-active': { zh: '当前会话使用渠道连接；请在 /channel 管理凭据', en: 'This session uses a channel connection; manage its credentials in /channel' },
   'claude-auth-missing-hint': { zh: '未找到 Claude 凭证：用 /login 登录 anthropic，或设置 ANTHROPIC_API_KEY、在终端运行 claude login', en: 'No Claude credential found: sign in to anthropic with /login, set ANTHROPIC_API_KEY, or run `claude login` in a terminal' },
   'claude-auth-cli': { zh: 'CLI 报告 · apiKeySource：{{source}} · tokenSource：{{token}}', en: 'CLI reports · apiKeySource: {{source}} · tokenSource: {{token}}' },
   'claude-auth-source-dsh-auth': { zh: 'dsh-auth anthropic 登录', en: 'dsh-auth anthropic sign-in' },

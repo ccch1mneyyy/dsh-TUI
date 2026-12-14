@@ -1182,6 +1182,7 @@ const GROUPS = {
 // 刷新（文件锁内落盘）、认证失败刷新后同会话 resume 一次、再失败引导 /login；事件、
 // 提示和日志里都不出现令牌。
     ["verify-claude-auth", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-auth.ts']],
+    ['verify-claude-channel-auth', ['node', '--import', 'tsx/esm', 'scripts/verify-claude-channel-auth.ts']],
 // Claude 内核检测：未装凭证也返回 loginInSession（选择器不拦切换，行带「启动后用
 // /login 登录」注记）；环境变量凭据照常判 ok，检测本身不变。
     ["verify-claude-detect", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-detect.ts']],
