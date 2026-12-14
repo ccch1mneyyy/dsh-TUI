@@ -13,9 +13,12 @@ Inventory contains `mcpServers`, `skills`, `subagents` and `instructionFiles`;
 a missing capability reports `unsupported`. Every file read or write obtains
 the session's current inventory and accepts only an exactly listed path.
 Saving may create a listed missing file.
-Claude uses the current query's init skill/subagent names and live MCP status
-and tool counts. A replacement query does not inherit the old names. Unknown
-descriptions are empty strings, scopes are null, and tool counts are omitted.
+Claude preserves the current query's init skill/subagent roster and order,
+adding descriptions from exactly matching names in that query's `supportedCommands()` /
+`supportedAgents()` catalogs. A missing method or description leaves an empty string.
+A replacement query inherits neither old names nor descriptions. Subagent descriptions
+follow the SDK's initialization snapshot; plugin reloads need not update them immediately.
+Skill scopes remain null. MCP status and tool counts are read live; unknown counts are omitted.
 Ordinary slash commands are not classified as skills. Instruction files are
 the project's `CLAUDE.md`, `.claude/CLAUDE.md` when present, and `CLAUDE.md` in
 the current Claude config directory (by default `~/.claude/CLAUDE.md`). Existence

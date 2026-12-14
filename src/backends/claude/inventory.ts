@@ -5,7 +5,7 @@ import type { Query } from '@anthropic-ai/claude-agent-sdk'
 import type { AgentInventory } from '../../agent/capabilities.js'
 import { rec, type Rec } from './narrow.js'
 
-type InventoryQuery = Pick<Query, 'mcpServerStatus'>
+type InventoryQuery = Pick<Query, 'mcpServerStatus'> & Partial<Pick<Query, 'supportedCommands' | 'supportedAgents'>>
 type Scope = AgentInventory['mcpServers'][number]['scope']
 const scopeOf = (value: unknown): Scope => value === 'project' || value === 'user' || value === 'local' ? value : null
 const names = (value: unknown): readonly string[] => Array.isArray(value)
@@ -39,8 +39,9 @@ export function createClaudeInventory(deps: {
       const projectFile = join(deps.cwd, 'CLAUDE.md')
       const nestedFile = join(deps.cwd, '.claude', 'CLAUDE.md')
       const userFile = join(deps.configDir(), 'CLAUDE.md')
-      const [servers, projectExists, nestedExists, userExists] = await Promise.all([
-        query.mcpServerStatus(), fileExists(projectFile), fileExists(nestedFile), fileExists(userFile),
+      const [servers, commands, agents, projectExists, nestedExists, userExists] = await Promise.all([
+        query.mcpServerStatus(), query.supportedCommands?.() ?? [], query.supportedAgents?.() ?? [],
+        fileExists(projectFile), fileExists(nestedFile), fileExists(userFile),
       ])
       const initServers = Array.isArray(init?.mcp_servers) ? init.mcp_servers.map(rec) : []
       return {
@@ -50,10 +51,10 @@ export function createClaudeInventory(deps: {
           ...(server.tools === undefined ? {} : { toolCount: server.tools.length }),
           scope: scopeOf(server.scope ?? server.source ?? initServers.find(row => row?.name === server.name)?.source),
         })),
-        // The init arrays contain names, not descriptions or skill scopes.
-        // slash_commands also contains built-ins; it is not a skill roster.
-        skills: names(init?.skills).map(name => ({ name, description: '', scope: null })),
-        subagents: names(init?.agents).map(name => ({ name, description: '' })),
+        // Init fixes the roster; richer catalogs only supply same-name descriptions.
+        // Commands include non-skills, and neither catalog supplies skill scopes.
+        skills: names(init?.skills).map(name => ({ name, description: commands.find(command => command.name === name)?.description ?? '', scope: null })),
+        subagents: names(init?.agents).map(name => ({ name, description: agents.find(agent => agent.name === name)?.description ?? '' })),
         instructionFiles: [
           { path: projectFile, scope: 'project', exists: projectExists },
           ...(nestedExists ? [{ path: nestedFile, scope: 'project' as const, exists: true }] : []),
