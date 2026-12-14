@@ -33,9 +33,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 }
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
+type Listener = (batch: readonly AgentEvent[], meta: AgentEventMeta) => void
 
 export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost): Promise<AgentSession> {
-  const listeners = new Set<(batch: readonly AgentEvent[], meta: AgentEventMeta) => void>()
+  const listeners = new Set<Listener>()
+  const publications: { events: readonly AgentEvent[]; wake: AgentEventMeta['wake']; audience: readonly Listener[] }[] = []
+  let publishing = false
   const history: AgentEvent[] = []
   const permissions = new Map<string, { readonly view: PermissionRequestView; readonly settle: (outcome: AcpPermissionOutcome) => void }>()
   let status: AgentSessionStatus = 'starting'
@@ -55,7 +58,19 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       history.push(...events)
       return
     }
-    for (const listener of listeners) listener(events, { replay: false, wake })
+    // A listener can cancel or submit synchronously. Finish this batch's
+    // audience before delivering any batch emitted by those callbacks.
+    publications.push({ events, wake, audience: [...listeners] })
+    if (publishing) return
+    publishing = true
+    try {
+      for (const batch of publications) {
+        for (const listener of batch.audience) listener(batch.events, { replay: false, wake: batch.wake })
+      }
+    } finally {
+      publications.length = 0
+      publishing = false
+    }
   }
   const setStatus = (next: AgentSessionStatus): void => {
     if (next === status) return

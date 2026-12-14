@@ -157,16 +157,38 @@ export async function verifyAcpCancelPreparation(): Promise<number> {
       ok(session.status === 'idle' && events.filter(event => event.type === 'turn.end').length === 1, `only the fresh turn completes (${late})`)
     }
 
-    {
+    for (const replace of [false, true]) {
       const { session, events, barrier, prompts, cancels } = await open()
+      const first: AgentEvent[] = []
+      const last: AgentEvent[] = []
+      let replacement: ReturnType<AgentSession['submit']> | undefined
       session.subscribe(batch => {
-        if (batch.some(event => event.type === 'user.message' && event.id === 'cancel-on-announce')) void session.cancel('user')
+        first.push(...batch)
+        if (batch.some(event => event.type === 'user.message' && event.id === 'cancel-on-announce')) {
+          void session.cancel('user')
+          if (replace) replacement = session.submit({ text: 'replacement', clientMessageId: 'replacement' }, 'turn')
+        }
       })
+      // This observer is deliberately registered after the cancelling one.
+      session.subscribe(batch => { last.push(...batch) })
       const result = await bounded(session.submit({ text: 'announced', clientMessageId: 'cancel-on-announce' }, 'turn'))
+      ok(!result.accepted && result.dropped === true, `synchronous announcement cancellation withdraws that input (${replace})`)
+      if (replace) ok(replacement !== undefined && (await bounded(replacement)).accepted, 'a subscriber can immediately submit a replacement after cancellation')
       await barrier()
-      ok(!result.accepted && result.dropped === true && prompts().length === 0 && cancels().length === 0, 'cancellation inside the input event cannot precede a later wire prompt')
-      const ends = events.filter(event => event.type === 'turn.end')
-      ok(ends.length === 1 && ends[0]?.reason.kind === 'interrupted' && session.status === 'idle', 'an already announced but untransmitted turn closes locally once')
+      ok(prompts().length === (replace ? 1 : 0) && cancels().length === 0, `only a replacement can reach the wire after announcement cancellation (${replace})`)
+      if (replace) {
+        ok(prompts()[0]?.params?.prompt?.[0]?.text === 'replacement' && session.status === 'running', 'the replacement retains ownership after the old submission returns')
+        await barrier('finish')
+      }
+      assert.deepEqual(last, first, 'a later observer must receive the same batch order as the cancelling observer')
+      checks += 1
+      assert.deepEqual(events, first, 'an earlier passive observer receives that same order')
+      checks += 1
+      const ends = last.filter(event => event.type === 'turn.end')
+      ok(ends.length === (replace ? 2 : 1) && ends[0]?.reason.kind === 'interrupted', `each announced turn closes once (${replace})`)
+      ok(last.findIndex(event => event.type === 'turn.start') < last.findIndex(event => event.type === 'turn.end'), `every observer sees the start before cancellation (${replace})`)
+      const statuses = last.filter(event => event.type === 'session.status')
+      ok(statuses.at(-1)?.status === session.status && session.status === 'idle', `observer status agrees with the settled session (${replace})`)
     }
 
     {
