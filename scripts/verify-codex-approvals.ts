@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentEvent, PermissionRequestView, QuestionRequestView } from '../src/agent/events.js'
 import { prefixLabel } from '../src/backends/codex/session/approvals.js'
+import { PermissionStore } from '../src/channel/permissions.js'
 import { setLang } from '../src/i18n.js'
 import { codexText } from '../src/backends/codex/text.js'
 import { parseWire } from './lib/codex-fake-app-server.js'
@@ -282,6 +283,38 @@ const respond = h.session.capabilities.permissions!.respond
   await h.session.dispose()
   check('dispose: an open approval is answered cancel and settled cancelled', ((await answer).result as Rec).decision === 'cancel' && of(h.events(), 'permission.settled').at(-1)?.outcome === 'cancelled')
   check('dispose: an open question is answered empty and settled', JSON.stringify((await question).result) === '{"answers":{}}' && of(h.events(), 'question.settled').length >= 2)
+}
+
+// ── synchronous cancellation during request delivery ───────────────────
+{
+  const c = await openHarness()
+  try {
+    const orders: string[][] = [[], []]
+    const panel = new PermissionStore()
+    for (const [index, order] of orders.entries()) {
+      c.session.subscribe(events => {
+        for (const event of events) {
+          if (event.type === 'permission.request') {
+            order.push('request')
+            if (index === 0) void c.session.cancel('switch')
+            else panel.park({ sessionId: c.session.ref.sessionId, request: event.request, settle: () => undefined })
+          } else if (event.type === 'permission.settled') {
+            order.push('settled')
+            if (index === 1) panel.withdraw(c.session.ref.sessionId, event.requestId)
+          }
+        }
+      })
+    }
+    const answer = await c.fake.request('item/commandExecution/requestApproval', { ...COMMAND, itemId: 'exec-switch-order' })
+    const backendPending = c.session.capabilities.permissions!.pending().length
+    const panelPending = panel.pending().length
+    check('synchronous switch cancel: both observers see request then settlement, with no pending card',
+      orders.every(order => order.join(',') === 'request,settled') && (answer.result as Rec).decision === 'cancel' && backendPending === 0 && panelPending === 0,
+      { orders, answer, backendPending, panelPending })
+  } finally {
+    await c.session.dispose()
+    await c.hub.close()
+  }
 }
 
 // ── zh labels ───────────────────────────────────────────────────────────
