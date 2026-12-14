@@ -95,6 +95,31 @@ export async function verifyAcpPresentation(): Promise<number> {
     check(events.some(e => e.type === 'tool.result' && (e.structured as { terminals?: string[] })?.terminals?.[0] === 'unreleased'), 'pending terminal identity survives ' + boundary)
   }
 
+  const links = [
+    { type: 'resource_link', name: '设计 说明 (初稿)', uri: 'https://example.test/a.txt' },
+    { type: 'resource_link', name: '设计 说明 (初稿)', uri: 'https://example.test/b.txt' },
+  ] as const
+  const linkTranslator = new AcpTranslator('resource-links')
+  const linkEvents = [
+    ...linkTranslator.userPrompt('links-user', 'Show resources', []),
+    ...linkTranslator.update({ sessionUpdate: 'agent_message_chunk', content: links[0] }),
+    ...linkTranslator.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n' } }),
+    ...linkTranslator.update({ sessionUpdate: 'agent_message_chunk', content: links[1] }),
+    ...linkTranslator.promptEnd({ stopReason: 'end_turn' }),
+  ]
+  const linkedMessage = linkEvents.find(event => event.type === 'assistant.message')
+  const linkedTool = settle({ toolCallId: 'resource-links', kind: 'other' }, { content: links.map(content => ({ type: 'content' as const, content })) }).find(event => event.type === 'tool.result')
+  const linkedText = '设计 说明 (初稿) — https://example.test/a.txt\n设计 说明 (初稿) — https://example.test/b.txt'
+  assert.deepEqual({
+    assistant: linkedMessage?.type === 'assistant.message' && linkedMessage.canonical ? linkedMessage.blocks : undefined,
+    tool: linkedTool?.type === 'tool.result' ? [linkedTool.isError, linkedTool.text, linkedTool.content,
+      linkedTool.presentation?.card === 'generic' ? linkedTool.presentation.content : undefined] : undefined,
+  }, {
+    assistant: [{ type: 'text', text: linkedText }],
+    tool: [false, linkedText, [{ type: 'text', text: linkedText }], [{ type: 'text', text: linkedText }]],
+  }, 'same-name resources retain distinct visible URIs in assistant text and generic tool results')
+  checks += 1
+
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0N8AAAAASUVORK5CYII='
   const image = { type: 'image', data, mimeType: 'image/jpeg' } as const
   const translated = new AcpTranslator('images')
