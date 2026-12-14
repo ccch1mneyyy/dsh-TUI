@@ -46,11 +46,13 @@ export async function verifyAcpStartup(): Promise<number> {
   const traceFile = join(dir, 'trace.txt')
   writeFileSync(script, FAKE_AGENT)
   const logs: string[] = []
-  const host: BackendHost = { cwd: dir, locale: () => 'en', debug() {}, warn() {}, stderr: line => { logs.push(line) } }
-  const open = (mode: string) => createAcpBackend({
+  const debugLogs: string[] = []
+  const fallbackHost: BackendHost = { cwd: dir, locale: () => 'en', debug: line => { debugLogs.push(line) }, warn() {} }
+  const host: BackendHost = { ...fallbackHost, stderr: line => { logs.push(line) } }
+  const open = (mode: string, sessionHost = host) => createAcpBackend({
     key: 'startup', label: 'Startup', command: process.execPath, args: [script],
     env: { ACP_STARTUP_MODE: mode, ACP_STARTUP_TRACE: traceFile },
-  }).open({ kind: 'create', cwd: dir }, host)
+  }).open({ kind: 'create', cwd: dir }, sessionHost)
   try {
     writeFileSync(traceFile, '')
     await assert.rejects(open('version'), /protocol version 99; this client supports 1/u)
@@ -60,7 +62,13 @@ export async function verifyAcpStartup(): Promise<number> {
     checks += 1
     await assert.rejects(open('exit'), /exited/u)
     await new Promise(resolve => setTimeout(resolve, 50))
-    assert.ok(logs.includes('configuration file missing'), 'a last stderr line without a newline still reaches the host')
+    assert.deepEqual({ stderr: logs, debug: debugLogs }, { stderr: ['configuration file missing'], debug: [] }, 'a void stderr hook receives the final line once without a debug duplicate')
+    checks += 2
+    logs.length = 0
+    debugLogs.length = 0
+    await assert.rejects(open('exit', fallbackHost), /exited/u)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.deepEqual({ stderr: logs, debug: debugLogs }, { stderr: [], debug: ['acp:startup: configuration file missing'] }, 'without a stderr hook, debug receives the final line once with the backend prefix')
     checks += 2
 
     // POSIX lookup follows the launch's own PATH and cwd and needs no `which`;
