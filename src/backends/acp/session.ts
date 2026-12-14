@@ -15,6 +15,7 @@ import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, t
 import { supportsAcpResume } from './catalog.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { AcpTranslator } from './translate.js'
+import { AcpConfig } from './config.js'
 
 const SETUP_TIMEOUT_MS = 60_000
 
@@ -64,12 +65,12 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
+  const config = new AcpConfig((method, params, receive) => connection.request(method, { sessionId, ...params }, receive), emit)
   const notification = (method: string, params: unknown): void => {
     if (method !== 'session/update') return
     const { sessionId: target, update } = params as { sessionId: string; update: AcpSessionUpdate }
     if (target !== sessionId && sessionId !== '') return
-    const events = translator.update(update)
-    emit(events, update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
+    emit([...translator.update(update), ...config.update(update)], update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
   }
 
   const request = (method: string, params: unknown): Promise<unknown> => {
@@ -110,7 +111,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }
 
   let init: AcpInitializeResult
-  let state: AcpSessionState
   const initialize = (agent: AcpConnection): Promise<AcpInitializeResult> =>
     withTimeout(agent.request<AcpInitializeResult>('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
@@ -120,29 +120,31 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   try {
     init = await initialize(connection)
     if (target.kind === 'create') {
-      state = await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] }), SETUP_TIMEOUT_MS, 'session/new')
-      sessionId = state.sessionId ?? ''
-      translator = new AcpTranslator(sessionId)
+      await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] }, state => {
+        sessionId = state.sessionId ?? ''
+        translator = new AcpTranslator(sessionId)
+        emit(config.seed(state))
+      }), SETUP_TIMEOUT_MS, 'session/new')
     } else {
       const params = { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] }
+      // Replay ends, and the setup state applies, where the response arrives:
+      // after the replayed updates and before any later notification.
+      const loaded = (state: AcpSessionState): void => emit([...translator.replayEnd(), ...config.seed(state)])
       if (supportsAcpResume(init)) {
-        let loaded: AcpSessionState | undefined
         if (init.agentCapabilities?.loadSession === true) {
           const replay = new AcpConnection(launch, { notification, request, stderr, exit() {} })
           try {
             await initialize(replay)
-            loaded = await withTimeout(replay.request<AcpSessionState>('session/load', params), SETUP_TIMEOUT_MS, 'session/load')
-            emit(translator.replayEnd())
+            await withTimeout(replay.request('session/load', params, loaded), SETUP_TIMEOUT_MS, 'session/load')
           } finally {
             await replay.close()
           }
         }
-        const resumed = await withTimeout(connection.request<AcpSessionState>('session/resume', params), SETUP_TIMEOUT_MS, 'session/resume')
-        state = { ...loaded, ...resumed }
+        // Fields the resume answer omits keep what the load (and later updates) set.
+        await withTimeout(connection.request<AcpSessionState>('session/resume', params, state => emit(config.seed(state))), SETUP_TIMEOUT_MS, 'session/resume')
       } else {
         if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`)
-        state = await withTimeout(connection.request<AcpSessionState>('session/load', params), SETUP_TIMEOUT_MS, 'session/load')
-        emit(translator.replayEnd())
+        await withTimeout(connection.request('session/load', params, loaded), SETUP_TIMEOUT_MS, 'session/load')
       }
     }
   } catch (error) {
@@ -155,10 +157,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }
 
   const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
-  let modelId = state.models?.currentModelId
-  let modeId = state.modes?.currentModeId
-  const head: AgentEvent[] = [{ type: 'session.ready', sessionId, cwd, model: modelId ?? '', ...(init.agentInfo?.version ? { backendVersion: init.agentInfo.version } : {}) }]
-  if (modeId !== undefined) head.push({ type: 'mode.changed', modeId })
+  const head: AgentEvent[] = [{ type: 'session.ready', sessionId, cwd, model: config.model ?? '', ...(init.agentInfo?.version ? { backendVersion: init.agentInfo.version } : {}) }]
   history.unshift(...head)
   status = 'idle'
 
@@ -194,33 +193,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     commands: { list: () => Promise.resolve(commands) },
     ...(images ? { images: { limits: IMAGE_LIMITS } } : {}),
-    ...(state.models ? {
-      models: {
-        list: () => Promise.resolve((state.models?.availableModels ?? []).map(m => ({ id: m.modelId, label: m.name, ...(m.description ? { description: m.description } : {}) }))),
-        current: () => ({ model: modelId ?? '' }),
-        async set(ref) {
-          try {
-            await connection.request('session/set_model', { sessionId, modelId: ref.model })
-          } catch (error) {
-            return { kind: 'refused', reason: errorText(error) }
-          }
-          modelId = ref.model
-          emit([{ type: 'model.changed', model: ref.model, source: 'user' }])
-          return { kind: 'switched' }
-        },
-      },
-    } : {}),
-    ...(state.modes ? {
-      modes: {
-        list: () => (state.modes?.availableModes ?? []).map(m => ({ id: m.id, label: m.name, ...(m.description ? { description: m.description } : {}) })),
-        current: () => modeId ?? '',
-        async set(id: string) {
-          await connection.request('session/set_mode', { sessionId, modeId: id })
-          modeId = id
-          emit([{ type: 'mode.changed', modeId: id }])
-        },
-      },
-    } : {}),
+    get models() { return config.models },
+    get modes() { return config.modes },
+    get effort() { return config.effort },
   }
 
   return {

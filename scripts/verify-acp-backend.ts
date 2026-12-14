@@ -9,6 +9,7 @@
  *   6. agent 进程意外退出：回合以 error 结束，会话进入 disposed。
  *   7. 会话目录：能力协商、短命进程、分页/过滤、未知字段与超时。
  *   8. 恢复：resume 优先、短命 load 历史、编号延续、取消旧审批与有界失败。
+ *   9. configOptions：完整快照、模式/模型/推理强度映射与动态能力增删。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -23,6 +24,7 @@ import { createAcpBackend } from '../src/backends/acp/backend.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 import { verifyAcpResume } from './lib/acp-resume-checks.js'
 import { verifyAcpClose } from './lib/acp-close-checks.js'
+import { verifyAcpConfig } from './lib/acp-config-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -273,6 +275,7 @@ try {
 
   checks += await verifyAcpResume()
   checks += await verifyAcpClose()
+  checks += await verifyAcpConfig()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }

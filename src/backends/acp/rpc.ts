@@ -98,11 +98,22 @@ export class AcpConnection {
 
   get alive(): boolean { return !this.closed }
 
-  request<T>(method: string, params: unknown): Promise<T> {
+  /** `receive` applies state synchronously, in wire order with notifications. */
+  request<T>(method: string, params: unknown, receive?: (result: T) => void): Promise<T> {
     if (this.closed) return Promise.reject(new AcpClosedError(`${method}: agent process is not running`))
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: value => resolve(value as T), reject })
+      this.pending.set(id, {
+        resolve: value => {
+          try {
+            receive?.(value as T)
+            resolve(value as T)
+          } catch (error) {
+            reject(error)
+          }
+        },
+        reject,
+      })
       this.write({ jsonrpc: '2.0', id, method, params })
     })
   }

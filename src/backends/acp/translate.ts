@@ -118,7 +118,6 @@ export class AcpTranslator {
         const commands = (update as { availableCommands: readonly { name: string; description?: string; input?: { hint?: string } | null }[] }).availableCommands
         return [{ type: 'commands.changed', commands: commands.map(command => ({ name: command.name, ...(command.description ? { description: command.description } : {}), ...(command.input?.hint ? { argumentHint: command.input.hint } : {}) })) }]
       }
-      case 'current_mode_update': return [{ type: 'mode.changed', modeId: (update as { currentModeId: string }).currentModeId }]
       case 'session_info_update': {
         const title = (update as { title?: string | null }).title
         return typeof title === 'string' && title !== '' ? [{ type: 'session.title', title, source: 'auto' }] : []

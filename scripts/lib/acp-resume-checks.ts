@@ -66,6 +66,12 @@ rl.on('line', line => {
         } })
         return
       }
+      if (mode === 'resume-state-empty') {
+        // The load answer and a later mode change arrive in one write.
+        const modes = { currentModeId: 'loaded', availableModes: [{ id: 'loaded', name: 'Loaded' }, { id: 'late-load', name: 'Late load' }] }
+        const later = { method: 'session/update', params: { sessionId: p.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: 'late-load' } } }
+        return process.stdout.write([{ id: m.id, result: { ...model('loaded-model'), modes } }, later].map(x => JSON.stringify({ jsonrpc: '2.0', ...x })).join('\n') + '\n')
+      }
       return reply(model('loaded-model'))
     }
     case 'session/resume': {
@@ -162,6 +168,7 @@ export async function verifyAcpResume(): Promise<number> {
     }
     const stateFallback = await scenario('resume-state-empty').open()
     ok(stateFallback.capabilities.models?.current().model === 'loaded-model', 'known load metadata survives an empty resume state')
+    ok(stateFallback.capabilities.modes?.current() === 'late-load', 'an empty resume state does not roll back a mode change observed after the load')
     await stateFallback.dispose()
 
     // A loader that ignores SIGTERM must be gone before live resume starts.
