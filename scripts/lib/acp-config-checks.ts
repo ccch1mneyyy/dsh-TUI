@@ -13,8 +13,23 @@ const fs = require('node:fs')
 const scenario = process.env.ACP_CONFIG_SCENARIO
 const traceFile = process.env.ACP_CONFIG_TRACE
 const rl = require('node:readline').createInterface({ input: process.stdin })
-const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+const wire = m => JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'
+const send = m => process.stdout.write(wire(m))
 const update = value => send({ method: 'session/update', params: { sessionId: 'configured', update: value } })
+let nextWire
+const ordered = (response, configOptions) => {
+  const notification = { method: 'session/update', params: { sessionId: 'configured', update: { sessionUpdate: 'config_option_update', configOptions } } }
+  const messages = scenario.endsWith('before') ? [notification, response] : [response, notification]
+  const finished = { method: 'session/update', params: { sessionId: 'configured', update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'order-done' }] } } }
+  if (scenario.includes('-split-')) {
+    // Wait for a client response: the first segment was processed before the next is sent.
+    nextWire = wire(messages[1]) + wire(finished)
+    process.stdout.write(wire(messages[0]) + wire({ id: 1000, method: '_config_order_barrier', params: {} }))
+  } else {
+    // One write batches both complete NDJSON messages, without a scheduling gap.
+    process.stdout.write(messages.map(wire).join('') + wire(finished))
+  }
+}
 const choice = (value, name = value) => ({ value, name })
 const select = (id, category, currentValue, options) => ({ id, name: id, type: 'select', category, currentValue, options })
 const initial = () => [
@@ -33,6 +48,12 @@ const legacy = {
 let options = initial()
 rl.on('line', line => {
   const m = JSON.parse(line)
+  if (m.method === undefined) {
+    if (m.id !== 1000 || m.error?.code !== -32601) process.exit(1)
+    process.stdout.write(nextWire)
+    nextWire = undefined
+    return
+  }
   const p = m.params
   fs.appendFileSync(traceFile, JSON.stringify({ method: m.method, params: p }) + '\n')
   const reply = result => send({ id: m.id, result })
@@ -40,9 +61,17 @@ rl.on('line', line => {
     case 'initialize': return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true } })
     case 'session/new': {
       const config = scenario === 'late' ? {} : scenario === 'null' ? { configOptions: null } : { configOptions: scenario === 'empty' ? [] : options }
+      if (scenario.startsWith('order-new')) {
+        const notified = scenario.endsWith('remove') ? [] : initial().map(option => option.category === 'mode' ? { ...option, currentValue: 'edit' } : option)
+        return ordered({ id: m.id, result: { sessionId: 'configured', ...legacy, ...config } }, notified)
+      }
       return reply({ sessionId: 'configured', ...legacy, ...config })
     }
     case 'session/load': {
+      if (scenario.startsWith('order-load')) {
+        const notified = initial().map(option => option.category === 'mode' ? { ...option, currentValue: 'edit' } : option)
+        return ordered({ id: m.id, result: { ...legacy, configOptions: options } }, notified)
+      }
       const old = initial().map(option => option.category === 'mode' ? { ...option, currentValue: 'edit' } : option)
       update({ sessionUpdate: 'config_option_update', configOptions: old })
       return reply({ ...legacy, configOptions: options })
@@ -56,6 +85,7 @@ rl.on('line', line => {
       if (p.configId === 'engine/opaque') options = options.filter(option => option.category !== 'thought_level').concat([
         select('new-budget', 'thought_level', 'medium-new', [choice('medium-new', 'Medium new'), choice('large-new', 'Large new')]),
       ])
+      if (scenario.startsWith('order-set')) return ordered({ id: m.id, result: { configOptions: options } }, scenario.endsWith('remove') ? [] : initial())
       return reply({ configOptions: options })
     }
     case 'session/prompt': {
@@ -114,6 +144,21 @@ export async function verifyAcpConfig(): Promise<number> {
     try {
       assert.ok((await session.submit({ text, clientMessageId: text }, 'turn')).accepted)
       await done
+    } finally {
+      clearTimeout(timer)
+      unsubscribe()
+    }
+  }
+  const orderedDone = async (opened: Awaited<ReturnType<typeof open>>): Promise<void> => {
+    const done = (event: AgentEvent): boolean => event.type === 'commands.changed' && event.commands.some(command => command.name === 'order-done')
+    if ([...opened.seed, ...opened.events].some(done)) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let unsubscribe: () => void = () => undefined
+    try {
+      await new Promise<void>((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out waiting for ordered config messages')), 10_000)
+        unsubscribe = opened.session.subscribe(batch => { if (batch.some(done)) resolve() })
+      })
     } finally {
       clearTimeout(timer)
       unsubscribe()
@@ -190,6 +235,28 @@ export async function verifyAcpConfig(): Promise<number> {
     const malformed = await open('malformed-response')
     await assert.rejects(malformed.session.capabilities.effort!.set('deep'), /no configuration snapshot/u)
     ok(malformed.session.capabilities.effort?.current() === 'small', 'a response without the required full state cannot report success')
+
+    for (const [scenario, expected, changes] of [
+      ['order-new-after', 'edit', 'review,edit'],
+      ['order-new-before', 'review', 'edit,review'],
+      ['order-new-remove', undefined, 'review'],
+      ['order-set-after', 'review', 'edit,review'],
+      ['order-set-before', 'edit', 'review,edit'],
+      ['order-set-remove', undefined, 'edit'],
+      ['order-new-split-after', 'edit', 'review,edit'],
+      ['order-new-split-before', 'review', 'edit,review'],
+      ['order-set-split-after', 'review', 'edit,review'],
+      ['order-set-split-before', 'edit', 'review,edit'],
+      ['order-load-after', 'edit', 'review,edit'],
+      ['order-load-before', 'review', 'edit,review'],
+    ] as const) {
+      const ordered = await open(scenario, scenario.startsWith('order-load'))
+      if (scenario.startsWith('order-set')) await ordered.session.capabilities.modes!.set('edit')
+      await orderedDone(ordered)
+      ok(ordered.session.capabilities.modes?.current() === expected, `wire order selects the latest configuration (${scenario})`)
+      const events = scenario.startsWith('order-set') ? ordered.events : [...ordered.seed, ...ordered.events]
+      ok(events.filter(event => event.type === 'mode.changed').map(event => event.modeId).join() === changes, `configuration events preserve wire order (${scenario})`)
+    }
     return checks
   } finally {
     await Promise.all(sessions.map(session => session.dispose()))

@@ -35,7 +35,7 @@ export class AcpConfig {
   private modelId: string | undefined
 
   constructor(
-    private readonly request: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+    private readonly request: (method: string, params: Record<string, unknown>, receive?: (result: unknown) => void) => Promise<unknown>,
     private readonly emit: (events: readonly AgentEvent[]) => void,
   ) {}
 
@@ -74,9 +74,11 @@ export class AcpConfig {
       set: async id => {
         if (this.options !== undefined) return this.set('mode', id)
         if (!this.legacyModes) throw new Error('ACP session modes are unavailable')
-        await this.request('session/set_mode', { modeId: id })
-        this.modeId = id
-        this.emit([{ type: 'mode.changed', modeId: id }])
+        await this.request('session/set_mode', { modeId: id }, () => {
+          if (this.options !== undefined) return
+          this.modeId = id
+          this.emit([{ type: 'mode.changed', modeId: id }])
+        })
       },
     }
   }
@@ -107,9 +109,11 @@ export class AcpConfig {
           if (this.options !== undefined) await this.set('model', ref.model)
           else {
             if (!this.legacyModels) throw new Error('ACP session models are unavailable')
-            await this.request('session/set_model', { modelId: ref.model })
-            this.modelId = ref.model
-            this.emit([{ type: 'model.changed', model: ref.model, source: 'user' }])
+            await this.request('session/set_model', { modelId: ref.model }, () => {
+              if (this.options !== undefined) return
+              this.modelId = ref.model
+              this.emit([{ type: 'model.changed', model: ref.model, source: 'user' }])
+            })
           }
           return { kind: 'switched' }
         } catch (error) {
@@ -146,8 +150,9 @@ export class AcpConfig {
     const option = this.find(category)
     if (option === undefined) throw new Error(`ACP ${category} configuration is unavailable`)
     if (!option.options.some(choice => choice.id === value)) throw new Error(`Unsupported ACP ${category} value: ${value}`)
-    const result = await this.request('session/set_config_option', { configId: option.id, value })
-    if (!record(result) || !Array.isArray(result.configOptions)) throw new Error('session/set_config_option returned no configuration snapshot')
-    this.emit(this.replace(result.configOptions, 'user'))
+    await this.request('session/set_config_option', { configId: option.id, value }, result => {
+      if (!record(result) || !Array.isArray(result.configOptions)) throw new Error('session/set_config_option returned no configuration snapshot')
+      this.emit(this.replace(result.configOptions, 'user'))
+    })
   }
 }

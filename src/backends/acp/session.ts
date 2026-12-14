@@ -62,7 +62,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
-  const config = new AcpConfig((method, params) => connection.request(method, { sessionId, ...params }), emit)
+  const config = new AcpConfig((method, params, receive) => connection.request(method, { sessionId, ...params }, receive), emit)
 
   const connection = new AcpConnection(launch, {
     notification(method, params) {
@@ -104,7 +104,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }
 
   let init: AcpInitializeResult
-  let state: AcpSessionState
   try {
     init = await withTimeout(connection.request<AcpInitializeResult>('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
@@ -112,13 +111,16 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
     }), INITIALIZE_TIMEOUT_MS, 'initialize')
     if (target.kind === 'create') {
-      state = await connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] })
-      sessionId = state.sessionId ?? ''
-      translator = new AcpTranslator(sessionId)
+      await connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] }, state => {
+        sessionId = state.sessionId ?? ''
+        translator = new AcpTranslator(sessionId)
+        emit(config.seed(state))
+      })
     } else {
       if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`)
-      state = await connection.request<AcpSessionState>('session/load', { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] })
-      emit(translator.replayEnd())
+      await connection.request<AcpSessionState>('session/load', { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] }, state => {
+        emit([...translator.replayEnd(), ...config.seed(state)])
+      })
     }
   } catch (error) {
     await connection.close()
@@ -130,8 +132,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }
 
   const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
-  // The setup response is newer than configuration events in a loaded transcript.
-  emit(config.seed(state))
   const head: AgentEvent[] = [{ type: 'session.ready', sessionId, cwd, model: config.model ?? '', ...(init.agentInfo?.version ? { backendVersion: init.agentInfo.version } : {}) }]
   history.unshift(...head)
   status = 'idle'
