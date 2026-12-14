@@ -330,6 +330,29 @@ export const claudeBackend: AgentBackend = {
     // to the next session, not a replacement CLI in this one.
     const activeAtStart = activeProfileOf(channels.read())
     const connection = channelConnectionOf(activeAtStart, tokens)
+    // Model labels describe this connection, while same-connection edits
+    // remain live. Capture before settings/auth await: active may change
+    // while this session is opening. Keep only the last observed mapping
+    // if its profile is later removed or repointed at another connection.
+    const connectionEnv = Object.entries(connection?.env ?? {})
+    const sameConnection = (profile: ClaudeChannelProfile): boolean =>
+      profile.baseUrl === connection?.baseUrl
+      && (profile.tokenRef === undefined ? undefined : tokens.read(profile.tokenRef)) === connection?.token
+      && Object.keys(profile.env ?? {}).length === connectionEnv.length
+      && connectionEnv.every(([key, value]) => profile.env?.[key] === value)
+    let modelProfileId = activeAtStart?.id
+    let modelSource = activeAtStart === undefined ? undefined : { models: activeAtStart.models, tiers: activeAtStart.tiers }
+    const currentModelSource = () => {
+      const data = channels.read()
+      const active = activeProfileOf(data)
+      const profile = active !== undefined && sameConnection(active)
+        ? active : data.channels.find(channel => channel.id === modelProfileId)
+      if (profile !== undefined && sameConnection(profile)) {
+        modelProfileId = profile.id
+        modelSource = { models: profile.models, tiers: profile.tiers }
+      }
+      return modelSource
+    }
     const startNotices: string[] = []
     // Once per start: which base URL wins this session (the profile's; the
     // settings file keeps its own for a plain `claude` run) and which
@@ -385,6 +408,7 @@ export const claudeBackend: AgentBackend = {
       },
       prefs,
       channels,
+      modelSource: currentModelSource,
       host,
       ...(sdkVersion === undefined ? {} : { sdkVersion }),
       startNotices,

@@ -587,10 +587,10 @@ mappings and connection, in `~/.dsh-tui/backends/claude/channels.json`:
   `ANTHROPIC_MODEL`). Both fields are optional.
 - The `id` is derived from `name` (lowercase, non-alphanumerics folded into `-`);
   importing again updates the channel with the same id.
-- The model name shown is taken in this order: the active channel's `models` > its
-  `tiers` > the legacy `model-names.json` > the tier variables in the Claude
-  settings `env` > the raw id. Without an active channel it is as if the file did
-  not exist.
+- The model name shown is taken in this order: `models` in the profile matching
+  this session's connection > that profile's `tiers` > the legacy
+  `model-names.json` > the tier variables in the Claude settings `env` > the raw id.
+  Without a matching profile, the later sources apply.
 - `baseUrl`, `tokenRef` and a channel-private `env` are the connection; all are
   optional. The active channel decides where the session connects and outranks the
   dsh-auth subscription sign-in. The token is stored in `~/.dsh/.credentials.yaml`
@@ -624,6 +624,13 @@ mappings and connection, in `~/.dsh-tui/backends/claude/channels.json`:
 - *View mappings*: prints the active channel's `models` and `tiers` as a local
   transcript block. To edit single entries, edit `channels.json`; the display
   follows the order above live.
+
+An existing session keeps the connection it opened with. Switching profiles or
+editing mappings on that same connection still refreshes the labels immediately;
+activating another connection globally does not relabel the old session. If its
+selected profile is deleted or repointed to another connection, the session keeps
+the last compatible mapping it read. These names describe the user's configuration;
+they do not replace the model ID sent to the SDK.
 
 A corrupt file reads as empty, a failed write only reaches the debug log, and
 writes go through a same-directory temporary file and an atomic rename. dsh-tui

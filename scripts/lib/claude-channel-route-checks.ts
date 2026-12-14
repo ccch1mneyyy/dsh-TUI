@@ -88,6 +88,15 @@ export async function verifyClaudeChannelRoute(): Promise<number> {
     afterCapture = () => { afterCapture = undefined; store.setActive('b') }
     const raced = await open()
     equal([fake.queries.at(-1)!.options.env?.ANTHROPIC_BASE_URL, raced.capabilities.models!.display!()], [a.baseUrl, 'a-edited-while-inactive'], 'a settings await cannot pair the captured A route with later B metadata')
+
+    store.save({ id: 'map-a', name: 'Map A', models: { [model]: 'map-a-label' } })
+    store.save({ id: 'map-b', name: 'Map B', tiers: { opus: 'map-b-label' } })
+    store.setActive('map-a')
+    const account = await open()
+    store.setActive('map-b')
+    equal([account.capabilities.models!.display!(), await label(account)], ['map-b-label', 'map-b-label'], 'mapping-only profiles still switch in place without a channel connection')
+    store.save({ id: 'map-b', name: 'Map B', tiers: { opus: 'map-b-edited' } })
+    equal(account.capabilities.models!.display!(), 'map-b-edited', 'mapping-only tier edits remain live')
     return checks
   } finally {
     for (const session of sessions) await session.dispose()
