@@ -15,3 +15,11 @@ export { useClaudeSdkModule } from './backends/claude/sdk.js'
 export { codexBackend } from './backends/codex/backend.js'
 export { closeAllCodexHubs } from './backends/codex/rpc/hub.js'
 export { ACP_PRESETS, createAcpBackend, type AcpAgentSpec } from './backends/acp/backend.js'
+// The stores behind a backend's relay channels and remembered picks, for a
+// host that edits them before any session (an API key set up from a phone).
+export { fileClaudeChannels } from './backends/claude/channels.js'
+export { fileClaudePrefs } from './backends/claude/prefs.js'
+export { fileCodexChannels, validateCodexBaseUrl } from './backends/codex/channels.js'
+export { fileCodexPrefs } from './backends/codex/prefs.js'
+export { channelProfileSlug } from './backends/shared/channel-slug.js'
+export { channelTokenRef, fileChannelTokens } from './backends/shared/channel-tokens.js'
