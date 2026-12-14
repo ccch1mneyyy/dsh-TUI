@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import type { AgentEvent } from '../../src/agent/events.js'
-import type { AcpSessionUpdate } from '../../src/backends/acp/protocol.js'
+import type { AcpSessionUpdate, AcpToolCallContent } from '../../src/backends/acp/protocol.js'
 import { AcpTranslator } from '../../src/backends/acp/translate.js'
 import { assertAgentEventInvariants } from './agent-event-invariants.js'
 
@@ -43,6 +43,42 @@ export function verifyAcpToolSettlement(): number {
     check(results(events).length === 1 && results(events)[0]?.text === 'expanded result', 'a live tool settles once its terminal status has content')
     events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
     check(results(events).length === 1, 'the turn boundary does not settle it again')
+    assertAgentEventInvariants(events)
+  }
+
+  // Actual content need not contain text: image and terminal-only results
+  // finish the live card as soon as their terminal status is known.
+  const nonText: readonly AcpToolCallContent[] = [
+    { type: 'content', content: { type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' } },
+    { type: 'terminal', terminalId: 'terminal-1' },
+    { type: 'diff', path: 'file.txt', newText: 'new' },
+  ]
+  for (const item of nonText) {
+    for (const status of ['completed', 'failed'] as const) {
+      for (const contentFirst of [true, false]) {
+        const { translator, events } = start()
+        events.push(...translator.update({ sessionUpdate: 'tool_call', toolCallId: 'non-text',
+          ...(contentFirst ? { status: 'pending', content: [item] } : { status }) }))
+        check(results(events).length === 0, 'a live call waits for both terminal status and content')
+        events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'non-text',
+          ...(contentFirst ? { status } : { content: [item] }) }))
+        check(results(events).length === 1, 'non-text live content settles before the prompt ends')
+        check(results(events)[0]?.isError === (status === 'failed'), 'non-text settlement keeps the reported terminal status')
+        events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'non-text', status, content: [item] }))
+        events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
+        check(results(events).length === 1, 'duplicate content and the prompt boundary do not settle a non-text call again')
+        assertAgentEventInvariants(events)
+      }
+    }
+  }
+  {
+    const replay = new AcpTranslator('non-text-replay')
+    const events = replay.update({ sessionUpdate: 'tool_call', toolCallId: 'image', status: 'completed', content: [nonText[0]!] })
+    check(results(events).length === 0, 'non-text replay still waits for late content')
+    events.push(...replay.update({ sessionUpdate: 'tool_call_update', toolCallId: 'image', content: content('formatted result') }))
+    events.push(...replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'next' } }))
+    check(results(events).length === 1 && results(events)[0]?.text === 'formatted result', 'replay settles the latest replacement when the agent moves on')
+    events.push(...replay.replayEnd())
     assertAgentEventInvariants(events)
   }
 
