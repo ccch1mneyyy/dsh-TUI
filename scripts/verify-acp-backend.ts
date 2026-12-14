@@ -469,6 +469,13 @@ try {
   const newer = await shared.open({ kind: 'create', cwd: dir }, sharedHost)
   const newerPid = trace().at(-1)!.pid
   try {
+    const foreignBoots = boots().length
+    const foreignStart = trace().length
+    await shared.detect({ ...sharedHost, dataDir: join(dir, 'another-host') })
+    await shared.catalog!.list()
+    ok(boots().length === foreignBoots + 1 && trace().slice(foreignStart).every(row => row.pid !== olderPid && row.pid !== newerPid),
+      'a different host cannot borrow an authenticated connection from the same backend instance')
+    await shared.detect(sharedHost)
     const liveBoots = boots().length
     const before = trace().length
     ok((await shared.catalog!.list()).length === 3 && boots().length === liveBoots
