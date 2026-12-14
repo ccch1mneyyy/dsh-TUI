@@ -9,7 +9,7 @@
  * choices (start mode, model, effort) travel per thread as request
  * parameters; nothing is written into Codex's configuration.
  */
-import { isAbsolute, normalize } from 'node:path'
+import { isAbsolute, normalize, resolve } from 'node:path'
 import type { AgentBackend, BackendHost, OpenTarget } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
 import { codexLocale, codexText, installCodexLocale } from './text.js'
@@ -40,6 +40,8 @@ export interface CodexRuntime {
   readonly channels: CodexChannelsRuntime
   /** Model aliases belonging to this launch, independent of later selection. */
   readonly channelModels: Readonly<Record<string, string>>
+  /** Instruction directory of this server, captured before later env edits. */
+  readonly codexHome?: string
   /** Store identity captured from this child, not later process env changes. */
   readonly catalogSource?: string
   readonly startNotices?: readonly string[]
@@ -181,7 +183,9 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
         await daemonAuth.start()
         channels.refreshConfig(daemonConfig)
         handedOff = true
-        return { hub: daemon, release: releaseDaemon, cwd: daemonCwd, executable, config: daemonConfig, auth: daemonAuth, channels, channelModels }
+        return { hub: daemon, release: releaseDaemon, cwd: daemonCwd, executable, config: daemonConfig, auth: daemonAuth, channels, channelModels,
+          codexHome: resolve(settings.cwd, str(daemon.info?.codexHome) || codexHomeDir(settings.env)),
+        }
       } catch {
         host.debug('codex: native daemon could not rejoin the retained thread')
         return undefined
@@ -192,7 +196,10 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
         }
       }
     }
-    return { hub, release, cwd, executable, config, auth, channels, channelModels, catalogSource: catalogSource(settings.env, hub.info?.codexHome), ...(startNotices === undefined ? {} : { startNotices }), ...(rejoinNativeDaemon === undefined ? {} : { rejoinNativeDaemon }) }
+    return { hub, release, cwd, executable, config, auth, channels, channelModels,
+      codexHome: resolve(settings.cwd, str(hub.info?.codexHome) || codexHomeDir(settings.env)),
+      catalogSource: catalogSource(settings.env, hub.info?.codexHome), ...(startNotices === undefined ? {} : { startNotices }), ...(rejoinNativeDaemon === undefined ? {} : { rejoinNativeDaemon }),
+    }
   } catch (error) {
     release()
     host.debug(`codex: app-server start failed (${errorText(error)})`)
