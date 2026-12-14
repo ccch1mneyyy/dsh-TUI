@@ -103,7 +103,7 @@ export function createAcpCatalog(backendId: string, getContext: () => AcpCatalog
   return {
     list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
       const context = getContext()
-      if (context === undefined) return Promise.resolve([])
+      if (context === undefined) return Promise.reject(new Error(`${backendId}: session catalog is unavailable`))
       const { launch, host, discovery } = context
       let borrowed: { connection: AcpConnection; init: AcpInitializeResult } | undefined
       let live = false
