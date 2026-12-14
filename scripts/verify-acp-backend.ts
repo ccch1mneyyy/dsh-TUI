@@ -463,30 +463,37 @@ try {
   const catalogWaiting = Promise.withResolvers<void>()
   const sharedHost = { ...host, stderr: (line: string) => { if (line === 'catalog-waiting') catalogWaiting.resolve() } }
   const shared = catalogBackend('shared')
-  await shared.detect(sharedHost)
+  await shared.detect({ ...sharedHost })
+  // Startup consumers keep this reference before opening with another host object.
+  const sharedCatalog = shared.catalog!
   const older = await shared.open({ kind: 'create', cwd: dir }, sharedHost)
   const olderPid = trace().at(-1)!.pid
   const newer = await shared.open({ kind: 'create', cwd: dir }, sharedHost)
   const newerPid = trace().at(-1)!.pid
   try {
+    const before = trace().length
+    const beforeBorrow = boots().length
+    let detecting: Promise<BackendDetection> | undefined
+    const rows = await sharedCatalog.list({}, () => {
+      detecting ??= shared.detect({ ...sharedHost, dataDir: join(dir, 'another-host') })
+    })
+    await detecting
+    ok(rows.length === 3 && boots().length === beforeBorrow
+      && trace().slice(before).every(row => row.pid === newerPid && row.method === 'session/list'),
+    'a retained catalog borrows the opened host and keeps that source through pagination despite a later detection')
     const foreignBoots = boots().length
     const foreignStart = trace().length
-    await shared.detect({ ...sharedHost, dataDir: join(dir, 'another-host') })
-    await shared.catalog!.list()
+    await sharedCatalog.list()
     ok(boots().length === foreignBoots + 1 && trace().slice(foreignStart).every(row => row.pid !== olderPid && row.pid !== newerPid),
       'a different host cannot borrow an authenticated connection from the same backend instance')
     await shared.detect(sharedHost)
     const liveBoots = boots().length
-    const before = trace().length
-    ok((await shared.catalog!.list()).length === 3 && boots().length === liveBoots
-      && trace().slice(before).every(row => row.pid === newerPid && row.method === 'session/list'),
-    'catalog listing borrows the newest live connection without initializing another agent')
     let latePartials = 0
     mock.timers.enable({ apis: ['setTimeout'] })
     try {
-      const expired = assert.rejects(shared.catalog!.list({ cwd: '/deferred' }, () => { latePartials += 1 }), /timed out/u)
+      const expired = assert.rejects(sharedCatalog.list({ cwd: '/deferred' }, () => { latePartials += 1 }), /timed out/u)
       await catalogWaiting.promise
-      ok((await shared.catalog!.list()).length === 3, 'another listing can finish while one request is pending on the same connection')
+      ok((await sharedCatalog.list()).length === 3, 'another listing can finish while one request is pending on the same connection')
       mock.timers.tick(10_000)
       await expired
       checks += 1
@@ -499,14 +506,14 @@ try {
     'a timed-out listing drops its late reply without closing or cancelling the live session')
     await newer.dispose()
     const afterDispose = trace().length
-    await shared.catalog!.list()
+    await sharedCatalog.list()
     ok(boots().length === liveBoots && trace().slice(afterDispose).every(row => row.pid === olderPid && row.method === 'session/list'),
       'disposing the latest session leaves the older live connection available')
     const observed = record(older)
     const ended = observed.until('turn.end')
     await older.submit({ text: 'crash', clientMessageId: 'catalog-crash' }, 'turn')
     await ended
-    await shared.catalog!.list()
+    await sharedCatalog.list()
     const temporaryPid = trace().at(-1)!.pid
     ok(older.status === 'disposed' && boots().length === liveBoots + 1 && temporaryPid !== olderPid && temporaryPid !== newerPid,
       'an exited session is removed and a catalog with no live connection uses a temporary agent')
