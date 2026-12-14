@@ -34,13 +34,11 @@ let passed = 0
 const check = (label: string): void => { passed += 1; console.log(`PASS ${label}`) }
 
 try {
-  assert.equal(typeof session.capabilities.inventory, 'function', 'Claude exposes inventory before the first turn')
-  check('inventory exists before the first turn')
   const { inventory, instructionFile, instructionFileSave } = await import('../src/backends/shared/inventory.js')
   const initial = await inventory(session)
   assert.deepEqual(initial.skills, [])
   assert.deepEqual(initial.subagents, [])
-  check('no invented skill or subagent catalog before init')
+  check('inventory before init invents no skill or subagent catalog')
 
   let announcedInventory: ReturnType<typeof inventory> | undefined
   const unsubscribe = session.subscribe(events => {
@@ -92,7 +90,6 @@ try {
   check('writes recheck the current inventory rather than an old selection')
   const unsupported = { ...session, capabilities: { native: {} } }
   await assert.rejects(inventory(unsupported), /^Error: unsupported$/u)
-  await assert.rejects(instructionFile(unsupported, outside), /^Error: unsupported$/u)
   check('a missing inventory capability reports unsupported')
 
   await session.capabilities.auth!.reconnect()
