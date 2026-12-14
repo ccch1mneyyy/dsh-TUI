@@ -41,6 +41,7 @@ import { verifyAcpAuth } from './lib/acp-auth-checks.js'
 import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
 import { verifyAcpPresentation } from './lib/acp-presentation-checks.js'
 import { verifyAcpUsage } from './lib/acp-usage-checks.js'
+import { verifyAcpPermissionStatus } from './lib/acp-permission-status-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -373,6 +374,7 @@ try {
   checks += await verifyAcpAuth()
   checks += await verifyAcpPresentation()
   checks += verifyAcpUsage()
+  checks += await verifyAcpPermissionStatus()
   checks += await verifyAcpTurnBoundaries()
   checks += verifyAcpPermissionPreview()
   checks += await verifyAcpStartup()
