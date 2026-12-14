@@ -22,6 +22,8 @@ const sourceUrl = (path: string): string => pathToFileURL(resolve(runtimeRoot, p
 const { createCodexHub } = await import(sourceUrl('src/backends/codex/rpc/hub.js')) as typeof import('../src/backends/codex/rpc/hub.js')
 const { createCodexControls } = await import(sourceUrl('src/backends/codex/session/controls.js')) as typeof import('../src/backends/codex/session/controls.js')
 const { openCodexSession } = await import(sourceUrl('src/backends/codex/session/session.js')) as typeof import('../src/backends/codex/session/session.js')
+const { createCodexAuth } = await import(sourceUrl('src/backends/codex/auth/external-tokens.js')) as typeof import('../src/backends/codex/auth/external-tokens.js')
+const { codexText } = await import(sourceUrl('src/backends/codex/text.js')) as typeof import('../src/backends/codex/text.js')
 const runtimeI18n = await import(sourceUrl('src/i18n.js')) as typeof import('../src/i18n.js')
 runtimeI18n.setLang('en')
 let passed = 0
@@ -36,7 +38,7 @@ const model = (slug: string, effort: string[] = ['low', 'high'], defaultEffort =
 // 固定窗:探针 fake pipe notification delivery; no wall-clock performance assertions.
 const settle = (): Promise<void> => new Promise(resolve => { setTimeout(resolve, 0) })
 
-async function fixture(options: { answer?: Rec; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
+async function fixture(options: { answer?: Rec; channel?: boolean; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
   const fake = createFakeAppServer()
   const clock = manualClock()
   const prefs = memoryCodexPrefs({})
@@ -53,9 +55,11 @@ async function fixture(options: { answer?: Rec; configure?(fake: ReturnType<type
   let turn = 0
   fake.on(CLIENT.turnStart, () => ({ turn: { id: 'turn-' + ++turn, status: 'inProgress', items: [] } }))
   options.configure?.(fake)
+  const auth = options.channel === true ? createCodexAuth({ hub, cwd: CWD, channel: { name: 'Relay', baseUrl: 'https://relay.invalid' }, externalAllowed: false, clock }) : undefined
   let session: Awaited<ReturnType<typeof openCodexSession>>
   try {
-    session = await openCodexSession({ hub, release: hub.retain(), target: { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang }, clock })
+    await auth?.start()
+    session = await openCodexSession({ hub, release: hub.retain(), target: { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang }, clock, ...(auth === undefined ? {} : { auth }) })
   } catch (error) { await hub.close(); throw error }
   session.subscribe(batch => events.push(...batch))
   await settle()
@@ -338,6 +342,21 @@ await scenario('diff fallback and usage windows/credits', async () => {
     check('usage includes both percentage windows and credits', output?.type === 'user.message' && output.text.includes('25%') && output.text.includes('50%') && output.text.includes('42.5') && output.displayLive === true)
     const rate = f.events.find(event => event.type === 'rate-limit')
     check('usage reset unix seconds becomes epoch ms', rate?.type === 'rate-limit' ? rate.info.windows?.[0]?.resetsAt : undefined, 1800000000000)
+  } finally { await f.close() }
+})
+
+await scenario('channel usage does not read or display account quotas', async () => {
+  const f = await fixture({ channel: true, configure: fake => {
+    fake.on(CLIENT.accountRateLimitsRead, () => ({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300 } } }))
+  } })
+  try {
+    check('channel usage remains an accepted local command', (await f.submit('/usage', 'channel-usage')).accepted)
+    check('channel usage never asks for account rate limits', f.sent(CLIENT.accountRateLimitsRead).length, 0)
+    check('channel usage explains unavailable account data visibly', f.events.some(event => event.type === 'user.message' && event.label === '/usage' && event.displayLive === true && event.text === codexText('codex-usage-unavailable')))
+    check('channel usage retires the optimistic input', f.events.some(event => event.type === 'pending.changed' && event.claimed?.includes('channel-usage')))
+    f.fake.notify(NOTIFY.accountRateLimitsUpdated, { rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300 } } })
+    await settle()
+    check('channel ignores account quota responses and notifications', f.events.some(event => event.type === 'rate-limit' || (event.type === 'notice' && event.key === 'codex-rate-limit')), false)
   } finally { await f.close() }
 })
 
