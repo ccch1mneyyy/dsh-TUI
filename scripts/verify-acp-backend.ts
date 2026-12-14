@@ -222,6 +222,18 @@ try {
   const cancelled = await interrupted
   ok(cancelled.type === 'turn.end' && cancelled.reason.kind === 'interrupted', 'a cancelled prompt ends interrupted')
   ok(live.events.some(e => e.type === 'permission.settled' && e.outcome === 'cancelled'), 'a parked permission settles as cancelled')
+  // the 'slow' prompt stays open after its approval, so a stale status cannot be hidden by the turn ending
+  const answerer = session.subscribe(batch => {
+    for (const e of batch) if (e.type === 'permission.request') session.capabilities.permissions!.respond(e.request.requestId, { kind: 'allow-once' })
+  })
+  const answered = live.until('permission.settled')
+  await session.submit({ text: 'slow', clientMessageId: 'c3b' }, 'turn')
+  await answered
+  answerer()
+  ok(session.status === 'running' && session.capabilities.permissions!.pending().length === 0, 'an approval answered while it is shown leaves the turn running')
+  const released = live.until('turn.end')
+  await session.cancel('user')
+  await released
   await session.dispose()
   ok(session.status === 'disposed', 'dispose ends the session')
 
