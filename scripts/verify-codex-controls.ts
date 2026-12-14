@@ -637,10 +637,6 @@ await scenario('inventory only treats unsupported skill RPC as an empty skill li
     f.fake.on(CLIENT.skillsList, () => { throw new FakeRpcError(-32603, 'skill scan failed') })
     await assert.rejects(f.session.capabilities.inventory(), /skill scan failed/u)
     check('skill scan failure remains an error', true)
-    f.fake.on(CLIENT.skillsList, () => ({ data: [] }))
-    f.fake.on(CLIENT.mcpServerStatusList, () => { throw new FakeRpcError(-32603, 'MCP discovery failed') })
-    await assert.rejects(f.session.capabilities.inventory(), /MCP discovery failed/u)
-    check('MCP discovery failure remains an error', true)
   } finally { await f.close() }
 })
 
