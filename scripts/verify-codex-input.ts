@@ -17,6 +17,7 @@ import { setLang } from '../src/i18n.js'
 import { codexText } from '../src/backends/codex/text.js'
 import { FakeRpcError, NO_REPLY } from './lib/codex-fake-app-server.js'
 import { CWD, openHarness, THREAD, threadAnswer, tick } from './lib/codex-session-harness.js'
+import { settled } from './lib/term-test.mjs'
 
 setLang('en')
 let passed = 0
@@ -486,6 +487,48 @@ for (const forced of [false, true]) {
   check('restore: the thread is resumed on the new child', h.fake.requests.filter(request => request.method === 'thread/resume' && request.generation === 2).length === 1)
   check('restore: a reconnected notice and the queue drains', of(h.events(), 'notice').some(event => event.text === codexText('codex-reconnected')) && h.sent('turn/start').at(-1)?.clientUserMessageId === 'q1')
   await h.session.dispose()
+}
+
+{
+  const h = await openHarness()
+  try {
+    await h.session.submit(input('initial', 'original turn'), 'followup')
+    await h.startTurn('turn-1', 'initial', 'original turn')
+    h.fake.on('turn/steer', () => NO_REPLY)
+    const steering = h.session.submit(input('steer-once', 'single steered request'), 'steer')
+    await h.fake.waitForRequest('turn/steer')
+    // The server consumed the steer, but neither its reply nor user echo
+    // arrived before disconnect. Native recovery establishes consumption.
+    h.fake.on('thread/resume', () => threadAnswer({ initialTurnsPage: { data: [{
+      id: 'turn-1', status: 'completed', itemsView: 'full', error: null,
+      items: [
+        { type: 'userMessage', id: 'item-initial', clientId: 'initial', content: [{ type: 'text', text: 'original turn', text_elements: [] }] },
+        { type: 'userMessage', id: 'item-steer', clientId: 'steer-once', content: [{ type: 'text', text: 'single steered request', text_elements: [] }] },
+      ],
+    }], nextCursor: null } }))
+    h.fake.crash({ code: 9 })
+    const result = await steering
+    h.clock.advance(500)
+    await h.hub.ready
+    check('lost steer reply: recovery shows the consumed input once', await settled(() =>
+      of(h.events(), 'notice').some(event => event.text === codexText('codex-reconnected'))
+      && of(h.events(), 'user.message').filter(event => event.id === 'steer-once').length === 1))
+    // Let the existing fake's refresh RPC microtasks reach the queue drain.
+    await tick()
+    await tick()
+    check('lost steer reply: native recovery does not automatically resend the same input',
+      h.sent('turn/steer').length === 1 && h.sent('turn/start').length === 1,
+      h.fake.requests.filter(request => request.method === 'turn/start' || request.method === 'turn/steer'))
+    check('lost steer reply: the receipt remains uncertain, not a definite rejection',
+      !result.accepted && result.dropped !== true && result.reason !== undefined, result)
+    check('lost steer reply: connection loss settles its pending input once without holding it for retry',
+      of(h.events(), 'pending.changed').flatMap(event => event.discarded ?? []).filter(id => id === 'steer-once').length === 1
+      && !of(h.events(), 'pending.changed').some(event => event.dropped?.includes('steer-once')),
+      of(h.events(), 'pending.changed'))
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
 }
 
 // ── resume: the replay seed and continued numbering ────────────────────
