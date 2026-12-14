@@ -79,9 +79,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   const request = (method: string, params: unknown): Promise<unknown> => {
     if (method !== 'session/request_permission') return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`))
-    // No approval UI exists while restoring history or after the end; never park a request then.
-    if (status === 'starting' || status === 'disposed') return Promise.resolve({ outcome: { outcome: 'cancelled' } })
     const asked = params as AcpPermissionRequest
+    // No approval UI exists while restoring history or after the end, and an
+    // approval only belongs here for the session this connection opened.
+    if (status === 'starting' || status === 'disposed' || asked?.sessionId !== sessionId) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
     const requestId = `${asked.toolCall.toolCallId}:${++permissionSeq}`
     return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
       const event = translator.permission(requestId, asked)
