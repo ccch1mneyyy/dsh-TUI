@@ -819,6 +819,35 @@ const init = {
   }
 }
 
+// A refused credential write must not turn into a successful profile edit.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'dshtui-channels-token-write-'))
+  try {
+    const store = fileClaudeChannels(join(dir, 'channels'))
+    store.save({ id: 'existing', name: 'Before', baseUrl: 'https://before.example' })
+    const before = JSON.stringify(store.read())
+    const home = join(dir, 'home')
+    mkdirSync(join(home, '.credentials.yaml'), { recursive: true })
+    const tokens = fileClaudeChannelTokens(home)
+    const channels = createClaudeControls({
+      query: () => { throw new Error('channel storage must not call the SDK') },
+      emit: () => undefined, submitText: async () => undefined,
+      currentModel: () => '', currentMode: () => 'default', noteModel: () => [], noteMode: () => [],
+      prefs: memoryClaudePrefs(), channels: store, tokens, debug: () => undefined,
+      settingsEnv: () => ({ ANTHROPIC_BASE_URL: 'https://import.example', ANTHROPIC_AUTH_TOKEN: 'fixture-token' }),
+    }).capabilities.channels
+    let refused = 0
+    for (const operation of [
+      () => channels.save({ id: 'existing', name: 'After', token: 'fixture-token' }),
+      () => channels.importFromSettings(),
+    ]) {
+      try { operation() } catch { refused++ }
+    }
+    check('manage: failed token writes refuse save and import before changing profiles',
+      refused === 2 && JSON.stringify(store.read()) === before, { refused, data: store.read() })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
 // ---- 12b. tokenRef ownership (rotation reuse, conservative erase) ----------
 {
   const dir = mkdtempSync(join(tmpdir(), 'dshtui-channels-refs-'))
