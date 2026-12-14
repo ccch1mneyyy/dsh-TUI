@@ -4,6 +4,7 @@
  * (the agent asks for permissions), notifications for `session/update`.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
+import { win32 } from 'node:path'
 
 /** An error the agent answered a request with. */
 export class AcpRpcError extends Error {
@@ -42,10 +43,20 @@ export interface AcpConnectionHandlers {
 const MAX_LINE = 32 * 1024 * 1024
 
 /** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly). */
-function command(file: string, args: readonly string[]): { file: string; args: string[] } {
+function command(file: string, args: readonly string[]): { file: string; args: string[]; verbatim?: true } {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(file)) {
-    const quote = (value: string): string => /[\s"&|<>^]/u.test(value) ? `"${value.replace(/"/gu, '""')}"` : value
-    return { file: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', [file, ...args].map(quote).join(' ')] }
+    const normalized = win32.normalize(file)
+    // Same cmd escaping as cross-spawn@7 (MIT, André Cruz and contributors).
+    // Backslashes/quotes target argv parsing; carets protect the cmd layer.
+    const meta = /([()\][%!^"`<>&|;, *?])/g
+    const doubleEscape = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/iu.test(normalized)
+    const quote = (value: string): string => {
+      const escaped = value.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"').replace(/(?=(\\+?)?)\1$/g, '$1$1')
+      const quoted = `"${escaped}"`.replace(meta, '^$1')
+      return doubleEscape ? quoted.replace(meta, '^$1') : quoted
+    }
+    const line = [normalized.replace(meta, '^$1'), ...args.map(quote)].join(' ')
+    return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true }
   }
   return { file, args: [...args] }
 }
@@ -72,13 +83,14 @@ export class AcpConnection {
   private closed = false
 
   constructor(launch: AcpLaunch, private readonly handlers: AcpConnectionHandlers) {
-    const { file, args } = command(launch.command, launch.args)
+    const { file, args, verbatim } = command(launch.command, launch.args)
     try {
       this.child = spawn(file, args, {
         cwd: launch.cwd,
         env: { ...process.env, ...launch.env },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        windowsVerbatimArguments: verbatim,
       })
     } catch (error) {
       queueMicrotask(() => this.finish({ code: null, signal: null, error: error instanceof Error ? error : new Error(String(error)) }))
