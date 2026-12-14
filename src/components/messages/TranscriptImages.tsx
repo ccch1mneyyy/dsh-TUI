@@ -186,7 +186,9 @@ function previewSize(
     const width = Math.max(1, Math.min(10, available))
     return [width, Math.max(1, Math.round(width / 2))]
   }
-  const ratio = Math.max(0.25, Math.min(4, image.width / image.height))
+  // Unknown dimensions are metadata, not a request for zero/NaN layout.
+  const measured = image.width > 0 && image.height > 0 && Number.isFinite(image.width) && Number.isFinite(image.height)
+  const ratio = measured ? Math.max(0.25, Math.min(4, image.width / image.height)) : 1
   const maxWidth = Math.max(1, Math.min(24, available))
   const maxHeight = 12
   let width = maxWidth

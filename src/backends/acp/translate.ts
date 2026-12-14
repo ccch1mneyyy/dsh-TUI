@@ -10,7 +10,7 @@
 import type { AgentEvent, ContentBlockView, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
 import { acpImage } from './images.js'
-import { acpCallPresentation, acpResultPresentation, acpToolInput, acpToolName } from './presentation.js'
+import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName } from './presentation.js'
 
 const now = (): number => Date.now()
 
@@ -35,6 +35,15 @@ function toolContentText(content: readonly AcpToolCallContent[] | null | undefin
 
 function toolImages(call: AcpToolCallFields): ImageRef[] {
   return (call.content ?? []).flatMap(item => item.type === 'content' ? acpImage(item.content) ?? [] : [])
+}
+
+function toolStructured(call: AcpToolCallFields): { diffs?: ReturnType<typeof acpDiffs>; terminals?: string[] } | undefined {
+  const diffs = acpDiffs(call)
+  const terminals = (call.content ?? []).flatMap(item => item.type === 'terminal' ? [item.terminalId] : [])
+  return diffs.length === 0 && terminals.length === 0 ? undefined : {
+    ...(diffs.length > 0 ? { diffs } : {}),
+    ...(terminals.length > 0 ? { terminals } : {}),
+  }
 }
 
 function stopReason(reason: string): TurnEndReason {
@@ -250,8 +259,7 @@ export class AcpTranslator {
     const isError = call.status === 'failed'
     const complete = tool.call
     const text = toolContentText(complete.content) || (typeof complete.rawOutput === 'string' ? complete.rawOutput : complete.rawOutput == null ? '' : JSON.stringify(complete.rawOutput))
-    const diffs = (complete.content ?? []).filter(item => item.type === 'diff')
-    const terminals = (complete.content ?? []).flatMap(item => item.type === 'terminal' ? [item.terminalId] : [])
+    const structured = toolStructured(complete)
     const images = toolImages(complete)
     return [{
       type: 'tool.result',
@@ -264,7 +272,7 @@ export class AcpTranslator {
       content: text === '' ? [] : [{ type: 'text', text }],
       text,
       ...(isError ? { errorText: text } : {}),
-      ...(diffs.length > 0 || terminals.length > 0 ? { structured: { ...(diffs.length > 0 ? { diffs } : {}), ...(terminals.length > 0 ? { terminals } : {}) } } : {}),
+      ...(structured === undefined ? {} : { structured }),
       ...(images.length > 0 ? { images } : {}),
       presentation: acpResultPresentation(complete, text, isError),
     }]
@@ -277,7 +285,8 @@ export class AcpTranslator {
       if (tool.settled) continue
       tool.settled = true
       const images = toolImages(tool.call)
-      events.push({ type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError: true, time: now(), content: [], text: '', errorText: reason.kind === 'completed' ? '' : reason.kind, presentation: acpResultPresentation(tool.call, '', true), ...(images.length === 0 ? {} : { images }) })
+      const structured = toolStructured(tool.call)
+      events.push({ type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError: true, time: now(), content: [], text: '', errorText: reason.kind === 'completed' ? '' : reason.kind, presentation: acpResultPresentation(tool.call, '', true), ...(images.length === 0 ? {} : { images }), ...(structured === undefined ? {} : { structured }) })
     }
     this.tools.clear()
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })

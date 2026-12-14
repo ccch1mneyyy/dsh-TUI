@@ -12,10 +12,9 @@ const KINDS: Readonly<Record<string, readonly [string, ToolPresentationMeta]>> =
   move: ['Edit', { displayKey: 'tool-name-edit', category: 'mutate' }],
   search: ['Grep', { displayKey: 'tool-name-grep', category: 'other' }],
   fetch: ['WebFetch', { displayKey: 'tool-name-webfetch', category: 'other' }],
-  think: ['Think', { category: 'other' }],
 }
 
-const kind = (call: AcpToolCallFields): readonly [string, ToolPresentationMeta] => call.kind != null && Object.hasOwn(KINDS, call.kind) ? KINDS[call.kind]! : ['Tool', { category: 'other' }]
+const kind = (call: AcpToolCallFields): readonly [string, ToolPresentationMeta] => call.kind != null && Object.hasOwn(KINDS, call.kind) ? KINDS[call.kind]! : [call.kind ?? 'tool', { category: 'other' }]
 
 export const acpToolName = (call: AcpToolCallFields): string => kind(call)[0]
 
@@ -26,7 +25,10 @@ export function acpToolInput(call: AcpToolCallFields): unknown {
   if (input === undefined && raw != null) return raw
   const args = { ...input }
   const path = string(args.file_path) ?? string(call.locations?.[0]?.path)
-  if (path !== undefined) args.file_path = path
+  if (path !== undefined) {
+    args.file_path = path
+    if (string(args.path) === undefined) args.path = path
+  }
   if (call.kind === 'execute' && string(args.command) === undefined && typeof args.cmd === 'string') args.command = args.cmd
   if (call.kind === 'search' && string(args.pattern) === undefined && typeof args.query === 'string') args.pattern = args.query
   return args

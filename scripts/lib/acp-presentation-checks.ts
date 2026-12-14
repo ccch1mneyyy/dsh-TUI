@@ -22,9 +22,9 @@ export async function verifyAcpPresentation(): Promise<number> {
     ['move', 'Edit', 'generic', 'mutate', 'tool-name-edit'],
     ['search', 'Grep', 'generic', 'other', 'tool-name-grep'],
     ['fetch', 'WebFetch', 'generic', 'other', 'tool-name-webfetch'],
-    ['think', 'Think', 'generic', 'other', undefined],
-    ['other', 'Tool', 'generic', 'other', undefined],
-    ['future-kind', 'Tool', 'generic', 'other', undefined],
+    ['think', 'think', 'generic', 'other', undefined],
+    ['other', 'other', 'generic', 'other', undefined],
+    ['future-kind', 'future-kind', 'generic', 'other', undefined],
   ] as const
   for (const [kind, name, card, category, displayKey] of kinds) {
     const events = settle({ toolCallId: kind, kind, title: 'Human title', rawInput: { command: 'pwd', pattern: 'needle', url: 'https://example.test/' } })
@@ -48,6 +48,9 @@ export async function verifyAcpPresentation(): Promise<number> {
   const resultDiff = editResult?.type === 'tool.result' && editResult.presentation?.card === 'diff' ? editResult.presentation.diffs[0] : undefined
   check(callDiff !== undefined && 'oldText' in callDiff && callDiff.oldText === null && editCall?.type === 'tool.call' && JSON.parse(editCall.argsJson).file_path === diff.path, 'diff call preserves unknown before-image and file alias')
   check(resultDiff !== undefined && 'newText' in resultDiff && resultDiff.newText === 'new content', 'result diff reaches the card')
+  check(editCall?.type === 'tool.call' && JSON.parse(editCall.argsJson).path === diff.path, 'file location also supplies the native path alias')
+  const structured = editResult?.type === 'tool.result' ? editResult.structured as { diffs?: unknown[] } : undefined
+  check(JSON.stringify(structured?.diffs) === JSON.stringify([{ path: diff.path, oldText: null, newText: diff.newText }]), 'structured diffs use the shared before/after shape')
   const late = settle({ toolCallId: 'late', kind: 'move', title: 'Move later' }, { content: [{ ...diff, oldText: 'old' }] })
   check(late.some(e => e.type === 'tool.call' && e.presentation?.card === 'generic') && late.some(e => e.type === 'tool.result' && e.presentation?.card === 'diff'), 'result-only diff upgrades a generic card')
   const read = settle({ toolCallId: 'read', kind: 'read', locations: [{ path: diff.path }] }, { content: [{ type: 'content', content: { type: 'text', text: 'file body' } }] })
@@ -58,6 +61,12 @@ export async function verifyAcpPresentation(): Promise<number> {
   check(unknownSearch.some(e => e.type === 'tool.result' && e.presentation?.card === 'generic'), 'unknown search completeness is not invented')
   const terminal = settle({ toolCallId: 'terminal', kind: 'execute', title: 'Run task' }, { content: [{ type: 'terminal', terminalId: 'term-7' }] })
   check(terminal.some(e => e.type === 'tool.result' && e.presentation?.card === 'generic' && (e.structured as { terminals?: string[] })?.terminals?.[0] === 'term-7'), 'terminal reference without bytes stays generic and retains identity')
+  for (const boundary of ['error', 'cancel', 'replay']) {
+    const pending = new AcpTranslator('terminal-' + boundary)
+    pending.update({ sessionUpdate: 'tool_call', toolCallId: 'pending', kind: 'execute', content: [{ type: 'terminal', terminalId: 'unreleased' }] })
+    const events = boundary === 'error' ? pending.promptFailed('lost') : boundary === 'cancel' ? pending.promptEnd({ stopReason: 'cancelled' }) : pending.replayEnd()
+    check(events.some(e => e.type === 'tool.result' && (e.structured as { terminals?: string[] })?.terminals?.[0] === 'unreleased'), 'pending terminal identity survives ' + boundary)
+  }
 
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0N8AAAAASUVORK5CYII='
   const image = { type: 'image', data, mimeType: 'image/jpeg' } as const
@@ -83,7 +92,7 @@ export async function verifyAcpPresentation(): Promise<number> {
   pending.update({ sessionUpdate: 'tool_call', toolCallId: 'pending-image', kind: 'read', content: [{ type: 'content', content: image }] })
   check(pending.promptFailed('connection lost').some(e => e.type === 'tool.result' && e.isError && e.images?.length === 1), 'interrupted tool retains its observed image')
   const failedDiff = settle({ toolCallId: 'failed-edit', kind: 'edit' }, { status: 'failed', content: [diff] })
-  check(failedDiff.some(e => e.type === 'tool.result' && e.isError && e.presentation?.card === 'diff'), 'reported diff remains visible alongside an error')
+  check(failedDiff.some(e => e.type === 'tool.result' && e.isError && e.presentation?.card === 'diff'), 'failed result event retains a reported diff')
   const matches = settle({ toolCallId: 'matches', kind: 'search' }, { rawOutput: { files: [{ path: 'a.txt', matches: [{ lineNumber: 9, line: 'needle' }] }], total: 1, truncated: true } })
   check(matches.some(e => e.type === 'tool.result' && e.presentation?.card === 'search' && e.presentation.shape === 'matches' && e.presentation.truncated && e.presentation.files[0]?.matches[0]?.lineNumber === 9), 'structured search preserves reported lines and truncation')
   const invalid = new AcpTranslator('invalid-image')
