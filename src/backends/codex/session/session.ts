@@ -497,6 +497,8 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       connected = false
       rejoining = !permanent
       reconnectHeld.length = 0
+      // Deliver received task output before invalidating this connection's cache.
+      tasks.flushOutput()
       tasks.reset()
       sideQueries.reset()
       permanentlyLost = permanent
