@@ -56,6 +56,7 @@ import { buildClaudeEnv } from '../src/backends/claude/process.js'
 import { openClaudeSession, type ClaudeClock, type ClaudeSessionDeps } from '../src/backends/claude/session.js'
 import { getLang, setLang, t } from '../src/i18n.js'
 import { claudeText } from '../src/backends/claude/text.js'
+import { verifyClaudeChannelRoute } from './lib/claude-channel-route-checks.js'
 
 setLang('en')
 let passed = 0
@@ -809,5 +810,6 @@ const collect = (session: AgentSession) => {
   }
 }
 
+passed += await verifyClaudeChannelRoute()
 console.log(`\nverify-claude-session-lifecycle OK (${passed} checks)`)
 process.exit(0)
