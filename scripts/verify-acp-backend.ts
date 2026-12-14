@@ -97,6 +97,7 @@ rl.on('line', line => {
       const text = p.prompt[0].text
       if (text === 'crash') process.exit(3)
       if (text === 'slow') { cancelPrompt = () => send({ id: m.id, result: { stopReason: 'cancelled' } }); askPermission(p.sessionId, () => {}); return }
+      for (const fields of [{ title: 'Old title' }, {}, { title: null }]) update(p.sessionId, { sessionUpdate: 'session_info_update', ...fields })
       update(p.sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } })
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me ' } })
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'write.' } })
@@ -218,6 +219,7 @@ try {
   ok(live.events.some(e => e.type === 'todo.write' && e.items[0]?.status === 'completed'), 'plans become todo snapshots')
   ok(live.events.filter(e => e.type === 'todo.write').length === 1, 'malformed updates and plans are ignored, keeping the last valid plan')
   ok(session.status === 'idle', 'the session is idle after the turn')
+  ok(live.events.filter(e => e.type === 'session.title').map(e => e.title).join('|') === 'Old title|', 'an omitted title keeps the current one and a null title clears it')
 
   // model switch
   ok((await session.capabilities.models!.set({ model: 'm2' })).kind === 'switched', 'set_model switches')

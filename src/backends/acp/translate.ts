@@ -154,7 +154,7 @@ export class AcpTranslator {
       }
       case 'session_info_update': {
         const title = (update as { title?: string | null }).title
-        return typeof title === 'string' && title !== '' ? [{ type: 'session.title', title, source: 'auto' }] : []
+        return title === null || typeof title === 'string' ? [{ type: 'session.title', title: title ?? '', source: 'auto' }] : []
       }
       case 'usage_update': {
         const sample = update as { used?: unknown; size?: unknown; cost?: unknown }
