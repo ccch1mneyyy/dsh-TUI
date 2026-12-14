@@ -45,9 +45,14 @@ reliable source segment before windowing, so reading is not guaranteed to cost
 
 An ambiguous or missing source, incomplete chain, or unsupported format returns
 `undefined`. Only confirmed empty history returns `{ events: [], hasEarlier: false }`.
-Claude files larger than 64 MiB also return `undefined`. Other read failures
+Claude files larger than 64 MiB also return `undefined`. Codex limits decoded
+JSONL or zstd bodies to 64 MiB and each first metadata record to 1 MiB.
+It inspects candidates' metadata to identify the canonical session id rather
+than trusting filenames, so locating a file also costs work proportional to
+the candidate metadata read. The current channel's explicit `CODEX_HOME`
+selects its store; relative or unresolved roots are unavailable. Other read failures
 after selecting a file reject instead of reporting successful empty history.
-The existing TUI text preview projects the last six user/assistant exchanges,
+The existing TUI text preview projects up to six trailing user/assistant exchanges from this window,
 including an image placeholder. That older text surface still displays an
 unavailable snapshot as empty; it never opens a session as a fallback.
 
