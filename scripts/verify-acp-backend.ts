@@ -102,7 +102,11 @@ rl.on('line', line => {
         const allowed = outcome.outcome === 'selected' && outcome.optionId === 'yes'
         update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: allowed ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: allowed ? 'written' : 'denied' } }] })
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } })
+        send({ method: 'session/update', params: null })
+        update(p.sessionId, null)
+        update(p.sessionId, { sessionUpdate: 'plan', entries: [null] })
         update(p.sessionId, { sessionUpdate: 'plan', entries: [{ content: 'write', status: 'completed', priority: 'high' }] })
+        update(p.sessionId, { sessionUpdate: 'plan', entries: { content: 'not a list' } })
         update(p.sessionId, { sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount: 1.25, currency: 'USD' } })
         send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } })
       })
@@ -198,6 +202,7 @@ try {
   ok(result?.type === 'tool.result' && result.isError && result.text === 'denied', 'a failed tool settles as an error with its content')
   ok(live.events.some(e => e.type === 'permission.settled' && e.outcome === 'rejected'), 'the rejection is recorded')
   ok(live.events.some(e => e.type === 'todo.write' && e.items[0]?.status === 'completed'), 'plans become todo snapshots')
+  ok(live.events.filter(e => e.type === 'todo.write').length === 1, 'malformed updates and plans are ignored, keeping the last valid plan')
   ok(session.status === 'idle', 'the session is idle after the turn')
 
   // model switch

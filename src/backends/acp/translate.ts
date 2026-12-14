@@ -143,8 +143,10 @@ export class AcpTranslator {
       case 'tool_call': return this.toolCall(update as AcpToolCallFields)
       case 'tool_call_update': return this.toolUpdate(update as AcpToolCallFields)
       case 'plan': {
-        const entries = (update as { entries: readonly { content: string; status: string }[] }).entries
-        return [{ type: 'todo.write', items: entries.map(entry => ({ content: entry.content, status: entry.status === 'completed' || entry.status === 'in_progress' ? entry.status : 'pending' })) }]
+        const entries = (update as { entries?: unknown }).entries
+        // A damaged plan keeps the last valid one instead of replacing it.
+        if (!Array.isArray(entries) || !entries.every((entry: { content?: unknown; status?: unknown } | null) => typeof entry?.content === 'string' && typeof entry.status === 'string')) return []
+        return [{ type: 'todo.write', items: (entries as { content: string; status: string }[]).map(entry => ({ content: entry.content, status: entry.status === 'completed' || entry.status === 'in_progress' ? entry.status : 'pending' })) }]
       }
       case 'available_commands_update': {
         const commands = (update as { availableCommands: readonly { name: string; description?: string; input?: { hint?: string } | null }[] }).availableCommands

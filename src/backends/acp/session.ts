@@ -71,8 +71,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   const config = new AcpConfig((method, params, receive) => connection.request(method, { sessionId, ...params }, receive), emit)
   const notification = (method: string, params: unknown): void => {
     if (method !== 'session/update') return
-    const { sessionId: target, update } = params as { sessionId: string; update: AcpSessionUpdate }
+    const { sessionId: target, update } = (params ?? {}) as { sessionId?: unknown; update?: AcpSessionUpdate | null }
     if (target !== sessionId && sessionId !== '') return
+    if (typeof update?.sessionUpdate !== 'string') return
     emit([...translator.update(update), ...config.update(update)], update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
   }
 
