@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BackendHost } from '../../src/agent/backend.js'
 import { createAcpBackend } from '../../src/backends/acp/backend.js'
+import { AcpConnection } from '../../src/backends/acp/rpc.js'
 
 const FAKE_AGENT = String.raw`
 const mode = process.env.ACP_STARTUP_MODE
@@ -27,6 +28,14 @@ if (process.argv.includes('--version')) {
 } else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line)
   send({ id: m.id, result: m.method === 'initialize' ? { protocolVersion: 1 } : { sessionId: process.argv0 } })
+})
+`
+
+// Answers every request with the arguments it was started with.
+const ARGV_AGENT = String.raw`
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line)
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { argv: process.argv.slice(2) } }) + '\n')
 })
 `
 
@@ -73,6 +82,26 @@ export async function verifyAcpStartup(): Promise<number> {
       assert.equal(session.ref.sessionId, join(dir, 'second', 'bin', 'acp-lookup-fixture'), 'a session opened elsewhere resolves the command from its own cwd')
       await session.dispose()
       checks += 2
+    }
+
+    // A Windows .cmd/.bat agent starts through cmd.exe and must still get each argument unchanged.
+    if (process.platform === 'win32') {
+      const args = ['two words', '中文参数', '', 'a"b c', 'C:\\目录 with space\\tail\\']
+      for (const [folder, shim] of [['中文 path with spaces', '代理 shim.cmd'], ['batch 中文 path', '代理 shim.bat'], [join('node_modules', '.bin'), 'fake-acp.cmd']] as const) {
+        const cwd = join(dir, folder)
+        mkdirSync(cwd, { recursive: true })
+        writeFileSync(join(cwd, 'argv.cjs'), ARGV_AGENT)
+        writeFileSync(join(cwd, shim), '@echo off\r\n"%ACP_LAUNCH_NODE%" "%~dp0argv.cjs" %*\r\n')
+        const connection = new AcpConnection({ command: join(cwd, shim), args, cwd, env: { ACP_LAUNCH_NODE: process.execPath } },
+          { notification() {}, request: async () => null, stderr() {}, exit() {} })
+        try {
+          const { argv } = await connection.request<{ argv: string[] }>('initialize', {})
+          assert.deepEqual(argv, args, `${join(folder, shim)} passes every argument through unchanged`)
+        } finally {
+          await connection.close()
+        }
+        checks += 1
+      }
     }
     return checks
   } finally {
