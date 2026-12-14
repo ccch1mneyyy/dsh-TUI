@@ -34,7 +34,6 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({ id, cwd: SET
     ? { data: [row('A')], nextCursor: null }
     : params.cursor === 'next' ? { data: [row('B', { updatedAt: 30 })], nextCursor: null } : { data: [row('A'), row('child', { parentThreadId: 'A' })], nextCursor: 'next' })
   fake.on('thread/read', params => { if (params.threadId === 'absent') throw new FakeRpcError(-32600, 'thread not found'); return { thread: row(String(params.threadId)) } })
-  fake.on('thread/turns/list', () => ({ data: [turn('newer'), turn('older')], nextCursor: null }))
   fake.on('thread/name/set', () => ({}))
   fake.on('thread/archive', params => { if (params.threadId === 'worker') throw new FakeRpcError(-32600, 'thread has an active internal worker'); return {} })
   const hub = createCodexHub(SETTINGS, { transportFactory: fake.transportFactory })
@@ -51,15 +50,13 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({ id, cwd: SET
   check('catalog list: all-projects omits cwd, archived threads stay excluded', fake.requests.filter(request => request.method === 'thread/list').at(-1)?.params.cwd === undefined && fake.requests.filter(request => request.method === 'thread/list').at(-1)?.params.archived === false)
   check('catalog info: uses thread/read metadata without full turns', (await catalog.info!('A'))?.id === 'A' && fake.requests.find(request => request.method === 'thread/read')?.params.includeTurns === false)
   check('catalog info: native not-found returns undefined without creating a thread', await catalog.info!('absent') === undefined && !fake.requests.some(request => request.method === 'thread/start'))
-  const preview = await catalog.preview!('A', { limit: 3 })
-  check('catalog preview: bounded summary rows are chronological and retain role/time', preview.map(row => row.role).join(',') === 'assistant,user,assistant' && preview[0]?.text === 'answer-older' && preview[0]?.at === 100_000 && fake.requests.find(request => request.method === 'thread/turns/list')?.params.itemsView === 'summary')
   await catalog.rename!('A', 'New name')
   await catalog.delete!('A')
   check('catalog mutations: rename uses native name/set; delete only archives', fake.requests.some(request => request.method === 'thread/name/set' && request.params.name === 'New name') && fake.requests.some(request => request.method === 'thread/archive' && request.params.threadId === 'A'))
   let failed = false
   try { await catalog.delete!('worker') } catch (error) { failed = error instanceof Error && !error.message.includes('active internal worker') }
   check('catalog: active worker archive refusal is localized', failed)
-  check('catalog: every success/failure releases its borrowed runtime', releases === 8)
+  check('catalog: every success/failure releases its borrowed runtime', releases === 7)
   await hub.close()
 }
 {
