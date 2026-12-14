@@ -4,7 +4,7 @@
  * (the agent asks for permissions), notifications for `session/update`.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { win32 } from 'node:path'
+import { spawnCommand } from '../shared/spawn-command.js'
 
 /** An error the agent answered a request with. */
 export class AcpRpcError extends Error {
@@ -43,24 +43,6 @@ export interface AcpConnectionHandlers {
 // Decoded UTF-16 code units per physical line, before trimming; not UTF-8 bytes.
 const MAX_LINE = 32 * 1024 * 1024
 
-/** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly). */
-function command(file: string, args: readonly string[]): { file: string; args: string[]; verbatim: boolean } {
-  if (process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(file)) {
-    // cross-spawn@7's escaping (MIT, André Cruz and contributors): backslashes and quotes for the
-    // agent's own argv parsing, then carets for cmd.exe, twice for an npm `.bin` shim that re-parses `%*`.
-    const meta = /([()\][%!^"`<>&|;, *?])/g
-    const shim = win32.normalize(file)
-    const twice = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/iu.test(shim)
-    const quote = (value: string): string => {
-      const quoted = `"${value.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"').replace(/(?=(\\+?)?)\1$/, '$1$1')}"`.replace(meta, '^$1')
-      return twice ? quoted.replace(meta, '^$1') : quoted
-    }
-    const line = [shim.replace(meta, '^$1'), ...args.map(quote)].join(' ')
-    return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true }
-  }
-  return { file, args: [...args], verbatim: false }
-}
-
 function lines(onLine: (line: string) => void): (chunk: string) => void {
   let partial = ''
   let dropping = false
@@ -93,7 +75,7 @@ export class AcpConnection {
   private closing: Promise<void> | undefined
 
   constructor(launch: AcpLaunch, private readonly handlers: AcpConnectionHandlers) {
-    const { file, args, verbatim } = command(launch.command, launch.args)
+    const { file, args, verbatim } = spawnCommand(launch.command, launch.args)
     try {
       this.child = spawn(file, args, {
         cwd: launch.cwd,
