@@ -49,11 +49,19 @@ const of = <T extends AgentEvent['type']>(events: readonly AgentEvent[], type: T
   await h.session.submit(input('q1', 'first queued'), 'followup')
   await h.session.submit(input('q2', 'second queued'), 'turn')
   check('running: followup / turn wait in the client queue', h.sent('turn/start').length === 1)
-  await h.session.submit(input('s1', 'steer me'), 'steer')
+  h.fake.on('turn/steer', () => NO_REPLY)
+  const steering = h.session.submit(input('s1', 'steer me'), 'steer')
+  const steerRequest = await h.fake.waitForRequest('turn/steer')
   const steer = h.sent('turn/steer')[0]!
   check('running: steer → turn/steer with the expected turn id and client id', steer.expectedTurnId === 'turn-1' && steer.clientUserMessageId === 's1')
   await h.notify('item/started', { turnId: 'turn-1', item: { type: 'userMessage', id: 'item-s1', clientId: 's1', content: [{ type: 'text', text: 'steer me', text_elements: [] }] } })
   check('a steer is claimed when its user message arrives (F10)', of(h.events(), 'pending.changed').some(event => event.claimed?.[0] === 's1') && of(h.events(), 'user.message').some(event => event.id === 's1'))
+  h.fake.replyError(steerRequest.id, -32603, 'steer reply lost after input echo')
+  const steered = await steering
+  check('an echoed steer remains accepted after a late error, without fallback or another settlement', steered.accepted
+    && of(h.events(), 'pending.changed').filter(event => event.claimed?.includes('s1')).length === 1
+    && !of(h.events(), 'pending.changed').some(event => event.discarded?.includes('s1') || event.dropped?.includes('s1'))
+    && !of(h.events(), 'notice').some(event => event.text === codexText('codex-steer-fallback')))
   await h.completeTurn('turn-1')
   await tick()
   const starts = h.sent('turn/start')
@@ -64,7 +72,7 @@ const of = <T extends AgentEvent['type']>(events: readonly AgentEvent[], type: T
   check('FIFO: the next one follows the next completion', h.sent('turn/start').length === 3 && h.sent('turn/start')[2]!.clientUserMessageId === 'q2')
   await h.startTurn('turn-3', 'q2', 'second queued')
   // A refused steer falls back to the queue, said once.
-  h.fake.on('turn/steer', () => { throw new FakeRpcError(-32600, 'cannot steer a compact turn') })
+  h.fake.on('turn/steer', params => { throw new FakeRpcError(params.clientUserMessageId === 's3' ? -32602 : -32600, 'cannot steer a compact turn') })
   await h.session.submit(input('s2', 'late steer'), 'steer')
   await h.session.submit(input('s3', 'another'), 'steer')
   check('a refused steer queues as a follow-up, with one notice', of(h.events(), 'notice').filter(event => event.text === codexText('codex-steer-fallback')).length === 1)
