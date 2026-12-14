@@ -30,6 +30,7 @@ import { manifest as acpManifests } from '../src/backends/acp/manifest.js'
 import { GENERATED_BACKENDS } from '../src/dsh-adapter/backends.generated.js'
 import { buildKernelCatalog, kernelEntriesOf } from '../src/components/kernelCatalog.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
+import { verifyAcpUpdateBoundaries } from './lib/acp-update-boundary-checks.js'
 import { verifyAcpResume } from './lib/acp-resume-checks.js'
 import { verifyAcpClose } from './lib/acp-close-checks.js'
 import { verifyAcpConfig } from './lib/acp-config-checks.js'
@@ -148,6 +149,7 @@ function record(session: AgentSession): { events: AgentEvent[]; until(type: Agen
 }
 
 try {
+  checks += verifyAcpUpdateBoundaries()
   checks += verifyAcpToolSettlement()
   ok(backend.id === 'acp:fake', 'the backend id is acp:<key>')
 
