@@ -17,7 +17,9 @@ import { createFakeAppServer, FakeRpcError, NO_REPLY, type FakeAppServer } from 
 
 const root = process.env.CODEX_TEST_SOURCE_ROOT ?? fileURLToPath(new URL('../', import.meta.url))
 const fromSource = (path: string) => import(pathToFileURL(resolve(root, 'src', path)).href)
-const { createCodexHub } = await fromSource('backends/codex/rpc/hub.js') as typeof import('../src/backends/codex/rpc/hub.js')
+const { createCodexHub, closeAllCodexHubs } = await fromSource('backends/codex/rpc/hub.js') as typeof import('../src/backends/codex/rpc/hub.js')
+const { openCodexBackendSession } = await fromSource('backends/codex/backend.js') as typeof import('../src/backends/codex/backend.js')
+const { memoryCodexChannels } = await fromSource('backends/codex/channels.js') as typeof import('../src/backends/codex/channels.js')
 const { openCodexSession } = await fromSource('backends/codex/session/session.js') as typeof import('../src/backends/codex/session/session.js')
 const { memoryCodexPrefs, fileCodexPrefs } = await fromSource('backends/codex/prefs.js') as typeof import('../src/backends/codex/prefs.js')
 const { dataUrlImageFacade, CODEX_IMAGE_LIMITS } = await fromSource('backends/codex/session/images.js') as typeof import('../src/backends/codex/session/images.js')
@@ -319,6 +321,43 @@ await scenario('Post-open initialization failure releases subscription and hub r
     await tick()
     check('failed open has no hidden retain preventing idle child shutdown', hub.state, 'closed')
   } finally { await hub.close() }
+})
+
+await scenario('Host MCP servers reach native start and resume', async () => {
+  const fake = createFakeAppServer()
+  const userMcp = { existing: { command: 'user-server', args: ['kept'] }, dsh: { command: 'prior-dsh', args: ['prior'] } }
+  const userConfig = { model_provider: 'relay', mcp_servers: userMcp }
+  fake.on(CLIENT.configRead, () => ({ config: userConfig }))
+  fake.on(CLIENT.accountRead, () => ({ account: { type: 'apiKey' }, requiresOpenaiAuth: true }))
+  fake.on(CLIENT.threadStart, () => answer())
+  fake.on(CLIENT.threadResume, () => resume([]))
+  fake.on(CLIENT.threadUnsubscribe, () => ({ status: 'unsubscribed' }))
+  fake.on(CLIENT.modelList, () => ({ data: [], nextCursor: null }))
+  fake.on(CLIENT.collaborationModeList, () => ({ data: [] }))
+  fake.on(CLIENT.backgroundTerminalsList, () => ({ data: [], nextCursor: null }))
+  fake.on(CLIENT.threadGoalGet, () => ({ goal: null }))
+  const server = { name: 'dsh', command: 'node', args: ['host-mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }
+  const host = { cwd: CWD, locale: getLang, debug: () => undefined, warn: () => undefined, mcpServers: [server] }
+  let session: AgentSession | undefined
+  try {
+    for (const target of [{ kind: 'create', cwd: CWD }, { kind: 'resume', cwd: CWD, sessionId: THREAD }] as const) {
+      session = await openCodexBackendSession(target, host, {
+        executable: { path: '/fake/host-mcp', source: 'env', version: '0.177.4' }, env: {},
+        channels: memoryCodexChannels(), prefs: memoryCodexPrefs({ effort: 'high' }),
+        hubDeps: { transportFactory: fake.transportFactory },
+      })
+      await session.dispose()
+      session = undefined
+    }
+    const expected = { model_reasoning_effort: 'high', 'mcp_servers.dsh.command': server.command, 'mcp_servers.dsh.args': server.args, 'mcp_servers.dsh.env': server.env }
+    check('backend.open: MCP is additive to native configuration on start and resume', {
+      config: fake.requests.filter(row => row.method === CLIENT.threadStart || row.method === CLIENT.threadResume).map(row => row.params.config),
+      existing: userConfig.mcp_servers,
+    }, { config: [expected, expected], existing: { existing: { command: 'user-server', args: ['kept'] }, dsh: { command: 'prior-dsh', args: ['prior'] } } })
+  } finally {
+    await session?.dispose()
+    await closeAllCodexHubs()
+  }
 })
 
 if (failures.length > 0) {

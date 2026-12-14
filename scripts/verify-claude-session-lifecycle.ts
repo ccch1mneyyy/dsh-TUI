@@ -35,8 +35,8 @@
  *    `allowDangerouslySkipPermissions` rides along on every query, see
  *    options.ts, so the session may enter bypass at runtime; settings-level
  *    bypass still downgrades).
- *  - backend.open carries the host data directory into the session: channel
- *    profiles persist across opens and the local model-name cache is read.
+ *  - backend.open carries the host data directory and MCP servers into the
+ *    session: channel profiles persist, and the SDK receives host tools.
  *
  * Run: node --import tsx/esm scripts/verify-claude-session-lifecycle.ts
  */
@@ -64,6 +64,9 @@ const check = (label: string, ok: boolean, detail?: unknown): void => {
   console.log(`PASS ${label}`)
 }
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
+const hostMcpServers: NonNullable<BackendHost['mcpServers']> = [
+  { name: 'dsh', command: 'node', args: ['host bridge.js', '中文'], env: { DSH_MCP_FIXTURE: 'fixture value' } },
+]
 
 /** A manual clock that counts outstanding timers. */
 function manualClock() {
@@ -452,6 +455,7 @@ const collect = (session: AgentSession) => {
     cwd: '/fixture/project', sessionId: 's', permissionMode: 'default', executable: undefined, env: {}, canUseTool: (() => undefined) as unknown as Options['canUseTool'],
     stderr: () => undefined, abortController: new AbortController(), replayUserMessages: true, model: 'haiku', effort: 'low',
     settingsFile: '/fixture/flag-settings.json',
+    mcpServers: hostMcpServers,
     onElicitation: (() => undefined) as unknown as Options['onElicitation'], onUserDialog: (() => undefined) as unknown as Options['onUserDialog'], supportedDialogKinds: ['refusal_fallback_prompt'],
   })
   const resumed = buildQueryOptions({
@@ -744,13 +748,19 @@ const collect = (session: AgentSession) => {
   let session: AgentSession | undefined
   try {
     const { claudeBackend } = await import('../src/backends/claude/backend.js')
-    const host: BackendHost = { cwd: root, dataDir, locale: getLang, debug: () => undefined, warn: () => undefined }
+    const host: BackendHost = { cwd: root, dataDir, mcpServers: hostMcpServers, locale: getLang, debug: () => undefined, warn: () => undefined }
     const channelFile = join(dataDir, 'channels.json')
     writeFileSync(channelFile, JSON.stringify({ active: 'seed', channels: [
       { id: 'seed', name: 'Seed', models: { [model]: 'channel-model' } },
     ] }))
     writeFileSync(join(dataDir, 'model-names.json'), JSON.stringify({ [model]: 'cached-model' }))
     session = await claudeBackend.open({ kind: 'create', cwd: root }, host)
+    const options = fake.queries[0]!.params.options
+    check('backend.open: host MCP reaches the SDK with user settings and default delivery',
+      JSON.stringify(options.mcpServers) === JSON.stringify({ dsh: { type: 'stdio', command: 'node', args: ['host bridge.js', '中文'], env: { DSH_MCP_FIXTURE: 'fixture value' } } })
+      && JSON.stringify(options.settingSources) === JSON.stringify(['user', 'project', 'local'])
+      && options.strictMcpConfig === undefined && options.mcpServersDelivery === undefined,
+      options.mcpServers)
     check('backend.open: existing channels come from host.dataDir',
       session.capabilities.channels!.list()[0]?.id === 'seed' && session.capabilities.channels!.activeId() === 'seed')
     check('backend.open: the active channel mapping reaches model display', session.capabilities.models!.display!() === 'channel-model')
