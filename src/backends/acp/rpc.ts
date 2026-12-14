@@ -170,6 +170,8 @@ export class AcpConnection {
   }
 
   private receive(line: string): void {
+    // A descendant may keep stdout open after the agent has exited.
+    if (this.closed) return
     let message: { id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string; data?: unknown } }
     try {
       message = JSON.parse(line) as typeof message
