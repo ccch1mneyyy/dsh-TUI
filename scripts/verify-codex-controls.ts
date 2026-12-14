@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import type { AgentEvent } from '../src/agent/events.js'
 import { getLang, setLang } from '../src/i18n.js'
-import { memoryCodexChannels, type CodexChannels } from '../src/backends/codex/channels.js'
+import { memoryCodexChannels, type CodexChannelProfile, type CodexChannels } from '../src/backends/codex/channels.js'
 import { memoryCodexPrefs, type CodexPrefs } from '../src/backends/codex/prefs.js'
 import { CLIENT, NOTIFY } from '../src/backends/codex/protocol/index.js'
 import { resolve } from 'node:path'
@@ -100,7 +100,7 @@ async function channelFixture(channels: CodexChannels, prefs: CodexPrefs, option
   return { fake, clock, runtime, session, last, close: async () => { await session.dispose(); await runtime.hub.close() } }
 }
 
-const channelProfiles = () => [
+const channelProfiles = (): readonly CodexChannelProfile[] => [
   { id: 'a', name: 'Channel A', baseUrl: 'http://localhost:18801/v1', models: { alias: 'served-a', 'served-a': 'other-a' } },
   { id: 'b', name: 'Channel B', baseUrl: 'http://localhost:18802/v1', models: { alias: 'served-b' } },
 ]
