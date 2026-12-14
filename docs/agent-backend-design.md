@@ -354,6 +354,12 @@ diff 结果规范为 `{ path, oldText, newText }`，未知旧文本为 `null`，
 失败 diff 仍在事件里；现有错误卡片只展示错误正文，不能据此声称富 diff 已显示。
 客户端不声明 terminal RPC，terminal 引用也不等于本地执行或可交互终端。
 
+agy 预设为明确命名为 `update_steps` 的调用使用现有待办展示。成功结算时，把
+`rawInput.steps` 中的 `{ title, status }` 整体映射为待办快照；支持 `pending`、
+`in_progress`、`completed`，空数组清空，缺失或损坏的列表保留原待办。
+调用和结果仍按原 callId 配对；成功不重复显示普通工具行，失败仍显示错误。
+此规则只对 agent key 为 `agy` 的后端启用，不按标题猜测，也不改其他 agent 的同名调用。
+
 用户回放、助手和工具内容中的内联图片映射为 `ImageRef`，`read()` 延迟解码且支持取消。
 可识别文件头提供媒体类型与尺寸，尺寸未知为 0；预览布局使用有限回退尺寸，不改写元数据。
 不按图片 URI 自动取网络内容，也不把资源链接当成本地文件读取。

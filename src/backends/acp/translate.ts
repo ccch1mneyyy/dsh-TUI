@@ -15,6 +15,7 @@ import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSession
 import { acpImage } from './images.js'
 import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName, type AcpPresentationPaths } from './presentation.js'
 import { acpCost, acpPromptUsage, tokenCount } from './usage.js'
+import { agyTodoItems } from './agy.js'
 
 const now = (): number => Date.now()
 
@@ -68,6 +69,7 @@ function stopReason(reason: string): TurnEndReason {
 interface OpenTool {
   readonly step: number
   readonly name: string
+  readonly todo: boolean
   /** Every non-null field reported so far; later reports replace earlier ones. */
   call: AcpToolCallFields
   output: string
@@ -93,7 +95,7 @@ export class AcpTranslator {
   /** The last cumulative session cost the agent reported. */
   private cost: CostReport | undefined
 
-  constructor(private readonly sessionId: string, private readonly paths?: AcpPresentationPaths) {}
+  constructor(private readonly sessionId: string, private readonly paths?: AcpPresentationPaths, private readonly agentKey?: string) {}
 
   get currentTurn(): number { return this.turn }
 
@@ -262,9 +264,10 @@ export class AcpTranslator {
       events.push({ type: 'step.start', turn: this.turn, step: this.step })
     }
     this.afterTool = true
-    const name = acpToolName(call)
-    this.tools.set(call.toolCallId, { step: this.step, name, call: { toolCallId: call.toolCallId }, output: '' })
-    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(acpToolInput(call)), presentation: acpCallPresentation(call, this.paths), time: now() })
+    const todo = this.agentKey === 'agy' && call.name === 'update_steps'
+    const name = todo ? 'update_steps' : acpToolName(call)
+    this.tools.set(call.toolCallId, { step: this.step, name, todo, call: { toolCallId: call.toolCallId }, output: '' })
+    events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(acpToolInput(call)), presentation: todo ? { card: 'todo' } : acpCallPresentation(call, this.paths), time: now() })
     events.push(...this.toolUpdate(call))
     return events
   }
@@ -282,7 +285,7 @@ export class AcpTranslator {
     const events: AgentEvent[] = appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
     // Raw output alone may still be followed by the formatted content (pi-acp).
     if (this.live && isTerminal(tool.call) && (tool.call.content?.length ?? 0) > 0) {
-      events.push(this.settle(call.toolCallId, tool, { kind: 'completed' }))
+      events.push(...this.settle(call.toolCallId, tool, { kind: 'completed' }))
       this.tools.delete(call.toolCallId)
     }
     return events
@@ -293,20 +296,20 @@ export class AcpTranslator {
     const events: AgentEvent[] = []
     for (const [callId, tool] of this.tools) {
       if (!isTerminal(tool.call)) continue
-      events.push(this.settle(callId, tool, { kind: 'completed' }))
+      events.push(...this.settle(callId, tool, { kind: 'completed' }))
       this.tools.delete(callId)
     }
     return events
   }
 
-  private settle(callId: string, tool: OpenTool, reason: TurnEndReason): AgentEvent {
+  private settle(callId: string, tool: OpenTool, reason: TurnEndReason): AgentEvent[] {
     const call = tool.call
     const isError = call.status !== 'completed'
     const text = toolContentText(call.content) || (typeof call.rawOutput === 'string' ? call.rawOutput : call.rawOutput === undefined ? '' : JSON.stringify(call.rawOutput))
     const structured = toolStructured(call)
     const images = toolImages(call)
     this.settledTools.add(callId)
-    return {
+    const result: AgentEvent = {
       type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError, time: now(),
       content: text === '' ? [] : [{ type: 'text', text }], text,
       ...(isError ? { errorText: call.status === 'failed' ? text : reason.kind === 'completed' ? '' : reason.kind } : {}),
@@ -314,12 +317,14 @@ export class AcpTranslator {
       ...(images.length === 0 ? {} : { images }),
       presentation: acpResultPresentation(call, text, isError, this.paths),
     }
+    const items = tool.todo && !isError ? agyTodoItems(call.rawInput) : undefined
+    return items === undefined ? [result] : [result, { type: 'todo.write', items }]
   }
 
   private closeTurn(reason: TurnEndReason, usage?: UsageDelta): AgentEvent[] {
     if (!this.turnOpen) return []
     const events = this.settleAttempt()
-    for (const [callId, tool] of this.tools) events.push(this.settle(callId, tool, reason))
+    for (const [callId, tool] of this.tools) events.push(...this.settle(callId, tool, reason))
     this.tools.clear()
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
     this.step = 0

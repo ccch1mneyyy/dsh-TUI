@@ -108,6 +108,14 @@ before the settlement signal.
 | fetch | WebFetch / generic URL information | Use only the reported URL |
 | think, other, unknown kind | Preserve kind / generic result | Do not invent a native category |
 
+The agy preset uses the existing todo surface for calls explicitly named
+`update_steps`. Successful settlement maps the full `rawInput.steps` list of
+`{ title, status }` into a todo snapshot, accepting `pending`, `in_progress`, and
+`completed`. An empty list clears it; missing or malformed lists leave it alone.
+Calls and results still pair by callId. Success does not duplicate the list as a
+tool row, while failures remain visible. Only agent key `agy` enables this rule;
+titles and other agents' same-named calls do not select it.
+
 rawInput is preserved, with `command`, `file_path` / `path`, `pattern`, and `url`
 aliases added from known fields. Diffs become `{ path, oldText, newText }`; an
 unknown old file is `null`, distinct from an empty file. Failed diffs remain in
