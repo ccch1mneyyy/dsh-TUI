@@ -94,13 +94,16 @@ function diffHeading(call: AcpToolCallFields, label: string, diffs: ReturnType<t
   if (diffs.length !== 1) return { title: label }
   const filePath = displayPath(diffs[0]!.path, paths)
   const description = call.title ?? ''
+  const quoted = [...description.matchAll(/(["'`])([\s\S]*?)\1/gu)]
   for (const path of [diffs[0]!.path, filePath]) {
     if (path === '') continue
     // Match a whole reported/display path, not another directory or .bak file.
     const escaped = path.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-    const match = new RegExp(String.raw`(^|[\s"'\x60(\[{=:])${escaped}(?=$|[\s"'\x60)\]},;:!?])`, 'u').exec(description)
-    if (match !== null) {
+    const matches = description.matchAll(new RegExp(String.raw`(^|[\s"'\x60(\[{=:])${escaped}(?=$|[\s"'\x60)\]},;:!?])`, 'gu'))
+    for (const match of matches) {
       const start = match.index + match[1]!.length
+      const quote = quoted.find(part => start > part.index && start < part.index + part[0].length)
+      if (quote !== undefined && (start !== quote.index + 1 || path.length !== quote[2]!.length)) continue
       return { title: description.slice(0, start) + filePath + description.slice(start + path.length), filePath }
     }
   }
