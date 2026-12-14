@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { settled } from './lib/term-test.mjs'
 import { FAKE_PI, SELF_CHECK_ADAPTER } from './lib/pi-roundtrip-fixtures.mjs'
@@ -268,6 +268,9 @@ async function scenario(config, report, localProvider) {
     assert.ok(await settled(() => active.error || active.updates.slice(from).some(item => item.sessionId === sessionId && textOf(item.update).includes('probe-holding')), { timeoutMs }), 'held prompt produced no observable output')
     if (active.error) throw active.error
     assert.equal(completed, false, 'prompt completed before cancellation while the fixture was holding it')
+    if (localProvider) {
+      assert.ok(await settled(() => localProvider.requests.some(item => item.input === PROMPTS[3] && item.held && !item.closed), { timeoutMs }), 'held provider request was not observed before cancellation')
+    }
     active.notify('session/cancel', { sessionId })
     assert.equal((await cancelled).stopReason, 'cancelled')
     if (localProvider) assert.ok(await settled(() => localProvider.requests.some(item => item.held && item.closed), { timeoutMs }), 'cancel did not close the held provider request')
@@ -301,6 +304,7 @@ async function run(opts) {
   const report = {
     schema: 1, mode: opts.mode, status: 'FAIL', startedAt: new Date().toISOString(),
     runtime: { node: process.version, platform: process.platform, arch: process.arch, glibc: process.report?.getReport().header.glibcVersionRuntime ?? null },
+    client: 'standalone ACP probe; DSH AcpConnection/AcpTranslator/App NOT_RUN',
     scope: opts.selfCheck ? 'synthetic self-check only; installed pi-acp/Pi NOT_RUN' : opts.mode === 'fake-pi' ? 'installed pi-acp with generated fake Pi; real Pi/model NOT_RUN' : 'installed pi-acp and Pi with loopback synthetic provider; external model/auth NOT_RUN',
     cases: [], connections: [],
   }
@@ -335,6 +339,8 @@ async function run(opts) {
       const rows = readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
       assert.deepEqual(rows.filter(row => row.kind === 'command' && row.type === 'prompt').map(row => row.message), PROMPTS, 'fake Pi observed duplicate or missing prompts')
       assert.equal(rows.filter(row => row.kind === 'start').length, 2, 'load must start a fresh Pi child')
+      assert.deepEqual(rows.filter(row => row.kind === 'event' && ['agent_start', 'agent_end', 'agent_settled'].includes(row.type)).map(row => row.type), PROMPTS.flatMap(() => ['agent_start', 'agent_end', 'agent_settled']), 'fake Pi must emit complete settled lifecycles')
+      report.cases.push({ name: 'fake-pi-settled-lifecycles', status: 'PASS' })
       report.fakePiTrace = rows
     }
     report.cases.push({ name: 'exact-prompt-count-no-retry', status: 'PASS' })

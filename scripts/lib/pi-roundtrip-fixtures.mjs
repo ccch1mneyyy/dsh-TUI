@@ -18,7 +18,7 @@ const append = message => { rows.push({type:'message',id:crypto.randomUUID(),tim
 save()
 const trace = value => fs.appendFileSync(process.env.DSH_PI_PROBE_TRACE,JSON.stringify(value)+'\n')
 trace({kind:'start',pid:process.pid,argv:process.argv.slice(2),cwd:process.cwd()})
-const send = value => process.stdout.write(JSON.stringify(value)+'\n')
+const send = value => {if(value.type!=='response')trace({kind:'event',type:value.type});process.stdout.write(JSON.stringify(value)+'\n')}
 const model = {provider:'probe',id:'probe-model',name:'Probe model',api:'openai-completions',contextWindow:8192,maxTokens:256}
 let holding = false
 function finish(text,stopReason='stop') {
