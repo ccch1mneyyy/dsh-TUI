@@ -1,14 +1,16 @@
-/** The native app-server catalog: no rollout/sqlite parsing or second index.
- * Each bounded operation borrows the same hub and releases it in finally. */
+/** Native catalog operations borrow the same hub. Transcript preview alone
+ * reads a local rollout, without starting or borrowing a runtime. */
 import { basename } from 'node:path'
 import type { SessionCatalog, SessionListScope } from '../../agent/backend.js'
-import type { PreviewEntry, SessionSummary } from '../../agent/index.js'
+import type { SessionSummary } from '../../agent/index.js'
+import { previewLimit } from '../../agent/session-preview.js'
 import { codexText } from './text.js'
 import { CODEX_BACKEND_ID } from './contract.js'
 import { arr, num, rec, str, text } from './narrow.js'
 import { CLIENT } from './protocol/index.js'
 import { rpcCode, RPC_ERROR } from './rpc/client.js'
 import type { CodexHub } from './rpc/hub.js'
+import { codexRolloutPreview } from './rollout-preview.js'
 
 export interface CodexCatalogDeps {
   acquire(cwd?: string): Promise<{ readonly hub: Pick<CodexHub, 'call'>; readonly release: () => void }>
@@ -19,7 +21,6 @@ export interface CodexCatalogDeps {
 const LIST_LIMIT = 500
 const LIST_PAGE = 200
 const FIRST_PAGE = 32
-const PREVIEW_LIMIT = 6
 
 /** Metadata only. Absence of preview text is not proof of an empty thread. */
 export function codexSessionSummary(value: unknown, lastUsed: Readonly<Record<string, number>> = {}): SessionSummary | undefined {
@@ -43,27 +44,6 @@ export function codexSessionSummary(value: unknown, lastUsed: Readonly<Record<st
     bytes: undefined, hasPrompt: true, agentPreset: undefined,
     model: text(row?.model), label: text(row?.agentNickname), branch: text(rec(row?.gitInfo)?.branch), childCount: 0,
   }
-}
-
-/** Summary items contain text and images, never needing a tool-body read. */
-export function codexPreviewEntries(turns: readonly unknown[], limit = PREVIEW_LIMIT): PreviewEntry[] {
-  const entries: PreviewEntry[] = []
-  for (const raw of turns) {
-    const turn = rec(raw)
-    const at = num(turn?.startedAt)
-    for (const rawItem of arr(turn?.items)) {
-      const item = rec(rawItem)
-      if (item?.type === 'userMessage') {
-        const content = arr(item.content).map(rec)
-        const first = content.find(block => block?.type === 'text')
-        const body = text(first?.text) ?? (content.some(block => block?.type === 'image' || block?.type === 'localImage') ? codexText('codex-preview-image') : undefined)
-        if (body !== undefined) entries.push({ role: 'user', text: body, at: at === undefined ? undefined : at * 1000 })
-      } else if (item?.type === 'agentMessage' && text(item.text) !== undefined) {
-        entries.push({ role: 'assistant', text: str(item.text)!, at: at === undefined ? undefined : at * 1000 })
-      }
-    }
-  }
-  return limit <= 0 ? [] : entries.slice(-limit)
 }
 
 export function createCodexCatalog(deps: CodexCatalogDeps): SessionCatalog {
@@ -145,13 +125,8 @@ export function createCodexCatalog(deps: CodexCatalogDeps): SessionCatalog {
         }
       })
     },
-    preview(sessionId, options = {}) {
-      const limit = Math.max(0, Math.min(20, options.limit ?? PREVIEW_LIMIT))
-      if (limit === 0) return Promise.resolve([])
-      return borrow(options.cwd, async hub => {
-        const answer = rec(await hub.call(CLIENT.threadTurnsList, { threadId: sessionId, sortDirection: 'desc', limit, itemsView: 'summary' }))
-        return codexPreviewEntries([...arr(answer?.data)].reverse(), limit)
-      })
+    async preview(sessionId, options = {}) {
+      return codexRolloutPreview(sessionId, previewLimit(options.limit))
     },
     rename: (threadId, name, cwd) => borrow(cwd, async hub => { await hub.call(CLIENT.threadNameSet, { threadId, name }) }),
     delete: (threadId, cwd) => borrow(cwd, async hub => {
