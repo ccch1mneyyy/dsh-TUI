@@ -48,6 +48,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   const history: AgentEvent[] = []
   const permissions = new Map<string, { readonly view: PermissionRequestView; readonly settle: (outcome: AcpPermissionOutcome) => void }>()
   let status: AgentSessionStatus = 'starting'
+  /** The submission whose prompt is being prepared and not yet sent. */
+  let preparing: AbortController | undefined
   // Buffer setup/replay until history is read or the first subscriber attaches.
   // Subscribing starts live delivery without replaying the earlier seed.
   let seeded = false
@@ -107,6 +109,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       if (status === 'disposed') return
       // Closed before the final events go out, so a listener reacting to them cannot submit.
       status = 'disposed'
+      preparing?.abort()
+      preparing = undefined
       settleAll()
       const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
       emit([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
@@ -191,9 +195,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   const images = init.agentCapabilities?.promptCapabilities?.image === true
 
-  /** The submission whose prompt is being prepared and not yet sent. */
-  let preparing: AbortController | undefined
-
   async function promptBlocks(input: AgentInput, signal: AbortSignal): Promise<AcpContentBlock[]> {
     const blocks: AcpContentBlock[] = []
     for (const block of input.blocks ?? []) {
@@ -261,6 +262,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       try {
         prompt = await promptBlocks(input, preparation.signal)
       } catch (error) {
+        if (disposed()) return { accepted: false, reason: 'disposed', dropped: true }
         if (preparing !== preparation) return { accepted: false, reason: 'cancelled', dropped: true }
         preparing = undefined
         if (status === 'running') status = 'idle'
@@ -309,6 +311,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       if (status === 'disposed') return
       authentication?.dispose()
       status = 'disposed'
+      preparing?.abort()
+      preparing = undefined
       settleAll()
       listeners.clear()
       await connection.close()
