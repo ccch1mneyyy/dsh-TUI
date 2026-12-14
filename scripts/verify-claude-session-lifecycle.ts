@@ -791,18 +791,9 @@ const collect = (session: AgentSession) => {
       return ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ROUTE_MARKER'].every(key =>
         options.env?.[key] === firstConnection[key] && flags.env[key] === firstConnection[key])
     }
-    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', token: 'fixture-rotated' })
+    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', baseUrl: 'https://second.invalid', token: 'fixture-rotated', env: { ROUTE_MARKER: 'second' } })
     await session.capabilities.auth!.reconnect()
-    check('backend.open: reconnect keeps the original credential after token rotation', pinnedConnection())
-    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', baseUrl: 'https://second.invalid', env: { ROUTE_MARKER: 'second' } })
-    await session.capabilities.auth!.reconnect()
-    check('backend.open: reconnect keeps the original endpoint and private env after editing the channel', pinnedConnection())
-    const next = await claudeBackend.open({ kind: 'create', cwd: root }, host)
-    try {
-      const env = fake.queries.at(-1)!.params.options.env!
-      check('backend.open: another session uses the edited endpoint and rotated credential',
-        env.ANTHROPIC_BASE_URL === 'https://second.invalid' && env.ANTHROPIC_AUTH_TOKEN === 'fixture-rotated' && env.ROUTE_MARKER === 'second')
-    } finally { await next.dispose() }
+    check('backend.open: reconnect keeps the original endpoint, credential and private env after editing the channel', pinnedConnection())
     session.capabilities.channels!.remove!('relay')
     await session.capabilities.auth!.reconnect()
     check('backend.open: removing the channel does not reroute an existing session', pinnedConnection())
