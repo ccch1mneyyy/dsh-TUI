@@ -24,12 +24,19 @@ let servers: unknown[] = [
   { name: 'project-mcp', status: 'connected', tools: [{ name: 'read' }, { name: 'write' }] },
   { name: 'user-mcp', status: 'needs-auth', scope: 'user' },
 ]
-const fake = fakeClaudeSdk(undefined, { mcpServerStatus: () => servers })
+let commands = [
+  { name: 'compact', description: 'Compact the conversation', argumentHint: '', builtin: true },
+  { name: 'release', description: 'Prepare a release', argumentHint: '' },
+]
+const fake = fakeClaudeSdk(undefined, { mcpServerStatus: () => servers, supportedCommands: () => commands })
 const session = await openClaudeSession(claudeDeps(fake.sdk, {
   cwd,
   env: { CLAUDE_CONFIG_DIR: configDir },
   channelTokens: memoryChannelTokens(),
 }))
+Object.assign(fake.queries[0]!, {
+  supportedAgents: async () => [{ name: 'Explore', description: 'Inspect the codebase' }],
+})
 let passed = 0
 const check = (label: string): void => { passed += 1; console.log(`PASS ${label}`) }
 
@@ -48,7 +55,7 @@ try {
     type: 'system', subtype: 'init', session_id: session.ref.sessionId,
     model: 'claude-fixture', cwd,
     mcp_servers: [{ name: 'project-mcp', status: 'pending', source: 'project' }],
-    skills: ['release'], agents: ['Explore'], slash_commands: ['release', 'compact'],
+    skills: ['missing', 'release'], agents: ['unknown-agent', 'Explore'], slash_commands: ['release', 'compact'],
   })
   await tick()
   unsubscribe()
@@ -59,9 +66,15 @@ try {
     { name: 'user-mcp', status: 'needs-auth', scope: 'user' },
   ])
   check('live MCP status and count, init scope, unknown count omitted')
-  assert.deepEqual(view.skills, [{ name: 'release', description: '', scope: null }])
-  assert.deepEqual(view.subagents, [{ name: 'Explore', description: '' }])
-  check('init catalogs do not turn built-in slash commands into skills')
+  assert.deepEqual(view.skills, [
+    { name: 'missing', description: '', scope: null },
+    { name: 'release', description: 'Prepare a release', scope: null },
+  ])
+  assert.deepEqual(view.subagents, [
+    { name: 'unknown-agent', description: '' },
+    { name: 'Explore', description: 'Inspect the codebase' },
+  ])
+  check('same-name descriptions enrich the init roster without adding commands or reordering it')
   assert.deepEqual(view.instructionFiles, [
     { path: join(cwd, 'CLAUDE.md'), scope: 'project', exists: true },
     { path: join(cwd, '.claude', 'CLAUDE.md'), scope: 'project', exists: true },
@@ -92,15 +105,18 @@ try {
   await assert.rejects(inventory(unsupported), /^Error: unsupported$/u)
   check('a missing inventory capability reports unsupported')
 
+  commands = []
   await session.capabilities.auth!.reconnect()
   const renewed = await inventory(session)
   assert.deepEqual(renewed.skills, [])
   assert.deepEqual(renewed.subagents, [])
   check('a replacement query does not inherit the old init catalogs')
-  fake.queries[1]!.emit({ type: 'system', subtype: 'init', session_id: session.ref.sessionId, model: 'claude-fixture', cwd, skills: ['new-skill'], agents: [] })
+  fake.queries[1]!.emit({ type: 'system', subtype: 'init', session_id: session.ref.sessionId, model: 'claude-fixture', cwd, skills: ['release'], agents: ['Explore'] })
   await tick()
-  assert.deepEqual((await inventory(session)).skills, [{ name: 'new-skill', description: '', scope: null }])
-  check('the replacement query supplies its own catalog')
+  const replacement = await inventory(session)
+  assert.deepEqual(replacement.skills, [{ name: 'release', description: '', scope: null }])
+  assert.deepEqual(replacement.subagents, [{ name: 'Explore', description: '' }])
+  check('the replacement query supplies its own catalog without the old descriptions')
 } finally {
   await session.dispose()
   rmSync(root, { recursive: true, force: true })
