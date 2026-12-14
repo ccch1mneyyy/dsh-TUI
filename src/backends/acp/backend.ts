@@ -6,6 +6,8 @@
  * stays the agent's own (`auth: 'unknown'`).
  */
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import type { AgentBackend, BackendDetection, BackendHost, OpenTarget } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
 import { openAcpSession } from './session.js'
@@ -33,6 +35,8 @@ export const ACP_PRESETS: readonly AcpAgentSpec[] = [
 ]
 
 function which(command: string): Promise<string | undefined> {
+  // A custom agent given by path is found where it says it is.
+  if (isAbsolute(command)) return Promise.resolve(existsSync(command) ? command : undefined)
   const win = process.platform === 'win32'
   return new Promise(resolve => {
     execFile(win ? 'where' : 'which', [command], { timeout: 5000, windowsHide: true }, (error, stdout) => {
