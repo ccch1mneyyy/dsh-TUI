@@ -7,6 +7,7 @@
  *   4. 取消：发 session/cancel，回合以 interrupted 结束，挂起的权限按 cancelled 结算；
  *   5. session/load：回放进历史（用户消息合并、助手消息、回合收尾），之后可续聊；
  *   6. agent 进程意外退出：回合以 error 结束，会话进入 disposed。
+ *   7. 恢复：resume 优先、短命 load 历史、编号延续、取消旧审批与有界失败。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -17,6 +18,8 @@ import type { BackendHost } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
 import { createAcpBackend } from '../src/backends/acp/backend.js'
+import { verifyAcpResume } from './lib/acp-resume-checks.js'
+import { verifyAcpClose } from './lib/acp-close-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -181,6 +184,8 @@ try {
   ok(resumed.status === 'disposed', 'an exited agent leaves the session disposed')
   ok(!(await resumed.submit({ text: 'x', clientMessageId: 'c5' }, 'turn')).accepted, 'a disposed session refuses input')
 
+  checks += await verifyAcpResume()
+  checks += await verifyAcpClose()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
