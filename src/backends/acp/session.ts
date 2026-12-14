@@ -58,7 +58,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let permissionSeq = 0
   let authentication: ReturnType<typeof createAcpAuth>
   const agy = agentKey === 'agy'
-  const savedMethod = agy ? selectedAgyAuth(host) : undefined
+  const savedMethod = agy ? selectedAgyAuth(host, launch) : undefined
   const initialLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
   const candidates = new Set<AcpConnection>()
 
@@ -208,7 +208,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   authentication = createAcpAuth(init.authMethods, {
     locale: () => host.locale(), idle: () => status === 'idle',
     authenticate: (methodId, ask) => agy
-      ? authenticateAgy(methodId, launch, host, ask, emit, async (next, id, signal, confirmed) => {
+      ? authenticateAgy(methodId, launch, host, ask, async (next, id, signal, confirmed) => {
         const candidate = startConnection(next)
         candidates.add(candidate)
         const abort = (): void => { void candidate.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }

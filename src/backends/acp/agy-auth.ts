@@ -10,8 +10,6 @@ import { ACP_PROTOCOL_VERSION, type AcpInitializeResult } from './protocol.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { acpText } from './text.js'
 
-/** Owned by the host's credential store; auth preferences contain no key. */
-const KEY_REF = 'CHANNEL_AGY_GEMINI_API_KEY_TOKEN'
 const memory = new WeakMap<BackendHost, string>()
 
 export interface AgyAuthMethodView {
@@ -37,7 +35,9 @@ export interface AgyAuthentication {
   dispose(): Promise<void>
 }
 
-export function selectedAgyAuth(host: BackendHost): string | undefined {
+export function selectedAgyAuth(host: BackendHost, launch: AcpLaunch): string | undefined {
+  // A host-selected key belongs to this launch, not a previous login choice.
+  if (launch.env?.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY) return 'gemini-api-key'
   if (host.dataDir === undefined) return memory.get(host)
   try {
     const value: unknown = JSON.parse(readFileSync(join(host.dataDir, 'agy-auth.json'), 'utf8'))
@@ -51,15 +51,12 @@ function selectMethod(host: BackendHost, methodId: string): void {
   else writeFileAtomic(host.dataDir, 'agy-auth.json', `${JSON.stringify({ methodId })}\n`)
 }
 
-/** Only the official environment variable is set. `_meta` credential fields
- * are undocumented. An explicit non-key choice masks any inherited API key. */
+/** Only the official environment variable is used. An explicit non-key
+ * authentication request masks it in that candidate process. */
 export function agyAuthLaunch(launch: AcpLaunch, host: BackendHost, methodId: string | undefined): AcpLaunch {
-  if (methodId === undefined) return { ...launch, env: { ...launch.env, GEMINI_API_KEY: launch.env?.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY ?? '' } }
-  let key = ''
-  if (methodId === 'gemini-api-key') {
-    key = host.tokenStore?.read(KEY_REF) ?? ''
-    if (key === '') throw new Error(acpText(host.locale(), 'agy-key-missing'))
-  }
+  const key = methodId === undefined || methodId === 'gemini-api-key'
+    ? launch.env?.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY ?? '' : ''
+  if (methodId === 'gemini-api-key' && key === '') throw new Error(acpText(host.locale(), 'agy-key-missing'))
   return { ...launch, env: { ...launch.env, GEMINI_API_KEY: key } }
 }
 
@@ -80,28 +77,13 @@ export function supportsAgyLogout(init: AcpInitializeResult): boolean {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** Ask/save and authenticate are separate outcomes. The callback must start a
- * fresh process with this launch, and respect cancellation before adopting it. */
+/** Capture the host's launch environment before asking about cancellation. The
+ * callback starts a fresh process and respects cancellation before adopting it. */
 export async function authenticateAgy(methodId: string, launch: AcpLaunch, host: BackendHost, ask: AcpAuthAsk,
-  emit: (events: readonly AgentEvent[]) => void,
   run: (launch: AcpLaunch, methodId: string, signal: AbortSignal, confirmed: () => () => void) => Promise<void>,
 ): Promise<boolean> {
   const text = (key: Parameters<typeof acpText>[1]) => acpText(host.locale(), key)
-  let authenticatedLaunch: AcpLaunch
-  if (methodId === 'gemini-api-key') {
-    const answer = await ask({ question: text('agy-key-ask'), purpose: 'auth', secret: true, options: [] }).answer
-    const key = answer?.answers[0]?.custom?.trim()
-    if (!key) return false
-    try {
-      if (host.tokenStore === undefined) throw new Error('No credential store')
-      host.tokenStore.write(KEY_REF, key)
-      if (host.tokenStore.read(KEY_REF) !== key) throw new Error('Credential was not saved')
-    } catch { throw new Error(text('agy-key-save-failed')) }
-    // Capture before an event/await gives another settings page a chance to
-    // edit the shared store. This login belongs to the key it just accepted.
-    authenticatedLaunch = { ...launch, env: { ...launch.env, GEMINI_API_KEY: key } }
-    emit([{ type: 'notice', level: 'info', text: text('agy-key-saved') }])
-  } else authenticatedLaunch = agyAuthLaunch(launch, host, methodId)
+  const authenticatedLaunch = agyAuthLaunch(launch, host, methodId)
   const waiting = ask({ question: text(methodId === 'oauth-personal' ? 'agy-google-wait' : 'agy-auth-wait'), purpose: 'auth', hideCustomInput: true, options: [{ label: text('agy-auth-cancel') }] })
   const controller = new AbortController()
   let finished = false
@@ -136,10 +118,8 @@ export async function logoutAgy(connection: AcpConnection, init: AcpInitializeRe
   if (!supportsAgyLogout(init)) throw new Error(acpText(host.locale(), 'agy-logout-unavailable'))
   try {
     await connection.request('logout', {})
-    // Stop this client's future key injection, even if a store erase fails.
+    // Host-managed keys and launch environment remain owned by the host.
     selectMethod(host, 'none')
-    host.tokenStore?.erase(KEY_REF)
-    if (host.tokenStore?.read(KEY_REF)) throw new Error('Credential was not removed')
   } catch { throw new Error(acpText(host.locale(), 'agy-logout-failed')) }
 }
 
@@ -178,7 +158,7 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
     } finally { clearTimeout(timer) }
   }
   signal?.throwIfAborted()
-  // Discovery must remain reachable when a saved key was removed or invalid.
+  // Discovery does not require a host key or start key authentication.
   current = spawn({ ...launch, env: { ...launch.env, GEMINI_API_KEY: '' } })
   const abort = (): void => { void current.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
   signal?.addEventListener('abort', abort, { once: true })
@@ -197,7 +177,7 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
   }))
   auth = createAcpAuth(init.authMethods, {
     locale: () => host.locale(), idle: () => !closed, interactive: true, emit,
-    authenticate: (methodId, ask) => authenticateAgy(methodId, launch, host, ask, emit, async (next, id, signal, confirmed) => {
+    authenticate: (methodId, ask) => authenticateAgy(methodId, launch, host, ask, async (next, id, signal, confirmed) => {
       const agent = spawn(next)
       const cancel = (): void => { void agent.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
       signal.addEventListener('abort', cancel, { once: true })
