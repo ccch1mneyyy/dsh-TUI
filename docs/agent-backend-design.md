@@ -398,6 +398,10 @@ agy 预设为初始调用明确命名为 `update_steps` 的工具使用现有待
   进程退出时先把会话置为 disposed，再发出最后的事件。
 - `initialize` 必须回复协议版本 1，否则在建会话前就失败。宿主的 MCP 服务器以 stdio
   形式传给 `session/new`、`session/load` 与 `session/resume`。
+  `capabilities.inventory()` 只列本会话启动实际传入的 MCP 名单；`status: 'pending'`
+  表示连接状态未确认，`scope: null`，未知 `toolCount` 省略。不暴露启动命令、参数或环境。
+  没有真实来源的 skills、subagents、instructionFiles 返回空数组；available commands
+  不当作 skills。结果不随宿主之后的配置变更而变化，每次读取返回独立对象。
 - 只展示本连接所开会话的审批请求；预览列出 agent 提供的位置、文字与每个 diff 的两侧内容。
 - 保持 `fs.readTextFile`、`fs.writeTextFile` 与 `terminal` 为 false。当前没有编辑器
   未保存 buffer/save 服务，磁盘包装不提供这些语义；false 也不是 agent 自身文件访问的沙箱。

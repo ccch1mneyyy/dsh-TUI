@@ -83,7 +83,11 @@ rl.on('line', line => {
       ], nextCursor: null } })
     }
     case 'session/new':
-      if (p.mcpServers.length > 0) return send({ id: m.id, result: { sessionId: 'mcp:' + JSON.stringify(p.mcpServers) } })
+      if (p.mcpServers.length > 0) {
+        const sessionId = 'mcp:' + JSON.stringify(p.mcpServers)
+        update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'inspect', description: 'A command, not a skill' }] })
+        return send({ id: m.id, result: { sessionId } })
+      }
       return send({ id: m.id, result: { sessionId: 's1', models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'Model One' }, { modelId: 'm2', name: 'Model Two' }] }, modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }] } } })
     case 'session/load':
       update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hel' } })
@@ -168,10 +172,27 @@ try {
   checks += verifyAcpToolSettlement()
   ok(backend.id === 'acp:fake', 'the backend id is acp:<key>')
 
-  // 0. the host's MCP servers reach the agent in ACP's stdio shape
-  const lent = await backend.open({ kind: 'create', cwd: dir }, { ...host, mcpServers: [{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }] })
-  ok(lent.ref.sessionId === 'mcp:' + JSON.stringify([{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: [{ name: 'DSH_URL', value: 'http://127.0.0.1:1' }] }]), 'host MCP servers reach session/new as ACP stdio servers')
-  await lent.dispose()
+  // 0. inventory reports only the MCP snapshot actually sent to this session
+  const suppliedServers = [{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }]
+  const lent = await backend.open({ kind: 'create', cwd: dir }, { ...host, mcpServers: suppliedServers })
+  try {
+    ok(lent.ref.sessionId === 'mcp:' + JSON.stringify([{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: [{ name: 'DSH_URL', value: 'http://127.0.0.1:1' }] }]), 'host MCP servers reach session/new as ACP stdio servers')
+    suppliedServers[0]!.name = 'changed-after-open'
+    suppliedServers.push({ name: 'not-sent', command: 'node', args: [], env: { DSH_URL: 'not-sent' } })
+    const inventory = await lent.capabilities.inventory?.()
+    const expected = {
+      mcpServers: [{ name: 'dsh', status: 'pending', scope: null }],
+      skills: [], subagents: [], instructionFiles: [],
+    }
+    assert.deepEqual(inventory, expected, 'inventory keeps sent MCP names, unconfirmed status and scope, omitting tool counts and launch credentials')
+    checks += 1
+    ok((await lent.capabilities.commands?.list())?.some(command => command.name === 'inspect'), 'available commands exist without being reinterpreted as inventory skills')
+    Reflect.set(inventory!.mcpServers[0]!, 'name', 'mutated-result')
+    assert.deepEqual(await lent.capabilities.inventory?.(), expected, 'mutating an inventory result cannot change the session snapshot')
+    checks += 1
+  } finally {
+    await lent.dispose()
+  }
 
   // the channel's expanded text blocks reach the agent in order, images after them;
   // the typed text is sent only when no block carries text
@@ -367,6 +388,7 @@ try {
   const presets = GENERATED_BACKENDS.filter(entry => entry.manifest.id.startsWith('acp-'))
   assert.deepEqual(presets.map(entry => entry.manifest.id), ACP_PRESETS.map(spec => `acp-${spec.key}`))
   ok(presets.length === acpManifests.length, 'the generated index carries every ACP preset exactly once')
+  ok(presets.every(entry => entry.manifest.capabilities?.includes('inventory')), 'every ACP preset declares its inventory capability')
   const statuses: Record<string, BackendDetection> = {}
   const savedPath = process.env.PATH
   try {

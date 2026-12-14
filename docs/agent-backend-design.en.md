@@ -182,6 +182,13 @@ and resource links are not read as local files.
 - `initialize` must answer with protocol version 1; any other version fails
   setup before a session is created. The host's MCP servers are passed to
   `session/new`, `session/load` and `session/resume` as stdio servers.
+  `capabilities.inventory()` lists only the MCP servers supplied when this
+  session opened. Status `pending` means unconfirmed, scope is `null`, and
+  unknown `toolCount` is omitted. Launch commands, arguments and environment
+  values are not exposed. Skills, subagents and instructionFiles remain empty
+  without a real source; available commands are not treated as skills. Later
+  host configuration changes do not affect this snapshot, and each read returns
+  independent objects.
 - Approval requests are shown only for the session this connection opened. The
   preview lists the supplied locations, text and both sides of each diff.
 - `fs.readTextFile`, `fs.writeTextFile`, and `terminal` remain false. There is no
