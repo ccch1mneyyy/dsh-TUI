@@ -110,14 +110,14 @@ export function createCodexCommands(deps: CommandDeps) {
   return {
     capability: { list },
     changed,
-    async submit(input: AgentInput, placement: SubmitPlacement): Promise<{ readonly accepted: boolean; readonly reason?: string; readonly dropped?: boolean } | undefined> {
+    async submit(input: AgentInput, placement: SubmitPlacement): Promise<{ readonly accepted: boolean; readonly reason?: string; readonly dropped?: boolean; readonly command?: true } | undefined> {
       const match = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/iu.exec(input.text.trim())
       if (match === null) return undefined
       const name = match[1]!.toLowerCase()
       const args = match[2] ?? ''
       switch (name) {
         case 'review': {
-          if (deps.busy()) return { accepted: false, reason: codexText('codex-command-idle'), dropped: true }
+          if (deps.busy()) return { accepted: false, reason: codexText('codex-command-idle'), dropped: true, command: true }
           const failStart = deps.beginReview()
           try {
             const result = rec(await deps.hub.call(CLIENT.reviewStart, { threadId: deps.threadId(), target: reviewTarget(args), delivery: 'inline' }))

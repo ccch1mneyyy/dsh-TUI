@@ -61,7 +61,7 @@ export interface UserTextOrigin {
 /** Input FIFO, staged attachments and decision notice timers share one lifetime. */
 export function createInputDelivery(
  ctx: ChannelHost, owner: ChannelOwner, binding: { readonly session: AgentSession },
- state: () => Pick<ChannelState, 'cwd' | 'workingDirectory' | 'agentId' | 'agentBindingGeneration'> & Partial<Pick<ChannelState, 'commandList'>>,
+ state: () => Pick<ChannelState, 'cwd' | 'workingDirectory' | 'agentId' | 'agentBindingGeneration'>,
  notify: ChannelState['notify'],
  trackPending: (message: PendingTrackInput, placement: PendingMessage['placement']) => void,
  untrackPending: (id: string, hold?: boolean) => void,
@@ -272,12 +272,8 @@ export function createInputDelivery(
         const view = local.facade(block.attachment)
         return view === undefined ? [] : [view]
       })
-      // Capture the presentation before submit can await a session change.
-      // Startup backstops and advertised review commands keep their refusal
-      // notice without becoming draft text in the dock.
-      const noticeOnlyRefusal = origin.session.status === 'starting'
-        || (/^\/review(?:\s|$)/iu.test(text.trim())
-          && state().commandList?.some(command => command.origin === 'backend' && command.name.toLowerCase() === 'review') === true)
+      // Capture the startup backstop before submit can await a session change.
+      const starting = origin.session.status === 'starting'
       const result = await origin.session.submit({ text, blocks: message.content, clientMessageId: message.id, native: message, ...(images === undefined || images.length === 0 ? {} : { images }) }, placement)
       // A backend refusal need not emit pending.changed. Retire its preview
       // and attached context here, and show the refusal instead of queuing it.
@@ -286,8 +282,9 @@ export function createInputDelivery(
       if (!result.accepted) {
         if (attach !== undefined) attachedByMessageId.delete(message.id)
         // `dropped` states that the input never ran. Ordinary input stays in
-        // the dock; an ended session retains every refused input for retry.
-        const hold = origin.session.status === 'disposed' || (result.dropped === true && !noticeOnlyRefusal)
+        // the dock, while command refusals keep their notice. An ended
+        // session retains every refused input for retry.
+        const hold = origin.session.status === 'disposed' || (result.dropped === true && !starting && result.command !== true)
         untrackPending(message.id, hold)
         // A refusal with no reason is still a refusal: say so, or the send
         // looks successful while nothing was queued.
