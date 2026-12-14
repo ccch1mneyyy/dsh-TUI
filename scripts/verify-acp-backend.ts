@@ -15,6 +15,7 @@
  *  12. 工具卡片与图片：kind 映射、参数别名、diff/终端/搜索结果、回放与工具内图片。
  *  13. 用量：累计费用、上下文占用与 prompt 用量扩展字段，不合法的数值视为未知。
  *  14. stdio 分帧：超长整行持续丢弃至换行；合法 UTF-8、CRLF 和多行顺序保留。
+ *  15. 新建后直接订阅：不先读 history 也能收到完整 live 回合，不自动重放种子。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -43,6 +44,7 @@ import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
 import { verifyAcpPresentation } from './lib/acp-presentation-checks.js'
 import { verifyAcpUsage } from './lib/acp-usage-checks.js'
 import { verifyAcpFraming } from './lib/acp-framing-checks.js'
+import { settled } from './lib/term-test.mjs'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -101,7 +103,7 @@ rl.on('line', line => {
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'write.' } })
       update(p.sessionId, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Write a.txt', kind: 'edit', status: 'pending', rawInput: { path: 'a.txt' } })
       send({ id: 'foreign', method: 'session/request_permission', params: { sessionId: 'another-session', toolCall: { toolCallId: 't1' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] } })
-      askPermission(p.sessionId, outcome => {
+      const finish = outcome => {
         const allowed = outcome.outcome === 'selected' && outcome.optionId === 'yes'
         update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: allowed ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: allowed ? 'written' : 'denied' } }] })
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } })
@@ -112,7 +114,10 @@ rl.on('line', line => {
         update(p.sessionId, { sessionUpdate: 'plan', entries: { content: 'not a list' } })
         update(p.sessionId, { sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount: 1.25, currency: 'USD' } })
         send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } })
-      })
+      }
+      // The live-only fixture completes on the wire even if no events reach its subscriber.
+      if (text === 'direct subscription') finish({ outcome: 'cancelled' })
+      else askPermission(p.sessionId, finish)
       return
     }
     default:
@@ -167,6 +172,26 @@ try {
   const lent = await backend.open({ kind: 'create', cwd: dir }, { ...host, mcpServers: [{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }] })
   ok(lent.ref.sessionId === 'mcp:' + JSON.stringify([{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: [{ name: 'DSH_URL', value: 'http://127.0.0.1:1' }] }]), 'host MCP servers reach session/new as ACP stdio servers')
   await lent.dispose()
+
+  // A fresh host session supplies an empty seed and subscribes without history().
+  const direct = await backend.open({ kind: 'create', cwd: dir }, host)
+  try {
+    const observed = record(direct)
+    ok((await direct.submit({ text: 'direct subscription', clientMessageId: 'direct' }, 'turn')).accepted, 'a directly subscribed session accepts input without history()')
+    ok(await settled(() => direct.status === 'idle', { timeoutMs: 5000 }), 'the fake prompt response finishes before checking subscriber delivery')
+    const users = observed.events.filter(event => event.type === 'user.message')
+    const messages = observed.events.filter(event => event.type === 'assistant.message')
+    const calls = observed.events.filter(event => event.type === 'tool.call')
+    const results = observed.events.filter(event => event.type === 'tool.result')
+    ok(users.length === 1 && users[0]?.text === 'direct subscription', 'direct subscription receives its user message once')
+    ok(messages.length === 2 && messages.map(event => event.blocks.filter(block => block.type === 'text').map(block => block.text).join('')).join('|') === 'Let me write.|Done.', 'direct subscription receives both assistant steps once')
+    ok(calls.length === 1 && results.length === 1 && calls[0]?.callId === 't1' && results[0]?.callId === 't1' && results[0]?.text === 'denied', 'direct subscription receives one paired tool call and result')
+    ok(observed.events.filter(event => event.type === 'turn.start').length === 1 && observed.events.filter(event => event.type === 'turn.end').length === 1, 'direct subscription receives one complete turn')
+    ok(!observed.events.some(event => event.type === 'session.ready' || event.type === 'mode.changed'), 'subscribing does not replay the earlier setup seed')
+    ok(direct.status === 'idle', 'direct subscription finishes idle')
+  } finally {
+    await direct.dispose()
+  }
 
   // 1. open
   const session = await backend.open({ kind: 'create', cwd: dir }, host)
