@@ -251,6 +251,16 @@ if (process.platform === 'win32') {
     transport = spawnTransport({ executable: spawnablePath(shim), args: [script, ...args], env: {}, cwd: dir, onLine: line => lines.push(line), onStderr: () => undefined, onExit: () => undefined })
     for (let i = 0; i < 100 && lines.length === 0; i += 1) await tick(20)
     check('native Windows: npm shim resolves to an exe and -c arguments remain exact', spawnablePath(shim) === executable && lines[0] === JSON.stringify(args), lines)
+    await transport.close()
+    const cmdDir = join(dir, '中文 cmd path')
+    mkdirSync(cmdDir)
+    const cmd = join(cmdDir, '代理 shim.cmd')
+    writeFileSync(cmd, '@echo off\r\n"%CODEX_LAUNCH_NODE%" %*\r\n')
+    const cmdArgs = ['app-server', '-c', 'model_provider="中文 quoted"', 'two words', '', 'a"b c', 'C:\\目录 with space\\tail\\']
+    lines.length = 0
+    transport = spawnTransport({ executable: cmd, args: [script, ...cmdArgs], env: { CODEX_LAUNCH_NODE: process.execPath }, cwd: dir, onLine: line => lines.push(line), onStderr: () => undefined, onExit: () => undefined })
+    for (let i = 0; i < 100 && lines.length === 0; i += 1) await tick(20)
+    check('Windows cmd: a shim in a Unicode path with spaces preserves every argument', lines[0] === JSON.stringify(cmdArgs), lines)
   } finally {
     await transport?.close()
     // This absolute temporary directory belongs to this test invocation.
