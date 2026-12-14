@@ -675,6 +675,8 @@ Codex 渠道 = 一个 OpenAI 兼容的 Responses API 端点（中转站）。存
 rollout 可以替代原生完整列表。预览默认目标 200 事件，可为回合与工具配对向前扩展；
 保留 id/anchor，正式恢复后整体替换，不追加、不进入计费或回合状态链。合同和错误语义见
 [离线预览](agent-backend-design.md#会话目录的离线预览)。
+尚无终止依据的隐式 EOF，或归并迟到结果与回滚后仍含未结算工具的已结束回合，
+均不可预览；运行中的尾部保持未结算，不能用回合终止记录代替工具结果。
 
 **fork / rewind**：
 - anchor = 用户消息 item id（`userMessage.id`）。翻译器维护 `anchor → turnId` 映射（回放与

@@ -52,6 +52,9 @@ than trusting filenames, so locating a file also costs work proportional to
 the candidate metadata read. The current channel's explicit `CODEX_HOME`
 selects its store; relative or unresolved roots are unavailable. Other read failures
 after selecting a file reject instead of reporting successful empty history.
+Codex declines an unconfirmed implicit EOF tail. After late results and rollbacks
+are applied, a closed turn with unfinished tools also returns `undefined`.
+A running tail stays open; a turn-completion record does not substitute for a tool result.
 The existing TUI text preview projects up to six trailing user/assistant exchanges from this window,
 including an image placeholder. That older text surface still displays an
 unavailable snapshot as empty; it never opens a session as a fallback.

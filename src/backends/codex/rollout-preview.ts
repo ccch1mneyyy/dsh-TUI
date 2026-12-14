@@ -18,7 +18,7 @@ import { replayTurns } from './translate/replay.js'
 interface Item { type: string; id: string; [key: string]: unknown }
 interface Turn {
   id: string; status: string; items: Item[]; explicit: boolean; compacted: boolean
-  startedAt?: number; completedAt?: number; error?: unknown; terminal?: true
+  startedAt?: number; completedAt?: number; error?: unknown
 }
 
 async function filesIn(dir: string): Promise<string[]> {
@@ -179,7 +179,6 @@ function turnsOf(rows: readonly Rec[], mode: 'legacy' | 'paginated'): Turn[] | u
         const matched = id === undefined ? undefined : find(id)
         const target = matched ?? (type !== 'turn_aborted' || id === undefined || current?.explicit === false ? current : undefined)
         if (target !== undefined) {
-          target.terminal = true
           target.status = type === 'turn_aborted' ? 'interrupted' : payload.error != null ? 'failed'
             : target.status === 'inProgress' || target.status === 'completed' ? 'completed' : target.status
           target.error = payload.error; target.completedAt = num(payload.completed_at)
@@ -242,7 +241,8 @@ function turnsOf(rows: readonly Rec[], mode: 'legacy' | 'paginated'): Turn[] | u
   if (current?.explicit === false) return undefined
   finish() // Explicit inProgress turns stay inProgress, including a partial tool tail.
   // Check after late command ends and rollback have updated retained turns.
-  if (turns.some(turn => !turn.explicit && turn.terminal !== true && turn.items.some(item => item.status === 'inProgress'))) return undefined
+  // A closed turn is not evidence that each tool has a recorded settlement.
+  if (turns.some(turn => turn.status !== 'inProgress' && turn.items.some(item => item.status === 'inProgress'))) return undefined
   return turns
 }
 
