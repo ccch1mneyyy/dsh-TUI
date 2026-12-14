@@ -8,7 +8,7 @@
 | --- | --- |
 | `@deepseek-ai/*` | 只在 `src/dsh-adapter/` 内 import |
 | `@anthropic-ai/*` | 只在 `src/backends/claude/` 内 import(由该后端 manifest 的 `vendorPackages` 派生,见下) |
-| `@agentclientprotocol/*` | 只在 `src/backends/acp/` 内 import(为将来的 ACP 后端预留,目录尚不存在) |
+| `@agentclientprotocol/*` | 只在 `src/backends/acp/` 内 import(当前 ACP 后端使用本地协议类型,不依赖 SDK) |
 | `@dsh-std/*` | 只在 `src/adapter/standard/` 与 `src/dsh-adapter/` 内 import |
 | `src/agent/`、`src/channel/` | 不 import 厂商包、`src/dsh-adapter/`、`src/backends/` 与 `src/ink/`;`src/agent/` 也不 import `src/channel/`。唯一例外:`src/channel/sanitize.ts → src/ink/stringWidth.ts` |
 | `src/backends/<x>/` | **一座孤岛**:只 import 自己目录、`src/agent/`(它实现的领域)与 `src/backends/shared/`(中立接缝),外加 node 内建与 manifest `vendorPackages` 声明的厂商包。宿主内部——`src/i18n.ts`、`src/utils/`、`src/channel/`、`src/dsh-adapter/`——一律不可读;`import type` 也算(公开面自洽包括类型)。也不 import 其他后端目录。存量违例登记在 `scripts/adapter-boundary.allowlist.json` 的 `backendEntries`(**只减不增**;claude 在 B-3 清零、codex 随 B-5,该段现已为空——规则对每个后端无条件生效) |
@@ -26,6 +26,23 @@
 `backends/claude/manifest.ts → contract.ts`),因为构建期索引会静态 import
 每个 manifest(每次启动,含只用 DSH 的启动)。字段与语义见
 `src/agent/backend-manifest.ts`;六条容易踩的边界:
+
+同一目录实现多实例协议时,`manifest` 也可导出非空数组。每个实例仍是一份完整
+`BackendManifest`,id 必须是 `<目录名>-<实例名>`,独立通过原有注册与公开声明校验。
+生成器按目录名排序、按数组原序展开,每项指向同目录实现模块中的 `backendExport`;
+边界规则仍归实现目录,不按实例生成新的可导入目录。
+
+ACP 的 TUI 身份是 `acp-agy`、`acp-opencode`、`acp-gemini`、`acp-qwen`、`acp-pi`,
+因此记忆文件与 `--backend` 在 Windows 上仍使用合法路径。无界面入口
+`createAcpBackend(spec)` 保留 `acp:<key>`;TUI 装配显式传入自己的安全 id,不会迁移
+或重写 agent 原有的会话 id。预设使用字面量标签,没有宿主安装配方;未安装时只给提示。
+
+For a protocol with several instances in one directory, `manifest` may export a non-empty
+array of complete declarations with `<directory>-<instance>` ids. The index expands them
+in array order and keeps each implementation lazy. The import boundary stays the directory.
+ACP uses `acp-agy`, `acp-opencode`, `acp-gemini`, `acp-qwen` and `acp-pi` in the TUI,
+while the headless factory retains `acp:<key>`. Agent session ids stay unchanged.
+Missing commands remain unavailable with their own hints; no SDK installer is declared.
 
 - **`id`**:`^[a-z0-9][a-z0-9-]{0,31}$`(`-` 之外的分隔符一律不留,`:`
   在 Windows 上做不了 `~/.dsh-tui/backends/<id>/` 目录)。**成员判断**由运行时注册表

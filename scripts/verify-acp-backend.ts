@@ -11,6 +11,7 @@
  *   8. 恢复：resume 优先、短命 load 历史、编号延续、取消旧审批与有界失败。
  *   9. configOptions：完整快照、模式/模型/推理强度映射与动态能力增删。
  *  10. 认证：方法选择、终端方式说明、取消、并发与关闭，不重发失败输入。
+ *  11. 预设的宿主身份、未安装提示、选择器禁用与启动记忆隔离。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -18,15 +19,20 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
-import type { BackendHost } from '../src/agent/backend.js'
+import type { AgentBackend, BackendDetection, BackendHost } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
-import { createAcpBackend } from '../src/backends/acp/backend.js'
+import type { KernelBackendId } from '../src/kernelPrefs.js'
+import { ACP_PRESETS, createAcpBackend } from '../src/backends/acp/backend.js'
+import { manifest as acpManifests } from '../src/backends/acp/manifest.js'
+import { GENERATED_BACKENDS } from '../src/dsh-adapter/backends.generated.js'
+import { buildKernelCatalog, kernelEntriesOf } from '../src/components/kernelCatalog.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 import { verifyAcpResume } from './lib/acp-resume-checks.js'
 import { verifyAcpClose } from './lib/acp-close-checks.js'
 import { verifyAcpConfig } from './lib/acp-config-checks.js'
 import { verifyAcpAuth } from './lib/acp-auth-checks.js'
+import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -274,6 +280,68 @@ try {
   ok([...new Set(calls.map(row => row.pid))].every(pid => {
     try { process.kill(pid, 0); return false } catch { return true }
   }), 'successful and failed catalog processes are gone when the operation settles')
+
+  // 11. TUI identities stay filename-safe without changing the headless API.
+  ok(backend.launch === undefined, 'a headless custom agent does not claim a TUI launch id')
+  const presets = GENERATED_BACKENDS.filter(entry => entry.manifest.id.startsWith('acp-'))
+  assert.deepEqual(presets.map(entry => entry.manifest.id), ACP_PRESETS.map(spec => `acp-${spec.key}`))
+  ok(presets.length === acpManifests.length, 'the generated index carries every ACP preset exactly once')
+  const statuses: Record<string, BackendDetection> = {}
+  const savedPath = process.env.PATH
+  try {
+    process.env.PATH = dir
+    for (const entry of presets) {
+      const module = await entry.load!()
+      const preset = module[entry.manifest.backendExport!] as AgentBackend
+      ok(preset.id === entry.manifest.id && preset.launch !== undefined, 'the lazy handler matches its registered id and supports startup')
+      statuses[preset.id] = await preset.detect(host)
+      ok(!statuses[preset.id]!.installed && Boolean(statuses[preset.id]!.hint), 'a missing preset reports its installation hint')
+    }
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH
+    else process.env.PATH = savedPath
+  }
+  const entries = kernelEntriesOf(presets.map(entry => ({
+    id: entry.manifest.id as KernelBackendId,
+    manifest: entry.manifest,
+    installable: false,
+  })))
+  const missing = buildKernelCatalog({ current: 'acp-agy', entries, statuses, canInstallSdk: true })
+  ok(missing.every(row => !row.selectable && row.installable === undefined && Boolean(row.hint)), 'missing ACP commands remain disabled with hints and no SDK install action')
+  const selected = buildKernelCatalog({ current: 'acp-agy', entries, statuses: { ...statuses, 'acp-agy': { installed: true, auth: 'unknown' } } })
+  ok(selected.find(row => row.id === 'acp-agy')?.selectable && selected.find(row => row.id === 'acp-agy')?.current, 'an installed ACP command is selectable under its own id')
+
+  const registered = createAcpBackend({ key: 'fake', label: 'Fake', command: process.execPath, args: [agentFile] }, 'acp-fake')
+  const opened = await registered.open({ kind: 'create', cwd: dir }, host)
+  try {
+    ok(opened.ref.backendId === 'acp-fake' && opened.ref.sessionId === 's1', 'the registered host id reaches the session without rewriting its ACP session id')
+  } finally {
+    await opened.dispose()
+  }
+  const launch = registered.launch!
+  const dataDir = join(dir, 'acp-fake')
+  const prefsHost = { ...host, dataDir }
+  const prefs = launch.sessionPrefs(prefsHost)
+  prefs.setLastSession('s1')
+  prefs.touch('s1')
+  ok(launch.sessionPrefs(prefsHost).lastSession() === 's1', 'the launcher marker survives a fresh prefs handle')
+  const other = launch.sessionPrefs({ ...host, dataDir: join(dir, 'acp-other') })
+  ok(other.lastSession() === undefined, 'another backend data directory cannot inherit the marker')
+  prefs.forget('another-session')
+  ok(prefs.lastSession() === 's1', 'forgetting another session preserves the launch marker')
+  prefs.forget('s1')
+  ok(prefs.lastSession() === undefined, 'forgetting the current session clears its marker')
+  for (let index = 0; index < 205; index += 1) prefs.touch(`used-${index}`)
+  const stored = JSON.parse(readFileSync(join(dataDir, 'prefs.json'), 'utf8')) as { lastUsed: Record<string, number> }
+  ok(Object.keys(stored.lastUsed).length === 200 && stored.lastUsed['used-204'] !== undefined, 'MRU storage stays bounded and retains the newest touch')
+  const memory = launch.sessionPrefs(host)
+  memory.setLastSession('memory-only')
+  ok(memory.lastSession() === 'memory-only' && launch.sessionPrefs(host).lastSession() === undefined, 'a host without dataDir keeps only its own in-memory marker')
+  writeFileSync(join(dataDir, 'prefs.json'), '{broken')
+  ok(prefs.lastSession() === undefined, 'a corrupt optional marker reads as absent')
+  prefs.setLastSession('repaired')
+  ok(launch.sessionPrefs(prefsHost).lastSession() === 'repaired', 'a later marker write repairs corrupt prefs')
+  checks += verifyAcpResumeCommand(launch.resumeCommand, dir)
 
   checks += await verifyAcpResume()
   checks += await verifyAcpClose()

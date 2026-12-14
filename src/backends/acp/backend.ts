@@ -1,9 +1,9 @@
 /**
  * A generic Agent Client Protocol backend: any agent that serves ACP over
  * stdio (`agy acp`, `opencode acp`, `gemini --experimental-acp`, …) becomes
- * an `AgentBackend` with the id `acp:<agent>`. Detection resolves the command
- * and negotiates capabilities in a short-lived process; sign-in stays the
- * agent's own (`auth: 'unknown'`).
+ * an `AgentBackend` with the id `acp:<agent>` (the TUI registers presets as
+ * `acp-<agent>`). Detection resolves the command and negotiates capabilities
+ * in a short-lived process; sign-in stays the agent's own (`auth: 'unknown'`).
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -12,6 +12,9 @@ import type { AgentBackend, BackendDetection, BackendHost, OpenTarget, SessionCa
 import type { AgentSession } from '../../agent/session.js'
 import { createAcpCatalog, supportsAcpList, withAcpAgent } from './catalog.js'
 import { openAcpSession } from './session.js'
+import { acpSessionPrefs } from './prefs.js'
+
+export { ACP_PRESETS } from './manifest.js'
 
 export interface AcpAgentSpec {
   /** The agent key: the backend id is `acp:<key>`. */
@@ -25,15 +28,6 @@ export interface AcpAgentSpec {
   /** How to install or sign in (shown when not installed). */
   readonly hint?: string
 }
-
-/** Agents known to serve ACP on stdio. */
-export const ACP_PRESETS: readonly AcpAgentSpec[] = [
-  { key: 'agy', label: 'Antigravity', command: 'agy', args: ['acp'], versionArgs: ['--version'], hint: 'Install the Antigravity CLI (agy) and run `agy login`.' },
-  { key: 'opencode', label: 'OpenCode', command: 'opencode', args: ['acp'], versionArgs: ['--version'], hint: 'Install OpenCode: npm i -g opencode-ai' },
-  { key: 'gemini', label: 'Gemini CLI', command: 'gemini', args: ['--experimental-acp'], versionArgs: ['--version'], hint: 'Install Gemini CLI: npm i -g @google/gemini-cli' },
-  { key: 'qwen', label: 'Qwen Code', command: 'qwen', args: ['--experimental-acp'], versionArgs: ['--version'], hint: 'Install Qwen Code: npm i -g @qwen-code/qwen-code' },
-  { key: 'pi', label: 'Pi', command: 'pi-acp', args: [], hint: 'Install pi and its ACP adapter (pi-acp).' },
-]
 
 function which(command: string): Promise<string | undefined> {
   // A custom agent given by path is found where it says it is.
@@ -59,14 +53,29 @@ function readVersion(executable: string, args: readonly string[]): Promise<strin
   })
 }
 
-export function createAcpBackend(spec: AcpAgentSpec): AgentBackend {
-  const id = `acp:${spec.key}`
+/** A registered host id enables TUI startup; the headless factory keeps its
+ *  existing `acp:<key>` identity. ACP session ids are unchanged in either case. */
+export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBackend {
+  const id = hostId ?? `acp:${spec.key}`
   let resolved: string | undefined
   let catalog: SessionCatalog | undefined
   return {
     id,
     descriptor: { label: spec.label },
     get catalog() { return catalog },
+    ...(hostId === undefined ? {} : {
+      launch: {
+        sessionPrefs: acpSessionPrefs,
+        resumeCommand: (sessionId: string) => {
+          // The Windows installer opens cmd.exe, where single quotes are
+          // literal. Keep embedded quotes and trailing backslashes in argv.
+          const quoted = process.platform === 'win32'
+            ? `"${sessionId.replace(/(\\*)"/gu, '$1$1""').replace(/(\\+)$/u, '$1$1')}"`
+            : `'${sessionId.replace(/'/gu, "'\\''")}'`
+          return `dsh-tui --backend ${id} --resume=${quoted}`
+        },
+      },
+    }),
     async detect(host: BackendHost): Promise<BackendDetection> {
       catalog = undefined
       resolved = await which(spec.command)
