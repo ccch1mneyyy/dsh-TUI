@@ -25,11 +25,14 @@ export function createAcpStartupDiagnostics(launch: AcpLaunch, locale: () => Bac
   const credentials = Object.entries({ ...process.env, ...launch.env })
     .filter(([key, value]) => /key|token|secret|password|credential|authorization|cookie/iu.test(key) && value !== undefined && value !== '')
     .map(([, value]) => value!)
-  const secrets = [...credentials, ...launch.args].filter(value => value !== '').sort((a, b) => b.length - a.length)
+  const secrets = [...credentials, ...launch.args]
+    .flatMap(value => [value, ...value.split(/[\r\n]/u).map(line => line.trim())])
+    .filter(value => value !== '').sort((a, b) => b.length - a.length)
   const known = secrets.length === 0 ? undefined : new RegExp(secrets.map(value => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|'), 'gu')
   const redact = (text: string): string => {
     const hidden = known === undefined ? text : text.replace(known, '[redacted]')
     return hidden
+      .replace(/(\b(?:set-cookie|cookie)["']?\s*[:=]\s*)[^\r\n]*/giu, '$1[redacted]')
       .replace(/\b(Bearer|Basic)\s+[^\s"']+/giu, '$1 [redacted]')
       .replace(/(\b(?:(?:api|private)[-_]?key|(?:access[-_]?|refresh[-_]?)?token|password|(?:client[-_]?)?secret|authorization|cookie|credentials?)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, '$1[redacted]')
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, '')

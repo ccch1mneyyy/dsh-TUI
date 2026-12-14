@@ -30,6 +30,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   }
   if (m.method === 'session/new' || m.method === 'session/load') {
     if (mode === 'load-invalid') return reply(null)
+    if (mode === 'load-array') return reply([])
+    if (mode === 'multiline') return process.stderr.write(process.env.ACP_TEST_API_KEY + '\n', () => fail(-32603, 'setup failed'))
     if (mode === 'hold-new') return process.stderr.write('startup-ready\n')
     if (mode === 'auth-new') return fail(-32000, 'Authentication required')
     if (mode === 'bad-id') return reply({ sessionId: 4 })
@@ -39,6 +41,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       lines.push('environment value: ' + process.env.ACP_TEST_API_KEY)
       lines.push('token=wire-token password="quoted password"')
       lines.push('Authorization: Bearer header-token')
+      lines.push('Cookie: session=cookie-one; refresh=cookie-two')
       lines.push('argument value: ' + process.argv[2])
       lines.push('tail-last')
       return process.stderr.write(lines.join('\n') + '\n', () => fail(-32603, 'error secret=' + process.env.ACP_TEST_API_KEY))
@@ -60,13 +63,13 @@ export async function verifyAcpStartup(): Promise<number> {
   const host: BackendHost = { cwd: dir, locale: () => 'en', debug() {}, warn() {}, stderr: line => { logs.push(line) } }
   const backend = (mode: string, command = process.execPath) => createAcpBackend({
     key: 'startup', label: 'Startup', command, args: [script, 'private-argv-value'],
-    env: { ACP_STARTUP_MODE: mode, ACP_STARTUP_TRACE: traceFile, ACP_TEST_API_KEY: 'known-env-credential' },
+    env: { ACP_STARTUP_MODE: mode, ACP_STARTUP_TRACE: traceFile, ACP_TEST_API_KEY: mode === 'multiline' ? '  multiline-one\nmultiline-two  ' : 'known-env-credential' },
   })
   const trace = (mode: string): { method: string; pid: number }[] => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { mode: string; method: string; pid: number }).filter(row => row.mode === mode)
   async function failure(mode: string, customHost = host, command?: string): Promise<Error> {
     let session: AgentSession | undefined
     let caught: unknown
-    try { session = await backend(mode, command).open(mode === 'load-invalid' ? { kind: 'resume', sessionId: 'saved', cwd: dir } : { kind: 'create', cwd: dir }, customHost) }
+    try { session = await backend(mode, command).open(mode.startsWith('load-') ? { kind: 'resume', sessionId: 'saved', cwd: dir } : { kind: 'create', cwd: dir }, customHost) }
     catch (error) { caught = error }
     finally { await session?.dispose() }
     assert.ok(caught instanceof Error, `startup must fail (${mode})`)
@@ -99,8 +102,10 @@ export async function verifyAcpStartup(): Promise<number> {
 
     const secret = await failure('secrets')
     ok(secret.message.length < 6000 && secret.message.includes('tail-last') && !secret.message.includes('line-0 '), 'startup diagnostics keep a bounded recent tail')
-    ok(!['known-env-credential', 'wire-token', 'quoted password', 'header-token', 'private-argv-value'].some(value => secret.message.includes(value)), 'returned startup errors do not expose supplied credentials, named credential fields, or argv')
+    ok(!['known-env-credential', 'wire-token', 'quoted password', 'header-token', 'cookie-one', 'cookie-two', 'private-argv-value'].some(value => secret.message.includes(value)), 'returned startup errors do not expose supplied credentials, complete Cookie fields, or argv')
     ok(secret.message.includes('[redacted]'), 'credential omission is explicit in the returned diagnostics')
+    const multiline = await failure('multiline')
+    ok(!/multiline-one|multiline-two/u.test(multiline.message), 'known credential lines remain redacted after stderr splitting and trimming')
 
     const missing = await failure('missing-command', host, join(dir, 'does-not-exist'))
     ok(/ENOENT/u.test(missing.message) && /command.*directory/iu.test(missing.message), 'spawn ENOENT names command or cwd absence without claiming which one')
@@ -115,6 +120,8 @@ export async function verifyAcpStartup(): Promise<number> {
     ok(/session\/new/u.test(invalidId.message) && /session id/iu.test(invalidId.message), 'an invalid session id fails setup explicitly')
     const invalidLoad = await failure('load-invalid')
     ok(/session\/load/u.test(invalidLoad.message) && /state object/u.test(invalidLoad.message), 'a malformed load result is reported during setup')
+    const arrayLoad = await failure('load-array')
+    ok(/session\/load/u.test(arrayLoad.message) && /state object/u.test(arrayLoad.message), 'an array cannot masquerade as a loaded session state object')
 
     for (const mode of ['hold-initialize', 'hold-new']) {
       mock.timers.enable({ apis: ['setTimeout'] })

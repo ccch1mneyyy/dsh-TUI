@@ -128,7 +128,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       startupStage = 'session/load'
       if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`)
       state = await withTimeout(connection.request<AcpSessionState>('session/load', { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] }), INITIALIZE_TIMEOUT_MS, startupStage)
-      if (state === null || typeof state !== 'object') throw new Error(acpStartupText(host.locale(), 'invalid-state', { stage: startupStage }))
+      if (state === null || typeof state !== 'object' || Array.isArray(state)) throw new Error(acpStartupText(host.locale(), 'invalid-state', { stage: startupStage }))
       emit(translator.replayEnd())
     }
   } catch (error) {
