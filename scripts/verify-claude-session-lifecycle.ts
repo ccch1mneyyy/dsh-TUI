@@ -420,6 +420,29 @@ const collect = (session: AgentSession) => {
   check('a prompt after dispose is denied at once', afterDispose.behavior === 'deny')
 }
 
+// A synchronous answer cannot overtake its request at another subscriber.
+{
+  const { clock } = manualClock()
+  const fake = fakeSdk()
+  const session = await openClaudeSession(baseDeps(fake.sdk, clock))
+  try {
+    const orders: string[][] = [[], []]
+    for (const [index, order] of orders.entries()) session.subscribe(events => {
+      for (const event of events) {
+        if (event.type === 'permission.request') {
+          order.push('request')
+          if (index === 0) session.capabilities.permissions!.respond(event.request.requestId, { kind: 'allow-once' })
+        } else if (event.type === 'permission.settled') order.push('settled')
+      }
+    })
+    const result = await fake.queries[0]!.params.options.canUseTool!('Read', { file_path: '/fixture/project/a.ts' }, {
+      signal: new AbortController().signal, toolUseID: 'sync-tool', requestId: 'sync-request',
+    })
+    check('a synchronous permission answer reaches every subscriber after its request',
+      result.behavior === 'allow' && JSON.stringify(orders) === '[["request","settled"],["request","settled"]]', orders)
+  } finally { await session.dispose() }
+}
+
 // ── process death / handshake failure / backlog ───────────────────────
 {
   const { clock, outstanding } = manualClock()
