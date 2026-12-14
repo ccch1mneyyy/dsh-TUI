@@ -10,6 +10,7 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { AgentBackend, BackendDetection, BackendHost, OpenTarget, SessionCatalog } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
+import { spawnCommand } from '../shared/spawn-command.js'
 import { createAcpCatalog, supportsAcpList, withAcpAgent } from './catalog.js'
 import { openAcpSession } from './session.js'
 import { acpSessionPrefs } from './prefs.js'
@@ -62,8 +63,8 @@ function which(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<st
 
 function readVersion(executable: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
   return new Promise(resolve => {
-    const shim = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(executable)
-    execFile(executable, [...args], { cwd, env, timeout: 10_000, windowsHide: true, shell: shim }, (error, stdout) => {
+    const { file, args: commandArgs, verbatim } = spawnCommand(executable, args)
+    execFile(file, commandArgs, { cwd, env, timeout: 10_000, windowsHide: true, windowsVerbatimArguments: verbatim }, (error, stdout) => {
       if (error) return resolve(undefined)
       resolve(/\d+\.\d+[\w.+-]*/u.exec(stdout)?.[0])
     })
