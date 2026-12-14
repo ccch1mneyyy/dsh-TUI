@@ -172,11 +172,12 @@ export async function verifyCodexSessionPreview(): Promise<number> {
     try {
       await codexBackend.detect!({ cwd, dataDir: channelDir, locale: () => 'zh', debug: () => {}, warn: () => {},
         tokenStore: { read: noToken, write: noToken, erase: noToken, declared: noToken } })
+      const setupTokenReads = tokenReads // Detection may ask the throwing fake store; preview must not.
       const selected = previewOf(await codexBackend.catalog.preview!(ids.legacy))
       const messages = selected.events.flatMap(event => event.type === 'user.message' ? [event.text] : [])
-      console.log('Codex preview selected home messages:', JSON.stringify({ messages, tokenReads }))
+      console.log('Codex preview selected home messages:', JSON.stringify({ messages, setupTokenReads, previewTokenReads: tokenReads - setupTokenReads }))
       check('preview: the active channel home wins over the ambient store for the same session ID', messages.length === 1 && messages[0] === 'channel-owned question')
-      check('preview: locating a channel rollout does not read credentials', tokenReads === 0)
+      check('preview: locating a channel rollout does not read credentials', tokenReads === setupTokenReads)
     } finally {
       if (previousExecutable === undefined) delete process.env.CODEX_EXECUTABLE
       else process.env.CODEX_EXECUTABLE = previousExecutable

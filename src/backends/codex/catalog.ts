@@ -15,6 +15,8 @@ import { codexRolloutPreview } from './rollout-preview.js'
 export interface CodexCatalogDeps {
   acquire(cwd?: string): Promise<{ readonly hub: Pick<CodexHub, 'call'>; readonly release: () => void }>
   cwd(): string
+  /** Current native store root. An explicit unknown must not use ambient home. */
+  home?(): string | undefined
   lastUsed?(): Readonly<Record<string, number>>
   snapshotKey?(): string | undefined
 }
@@ -126,7 +128,12 @@ export function createCodexCatalog(deps: CodexCatalogDeps): SessionCatalog {
       })
     },
     async preview(sessionId, options = {}) {
-      return codexRolloutPreview(sessionId, previewLimit(options.limit))
+      const limit = previewLimit(options.limit)
+      if (deps.home !== undefined) {
+        const home = deps.home()
+        return home === undefined ? undefined : codexRolloutPreview(sessionId, limit, home)
+      }
+      return codexRolloutPreview(sessionId, limit)
     },
     rename: (threadId, name, cwd) => borrow(cwd, async hub => { await hub.call(CLIENT.threadNameSet, { threadId, name }) }),
     delete: (threadId, cwd) => borrow(cwd, async hub => {

@@ -1,4 +1,4 @@
-/** Offline projection of a bounded, understood subset of native rollouts.
+/** Offline projection of an understood subset of native rollouts.
  * Identity rules follow Codex 0.177.4 (50c90d2), ThreadHistoryBuilder and
  * CoreTurnItem -> ThreadItemPayload. Unsupported identity-bearing records
  * make the preview unavailable; they never trigger a runtime fallback. */
@@ -36,19 +36,25 @@ async function filesIn(dir: string): Promise<string[]> {
 
 /** Read only the first record while finding the canonical ID. A reverted
  * thread's physical filename need not contain that ID. */
-async function readText(path: string, first = false): Promise<string> {
+async function readText(path: string, first = false): Promise<string | undefined> {
   const input = createReadStream(path)
   const stream = path.endsWith('.zst') ? input.pipe(createZstdDecompress()) : input
   const fail = (error: Error): void => { stream.destroy(error) }
   if (stream !== input) input.on('error', fail)
-  stream.setEncoding('utf8')
-  let value = ''
+  const limit = (first ? 1 : 64) * 1024 * 1024
+  const chunks: Buffer[] = []
+  let bytes = 0
   try {
     for await (const chunk of stream) {
-      value += chunk
-      if (first && value.includes('\n')) return value.slice(0, value.indexOf('\n'))
+      const newline = first ? chunk.indexOf(10) : -1
+      const part: Buffer = newline < 0 ? chunk : chunk.subarray(0, newline)
+      // Count decoded bytes before retaining or concatenating them. For a
+      // header only bytes before its newline belong to this read's budget.
+      if (bytes + part.length > limit) return undefined
+      chunks.push(part); bytes += part.length
+      if (newline >= 0) break
     }
-    return value
+    return Buffer.concat(chunks, bytes).toString('utf8')
   } finally {
     stream.destroy(); input.destroy()
     input.removeListener('error', fail)
@@ -233,19 +239,22 @@ function turnsOf(rows: readonly Rec[], mode: 'legacy' | 'paginated'): Turn[] | u
   return turns
 }
 
-export async function codexRolloutPreview(sessionId: string, limit: number): Promise<SessionPreview | undefined> {
-  const home = process.env.CODEX_HOME || join(homedir(), '.codex')
+export async function codexRolloutPreview(sessionId: string, limit: number, home = process.env.CODEX_HOME || join(homedir(), '.codex')): Promise<SessionPreview | undefined> {
   if (!isAbsolute(home)) return undefined
   const paths = [...await filesIn(join(home, 'sessions')), ...await filesIn(join(home, 'archived_sessions'))]
   let selected: string | undefined
   for (const path of paths) {
-    const first = parseJsonl(await readText(path, true)).records[0]
+    const header = await readText(path, true)
+    if (header === undefined) return undefined // Its canonical ID is unknown.
+    const first = parseJsonl(header).records[0]
     if (first?.type !== 'session_meta' || rec(first.payload)?.id !== sessionId) continue
     if (selected !== undefined) return undefined
     selected = path
   }
   if (selected === undefined) return undefined
-  const parsed = parseJsonl(await readText(selected))
+  const raw = await readText(selected)
+  if (raw === undefined) return undefined
+  const parsed = parseJsonl(raw)
   const meta = rec(parsed.records[0]?.payload)
   if (parsed.badLines > 0 || parsed.records[0]?.type !== 'session_meta' || meta?.id !== sessionId
     || meta.history_base != null || meta.forked_from_id != null || meta.subagent_history_start_ordinal != null) return undefined

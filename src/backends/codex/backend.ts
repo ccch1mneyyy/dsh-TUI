@@ -16,7 +16,7 @@ import { codexLocale, codexText, installCodexLocale } from './text.js'
 import { CODEX_BACKEND_ID, CODEX_BACKEND_LABEL, codexResumeCommand, codexVersionSupported, MIN_CODEX_VERSION } from './contract.js'
 import { acquireCodexAuth, CODEX_OAUTH_PROVIDER, type CodexAuthRuntime } from './auth/external-tokens.js'
 import { codexAuthRoute } from './auth/route.js'
-import { codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
+import { activeProfileOf, codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
 import { createCodexCatalog } from './catalog.js'
 import { codexHomeDir, detectCodex } from './detect.js'
 import { errorText, rec, str, type Rec } from './narrow.js'
@@ -287,6 +287,16 @@ export const codexBackend: AgentBackend = {
       return runtime
     },
     cwd: () => catalogHost?.cwd ?? process.cwd(),
+    home: () => {
+      const host = catalogHost
+      const profile = host?.dataDir === undefined ? undefined : activeProfileOf(fileCodexChannels(host.dataDir, host.debug).read())
+      const env = buildCodexEnv(process.env, profile?.env)
+      // The runtime applies this profile's environment before resolving its
+      // home. Do not read a token or start it just to locate a local rollout.
+      // A profile changing the platform home without CODEX_HOME is unresolved.
+      if (!env.CODEX_HOME && ['HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'].some(key => profile?.env?.[key] !== undefined)) return undefined
+      return codexHomeDir(env)
+    },
     lastUsed: () => catalogPrefs()?.read().lastUsed ?? {},
     snapshotKey: catalogSource,
   }),
