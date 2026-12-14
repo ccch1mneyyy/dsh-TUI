@@ -46,6 +46,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let translator = new AcpTranslator(sessionId)
   let commands: readonly CommandInfo[] = []
   let permissionSeq = 0
+  let preparing: { readonly controller: AbortController; announced: boolean } | undefined
 
   const emit = (events: readonly AgentEvent[], wake: AgentEventMeta['wake'] = 'sync'): void => {
     if (events.length === 0) return
@@ -136,11 +137,14 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   const images = init.agentCapabilities?.promptCapabilities?.image === true
 
-  async function promptBlocks(input: AgentInput): Promise<AcpContentBlock[]> {
+  async function promptBlocks(input: AgentInput, signal: AbortSignal): Promise<AcpContentBlock[]> {
+    signal.throwIfAborted()
     const blocks: AcpContentBlock[] = [{ type: 'text', text: input.text }]
     if (images) {
       for (const image of input.images ?? []) {
-        const bytes = await image.read()
+        signal.throwIfAborted()
+        const bytes = await image.read(signal)
+        signal.throwIfAborted()
         blocks.push({ type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType: image.mediaType ?? 'image/png' })
       }
     }
@@ -214,15 +218,35 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       // Claim the session before the first await, so a second submission in
       // the same tick is refused too.
       status = 'running'
+      const preparation = { controller: new AbortController(), announced: false }
+      preparing = preparation
+      const signal = preparation.controller.signal
+      let abortRead!: () => void
+      const cancelled = new Promise<never>((_, reject) => {
+        abortRead = () => reject(new Error('cancelled'))
+        signal.addEventListener('abort', abortRead, { once: true })
+      })
       let prompt: AcpContentBlock[]
       try {
-        prompt = await promptBlocks(input)
+        // A reader may ignore AbortSignal. Withdrawal must not wait for it;
+        // the race also consumes a later rejection from that abandoned read.
+        prompt = await Promise.race([promptBlocks(input, signal), cancelled])
       } catch (error) {
-        if (status === 'running') status = 'idle'
+        if (preparing === preparation) {
+          preparing = undefined
+          if (status === 'running') status = 'idle'
+        }
         return { accepted: false, reason: errorText(error), dropped: true }
+      } finally {
+        signal.removeEventListener('abort', abortRead)
       }
+      if (preparing !== preparation) return { accepted: false, reason: 'cancelled', dropped: true }
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
+      preparation.announced = true
       emit([...translator.userPrompt(input.clientMessageId, input.text, blocks), { type: 'session.status', status: 'running' }])
+      // A synchronous subscriber can cancel while the local input is emitted.
+      if (preparing !== preparation) return { accepted: false, reason: 'cancelled', dropped: true }
+      preparing = undefined
       // The session is idle again by the time a listener sees `turn.end`.
       const finish = (events: readonly AgentEvent[]): void => {
         settleAll()
@@ -237,7 +261,16 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       return { accepted: true }
     },
     cancel(_cause: CancelCause): Promise<CancelReceipt> {
-      if (status === 'running' || status === 'requires-action') {
+      if (preparing !== undefined) {
+        const pending = preparing
+        preparing = undefined
+        const events = pending.announced ? translator.promptEnd({ stopReason: 'cancelled' }) : []
+        if (status !== 'disposed') {
+          status = 'idle'
+          emit([...events, { type: 'session.status', status: 'idle' }])
+        }
+        pending.controller.abort()
+      } else if (status === 'running' || status === 'requires-action') {
         connection.notify('session/cancel', { sessionId })
         settleAll()
       }
