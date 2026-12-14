@@ -9,6 +9,7 @@ import { acpAuthMethods, createAcpAuth, isAcpAuthRequired, supportsAcpAuthentica
 import { ACP_PROTOCOL_VERSION, type AcpInitializeResult } from './protocol.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { acpText } from './text.js'
+import { createAcpEventEmitter } from './events.js'
 
 /** Owned by the host's credential store; auth preferences contain no key. */
 const KEY_REF = 'CHANNEL_AGY_GEMINI_API_KEY_TOKEN'
@@ -150,7 +151,7 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
   let closed = false
   let auth: ReturnType<typeof createAcpAuth>
   let current: AcpConnection
-  const emit = (events: readonly AgentEvent[]): void => { for (const listener of listeners) listener(events) }
+  const emit = createAcpEventEmitter(listeners)
   const spawn = (next: AcpLaunch): AcpConnection => {
     const agent = new AcpConnection(next, {
       notification() {},

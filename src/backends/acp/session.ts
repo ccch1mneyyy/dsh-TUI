@@ -20,6 +20,7 @@ import { AcpConfig } from './config.js'
 import { createAcpAuth, isAcpAuthRequired } from './auth.js'
 import { agyAuthLaunch, agyAuthStderr, authenticateAgy, logoutAgy, requireAgyAuthMethod, selectedAgyAuth, supportsAgyLogout } from './agy-auth.js'
 import { acpText } from './text.js'
+import { createAcpEventEmitter } from './events.js'
 
 const SETUP_TIMEOUT_MS = 60_000
 
@@ -62,6 +63,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   const initialLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
   const candidates = new Set<AcpConnection>()
 
+  const publish = createAcpEventEmitter(listeners)
   const emit = (events: readonly AgentEvent[], wake: AgentEventMeta['wake'] = 'sync'): void => {
     if (events.length === 0) return
     for (const event of events) if (event.type === 'commands.changed') commands = event.commands
@@ -69,7 +71,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       history.push(...events)
       return
     }
-    for (const listener of listeners) listener(events, { replay: false, wake })
+    publish(events, { replay: false, wake })
   }
   const setStatus = (next: AgentSessionStatus): void => {
     if (next === status || status === 'disposed') return
