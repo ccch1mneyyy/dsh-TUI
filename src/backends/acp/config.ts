@@ -99,6 +99,7 @@ export class AcpConfig {
       current: () => this.shown(this.agentMode()),
       set: async id => {
         await this.pick(id)
+        this.picked = { ...this.picked, mode: id }
         this.extras.picked?.({ mode: id })
       },
     }
@@ -113,7 +114,12 @@ export class AcpConfig {
     if (picked.mode !== undefined && this.modes?.list().some(mode => mode.id === picked.mode)) await this.pick(picked.mode)
     const models = this.models
     if (picked.model !== undefined && models !== undefined && models.current().model !== picked.model
-      && (await models.list()).some(model => model.id === picked.model)) await this.setModel(picked.model)
+      && (await models.list()).some(model => model.id === picked.model)) {
+      // A newer successful pick owns the remaining settings, even on this connection.
+      if (this.picked !== picked) return
+      await this.setModel(picked.model)
+    }
+    if (this.picked !== picked) return
     const effort = this.find('thought_level')
     if (picked.effort !== undefined && effort !== undefined && effort.current !== picked.effort
       && effort.options.some(level => level.id === picked.effort)) await this.set('thought_level', picked.effort)
@@ -148,7 +154,6 @@ export class AcpConfig {
       this.bypassing = was
       throw error
     }
-    this.picked = { ...this.picked, mode: id }
   }
 
   private async setAgentMode(id: string): Promise<void> {
