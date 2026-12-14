@@ -102,6 +102,18 @@ export async function verifyAcpStartup(): Promise<number> {
         }
         checks += 1
       }
+
+      const cwd = join(dir, '中文 version path')
+      const shim = join(cwd, 'version shim.cmd')
+      mkdirSync(cwd, { recursive: true })
+      writeFileSync(join(cwd, 'version.cjs'), LOOKUP_AGENT)
+      writeFileSync(shim, '@echo off\r\n"%ACP_LAUNCH_NODE%" "%~dp0version.cjs" %*\r\n')
+      const detected = await createAcpBackend({
+        key: 'version-shim', label: 'Version shim', command: shim, args: [], versionArgs: ['--version'],
+        env: { ACP_LAUNCH_NODE: process.execPath, ACP_LOOKUP: 'configured' },
+      }).detect({ ...host, cwd })
+      assert.ok(detected.installed && detected.version === '6.7.8', 'a Windows shim with a Unicode path and spaces supports the version probe')
+      checks += 1
     }
     return checks
   } finally {
