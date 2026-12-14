@@ -41,7 +41,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost): Promise<AgentSession> {
+export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost, agentKey: string): Promise<AgentSession> {
   const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
   const paths = { cwd, home: homedir() }
   const listeners = new Set<(batch: readonly AgentEvent[], meta: AgentEventMeta) => void>()
@@ -52,7 +52,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   // Subscribing starts live delivery without replaying the earlier seed.
   let seeded = false
   let sessionId = target.kind === 'resume' ? target.sessionId : ''
-  let translator = new AcpTranslator(sessionId, paths)
+  let translator = new AcpTranslator(sessionId, paths, agentKey)
   let commands: readonly CommandInfo[] = []
   let permissionSeq = 0
   let authentication: ReturnType<typeof createAcpAuth>
@@ -146,7 +146,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     if (target.kind === 'create') {
       await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers }, state => {
         sessionId = typeof state.sessionId === 'string' ? state.sessionId : ''
-        translator = new AcpTranslator(sessionId, paths)
+        translator = new AcpTranslator(sessionId, paths, agentKey)
         emit(config.seed(state))
       }), SETUP_TIMEOUT_MS, 'session/new')
     } else {

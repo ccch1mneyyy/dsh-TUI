@@ -113,7 +113,7 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
       // A target can use a different cwd than detect; relative commands and
       // PATH entries must be resolved again for the process being opened.
       const command = await which(spec.command, cwd, { ...process.env, ...spec.env }) ?? spec.command
-      return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host)
+      return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host, spec.key)
     },
   }
 }

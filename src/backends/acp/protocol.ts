@@ -71,6 +71,7 @@ export type AcpToolCallContent =
 
 export interface AcpToolCallFields {
   readonly toolCallId: string
+  readonly name?: string | null
   readonly title?: string | null
   readonly kind?: string | null
   readonly status?: AcpToolStatus | null

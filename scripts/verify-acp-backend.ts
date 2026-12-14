@@ -45,6 +45,7 @@ import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
 import { verifyAcpPresentation } from './lib/acp-presentation-checks.js'
 import { verifyAcpUsage } from './lib/acp-usage-checks.js'
 import { verifyAcpFraming } from './lib/acp-framing-checks.js'
+import { verifyAcpAgy } from './lib/acp-agy-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -434,6 +435,7 @@ try {
   checks += await verifyAcpStartup()
   checks += await verifyAcpRpcEnvelopes()
   checks += await verifyAcpFraming()
+  checks += await verifyAcpAgy()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
