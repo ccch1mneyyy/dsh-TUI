@@ -72,7 +72,7 @@ function which(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<st
 function readVersion(executable: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
   return new Promise(resolve => {
     const { file, args: commandArgs, verbatim } = spawnCommand(executable, args)
-    execFile(file, commandArgs, { cwd, env, timeout: 10_000, windowsHide: true, windowsVerbatimArguments: verbatim }, (error, stdout) => {
+    execFile(file, commandArgs, { cwd, env, timeout: 10_000, killSignal: 'SIGKILL', windowsHide: true, windowsVerbatimArguments: verbatim }, (error, stdout) => {
       if (error) return resolve(undefined)
       resolve(/\d+\.\d+[\w.+-]*/u.exec(stdout)?.[0])
     })
