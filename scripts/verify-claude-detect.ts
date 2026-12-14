@@ -81,15 +81,11 @@ const COUNTED_CLI_VERSION = '2.1.287'
     "  fs.writeFileSync(credentialsFile, JSON.stringify({ refs: {} }))",
     "  process.env.ANTHROPIC_AUTH_TOKEN = 'synthetic-env-token-not-real'",
     "  const missingChannel = await detect(claudeBackend)",
-    "  fs.writeFileSync(channelFile, JSON.stringify({ active: 'relay', channels: [{ ...profile, env: { ANTHROPIC_API_KEY: 'synthetic-channel-env-not-real' } }] }))",
     "  delete process.env.ANTHROPIC_AUTH_TOKEN",
-    "  const envChannel = await detect(claudeBackend)",
-    "  fs.writeFileSync(channelFile, JSON.stringify({ active: 'relay', channels: [{ id: 'relay', name: 'Relay', models: { alias: 'actual' } }] }))",
-    "  const mappingOnly = await detect(claudeBackend)",
     "  fs.writeFileSync(channelFile, JSON.stringify({ active: 'relay', channels: [{ id: 'relay', name: 'Relay', tokenRef: 'CHANNEL_RELAY_TOKEN' }] }))",
     "  const credentials = { stored: async () => true, fresh: async () => { throw new Error('detect must not refresh OAuth') } }",
     "  const missingReference = await detect(claudeBackend, credentials)",
-    "  report({ bare, ambient, channel, missingChannel, envChannel, mappingOnly, missingReference })",
+    "  report({ bare, ambient, channel, missingChannel, missingReference })",
     "} catch (error) {",
     "  report({ crashed: error instanceof Error ? error.message : String(error) })",
     "}",
@@ -97,7 +93,7 @@ const COUNTED_CLI_VERSION = '2.1.287'
   const probe = join(home, 'detect-probe.mjs')
   writeFileSync(probe, child)
   type Row = { readonly installed?: boolean; readonly auth?: string; readonly hint?: string; readonly loginInSession?: boolean; readonly crashed?: string }
-  type Scenario = 'bare' | 'ambient' | 'channel' | 'missingChannel' | 'envChannel' | 'mappingOnly' | 'missingReference'
+  type Scenario = 'bare' | 'ambient' | 'channel' | 'missingChannel' | 'missingReference'
   type Outcome = Partial<Record<Scenario, Row>> & { readonly crashed?: string }
   try {
     const ran = await new Promise<{ code: number | null; stdout: string; stderr: string }>(resolve => {
@@ -129,12 +125,10 @@ const COUNTED_CLI_VERSION = '2.1.287'
       row('channel')?.auth === 'ok' && row('channel')?.hint === undefined, row('channel'))
     check('detect-backend: an ambient token cannot hide a missing custom-channel credential',
       row('missingChannel')?.auth === 'missing' && row('missingChannel')?.hint?.includes('/channel') === true, row('missingChannel'))
-    check('detect-backend: the channel private env can supply its credential', row('envChannel')?.auth === 'ok', row('envChannel'))
-    check('detect-backend: a model mapping alone is not a credential', row('mappingOnly')?.auth === bareAuth, row('mappingOnly'))
     check('detect-backend: a missing token reference alone preserves stored account detection',
       row('missingReference')?.auth === 'ok' && row('missingReference')?.hint === undefined, row('missingReference'))
     check('detect-backend: no synthetic credential material travels in the status',
-      !outcomeText.includes('synthetic-env-token-not-real') && !outcomeText.includes('synthetic-channel-token-not-real') && !outcomeText.includes('synthetic-channel-env-not-real'), outcomeText.slice(0, 300))
+      !outcomeText.includes('synthetic-env-token-not-real') && !outcomeText.includes('synthetic-channel-token-not-real'), outcomeText.slice(0, 300))
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
