@@ -200,7 +200,7 @@ try {
       ok(prompts.length === index + 1, input.label + ': exactly one wire prompt per submission')
       assert.deepEqual(prompts[index]?.params.prompt, [...input.expected.map(text => ({ type: 'text', text })), ...(index === 0 ? [{ type: 'image', data: 'AQID', mimeType: 'image/png' }] : [])], input.label + ': model-facing text blocks reach the agent in order without duplication')
       checks += 1
-      const users = observed.events.filter(event => event.type === 'user.message' && event.id === input.label)
+      const users = observed.events.filter((event): event is Extract<AgentEvent, { type: 'user.message' }> => event.type === 'user.message' && event.id === input.label)
       ok(users.length === 1 && users[0]?.text === input.text, input.label + ': typed user bubble stays unchanged')
       assert.deepEqual(users[0]?.blocks, input.blocks ?? [{ type: 'text', text: input.text }], input.label + ': recorded blocks remain the original input')
       checks += 1
