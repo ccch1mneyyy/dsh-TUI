@@ -62,7 +62,7 @@ type Listener = (batch: readonly AgentEvent[], meta: AgentEventMeta) => void
 const DEFAULT_FORCE_SETTLE_MS = 15_000
 
 /** The thread facts of a `thread/start` / `thread/resume` answer. */
-export function openedThread(response: Rec, fallbackCwd: string): OpenedThread {
+export function openedThread(response: Rec, fallbackCwd: string, sandboxAvailable?: boolean): OpenedThread {
   const thread = rec(response.thread) ?? {}
   const effort = response.reasoningEffort === null ? null : str(response.reasoningEffort) ?? null
   const name = text(thread.name)
@@ -72,8 +72,8 @@ export function openedThread(response: Rec, fallbackCwd: string): OpenedThread {
     model: str(response.model) ?? str(thread.model) ?? '',
     provider: str(response.modelProvider) ?? str(thread.modelProvider) ?? '',
     effort,
-    modeId: rec(response.collaborationMode)?.mode === 'plan' ? 'plan' : modeIdOf(response.approvalPolicy, response.sandbox),
-    permissionMode: modeIdOf(response.approvalPolicy, response.sandbox),
+    modeId: rec(response.collaborationMode)?.mode === 'plan' ? 'plan' : modeIdOf(response.approvalPolicy, response.sandbox, sandboxAvailable),
+    permissionMode: modeIdOf(response.approvalPolicy, response.sandbox, sandboxAvailable),
     approvalPolicy: response.approvalPolicy,
     sandboxPolicy: response.sandboxPolicy ?? response.sandbox,
     collaborationMode: rec(response.collaborationMode),
@@ -144,7 +144,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     deps.release()
     throw new Error(openFailureText(error, deps.target.kind === 'resume' ? deps.target.sessionId : undefined), { cause: error })
   }
-  const opened = openedThread(response, deps.cwd)
+  const opened = openedThread(response, deps.cwd, deps.host.sandboxAvailable)
   if (opened.threadId === '') {
     detach?.()
     deps.release()
@@ -160,12 +160,12 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     ...(isCodexModeId(settings.permissionMode) ? { mode: settings.permissionMode } : {}),
     ...(settings.effort === null ? {} : { effort: settings.effort }),
     ...(settings.model === '' ? {} : { model: settings.model }),
-  }, undefined, undefined, deps.host.mcpServers)
+  }, undefined, deps.host.sandboxAvailable, deps.host.mcpServers)
   // The replay fixes the numbering before any live event (resume only).
   const historyResponse = deps.target.kind === 'resume' ? response : { initialTurnsPage: { data: [], nextCursor: null } }
   let history = createCodexTranscriptHistory({ hub, get threadId() { return threadId }, cwd: opened.cwd, response: historyResponse, ctx, notice: event => emit([event]) })
   let replayHistory: readonly AgentEvent[] | undefined = history.takeInitial()
-  let live = createLiveTranslator(ctx, settings)
+  let live = createLiveTranslator(ctx, settings, deps.host.sandboxAvailable)
 
   const listeners = new Set<Listener>()
   const backlog: [readonly AgentEvent[], AgentEventMeta][] = []
@@ -205,6 +205,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   let lastDiff: string | undefined
   let lastPlan: string | undefined
   let bubblewrapWarned = deps.doctor?.bubblewrapMissing === true
+  const usesSandbox = (): boolean => settings.sandboxPolicy !== 'danger-full-access' && rec(settings.sandboxPolicy)?.type !== 'dangerFullAccess'
 
   const emit = (events: readonly AgentEvent[], wake: AgentEventMeta['wake'] = 'sync', duringDispose = false): void => {
     if ((disposing && !duringDispose) || events.length === 0) return
@@ -273,7 +274,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     if (!result.accepted) throw new Error(result.reason ?? codexText('codex-turn-start-failed', { err: '' }))
   }
   const controls = createCodexControls({
-    hub, prefs: deps.prefs, ctx, settings, cwd: opened.cwd,
+    hub, prefs: deps.prefs, ctx, settings, cwd: opened.cwd, sandboxAvailable: deps.host.sandboxAvailable,
     threadId: () => threadId, busy: () => input.busy(), emit, submitText, debug,
     ...(deps.auth === undefined ? {} : { account: () => deps.auth!.account() }),
     mappedModels: () => Object.entries(channelModels).map(([id, actual]) => ({ id, label: actual })),
@@ -352,7 +353,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
 
   async function clearContext(plan: string): Promise<void> {
     const response = rec(await hub.call(CLIENT.threadStart, { cwd: opened.cwd, ...resumeOverrides() })) ?? {}
-    const next = openedThread(response, opened.cwd)
+    const next = openedThread(response, opened.cwd, deps.host.sandboxAvailable)
     if (next.threadId === '') throw new Error(codexText('codex-open-failed', { err: 'no thread id' }))
     const previous = threadId
     approvals.withdrawAll()
@@ -388,7 +389,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     replayHistory = []
     settings.collaborationMode = rec(next.collaborationMode)
     settings.modeId = next.permissionMode
-    live = createLiveTranslator(ctx, settings)
+    live = createLiveTranslator(ctx, settings, deps.host.sandboxAvailable)
     detach = hub.attach(threadId, sink!)
     deps.prefs.write({ lastSession: threadId })
     deps.prefs.touch(threadId)
@@ -402,7 +403,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     diagnostic(entry): void {
       if (entry.kind === 'stderr' && /bubblewrap/iu.test(entry.message)) {
         bubblewrapWarned = true
-        if (process.platform === 'linux' && settings.permissionMode !== 'full-access') emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
+        if (process.platform === 'linux' && usesSandbox()) emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
       }
     },
     notification(method: string, params: Rec): void {
@@ -639,7 +640,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       const summary = str(params.summary) ?? str(params.message) ?? ''
       if (method === NOTIFY.configWarning && /bubblewrap/iu.test(summary)) {
         bubblewrapWarned = true
-        if (process.platform === 'linux' && settings.permissionMode !== 'full-access') emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
+        if (process.platform === 'linux' && usesSandbox()) emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
         return
       }
       const notice = warningNotice(method, params)
@@ -773,7 +774,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
           codexText('codex-doctor-thread', { id: threadId, provider: opened.provider === '' ? codexText('doctor-unknown') : opened.provider, model: settings.model === '' ? codexText('doctor-unknown') : settings.model }),
           codexText('codex-doctor-mode', { mode: settings.modeId }),
           ...(connected ? [] : [codexText('codex-connection-lost')]),
-          ...((bubblewrapWarned || hub.bubblewrapMissing || deps.doctor?.bubblewrapMissing === true) && process.platform === 'linux' ? [codexText('codex-doctor-bubblewrap')] : []),
+          ...((bubblewrapWarned || hub.bubblewrapMissing || deps.doctor?.bubblewrapMissing === true) && process.platform === 'linux' && usesSandbox() ? [codexText('codex-doctor-bubblewrap')] : []),
         ],
       },
     },

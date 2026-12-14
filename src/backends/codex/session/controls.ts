@@ -2,7 +2,7 @@
 import type { AccountView, EffortOption, McpServerView, ModelOption, ModeOption, SessionCapabilities } from '../../../agent/capabilities.js'
 import type { AgentEvent } from '../../../agent/events.js'
 import { codexText } from '../text.js'
-import { CODEX_MODE_PARAMS, isCodexModeId } from '../modes.js'
+import { codexModeParams, isCodexModeId } from '../modes.js'
 import { arr, errorText, num, rec, str, type Rec } from '../narrow.js'
 import type { CodexPrefs } from '../prefs.js'
 import { CLIENT, NOTIFY } from '../protocol/index.js'
@@ -18,6 +18,7 @@ interface ControlsDeps {
   readonly ctx: ItemContext
   readonly settings: SettingsSnapshot
   readonly cwd: string
+  readonly sandboxAvailable?: boolean
   threadId(): string
   busy(): boolean
   emit(events: readonly AgentEvent[]): void
@@ -39,10 +40,10 @@ export function sandboxPolicy(mode: string, cwd: string): Rec {
   }
 }
 
-function permissionOptions(): ModeOption[] {
+function permissionOptions(sandboxAvailable?: boolean): ModeOption[] {
   return [
-    { id: 'read-only', label: codexText('codex-mode-read-only'), description: codexText('codex-mode-read-only-desc') },
-    { id: 'auto', label: codexText('codex-mode-auto'), description: codexText('codex-mode-auto-desc') },
+    ...(sandboxAvailable === false ? [] : [{ id: 'read-only', label: codexText('codex-mode-read-only'), description: codexText('codex-mode-read-only-desc') }]),
+    { id: 'auto', label: codexText(sandboxAvailable === false ? 'codex-mode-approval' : 'codex-mode-auto'), description: codexText(sandboxAvailable === false ? 'codex-mode-approval-desc' : 'codex-mode-auto-desc') },
     { id: 'full-access', label: codexText('codex-mode-full-access'), description: codexText('codex-mode-full-access-desc') },
   ]
 }
@@ -174,25 +175,27 @@ export function createCodexControls(deps: ControlsDeps) {
       },
     },
     modes: {
-      list: () => [...permissionOptions(), ...(planSupported ? [planOption()] : [])],
+      list: () => [...permissionOptions(deps.sandboxAvailable), ...(planSupported ? [planOption()] : [])],
       cycle: () => {
-        const base = permissionOptions().find(option => option.id === settings.permissionMode) ?? { id: settings.permissionMode ?? 'custom', label: settings.permissionMode ?? 'custom' }
+        const base = permissionOptions(deps.sandboxAvailable).find(option => option.id === settings.permissionMode) ?? { id: settings.permissionMode ?? 'custom', label: settings.permissionMode ?? 'custom' }
         return planSupported ? [base, planOption()] : [base]
       },
       current: () => settings.modeId,
       async set(id) {
-        if (id !== 'plan' && !isCodexModeId(id) && id !== settings.permissionMode) throw new Error(codexText('codex-mode-invalid', { mode: id }))
+        // An explicit native/remembered read-only choice can still leave Plan.
+        const keepReadOnly = id === 'read-only' && deps.sandboxAvailable === false && settings.permissionMode === id
+        if ((id === 'read-only' && deps.sandboxAvailable === false && !keepReadOnly) || (id !== 'plan' && !isCodexModeId(id) && id !== settings.permissionMode)) throw new Error(codexText('codex-mode-invalid', { mode: id }))
         if (id === 'plan' && !planSupported) throw new Error(codexText('codex-capability-unavailable', { feature: codexText('codex-mode-plan') }))
         const plan = id === 'plan'
         const switching = plan !== (settings.modeId === 'plan')
         const change: Record<string, unknown> = planSupported && switching ? { collaborationMode: collaboration(plan ? 'plan' : 'default') } : {}
-        if (!plan && isCodexModeId(id)) {
-          const params = CODEX_MODE_PARAMS[id]
+        if (!plan && isCodexModeId(id) && !keepReadOnly) {
+          const params = codexModeParams(id, deps.sandboxAvailable)
           change.approvalPolicy = params.approvalPolicy
           change.sandboxPolicy = sandboxPolicy(params.sandbox, deps.cwd)
         }
         await update(change)
-        if (!plan && isCodexModeId(id)) {
+        if (!plan && isCodexModeId(id) && !keepReadOnly) {
           settings.permissionMode = id
           settings.approvalPolicy = change.approvalPolicy
           settings.sandboxPolicy = change.sandboxPolicy

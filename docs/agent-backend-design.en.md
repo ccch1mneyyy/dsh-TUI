@@ -2,7 +2,7 @@
 
 [Documentation index](README.md) · [中文 ACP 章节](agent-backend-design.md#acp)
 
-This English page covers ACP and headless session inventory. The shared architecture and the DSH,
+This English page covers ACP, headless session inventory, and host permission options. The shared architecture and the DSH,
 Claude, and Codex implementation notes remain in [the Chinese design document](agent-backend-design.md).
 
 ## Headless session inventory
@@ -21,6 +21,27 @@ the project's `CLAUDE.md`, `.claude/CLAUDE.md` when present, and `CLAUDE.md` in
 the current Claude config directory (by default `~/.claude/CLAUDE.md`). Existence
 comes from the filesystem. Saving does not guarantee an already running agent
 reloads the file immediately.
+
+## Codex without a system sandbox
+
+Only an explicit `host.sandboxAvailable === false` changes the permission
+presets. Missing preferences and native config fields still default to
+`full-access` (`never` + `danger-full-access`). The permission picker offers
+`auto`, labelled **Approval (no sandbox)**, and `full-access`; Plan remains an
+independent collaboration toggle.
+
+On this host, selecting or remembering `auto` sends `untrusted` +
+`danger-full-access` when opening, switching, reconnecting, clearing context,
+or rewinding. Commands and file edits request approval, while allowed rules,
+session grants and native approval hooks retain their semantics. This does not
+promise a dialog for every step or provide operating-system isolation. Hosts
+with an available or unknown sandbox keep `on-request` + `workspace-write`.
+
+Existing read-only preferences are not silently upgraded. Explicit native
+settings and named `default_permissions` profiles retain precedence; unreadable
+config is not treated as an empty config. A retained read-only session can
+toggle Plan without selecting a new permission preset. Ordinary forks still
+inherit native permissions, and side queries keep their own read-only limits.
 
 ## ACP
 
