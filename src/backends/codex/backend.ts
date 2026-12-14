@@ -16,7 +16,7 @@ import { codexLocale, codexText, installCodexLocale } from './text.js'
 import { CODEX_BACKEND_ID, CODEX_BACKEND_LABEL, codexResumeCommand, codexVersionSupported, MIN_CODEX_VERSION } from './contract.js'
 import { acquireCodexAuth, CODEX_OAUTH_PROVIDER, type CodexAuthRuntime } from './auth/external-tokens.js'
 import { codexAuthRoute } from './auth/route.js'
-import { createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
+import { codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
 import { createCodexCatalog } from './catalog.js'
 import { codexHomeDir, detectCodex } from './detect.js'
 import { errorText, rec, str, type Rec } from './narrow.js'
@@ -38,6 +38,8 @@ export interface CodexRuntime {
   readonly config?: Rec
   readonly auth: CodexAuthRuntime
   readonly channels: CodexChannelsRuntime
+  /** Model aliases belonging to this launch, independent of later selection. */
+  readonly channelModels: Readonly<Record<string, string>>
   /** Store identity captured from this child, not later process env changes. */
   readonly catalogSource?: string
   readonly startNotices?: readonly string[]
@@ -60,7 +62,9 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
   if (executable === undefined) throw new Error(codexText('codex-not-installed'))
   if (!codexVersionSupported(executable.version)) throw new Error(codexText('codex-too-old', { version: executable.version ?? '', min: MIN_CODEX_VERSION }))
   const channels = createCodexChannelsRuntime({ store: options.channels ?? (host.dataDir === undefined ? memoryCodexChannels() : fileCodexChannels(host.dataDir, host.debug)), tokens: host.tokenStore, env })
-  const launch = channels.launch()
+  const profile = channels.active()
+  const launch = codexChannelLaunch(profile, host.tokenStore)
+  const channelModels = { ...profile?.models }
   const credential = launch.provider === undefined ? host.oauthCredential?.(CODEX_OAUTH_PROVIDER) : undefined
   let cwd = target.cwd ?? host.cwd
   let settings: HubSettings = {
@@ -133,7 +137,6 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
       await hub.ready
     }
     channels.refreshConfig(config)
-    const profile = channels.active()
     let auth = acquireCodexAuth({
       hub, cwd, config, env, credential, externalAllowed,
       ...(launch.provider === undefined || profile === undefined ? {} : { channel: { name: profile.name, baseUrl: profile.baseUrl } }),
@@ -178,7 +181,7 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
         await daemonAuth.start()
         channels.refreshConfig(daemonConfig)
         handedOff = true
-        return { hub: daemon, release: releaseDaemon, cwd: daemonCwd, executable, config: daemonConfig, auth: daemonAuth, channels }
+        return { hub: daemon, release: releaseDaemon, cwd: daemonCwd, executable, config: daemonConfig, auth: daemonAuth, channels, channelModels }
       } catch {
         host.debug('codex: native daemon could not rejoin the retained thread')
         return undefined
@@ -189,7 +192,7 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
         }
       }
     }
-    return { hub, release, cwd, executable, config, auth, channels, catalogSource: catalogSource(settings.env, hub.info?.codexHome), ...(startNotices === undefined ? {} : { startNotices }), ...(rejoinNativeDaemon === undefined ? {} : { rejoinNativeDaemon }) }
+    return { hub, release, cwd, executable, config, auth, channels, channelModels, catalogSource: catalogSource(settings.env, hub.info?.codexHome), ...(startNotices === undefined ? {} : { startNotices }), ...(rejoinNativeDaemon === undefined ? {} : { rejoinNativeDaemon }) }
   } catch (error) {
     release()
     host.debug(`codex: app-server start failed (${errorText(error)})`)

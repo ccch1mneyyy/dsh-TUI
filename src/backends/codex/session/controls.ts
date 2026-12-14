@@ -137,7 +137,7 @@ export function createCodexControls(deps: ControlsDeps) {
     models: {
       list: models,
       current: () => ({ model: settings.model }),
-      display: () => deps.actualModel?.(settings.model),
+      display: () => settings.model,
       async set(ref) {
         await models()
         const model = deps.actualModel?.(ref.model) ?? ref.model

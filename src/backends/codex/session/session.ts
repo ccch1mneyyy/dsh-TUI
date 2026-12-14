@@ -99,8 +99,11 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   const { hub } = deps
   const clock = deps.clock ?? REAL_CLOCK
   const debug = deps.host.debug
+  const channelModels = { ...deps.channelModels }
+  const actualModel = (id: string): string => Object.hasOwn(channelModels, id) ? channelModels[id]! : id
   const prefs = deps.prefs.read()
-  const startOverrides = resolveCodexStartOptions(prefs, deps.config, deps.host.sandboxAvailable, deps.host.mcpServers)
+  const startPrefs = prefs.model === undefined ? prefs : { ...prefs, model: actualModel(prefs.model) }
+  const startOverrides = resolveCodexStartOptions(startPrefs, deps.config, deps.host.sandboxAvailable, deps.host.mcpServers)
 
   // Traffic for a resumed thread can arrive before the resume answers; it is
   // held until the replay fixed the numbering.
@@ -268,8 +271,8 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     hub, prefs: deps.prefs, ctx, settings, cwd: opened.cwd,
     threadId: () => threadId, busy: () => input.busy(), emit, submitText, debug,
     ...(deps.auth === undefined ? {} : { account: () => deps.auth!.account() }),
-    mappedModels: () => Object.entries(deps.channels?.active()?.models ?? {}).map(([id, actual]) => ({ id, label: actual })),
-    actualModel: id => deps.channels?.active()?.models?.[id] ?? id,
+    mappedModels: () => Object.entries(channelModels).map(([id, actual]) => ({ id, label: actual })),
+    actualModel,
   })
   const sideQueries = createCodexSideQuery({ hub, settings, cwd: opened.cwd, clock, threadId: () => threadId, closed: () => disposing || permanentlyLost, debug })
   const noteReviewStarted = (id: string): void => {
