@@ -15,6 +15,7 @@
  *  12. 工具卡片与图片：kind 映射、参数别名、diff/终端/搜索结果、回放与工具内图片。
  *  13. 用量：累计费用、上下文占用与 prompt 用量扩展字段，不合法的数值视为未知。
  *  14. stdio 分帧：超长整行持续丢弃至换行；合法 UTF-8、CRLF 和多行顺序保留。
+ *  15. 模型输入：展开后的文本块按序发送，typed 气泡不变，图片仍从 facade 读取。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -62,7 +63,7 @@ rl.on('line', line => {
       if (catalog === 'hang-initialize') return
       if (catalog === 'initialize-error') return send({ id: m.id, error: { code: -32603, message: 'cannot initialize' } })
       const list = catalog === 'null' ? null : catalog === 'boolean' ? true : {}
-      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: false }, ...(catalog ? { sessionCapabilities: { list } } : {}) }, agentInfo: { name: 'fake', version: '9.9.9' } } })
+      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: process.env.ACP_TEST_INPUT === '1' }, ...(catalog ? { sessionCapabilities: { list } } : {}) }, agentInfo: { name: 'fake', version: '9.9.9' } } })
     }
     case 'session/list': {
       if (catalog === 'invalid-result') return send({ id: m.id, result: {} })
@@ -93,6 +94,7 @@ rl.on('line', line => {
       cancelPrompt?.()
       return
     case 'session/prompt': {
+      if (process.env.ACP_TEST_INPUT === '1') return send({ id: m.id, result: { stopReason: 'end_turn' } })
       const text = p.prompt[0].text
       if (text === 'crash') process.exit(3)
       if (text === 'slow') { cancelPrompt = () => send({ id: m.id, result: { stopReason: 'cancelled' } }); askPermission(p.sessionId, () => {}); return }
@@ -167,6 +169,44 @@ try {
   const lent = await backend.open({ kind: 'create', cwd: dir }, { ...host, mcpServers: [{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }] })
   ok(lent.ref.sessionId === 'mcp:' + JSON.stringify([{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: [{ name: 'DSH_URL', value: 'http://127.0.0.1:1' }] }]), 'host MCP servers reach session/new as ACP stdio servers')
   await lent.dispose()
+
+  // Inspect the fake process's wire log, not a second copy of input conversion.
+  const inputTrace = join(dir, 'input.jsonl')
+  const inputBackend = createAcpBackend({ key: 'input', label: 'Input', command: process.execPath, args: [agentFile], env: { ACP_TEST_INPUT: '1', ACP_TEST_TRACE: inputTrace } })
+  const inputSession = await inputBackend.open({ kind: 'create', cwd: dir }, host)
+  try {
+    await inputSession.history()
+    const observed = record(inputSession)
+    const typed = 'Explain @source.ts'
+    const attached = '<attached-file path="source.ts">const n = 1</attached-file>'
+    const selection = '<attached-context>selected context</attached-context>'
+    const expanded = [{ type: 'text', text: typed }, { type: 'opaque', text: 'not model text' }, { type: 'text', text: attached }, { type: 'text', text: '' }, { type: 'text' }, { type: 'text', text: selection }, { type: 'text', text: ' \n' }, { type: 'text', text: attached }]
+    const cases = [
+      { label: 'expanded', text: typed, blocks: expanded, expected: [typed, attached, selection, ' \n', attached] },
+      { label: 'model-only', text: 'typed bubble', blocks: [{ type: 'text', text: 'expanded model input' }], expected: ['expanded model input'] },
+      { label: 'absent', text: 'plain input', blocks: undefined, expected: ['plain input'] },
+      { label: 'empty', text: 'empty fallback', blocks: [], expected: ['empty fallback'] },
+      { label: 'no-text', text: 'opaque fallback', blocks: [{ type: 'opaque', text: 'hidden' }, { type: 'text', text: '' }, { type: 'text' }], expected: ['opaque fallback'] },
+    ]
+    let imageReads = 0
+    const image = { id: 'input-image', width: 1, height: 1, mediaType: 'image/png', async read(signal?: AbortSignal) { signal?.throwIfAborted(); imageReads += 1; return Uint8Array.of(1, 2, 3) } }
+    for (const [index, input] of cases.entries()) {
+      const ended = observed.until('turn.end')
+      ok((await inputSession.submit({ text: input.text, blocks: input.blocks, clientMessageId: input.label, ...(index === 0 ? { images: [image] } : {}) }, 'turn')).accepted, input.label + ': input accepted')
+      await ended
+      const prompts = readFileSync(inputTrace, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { method: string; params: { prompt: unknown[] } }).filter(row => row.method === 'session/prompt')
+      ok(prompts.length === index + 1, input.label + ': exactly one wire prompt per submission')
+      assert.deepEqual(prompts[index]?.params.prompt, [...input.expected.map(text => ({ type: 'text', text })), ...(index === 0 ? [{ type: 'image', data: 'AQID', mimeType: 'image/png' }] : [])], input.label + ': model-facing text blocks reach the agent in order without duplication')
+      checks += 1
+      const users = observed.events.filter(event => event.type === 'user.message' && event.id === input.label)
+      ok(users.length === 1 && users[0]?.text === input.text, input.label + ': typed user bubble stays unchanged')
+      assert.deepEqual(users[0]?.blocks, input.blocks ?? [{ type: 'text', text: input.text }], input.label + ': recorded blocks remain the original input')
+      checks += 1
+    }
+    ok(imageReads === 1, 'the image facade is read once alongside expanded text')
+  } finally {
+    await inputSession.dispose()
+  }
 
   // 1. open
   const session = await backend.open({ kind: 'create', cwd: dir }, host)
