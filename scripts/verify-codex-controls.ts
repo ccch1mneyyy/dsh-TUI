@@ -240,6 +240,8 @@ await scenario('approval mode without a sandbox survives settings and reconnect'
     check('phone approval selection sends and remembers the preset', [f.last(CLIENT.threadSettingsUpdate).approvalPolicy, object(f.last(CLIENT.threadSettingsUpdate).sandboxPolicy).type, f.prefs.read().mode], ['untrusted', 'dangerFullAccess', 'auto'])
     await f.notify(NOTIFY.threadSettingsUpdated, { threadSettings: { approvalPolicy: 'untrusted', sandboxPolicy: { type: 'dangerFullAccess' } } })
     check('phone settings notification preserves approval mode', modes.current(), 'auto')
+    await f.notify(NOTIFY.configWarning, { summary: 'bubblewrap is unavailable' })
+    check('approval mode does not advise disabling its approvals for bubblewrap', f.events.some(event => event.type === 'notice' && event.key === 'codex-bwrap'), false)
     await f.submit('first')
     await modes.set('auto')
     await f.complete('turn-1')
@@ -252,6 +254,16 @@ await scenario('approval mode without a sandbox survives settings and reconnect'
     await f.fake.waitForRequest(CLIENT.threadResume)
     await settle()
     check('phone approval reconnect keeps its wire policy and display', [f.last(CLIENT.threadResume).approvalPolicy, f.last(CLIENT.threadResume).sandbox, modes.current()], ['untrusted', 'danger-full-access', 'auto'])
+  } finally { await f.close() }
+})
+
+await scenario('an existing phone read-only choice remains intact across Plan', async () => {
+  const f = await fixture({ sandboxAvailable: false, prefs: { mode: 'read-only' }, answer: threadAnswer({ approvalPolicy: 'on-request', sandbox: { type: 'readOnly' } }) })
+  try {
+    const modes = f.session.capabilities.modes!
+    await modes.set('plan')
+    await modes.set('read-only')
+    check('leaving Plan preserves explicit read-only without reselecting its sandbox', [modes.current(), f.prefs.read().mode, Object.hasOwn(f.last(CLIENT.threadSettingsUpdate), 'sandboxPolicy')], ['read-only', 'read-only', false])
   } finally { await f.close() }
 })
 
