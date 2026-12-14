@@ -250,7 +250,7 @@ export class AcpTranslator {
     const events: AgentEvent[] = appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
     const terminal = tool.status === 'completed' || tool.status === 'failed'
     // Raw output alone may still be followed by the formatted content (pi-acp).
-    if (this.live && terminal && text !== '') {
+    if (this.live && terminal && (tool.content?.length ?? 0) > 0) {
       events.push(this.settle(call.toolCallId, tool, { kind: 'completed' }))
       this.tools.delete(call.toolCallId)
     }

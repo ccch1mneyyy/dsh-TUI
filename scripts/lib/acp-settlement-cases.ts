@@ -49,7 +49,7 @@ export function verifyAcpToolSettlement(): number {
   // Actual content need not contain text: image and terminal-only results
   // finish the live card as soon as their terminal status is known.
   const nonText: readonly AcpToolCallContent[] = [
-    { type: 'content', content: { type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' } },
+    { type: 'content', content: { type: 'image', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0N8AAAAASUVORK5CYII=', mimeType: 'image/png' } },
     { type: 'terminal', terminalId: 'terminal-1' },
     { type: 'diff', path: 'file.txt', newText: 'new' },
   ]
