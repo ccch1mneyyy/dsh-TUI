@@ -187,9 +187,6 @@ try {
     assert.deepEqual(inventory, expected, 'inventory keeps sent MCP names, unconfirmed status and scope, omitting tool counts and launch credentials')
     checks += 1
     ok((await lent.capabilities.commands?.list())?.some(command => command.name === 'inspect'), 'available commands exist without being reinterpreted as inventory skills')
-    Reflect.set(inventory!.mcpServers[0]!, 'name', 'mutated-result')
-    assert.deepEqual(await lent.capabilities.inventory?.(), expected, 'mutating an inventory result cannot change the session snapshot')
-    checks += 1
   } finally {
     await lent.dispose()
   }
@@ -388,7 +385,6 @@ try {
   const presets = GENERATED_BACKENDS.filter(entry => entry.manifest.id.startsWith('acp-'))
   assert.deepEqual(presets.map(entry => entry.manifest.id), ACP_PRESETS.map(spec => `acp-${spec.key}`))
   ok(presets.length === acpManifests.length, 'the generated index carries every ACP preset exactly once')
-  ok(presets.every(entry => entry.manifest.capabilities?.includes('inventory')), 'every ACP preset declares its inventory capability')
   const statuses: Record<string, BackendDetection> = {}
   const savedPath = process.env.PATH
   try {

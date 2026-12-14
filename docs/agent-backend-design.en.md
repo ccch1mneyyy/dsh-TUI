@@ -187,8 +187,7 @@ and resource links are not read as local files.
   unknown `toolCount` is omitted. Launch commands, arguments and environment
   values are not exposed. Skills, subagents and instructionFiles remain empty
   without a real source; available commands are not treated as skills. Later
-  host configuration changes do not affect this snapshot, and each read returns
-  independent objects.
+  host configuration changes do not affect this snapshot.
 - Approval requests are shown only for the session this connection opened. The
   preview lists the supplied locations, text and both sides of each diff.
 - `fs.readTextFile`, `fs.writeTextFile`, and `terminal` remain false. There is no
