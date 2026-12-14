@@ -50,6 +50,11 @@ import { verifyAcpAgy } from './lib/acp-agy-checks.js'
 import { verifyAcpAgyModes } from './lib/acp-agy-mode-checks.js'
 
 const FAKE_AGENT = String.raw`
+if (process.argv.includes('--version')) {
+  console.log(require('node:fs').readFileSync(process.env.ACP_TEST_VERSION, 'utf8'))
+  process.exit(0)
+}
+if (process.env.ACP_TEST_BOOT_TRACE) require('node:fs').appendFileSync(process.env.ACP_TEST_BOOT_TRACE, process.pid + '\n')
 const rl = require('node:readline').createInterface({ input: process.stdin })
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
@@ -320,17 +325,23 @@ try {
   ok(resumed.status === 'disposed', 'an exited agent leaves the session disposed')
   ok(!(await resumed.submit({ text: 'x', clientMessageId: 'c5' }, 'turn')).accepted, 'a disposed session refuses input')
 
-  // 7. Offline catalog: detection never creates a session; each query owns its process.
+  // 7. Discovery stays lazy; unsupported agents are remembered without new processes.
   const traceFile = join(dir, 'catalog-trace.jsonl')
   writeFileSync(traceFile, '')
-  const catalogBackend = (mode?: string) => createAcpBackend({
+  const bootsFile = join(dir, 'catalog-boots.txt')
+  writeFileSync(bootsFile, '')
+  const boots = (): string[] => readFileSync(bootsFile, 'utf8').trim().split('\n').filter(Boolean)
+  const catalogBackend = (mode?: string, versionFile?: string) => createAcpBackend({
     key: 'catalog', label: 'Catalog', command: process.execPath, args: [agentFile],
-    env: { ACP_TEST_TRACE: traceFile, ...(mode === undefined ? {} : { ACP_TEST_CATALOG: mode }) },
+    env: { ACP_TEST_TRACE: traceFile, ACP_TEST_BOOT_TRACE: bootsFile, ...(mode === undefined ? {} : { ACP_TEST_CATALOG: mode }), ...(versionFile === undefined ? {} : { ACP_TEST_VERSION: versionFile }) },
+    ...(versionFile === undefined ? {} : { versionArgs: [agentFile, '--version'] }),
   })
   const trace = (): { pid: number; method: string; params: Record<string, unknown> }[] => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
   const listing = catalogBackend('supported')
-  ok(listing.catalog === undefined, 'no catalog is advertised before capability discovery')
-  ok((await listing.detect(host)).installed && listing.catalog !== undefined, 'a list capability exposes the catalog before opening a session')
+  ok(listing.catalog === undefined, 'no catalog is advertised before executable discovery')
+  ok((await listing.detect(host)).installed && listing.catalog !== undefined, 'an installed agent exposes its catalog before capability discovery')
+  assert.deepEqual(boots(), [], 'detection does not start an ACP agent')
+  checks += 1
   const partials: string[][] = []
   const rows = await listing.catalog!.list({ cwd: '/scope' }, rows => { partials.push(rows.map(row => row.id)) })
   ok(rows.length === 3 && partials.map(rows => rows.length).join() === '2,3', 'pagination publishes cumulative rows and deduplicates session IDs')
@@ -345,10 +356,37 @@ try {
   const beforeDefault = trace().length
   await listing.catalog!.list()
   ok(trace().slice(beforeDefault).filter(row => row.method === 'session/list').every(row => row.params.cwd === host.cwd), 'an unscoped listing filters by the host cwd')
-  for (const mode of [undefined, 'null', 'boolean', 'initialize-error']) {
+  for (const mode of [undefined, 'null', 'boolean']) {
     const unsupported = catalogBackend(mode)
-    ok((await unsupported.detect(host)).installed && unsupported.catalog === undefined, `no catalog after an unsupported or failed handshake (${mode ?? 'absent'})`)
+    const before = boots().length
+    ok((await unsupported.detect(host)).installed && unsupported.catalog !== undefined && boots().length === before, `detection does not probe list support (${mode ?? 'absent'})`)
+    assert.deepEqual(await unsupported.catalog!.list(), [], 'an unsupported catalog is empty')
+    await unsupported.detect(host)
+    assert.deepEqual(await unsupported.catalog!.list(), [], 'unsupported discovery survives repeated detection')
+    ok(boots().length === before + 1, 'negative capability caching avoids a second agent process')
+    checks += 2
   }
+  const failed = catalogBackend('initialize-error')
+  await failed.detect(host)
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const before = boots().length
+    await assert.rejects(failed.catalog!.list(), /cannot initialize/u)
+    ok(boots().length === before + 1, 'an initialization failure is not cached as missing capability')
+    checks += 1
+  }
+  const versionFile = join(dir, 'catalog-version.txt')
+  writeFileSync(versionFile, '1.2.3')
+  const versioned = catalogBackend(undefined, versionFile)
+  const beforeVersion = boots().length
+  ok((await versioned.detect(host)).version === '1.2.3' && boots().length === beforeVersion, 'version detection does not also initialize the agent')
+  await versioned.catalog!.list()
+  await versioned.detect(host)
+  await versioned.catalog!.list()
+  ok(boots().length === beforeVersion + 1, 'the same executable and version share a negative discovery result')
+  writeFileSync(versionFile, '1.2.4')
+  ok((await versioned.detect(host)).version === '1.2.4', 'detection observes a changed executable version')
+  await versioned.catalog!.list()
+  ok(boots().length === beforeVersion + 2, 'a new executable version needs its own discovery result')
   const repeated = catalogBackend('repeated-cursor')
   await repeated.detect(host)
   await assert.rejects(repeated.catalog!.list(), /repeated cursor/u)
@@ -369,10 +407,13 @@ try {
   const stalledDetection = catalogBackend('hang-initialize')
   mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    const detection = stalledDetection.detect(host)
+    const before = boots().length
+    ok((await stalledDetection.detect(host)).installed && boots().length === before, 'even an agent with a stalled handshake is detected without starting it')
+    const listing = stalledDetection.catalog!.list()
     await new Promise<void>(resolve => setImmediate(resolve))
     mock.timers.tick(10_000)
-    ok((await detection).installed && stalledDetection.catalog === undefined, 'a timed-out handshake never throws from detect')
+    await assert.rejects(listing, /timed out/u)
+    checks += 1
   } finally {
     mock.timers.reset()
   }
@@ -381,6 +422,15 @@ try {
   ok([...new Set(calls.map(row => row.pid))].every(pid => {
     try { process.kill(pid, 0); return false } catch { return true }
   }), 'successful and failed catalog processes are gone when the operation settles')
+
+  const primed = catalogBackend()
+  await primed.detect(host)
+  const primeSession = await primed.open({ kind: 'create', cwd: dir }, host)
+  await primeSession.dispose()
+  const afterSession = boots().length
+  assert.deepEqual(await primed.catalog!.list(), [], 'a real session initialization also populates discovery')
+  ok(boots().length === afterSession, 'known unsupported discovery does not launch a probe after a session closes')
+  checks += 1
 
   // 11. TUI identities stay filename-safe without changing the headless API.
   ok(backend.launch === undefined, 'a headless custom agent does not claim a TUI launch id')
