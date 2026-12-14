@@ -89,7 +89,10 @@ export class AcpConnection {
     this.child.stdout?.setEncoding('utf8')
     this.child.stdout?.on('data', lines(line => this.receive(line)))
     this.child.stderr?.setEncoding('utf8')
-    this.child.stderr?.on('data', lines(line => handlers.stderr(line)))
+    const stderr = lines(line => handlers.stderr(line))
+    this.child.stderr?.on('data', stderr)
+    // A last line without a newline (a message just before exiting) still counts.
+    this.child.stderr?.on('end', () => stderr('\n'))
     this.child.stdin?.on('error', () => undefined)
     this.child.on('error', error => this.finish({ code: null, signal: null, error }))
     this.child.on('exit', (code, signal) => this.finish({ code, signal }))

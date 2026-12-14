@@ -120,6 +120,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
+    }, result => {
+      // The agent answers with the version it chose; a different one cannot be spoken here.
+      if (result?.protocolVersion !== ACP_PROTOCOL_VERSION) throw new Error(`${backendId} answered with ACP protocol version ${String(result?.protocolVersion)}; this client supports ${ACP_PROTOCOL_VERSION}`)
     }), SETUP_TIMEOUT_MS, 'initialize')
   // ACP's stdio server shape; every ACP agent must accept stdio servers.
   const mcpServers = (host.mcpServers ?? []).map(server => ({
@@ -132,7 +135,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     init = await initialize(connection)
     if (target.kind === 'create') {
       await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers }, state => {
-        sessionId = state.sessionId ?? ''
+        sessionId = typeof state.sessionId === 'string' ? state.sessionId : ''
         translator = new AcpTranslator(sessionId)
         emit(config.seed(state))
       }), SETUP_TIMEOUT_MS, 'session/new')
