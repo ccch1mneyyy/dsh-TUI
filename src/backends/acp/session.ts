@@ -251,7 +251,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     async submit(input: AgentInput, placement: SubmitPlacement) {
       if (status === 'disposed') return { accepted: false, reason: 'disposed', dropped: true }
-      if (status !== 'idle' || authentication?.busy || placement === 'steer' || placement === 'followup') return { accepted: false, reason: 'busy', dropped: true }
+      if (status !== 'idle' || authentication?.busy || placement === 'steer') return { accepted: false, reason: 'busy', dropped: true }
       // Claim the session before the first await, so a second submission in
       // the same tick is refused too.
       status = 'running'
