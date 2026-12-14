@@ -69,6 +69,11 @@ export function agyAuthStderr(launch: AcpLaunch, line: string): string {
   return key ? line.split(key).join('[redacted]') : line
 }
 
+/** The agent's observed output format must define the URL source before use. */
+export function agyAuthLink(_output: unknown): string | undefined {
+  return undefined
+}
+
 export function requireAgyAuthMethod(init: AcpInitializeResult, methodId: string): void {
   if (!acpAuthMethods(init.authMethods).some(method => method.id === methodId && supportsAcpAuthenticate(method))) {
     throw new Error('The agent did not advertise the requested authentication method')
@@ -84,7 +89,7 @@ export function supportsAgyLogout(init: AcpInitializeResult): boolean {
  * fresh process with this launch, and respect cancellation before adopting it. */
 export async function authenticateAgy(methodId: string, launch: AcpLaunch, host: BackendHost, ask: AcpAuthAsk,
   emit: (events: readonly AgentEvent[]) => void,
-  run: (launch: AcpLaunch, methodId: string, signal: AbortSignal, confirmed: () => () => void) => Promise<void>,
+  run: (launch: AcpLaunch, methodId: string, signal: AbortSignal, confirmed: () => () => void, offerLink: (link: string) => void) => Promise<void>,
 ): Promise<boolean> {
   const text = (key: Parameters<typeof acpText>[1]) => acpText(host.locale(), key)
   let authenticatedLaunch: AcpLaunch
@@ -118,7 +123,7 @@ export async function authenticateAgy(methodId: string, launch: AcpLaunch, host:
       finished = true
       // The owner retires old work before notifying synchronous UI listeners.
       return waiting.withdraw
-    })
+    }, waiting.setLink)
     if (controller.signal.aborted) return false
     return true
   } catch (error) {
