@@ -121,16 +121,23 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
     }), SETUP_TIMEOUT_MS, 'initialize')
+  // ACP's stdio server shape; every ACP agent must accept stdio servers.
+  const mcpServers = (host.mcpServers ?? []).map(server => ({
+    name: server.name,
+    command: server.command,
+    args: [...server.args],
+    env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+  }))
   try {
     init = await initialize(connection)
     if (target.kind === 'create') {
-      await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] }, state => {
+      await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers }, state => {
         sessionId = state.sessionId ?? ''
         translator = new AcpTranslator(sessionId)
         emit(config.seed(state))
       }), SETUP_TIMEOUT_MS, 'session/new')
     } else {
-      const params = { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] }
+      const params = { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers }
       // Replay ends, and the setup state applies, where the response arrives:
       // after the replayed updates and before any later notification.
       const loaded = (state: AcpSessionState): void => emit([...translator.replayEnd(), ...config.seed(state)])

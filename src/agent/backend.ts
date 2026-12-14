@@ -132,9 +132,21 @@ export interface BackendTokenStore {
  *  domain contract does not depend on the host dictionary module). */
 export type BackendLocale = 'zh' | 'en'
 
+/** A stdio MCP server the host lends the sessions it opens. */
+export interface HostMcpServer {
+  readonly name: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+}
+
 /** Host services a backend may use while detecting or opening. */
 export interface BackendHost {
   readonly cwd: string
+  /** MCP servers every session opened through this host gets: how an agent
+   *  reaches the host's own tools (asking DSH, for one). A backend that
+   *  cannot hand servers to its agent leaves them out. */
+  readonly mcpServers?: readonly HostMcpServer[]
   /**
    * A directory of this backend's own, under the TUI's data directory
    * (`~/.dsh-tui/backends/<id>`): where its prefs, stores and caches belong.

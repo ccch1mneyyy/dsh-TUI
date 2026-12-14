@@ -74,6 +74,7 @@ rl.on('line', line => {
       ], nextCursor: null } })
     }
     case 'session/new':
+      if (p.mcpServers.length > 0) return send({ id: m.id, result: { sessionId: 'mcp:' + JSON.stringify(p.mcpServers) } })
       return send({ id: m.id, result: { sessionId: 's1', models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'Model One' }, { modelId: 'm2', name: 'Model Two' }] }, modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }] } } })
     case 'session/load':
       update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hel' } })
@@ -150,6 +151,11 @@ function record(session: AgentSession): { events: AgentEvent[]; until(type: Agen
 try {
   checks += verifyAcpToolSettlement()
   ok(backend.id === 'acp:fake', 'the backend id is acp:<key>')
+
+  // 0. the host's MCP servers reach the agent in ACP's stdio shape
+  const lent = await backend.open({ kind: 'create', cwd: dir }, { ...host, mcpServers: [{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }] })
+  ok(lent.ref.sessionId === 'mcp:' + JSON.stringify([{ name: 'dsh', command: 'node', args: ['mcp.mjs'], env: [{ name: 'DSH_URL', value: 'http://127.0.0.1:1' }] }]), 'host MCP servers reach session/new as ACP stdio servers')
+  await lent.dispose()
 
   // 1. open
   const session = await backend.open({ kind: 'create', cwd: dir }, host)
