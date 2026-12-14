@@ -358,6 +358,8 @@ export interface SessionCapabilities {
     /** A backend-owned login flow; the optional callback offers host OAuth
      * sign-in and reports whether a credential was saved. */
     login?(loginOAuth?: () => Promise<boolean>): Promise<void>
+    /** Explicit backend-owned sign-out, separate from the host OAuth store. */
+    logout?(): Promise<void>
     reconnect(): Promise<void>
   }
   /**

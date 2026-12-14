@@ -14,6 +14,7 @@ import { spawnCommand } from '../shared/spawn-command.js'
 import { createAcpCatalog, supportsAcpList, withAcpAgent } from './catalog.js'
 import { openAcpSession } from './session.js'
 import { acpSessionPrefs } from './prefs.js'
+import { openAgyAuthenticationProcess, type AgyAuthentication } from './agy-auth.js'
 
 export { ACP_PRESETS } from './manifest.js'
 
@@ -28,6 +29,13 @@ export interface AcpAgentSpec {
   readonly versionArgs?: readonly string[]
   /** How to install or sign in (shown when not installed). */
   readonly hint?: string
+}
+
+/** Headless Antigravity login before session/new can demand authentication. */
+export async function openAgyAuthentication(spec: AcpAgentSpec, host: BackendHost, signal?: AbortSignal): Promise<AgyAuthentication> {
+  if (spec.key !== 'agy') throw new Error('This authentication entry is for the agy ACP agent')
+  const command = await which(spec.command, host.cwd, { ...process.env, ...spec.env }) ?? spec.command
+  return openAgyAuthenticationProcess({ command, args: spec.args, cwd: host.cwd, ...(spec.env ? { env: spec.env } : {}) }, host, signal)
 }
 
 /** The executable spawn would start with this cwd and env, or undefined. */
@@ -113,7 +121,7 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
       // A target can use a different cwd than detect; relative commands and
       // PATH entries must be resolved again for the process being opened.
       const command = await which(spec.command, cwd, { ...process.env, ...spec.env }) ?? spec.command
-      return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host)
+      return openAcpSession(id, { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }, target, host, spec.key)
     },
   }
 }

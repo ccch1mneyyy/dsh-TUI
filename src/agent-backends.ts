@@ -23,3 +23,5 @@ export { fileCodexChannels, validateCodexBaseUrl } from './backends/codex/channe
 export { fileCodexPrefs } from './backends/codex/prefs.js'
 export { channelProfileSlug } from './backends/shared/channel-slug.js'
 export { channelTokenRef, fileChannelTokens } from './backends/shared/channel-tokens.js'
+export { openAgyAuthentication } from './backends/acp/backend.js'
+export type { AgyAuthentication, AgyAuthMethodView } from './backends/acp/agy-auth.js'
