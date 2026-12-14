@@ -2,7 +2,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import type { SessionPreview } from '../../agent/backend.js'
-import { sessionPreview } from '../../agent/session-preview.js'
+import { conversation, sessionPreview } from '../../agent/session-preview.js'
 import { parseJsonl, type JsonRecord } from '../shared/jsonl.js'
 import { rec, str } from './narrow.js'
 import { replayClaudeTranscript } from './replay.js'
@@ -166,9 +166,6 @@ export function previewClaudeSession(sessionId: string, cwd: string, limit: numb
       settled.add(event.callId)
     }
   }
-  const prior = replayClaudeTranscript(chain.omitted, { cwd: directory }).events
-  const hasEarlier = prior.some(event => event.type === 'tool.call' || event.type === 'tool.result'
-    || (event.type === 'user.message' && event.source !== 'injected')
-    || (event.type === 'assistant.message' && event.canonical && ((event.images?.length ?? 0) > 0 || event.blocks.some(block => (block.text?.trim() ?? '') !== '' || block.type === 'image'))))
+  const hasEarlier = replayClaudeTranscript(chain.omitted, { cwd: directory }).events.some(conversation)
   return sessionPreview(replay.events, limit, hasEarlier)
 }

@@ -7,7 +7,8 @@ export function previewLimit(value = 200): number {
   return value
 }
 
-function conversation(event: AgentEvent): boolean {
+/** Conversation content, as opposed to metadata, for `hasEarlier`. */
+export function conversation(event: AgentEvent): boolean {
   switch (event.type) {
     case 'user.message':
       return event.source !== 'injected' && (event.text.trim() !== '' || (event.images?.length ?? 0) > 0
