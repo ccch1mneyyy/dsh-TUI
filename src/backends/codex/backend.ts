@@ -59,12 +59,13 @@ export interface CodexRuntimeOptions {
 /** Acquire the same platform runtime for open/resume/catalog. Tests replace
  * only the process, executable discovery and profile file, not the plumbing. */
 export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost, options: CodexRuntimeOptions = {}): Promise<CodexRuntime> {
-  const env = options.env ?? process.env
+  // Keep this launch's environment and profile across executable discovery.
+  const env = { ...(options.env ?? process.env) }
+  const channels = createCodexChannelsRuntime({ store: options.channels ?? (host.dataDir === undefined ? memoryCodexChannels() : fileCodexChannels(host.dataDir, host.debug)), tokens: host.tokenStore, env })
+  const profile = channels.active()
   const executable = options.executable ?? await resolveCodexExecutable(env)
   if (executable === undefined) throw new Error(codexText('codex-not-installed'))
   if (!codexVersionSupported(executable.version)) throw new Error(codexText('codex-too-old', { version: executable.version ?? '', min: MIN_CODEX_VERSION }))
-  const channels = createCodexChannelsRuntime({ store: options.channels ?? (host.dataDir === undefined ? memoryCodexChannels() : fileCodexChannels(host.dataDir, host.debug)), tokens: host.tokenStore, env })
-  const profile = channels.active()
   const launch = codexChannelLaunch(profile, host.tokenStore)
   const channelModels = { ...profile?.models }
   const credential = launch.provider === undefined ? host.oauthCredential?.(CODEX_OAUTH_PROVIDER) : undefined
