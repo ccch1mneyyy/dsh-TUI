@@ -96,7 +96,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       if (permissions.size > 0) setStatus('requires-action')
     })
   }
-  const stderr = (line: string): void => host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`)
+  const stderr = (line: string): void => host.stderr ? host.stderr(line) : host.debug(`${backendId}: ${line}`)
 
   const connection = new AcpConnection(launch, {
     notification,
