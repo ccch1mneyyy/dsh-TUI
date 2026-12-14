@@ -148,8 +148,8 @@ export async function verifyAcpResume(): Promise<number> {
     ok((await session.submit({ text: 'continue', clientMessageId: 'next' }, 'turn')).accepted, 'a resumed session accepts its next prompt')
     await done
     ok(live.some(e => e.type === 'turn.start' && e.turn === 2), 'the live translator continues replay turn numbering')
-    const previousSeq = Math.max(...seed.flatMap(event => 'seq' in event ? [event.seq] : []))
-    ok(live.filter(event => 'seq' in event).every(event => event.seq > previousSeq), 'all live sequence numbers follow the replay seed')
+    const previousSeq = Math.max(...seed.flatMap(event => 'seq' in event ? [event.seq ?? Number.NaN] : []))
+    ok(live.every(event => !('seq' in event) || (event.seq !== undefined && event.seq > previousSeq)), 'all live sequence numbers follow the replay seed')
     await session.dispose()
 
     const only = scenario('resume-only')

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { resumeTargetFromArgv } from '../../src/sessionHistory.js'
@@ -68,7 +68,8 @@ export function verifyAcpResumeCommand(resumeCommand: (id: string) => string, di
     // directory (NoDefaultCurrentDirectoryInExePath) and reach a real install.
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH')), PATH: bin }
     for (const [id, line] of lines) {
-      const stdout = execFileSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', line], { cwd: bin, env, encoding: 'utf8', windowsVerbatimArguments: true })
+      const options: SpawnSyncOptionsWithStringEncoding = { cwd: bin, env, encoding: 'utf8', windowsVerbatimArguments: true }
+      const stdout = execFileSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', line], options)
       const argv: string[] = JSON.parse(stdout.trim())
       assert.equal(resumeTargetFromArgv(argv, () => undefined), id)
       checks += 1

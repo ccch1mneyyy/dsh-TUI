@@ -101,7 +101,8 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
       ok((await session.submit({ text, clientMessageId: text }, 'turn')).accepted, `${text}: the prompt is accepted`)
       await done
       const turn = events.slice(from)
-      const userTurn = turn.find(event => event.type === 'turn.start' && event.origin === 'user')?.turn
+      const userStart = turn.find(event => event.type === 'turn.start' && event.origin === 'user')
+      const userTurn = userStart?.type === 'turn.start' ? userStart.turn : undefined
       const end = turn.findIndex(event => event.type === 'turn.end' && event.turn === userTurn)
       const next = turn.findIndex(event => event.type === 'turn.start' && event.origin === 'system')
       const closing = turn[end]
