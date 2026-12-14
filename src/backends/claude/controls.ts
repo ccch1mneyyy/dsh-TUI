@@ -330,8 +330,8 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
           ...(input.baseUrl === undefined ? { ...(current?.baseUrl === undefined ? {} : { baseUrl: current.baseUrl }) } : input.baseUrl === '' ? {} : { baseUrl: input.baseUrl }),
           ...(storedTokenRef === undefined ? {} : { tokenRef: storedTokenRef }),
           ...(input.env === undefined ? { ...(current?.env === undefined ? {} : { env: current.env }) } : Object.keys(input.env).length === 0 ? {} : { env: input.env }),
-          ...(input.models === undefined ? { ...(current?.models === undefined ? {} : { models: current.models }) } : input.models),
-          ...(input.tiers === undefined ? { ...(current?.tiers === undefined ? {} : { tiers: current.tiers }) } : input.tiers),
+          ...(input.models === undefined ? { ...(current?.models === undefined ? {} : { models: current.models }) } : { models: input.models }),
+          ...(input.tiers === undefined ? { ...(current?.tiers === undefined ? {} : { tiers: current.tiers }) } : { tiers: input.tiers }),
         }
         deps.channels.save(profile)
         return profileView(profile, deps.tokens)
