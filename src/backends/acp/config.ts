@@ -27,20 +27,39 @@ function readSelect(value: unknown): Select | undefined {
   return { id: value.id, category: value.category, current: value.currentValue, options }
 }
 
+/** A mode this client adds to the agent's own: every permission request is allowed here. */
+export interface AcpBypassMode {
+  readonly option: ModeOption
+  /** The agent's own mode to run on when offered, so it asks as little as it can. */
+  readonly under: string
+}
+
+export interface AcpConfigExtras {
+  readonly bypass?: AcpBypassMode
+  /** A mode picked through `modes.set`, once it is in place. */
+  readonly picked?: (id: string) => void
+}
+
 export class AcpConfig {
   private options: readonly Select[] | undefined
   private legacyModes: AcpModeState | null | undefined
   private legacyModels: AcpModelState | null | undefined
   private modeId: string | undefined
   private modelId: string | undefined
+  private bypassing = false
+  private picked: string | undefined
 
   constructor(
     private readonly request: (method: string, params: Record<string, unknown>, receive?: (result: unknown) => void) => Promise<unknown>,
     private readonly emit: (events: readonly AgentEvent[]) => void,
+    private readonly extras: AcpConfigExtras = {},
   ) {}
 
   /** The last observed model remains known even if its selector disappears. */
   get model(): string | undefined { return this.modelId }
+
+  /** The bypass mode is current: permission requests are answered with allow here. */
+  get bypassed(): boolean { return this.bypassing }
 
   seed(state: AcpSessionState): readonly AgentEvent[] {
     // A later setup response may omit previously observed selectors.
@@ -51,7 +70,7 @@ export class AcpConfig {
     const events = this.replace(state.configOptions, 'resume')
     const currentModel = this.find('model')
     if (currentModel !== undefined) this.modelId = currentModel.current
-    if (this.options === undefined && this.modeId !== undefined) events.push({ type: 'mode.changed', modeId: this.modeId })
+    if (this.options === undefined && this.modeId !== undefined) events.push({ type: 'mode.changed', modeId: this.shown(this.modeId) })
     return events
   }
 
@@ -61,26 +80,73 @@ export class AcpConfig {
     // Once config options are supplied, the older modes API is redundant.
     if (this.options !== undefined || typeof update.currentModeId !== 'string') return []
     this.modeId = update.currentModeId
-    return [{ type: 'mode.changed', modeId: this.modeId }]
+    return [{ type: 'mode.changed', modeId: this.shown(this.modeId) }]
   }
 
   get modes(): SessionCapabilities['modes'] {
     if (this.find('mode') === undefined && (this.options !== undefined || !this.legacyModes)) return undefined
+    const bypass = this.extras.bypass
     return {
-      list: () => this.find('mode')?.options ?? (this.options === undefined ? this.legacyModes?.availableModes.map(mode => ({
-        id: mode.id, label: mode.name, ...(mode.description ? { description: mode.description } : {}),
-      })) ?? [] : []),
-      current: () => this.find('mode')?.current ?? (this.options === undefined ? this.modeId ?? '' : ''),
+      list: () => bypass === undefined ? this.agentModes() : [...this.agentModes(), bypass.option],
+      // Bypass is entered by an explicit pick only.
+      ...(bypass === undefined ? {} : { cycle: () => this.agentModes() }),
+      current: () => this.shown(this.agentMode()),
       set: async id => {
-        if (this.options !== undefined) return this.set('mode', id)
-        if (!this.legacyModes) throw new Error('ACP session modes are unavailable')
-        await this.request('session/set_mode', { modeId: id }, () => {
-          if (this.options !== undefined) return
-          this.modeId = id
-          this.emit([{ type: 'mode.changed', modeId: id }])
-        })
+        await this.pick(id)
+        this.extras.picked?.(id)
       },
     }
+  }
+
+  /**
+   * A new agent process starts on its own default mode: put back [picked],
+   * by default the mode last picked here. Nothing is sent when the agent
+   * already runs it.
+   */
+  async restore(picked = this.picked): Promise<void> {
+    if (picked !== undefined && this.modes?.list().some(mode => mode.id === picked)) await this.pick(picked)
+  }
+
+  private agentModes(): readonly ModeOption[] {
+    return this.find('mode')?.options ?? (this.options === undefined ? this.legacyModes?.availableModes.map(mode => ({
+      id: mode.id, label: mode.name, ...(mode.description ? { description: mode.description } : {}),
+    })) ?? [] : [])
+  }
+
+  private agentMode(): string {
+    return this.find('mode')?.current ?? (this.options === undefined ? this.modeId ?? '' : '')
+  }
+
+  /** The mode the session reports: bypass, while it is on, whatever the agent runs under it. */
+  private shown(agentMode: string): string {
+    return this.bypassing && this.extras.bypass !== undefined ? this.extras.bypass.option.id : agentMode
+  }
+
+  private async pick(id: string): Promise<void> {
+    const bypass = this.extras.bypass
+    const bypassing = bypass !== undefined && id === bypass.option.id
+    const agentMode = !bypassing ? id : this.agentModes().some(mode => mode.id === bypass.under) ? bypass.under : undefined
+    const was = this.bypassing
+    // Before the request: the agent's answer reports the mode picked here.
+    this.bypassing = bypassing
+    try {
+      if (agentMode !== undefined && agentMode !== this.agentMode()) await this.setAgentMode(agentMode)
+      else this.emit([{ type: 'mode.changed', modeId: this.shown(this.agentMode()) }])
+    } catch (error) {
+      this.bypassing = was
+      throw error
+    }
+    this.picked = id
+  }
+
+  private async setAgentMode(id: string): Promise<void> {
+    if (this.options !== undefined) return this.set('mode', id)
+    if (!this.legacyModes) throw new Error('ACP session modes are unavailable')
+    await this.request('session/set_mode', { modeId: id }, () => {
+      if (this.options !== undefined) return
+      this.modeId = id
+      this.emit([{ type: 'mode.changed', modeId: this.shown(id) }])
+    })
   }
 
   get effort(): SessionCapabilities['effort'] {
@@ -141,7 +207,7 @@ export class AcpConfig {
       this.modelId = model.current
       events.push({ type: 'model.changed', model: model.current, source })
     }
-    if (mode !== undefined) events.push({ type: 'mode.changed', modeId: mode.current })
+    if (mode !== undefined) events.push({ type: 'mode.changed', modeId: this.shown(mode.current) })
     if (effort !== undefined) events.push({ type: 'effort.changed', effort: effort.current })
     return events
   }

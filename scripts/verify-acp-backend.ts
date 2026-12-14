@@ -17,6 +17,7 @@
  *  14. stdio 分帧：超长整行持续丢弃至换行；合法 UTF-8、CRLF 和多行顺序保留。
  *  15. 新建后直接订阅：不先读 history 也能收到 live 事件，不重放种子。
  *  16. 模型输入：展开后的文本块按序发送、图片在后，typed 文本只作兜底，气泡不变。
+ *  17. agy 权限模式：跳过权限模式由本端自动允许；新进程（恢复、/login）后补回所选模式。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -46,6 +47,7 @@ import { verifyAcpPresentation } from './lib/acp-presentation-checks.js'
 import { verifyAcpUsage } from './lib/acp-usage-checks.js'
 import { verifyAcpFraming } from './lib/acp-framing-checks.js'
 import { verifyAcpAgy } from './lib/acp-agy-checks.js'
+import { verifyAcpAgyModes } from './lib/acp-agy-mode-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -454,6 +456,7 @@ try {
   checks += await verifyAcpRpcEnvelopes()
   checks += await verifyAcpFraming()
   checks += await verifyAcpAgy()
+  checks += await verifyAcpAgyModes()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }

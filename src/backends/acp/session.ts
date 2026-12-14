@@ -19,6 +19,7 @@ import { AcpTranslator } from './translate.js'
 import { AcpConfig } from './config.js'
 import { createAcpAuth, isAcpAuthRequired } from './auth.js'
 import { agyAuthLaunch, agyAuthStderr, authenticateAgy, logoutAgy, requireAgyAuthMethod, selectedAgyAuth, supportsAgyLogout } from './agy-auth.js'
+import { agyBypassMode, pickedAgyMode, rememberAgyMode } from './agy.js'
 import { acpText } from './text.js'
 
 const SETUP_TIMEOUT_MS = 60_000
@@ -78,7 +79,20 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
-  const config = new AcpConfig((method, params, receive) => connection.request(method, { sessionId, ...params }, receive), emit)
+  const config = new AcpConfig((method, params, receive) => connection.request(method, { sessionId, ...params }, receive), emit, agy ? {
+    bypass: agyBypassMode(host),
+    picked: id => {
+      try { rememberAgyMode(host, sessionId, id) } catch (error) { host.warn(`${backendId}: the picked mode was not saved (${errorText(error)})`) }
+    },
+  } : {})
+  /** agy runs a new process on its default mode: the one picked here goes back on. */
+  const restoreMode = async (picked?: string): Promise<void> => {
+    try {
+      await withTimeout(config.restore(picked), SETUP_TIMEOUT_MS, 'restoring the mode')
+    } catch (error) {
+      emit([{ type: 'notice', level: 'warning', text: acpText(host.locale(), 'agy-mode-restore-failed', { error: errorText(error) }) }])
+    }
+  }
   const notification = (method: string, params: unknown): void => {
     if (method !== 'session/update') return
     const { sessionId: target, update } = (params ?? {}) as { sessionId?: unknown; update?: AcpSessionUpdate | null }
@@ -93,6 +107,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     // No approval UI exists while restoring history or after the end, and an
     // approval only belongs here for the session this connection opened.
     if (status === 'starting' || status === 'disposed' || asked?.sessionId !== sessionId) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+    // Bypass mode: allowed here, once (a standing rule would outlast the mode).
+    const allow = config.bypassed ? asked.options.find(option => option.kind === 'allow_once') : undefined
+    if (allow !== undefined) return Promise.resolve({ outcome: { outcome: 'selected', optionId: allow.optionId } })
     const requestId = `${asked.toolCall.toolCallId}:${++permissionSeq}`
     return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
       const event = translator.permission(requestId, asked)
@@ -205,6 +222,10 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     await connection.close()
     throw new Error(`${backendId}: session/new returned no session id`)
   }
+  if (agy && target.kind === 'resume') {
+    await restoreMode(pickedAgyMode(host, sessionId))
+    if (disposed()) throw new Error(`${backendId}: the agent process exited while the session opened`)
+  }
 
   const head: AgentEvent[] = [{ type: 'session.ready', sessionId, cwd, model: config.model ?? '', ...(init.agentInfo?.version ? { backendVersion: init.agentInfo.version } : {}) }]
   history.unshift(...head)
@@ -242,6 +263,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])
             releaseQuestion()
           }), SETUP_TIMEOUT_MS, resume)
+          await restoreMode()
         } finally {
           signal.removeEventListener('abort', abort)
           if (connection !== candidate) await candidate.close()
