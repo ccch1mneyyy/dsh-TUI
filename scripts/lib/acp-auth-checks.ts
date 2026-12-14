@@ -223,9 +223,12 @@ rl.on('line', line => {
     agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(mode === 'no-logout' ? {} : { auth: { logout: {} } }) },
   })
   if (m.method === 'authenticate') {
-    if (mode === 'hold-auth') return
+    if (mode === 'hold-auth' || mode === 'hold-session-auth') return
     if (m.params.methodId === 'gemini-api-key' && !key) return error(-32000, 'GEMINI_API_KEY is missing')
-    if (mode === 'auth-error') return error(-32000, 'fixture authentication failed')
+    if (mode === 'auth-error') {
+      process.stderr.write('fixture rejected key: ' + key + '\n')
+      return error(-32000, 'fixture rejected key: ' + key)
+    }
     if (!['oauth-personal', 'gemini-api-key', 'agent-platform'].includes(m.params.methodId)) return error(-32602, 'unadvertised method')
     authenticated = true
     return reply({})
@@ -236,8 +239,14 @@ rl.on('line', line => {
     return reply({})
   }
   if (m.method === 'session/new' || m.method === 'session/resume' || m.method === 'session/load') {
-    if (!authenticated && mode !== 'allow-open') return error(-32000, 'Authentication required')
+    if (!authenticated && mode !== 'allow-open' && mode !== 'hold-session-auth') return error(-32000, 'Authentication required')
     if (m.method !== 'session/new' && mode === 'resume-error') return error(-32002, 'session is unavailable')
+    if (m.method !== 'session/new') {
+      send({ method: 'session/update', params: { sessionId: 'agy-session', update: { sessionUpdate: 'session_info_update', title: 'auth replay must not duplicate history' } } })
+      reply({ sessionId: 'agy-session' })
+      send({ method: 'session/update', params: { sessionId: 'agy-session', update: { sessionUpdate: 'session_info_update', title: 'live after authentication' } } })
+      return
+    }
     return reply({ sessionId: 'agy-session' })
   }
   if (m.method === 'session/prompt') return authenticated ? reply({ stopReason: 'end_turn' }) : error(-32000, 'Authentication required')
@@ -248,6 +257,7 @@ rl.on('line', line => {
 interface AgyAuthHandle {
   readonly methods: readonly { readonly id: string; readonly name: string; readonly description?: string; readonly requiresKey: boolean; readonly providesLink: boolean }[]
   readonly capabilities: Pick<SessionCapabilities, 'auth' | 'questions'>
+  login(methodId: string): Promise<boolean>
   subscribe(listener: (events: readonly AgentEvent[]) => void): () => void
   dispose(): Promise<void>
 }
@@ -269,16 +279,17 @@ async function verifyAgyAuthentication(): Promise<number> {
   const scenario = (mode = 'normal', writable = true) => {
     const traceFile = join(dir, `${++serial}.jsonl`)
     const data: Record<string, string> = {}
+    const diagnostics: string[] = []
     writeFileSync(traceFile, '')
     const store: BackendTokenStore = {
       read: ref => data[ref], declared: ref => Object.hasOwn(data, ref),
       write: (ref, value) => { if (writable) data[ref] = value },
       erase: ref => { delete data[ref] },
     }
-    const host: BackendHost = { cwd: dir, dataDir: join(dir, `prefs-${serial}`), tokenStore: store, locale: () => 'en', debug() {}, warn() {} }
+    const host: BackendHost = { cwd: dir, dataDir: join(dir, `prefs-${serial}`), tokenStore: store, locale: () => 'en', debug: message => { diagnostics.push(message) }, warn: message => { diagnostics.push(message) }, stderr: message => { diagnostics.push(message) } }
     const spec: acp.AcpAgentSpec = { key: 'agy', label: 'Antigravity', command: process.execPath, args: [script], env: { AGY_AUTH_MODE: mode, AGY_AUTH_TRACE: traceFile, GEMINI_API_KEY: '' } }
     const trace = (): AgyAuthTrace[] => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
-    return { spec, host, data, trace }
+    return { spec, host, data, diagnostics, trace }
   }
   const watchAuth = (handle: AgyAuthHandle | AgentSession, method: string, key?: string) => {
     const events: AgentEvent[] = []
@@ -306,6 +317,13 @@ async function verifyAgyAuthentication(): Promise<number> {
       },
     }
   }
+  const called = async (trace: () => readonly AgyAuthTrace[], method: string): Promise<void> => {
+    const deadline = Date.now() + 5000
+    while (!trace().some(row => row.method === method)) {
+      assert.ok(Date.now() < deadline, `agy did not receive ${method}`)
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
   try {
     const first = scenario()
     const handle = await openAuth(first.spec, first.host)
@@ -321,6 +339,7 @@ async function verifyAgyAuthentication(): Promise<number> {
     ok(sent[0]?.params?.methodId === 'gemini-api-key' && Object.keys(sent[0]?.params ?? {}).join(',') === 'methodId', 'API-key login uses the advertised method without invented metadata')
     ok(watched.events.some(event => event.type === 'question.request' && event.request.questions[0]?.secret && event.request.questions[0]?.purpose === 'auth'), 'the key prompt is an authentication secret question')
     ok(!JSON.stringify(watched.events).includes('fixture-key-one'), 'the key does not enter the event stream')
+    ok(!readFileSync(join(first.host.dataDir!, 'agy-auth.json'), 'utf8').includes('fixture-key-one'), 'the persisted method preference contains no credential material')
     ok(!first.trace().some(row => row.method.startsWith('session/')), 'finishing host login still does not invent a conversation')
     await handle.dispose()
     const session = await createAcpBackend(first.spec).open({ kind: 'create', cwd: dir }, first.host)
@@ -331,10 +350,66 @@ async function verifyAgyAuthentication(): Promise<number> {
     ok(session.ref.sessionId === 'agy-session' && session.status === 'idle', 'changing the key keeps the real session identity and returns idle')
     const resumed = first.trace().filter(row => row.method === 'session/resume')
     ok(resumed.length === 1 && resumed[0]?.keyTag === 'two', 'the new authenticated process resumes the existing session')
+    ok(active.events.some(event => event.type === 'session.title' && event.title === 'live after authentication') && !active.events.some(event => event.type === 'session.title' && event.title.includes('replay')), 'the authentication handoff ignores restore replay and accepts the immediately following live update')
     await session.submit({ text: 'explicit retry', clientMessageId: 'after-login' }, 'turn')
     await active.until(() => active.events.some(event => event.type === 'turn.end'))
     ok(first.trace().filter(row => row.method === 'session/prompt').length === 1 && first.trace().find(row => row.method === 'session/prompt')?.keyTag === 'two', 'only an explicit submission reaches the new process')
     ok(!JSON.stringify(active.events).includes('fixture-key-two'), 'rotating a key never publishes its value')
+
+    const google = await openAuth(first.spec, first.host)
+    handles.push(google)
+    watchAuth(google, 'oauth-personal')
+    ok(await google.login('oauth-personal'), 'the headless login result confirms the actual request completed')
+    ok(first.trace().filter(row => row.method === 'authenticate').at(-1)?.keyTag === 'missing', 'an explicit Google login does not inherit a stored Gemini key')
+    ok(Object.values(first.data).includes('fixture-key-two'), 'switching to Google keeps the stored key available for a later explicit key login')
+    await assert.rejects(google.login('not-advertised'), /advertise/iu)
+    checks += 1
+    const next = await createAcpBackend({ ...first.spec, env: { ...first.spec.env, AGY_AUTH_MODE: 'allow-open' } }).open({ kind: 'create', cwd: dir }, first.host)
+    sessions.push(next)
+    const nextPid = first.trace().at(-1)!.pid
+    ok(first.trace().filter(row => row.pid === nextPid).every(row => row.keyTag === 'missing' && row.method !== 'authenticate'), 'opening after Google selection neither injects the stored key nor starts another browser sign-in')
+    await google.capabilities.auth!.logout!()
+    ok(Object.keys(first.data).length === 0 && (await google.capabilities.auth!.status()).lines.join(' ').includes('required'), 'explicit agent logout clears only the saved Gemini key and marks authentication required')
+    const repair = await openAuth(first.spec, first.host)
+    handles.push(repair)
+    ok(repair.methods.length === 3, 'login discovery remains available after the saved credential was removed')
+
+    const rejected = scenario('auth-error')
+    const rejectedHandle = await openAuth(rejected.spec, rejected.host)
+    handles.push(rejectedHandle)
+    const rejectedEvents = watchAuth(rejectedHandle, 'gemini-api-key', 'fixture-key-one')
+    await assert.rejects(rejectedHandle.capabilities.auth!.login!(), error => error instanceof Error && !error.message.includes('fixture-key-one'))
+    checks += 1
+    ok(Object.values(rejected.data).includes('fixture-key-one') && rejectedEvents.events.some(event => event.type === 'notice' && event.text.includes('was saved')) && !rejectedEvents.events.some(event => event.type === 'notice' && event.text.includes('completed the authentication')), 'saving a key is observable separately from failed authentication')
+    ok(!JSON.stringify([...rejectedEvents.events, ...rejected.diagnostics]).includes('fixture-key-one'), 'an agent that echoes a rejected key cannot expose it in notices or stderr diagnostics')
+
+    const competing = scenario()
+    const captured = await openAuth(competing.spec, competing.host)
+    handles.push(captured)
+    watchAuth(captured, 'gemini-api-key', 'fixture-key-one')
+    captured.subscribe(events => {
+      if (!events.some(event => event.type === 'notice' && event.text.includes('was saved'))) return
+      // Another settings page writes after this flow's save but before spawn.
+      for (const ref of Object.keys(competing.data)) competing.data[ref] = 'fixture-key-two'
+    })
+    await captured.login('gemini-api-key')
+    ok(competing.trace().filter(row => row.method === 'authenticate').at(-1)?.keyTag === 'one' && Object.values(competing.data).includes('fixture-key-two'), 'authentication captures its entered key before another settings page can overwrite the store')
+
+    const restore = scenario()
+    const restoredAuth = await openAuth(restore.spec, restore.host)
+    handles.push(restoredAuth)
+    watchAuth(restoredAuth, 'gemini-api-key', 'fixture-key-one')
+    await restoredAuth.login('gemini-api-key')
+    const preserved = await createAcpBackend({ ...restore.spec, env: { ...restore.spec.env, AGY_AUTH_MODE: 'resume-error' } }).open({ kind: 'create', cwd: dir }, restore.host)
+    sessions.push(preserved)
+    const preserveEvents = watchAuth(preserved, 'gemini-api-key', 'fixture-key-two')
+    await preserved.history()
+    await assert.rejects(preserved.capabilities.auth!.login!())
+    checks += 1
+    ok(preserved.status === 'idle' && preserved.ref.sessionId === 'agy-session' && !restore.trace().some(row => row.method === 'session/prompt'), 'failed restore preserves the previous session without retrying a prompt')
+    await preserved.submit({ text: 'old session still usable', clientMessageId: 'preserved' }, 'turn')
+    await preserveEvents.until(() => preserveEvents.events.some(event => event.type === 'turn.end'))
+    ok(restore.trace().filter(row => row.method === 'session/prompt').at(-1)?.keyTag === 'one' && preserveEvents.events.some(event => event.type === 'turn.end' && event.reason.kind === 'completed'), 'the previous authenticated process remains usable after candidate restore fails')
 
     const cancel = scenario()
     const cancellable = await openAuth(cancel.spec, cancel.host)
@@ -342,6 +417,8 @@ async function verifyAgyAuthentication(): Promise<number> {
     const cancelled = watchAuth(cancellable, 'gemini-api-key')
     const pending = cancellable.capabilities.auth!.login!()
     await cancelled.until(() => cancelled.events.some(event => event.type === 'question.request' && event.request.questions[0]?.secret))
+    await assert.rejects(cancellable.capabilities.auth!.logout!(), /busy/iu)
+    checks += 1
     await cancellable.dispose()
     await pending
     ok(Object.keys(cancel.data).length === 0 && !cancel.trace().some(row => row.method === 'authenticate'), 'disposing the pre-session secret prompt stores and authenticates nothing')
@@ -375,12 +452,34 @@ async function verifyAgyAuthentication(): Promise<number> {
     const waiting = await openAuth(held.spec, held.host)
     handles.push(waiting)
     const pendingAuth = watchAuth(waiting, 'oauth-personal')
-    const authenticating = waiting.capabilities.auth!.login!()
+    const authenticating = waiting.login('oauth-personal')
     await pendingAuth.until(() => pendingAuth.events.some(event => event.type === 'question.request' && event.request.questions[0]?.options.some(option => /cancel/iu.test(option.label))))
-    await waiting.dispose()
-    await authenticating
+    await called(held.trace, 'authenticate')
+    await assert.rejects(waiting.login('gemini-api-key'), /busy/iu)
+    checks += 1
+    const cancelQuestion = pendingAuth.events.findLast(event => event.type === 'question.request')!
+    assert.equal(cancelQuestion.type, 'question.request')
+    waiting.capabilities.questions!.cancel(cancelQuestion.request.requestId)
+    ok(await authenticating === false, 'cancelling a host login returns an explicit non-completion result')
     ok(!pendingAuth.events.some(event => event.type === 'notice' && /completed/iu.test(event.text)), 'cancelling an in-flight host login never announces completion')
     ok(pendingAuth.events.every(event => event.type !== 'question.request' || event.request.questions.every(question => question.link === undefined)), 'no OAuth URL is invented when the agent has not supplied one')
+    await assert.rejects(waiting.login('unadvertised'), /advertise/iu)
+    checks += 1
+
+    const cancelLive = scenario('hold-session-auth')
+    const liveSession = await createAcpBackend(cancelLive.spec).open({ kind: 'create', cwd: dir }, cancelLive.host)
+    sessions.push(liveSession)
+    const livePending = watchAuth(liveSession, 'oauth-personal')
+    await liveSession.history()
+    const heldLogin = liveSession.capabilities.auth!.login!()
+    await livePending.until(() => livePending.events.some(event => event.type === 'question.request' && event.request.questions[0]?.options.some(option => /cancel/iu.test(option.label))))
+    await called(cancelLive.trace, 'authenticate')
+    await liveSession.dispose()
+    await heldLogin
+    ok(liveSession.status === 'disposed' && !cancelLive.trace().some(row => row.method === 'session/resume' || row.method === 'session/prompt'), 'disposing a session cancels candidate authentication without restoring or replaying input')
+    for (const observed of [watched, active, rejectedEvents, cancelled, pendingAuth, livePending]) {
+      ok(observed.events.filter(event => event.type === 'question.request').every(event => event.type === 'question.request' && observed.events.filter(settled => settled.type === 'question.settled' && settled.requestId === event.request.requestId).length === 1), 'each observed authentication question settles exactly once')
+    }
     return checks
   } finally {
     await Promise.all([...handles.map(handle => handle.dispose()), ...sessions.map(session => session.dispose())])
