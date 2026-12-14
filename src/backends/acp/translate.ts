@@ -6,9 +6,11 @@
  * Streamed message chunks become `assistant.delta`s of the step's attempt;
  * the attempt settles into one `assistant.message` when a tool call starts,
  * the turn ends, or (replay) the next user message arrives.
+ * Tool fields remain mutable through the prompt/replay boundary, including
+ * after a terminal status. Only that boundary emits their single result.
  */
 import type { AgentEvent, ContentBlockView, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
-import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
+import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields, AcpToolStatus } from './protocol.js'
 
 const now = (): number => Date.now()
 
@@ -44,7 +46,9 @@ interface OpenTool {
   readonly step: number
   name: string
   input: unknown
-  settled: boolean
+  status: AcpToolStatus
+  content?: readonly AcpToolCallContent[]
+  rawOutput?: unknown
 }
 
 export class AcpTranslator {
@@ -55,6 +59,9 @@ export class AcpTranslator {
   private afterTool = false
   private userText: string | undefined
   private readonly tools = new Map<string, OpenTool>()
+  // ACP call ids are session-scoped. Retain only ids across turns so a late
+  // duplicate cannot reopen a settled call; release its payload at the boundary.
+  private readonly settledTools = new Set<string>()
   private turnOpen = false
 
   constructor(private readonly sessionId: string) {}
@@ -200,6 +207,7 @@ export class AcpTranslator {
   }
 
   private toolCall(call: AcpToolCallFields): AgentEvent[] {
+    if (this.settledTools.has(call.toolCallId)) return []
     if (this.tools.has(call.toolCallId)) return this.toolUpdate(call)
     const events = this.settleAttempt()
     if (!this.turnOpen) {
@@ -213,48 +221,44 @@ export class AcpTranslator {
     }
     this.afterTool = true
     const name = call.title ?? call.kind ?? 'tool'
-    const tool: OpenTool = { step: this.step, name, input: call.rawInput ?? {}, settled: false }
+    const tool: OpenTool = { step: this.step, name, input: call.rawInput ?? {}, status: 'pending' }
     this.tools.set(call.toolCallId, tool)
     events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(tool.input), time: now() })
-    if (call.status === 'completed' || call.status === 'failed') events.push(...this.toolUpdate(call))
+    events.push(...this.toolUpdate(call))
     return events
   }
 
   private toolUpdate(call: AcpToolCallFields): AgentEvent[] {
+    if (this.settledTools.has(call.toolCallId)) return []
     const tool = this.tools.get(call.toolCallId)
     if (tool === undefined) return call.status == null ? [] : this.toolCall({ ...call, status: call.status })
+    const previous = toolContentText(tool.content)
     if (typeof call.title === 'string') tool.name = call.title
-    if (call.rawInput !== undefined) tool.input = call.rawInput
-    if (tool.settled || (call.status !== 'completed' && call.status !== 'failed')) {
-      const text = toolContentText(call.content)
-      return text === '' || tool.settled ? [] : [{ type: 'tool.output', callId: call.toolCallId, text, time: now() }]
-    }
-    tool.settled = true
-    const isError = call.status === 'failed'
-    const text = toolContentText(call.content) || (typeof call.rawOutput === 'string' ? call.rawOutput : call.rawOutput === undefined ? '' : JSON.stringify(call.rawOutput))
-    const diffs = (call.content ?? []).filter(item => item.type === 'diff')
-    return [{
-      type: 'tool.result',
-      seq: ++this.seq,
-      turn: this.turn,
-      step: tool.step,
-      callId: call.toolCallId,
-      isError,
-      time: now(),
-      content: text === '' ? [] : [{ type: 'text', text }],
-      text,
-      ...(isError ? { errorText: text } : {}),
-      ...(diffs.length > 0 ? { structured: { diffs } } : {}),
-    }]
+    if (call.rawInput != null) tool.input = call.rawInput
+    if (call.rawOutput != null) tool.rawOutput = call.rawOutput
+    if (call.status != null) tool.status = call.status
+    if (call.content != null) tool.content = call.content
+    // The wire replaces content, whereas tool.output only appends. Send
+    // actual growth once; non-prefix replacements wait for the final result.
+    const text = toolContentText(tool.content)
+    const appended = text.startsWith(previous) ? text.slice(previous.length) : ''
+    return appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
   }
 
   private closeTurn(reason: TurnEndReason, usage?: UsageDelta): AgentEvent[] {
     if (!this.turnOpen) return []
     const events = this.settleAttempt()
     for (const [callId, tool] of this.tools) {
-      if (tool.settled) continue
-      tool.settled = true
-      events.push({ type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError: true, time: now(), content: [], text: '', errorText: reason.kind === 'completed' ? '' : reason.kind })
+      const isError = tool.status !== 'completed'
+      const text = toolContentText(tool.content) || (typeof tool.rawOutput === 'string' ? tool.rawOutput : tool.rawOutput === undefined ? '' : JSON.stringify(tool.rawOutput))
+      const diffs = (tool.content ?? []).filter(item => item.type === 'diff')
+      events.push({
+        type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError, time: now(),
+        content: text === '' ? [] : [{ type: 'text', text }], text,
+        ...(isError ? { errorText: tool.status === 'failed' ? text : reason.kind === 'completed' ? '' : reason.kind } : {}),
+        ...(diffs.length > 0 ? { structured: { diffs } } : {}),
+      })
+      this.settledTools.add(callId)
     }
     this.tools.clear()
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
