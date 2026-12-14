@@ -61,6 +61,7 @@ import { createClaudeTranslator } from '../translate.js'
 import { errorText, rec, type Rec } from '../narrow.js'
 import { accountLines, authSourceLabel, createSessionAuth } from './auth.js'
 import { createSessionControls } from './channels.js'
+import { createClaudeInventory } from '../inventory.js'
 import { createInbox, priorityOf, wakeOf } from './input.js'
 import { createSessionStore } from './store.js'
 import { sessionTaskCapabilities } from './subagents.js'
@@ -294,6 +295,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     return { inbox, abortController, query, ...(flagSettings === undefined ? {} : { flagSettings }), consumer: Promise.resolve() }
   }
   let run = startRun(resumed)
+  const inventory = createClaudeInventory({ cwd: deps.cwd, configDir, query: () => run.query })
   const sideQuery = createClaudeSideQuery({
     sdk: deps.sdk,
     cwd: deps.cwd,
@@ -501,6 +503,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
         for (const event of events) {
           if (event.type === 'session.status' && event.status !== 'disposed' && !disposing) status = event.status
         }
+        inventory.observe(message)
         emit(events, wakeOf(message, events))
         afterMessage(message, events)
         if (idleWaiters.length > 0) settleIdleWaiters()
@@ -632,6 +635,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     },
     capabilities: {
       native: {},
+      inventory: () => inventory.read(),
       permissions: {
         respond: (requestId, decision) => bridge.respond(requestId, decision),
         pending: () => bridge.pendingViews(),

@@ -8,6 +8,17 @@ Claude Agent 后端（经 Agent SDK 驱动本机 `claude` CLI）、Codex 原生�
 后端差异只体现在翻译器和会话能力上。本文说明分层、身份映射、后端实现与回归边界。
 Codex 的具体实施/实测状态以[施工日志](codex-backend-progress.md)为准。
 
+## 宿主清单与指令文件
+
+窄入口 `src/agent-backends.ts` 导出 `inventory(session)`、`instructionFile(session, path)`
+和 `instructionFileSave(session, path, text)`。清单字段为 `mcpServers`、`skills`、
+`subagents`、`instructionFiles`；没有会话能力时报 `unsupported`。读写每次重新取该会话的清单，
+只接受其中逐字相等的指令路径；保存可以创建已列出但尚不存在的文件。
+Claude 清单读取当前 query 的 init 技能/子代理名称，以及实时 MCP 状态与工具数；重连不沿用旧 query 的名称。
+缺少的描述为空字符串、scope 为 null、未知工具数省略。普通 slash 命令不当作技能。
+指令路径为项目 `CLAUDE.md`、存在时的 `.claude/CLAUDE.md`、当前 Claude 配置目录的 `CLAUDE.md`
+（默认 `~/.claude/CLAUDE.md`）；存在性读真实文件系统。修改文件不保证已运行的 agent 立即重新加载。
+
 ## 分层
 
 ```text

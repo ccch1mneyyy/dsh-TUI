@@ -42,6 +42,10 @@ try {
   assert.deepEqual(initial.subagents, [])
   check('no invented skill or subagent catalog before init')
 
+  let announcedInventory: ReturnType<typeof inventory> | undefined
+  const unsubscribe = session.subscribe(events => {
+    if (events.some(event => event.type === 'session.ready')) announcedInventory = inventory(session)
+  })
   fake.queries[0]!.emit({
     type: 'system', subtype: 'init', session_id: session.ref.sessionId,
     model: 'claude-fixture', cwd,
@@ -49,7 +53,9 @@ try {
     skills: ['release'], agents: ['Explore'], slash_commands: ['release', 'compact'],
   })
   await tick()
-  const view = await inventory(session)
+  unsubscribe()
+  assert.ok(announcedInventory, 'init announces the session')
+  const view = await announcedInventory
   assert.deepEqual(view.mcpServers, [
     { name: 'project-mcp', status: 'connected', toolCount: 2, scope: 'project' },
     { name: 'user-mcp', status: 'needs-auth', scope: 'user' },

@@ -23,3 +23,4 @@ export { fileCodexChannels, validateCodexBaseUrl } from './backends/codex/channe
 export { fileCodexPrefs } from './backends/codex/prefs.js'
 export { channelProfileSlug } from './backends/shared/channel-slug.js'
 export { channelTokenRef, fileChannelTokens } from './backends/shared/channel-tokens.js'
+export { inventory, instructionFile, instructionFileSave } from './backends/shared/inventory.js'
