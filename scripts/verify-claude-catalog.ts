@@ -92,12 +92,7 @@ const info = (over: Record<string, unknown>) => ({ sessionId: 's', summary: 'a s
     },
     getSessionMessages: (id: string, options?: Record<string, unknown>) => {
       calls.push({ method: 'getSessionMessages', args: [id, options] })
-      return Promise.resolve([
-        { type: 'user', uuid: 'u1', session_id: id, message: { role: 'user', content: 'first question' }, parent_tool_use_id: null, parent_agent_id: null },
-        { type: 'assistant', uuid: 'a1', session_id: id, message: { id: 'm1', content: [{ type: 'text', text: 'first answer' }] }, parent_tool_use_id: null, parent_agent_id: null },
-        { type: 'user', uuid: 'u2', session_id: id, message: { role: 'user', content: 'second question' }, parent_tool_use_id: null, parent_agent_id: null },
-        { type: 'assistant', uuid: 'a2', session_id: id, message: { id: 'm2', content: [{ type: 'text', text: 'second answer' }] }, parent_tool_use_id: null, parent_agent_id: null },
-      ])
+      throw new Error('catalog preview must read local JSONL without the SDK')
     },
     renameSession: (...args: unknown[]) => { calls.push({ method: 'renameSession', args }); return Promise.resolve() },
     deleteSession: (...args: unknown[]) => { calls.push({ method: 'deleteSession', args }); return Promise.resolve() },
@@ -121,7 +116,7 @@ const info = (over: Record<string, unknown>) => ({ sessionId: 's', summary: 'a s
   const moved = await catalog.info!('moved', workdir)
   check('info looks in the directory first, then every project', moved?.cwd === '/moved/dir' && calls.filter(call => call.method === 'getSessionInfo').length === 2)
   const preview = await catalog.preview!('a', { cwd: workdir, limit: 2 })
-  check('preview: the tail exchanges of the session\'s own directory', preview.length === 2 && preview[0]!.text === 'second question' && preview[1]!.text === 'second answer' && (calls.find(call => call.method === 'getSessionMessages')!.args[1] as Record<string, unknown>).dir === workdir)
+  check('preview: missing local history is unavailable without an SDK read', preview === undefined && !calls.some(call => call.method === 'getSessionMessages'))
   await catalog.rename!('a', 'New title', workdir)
   await catalog.delete!('b', workdir)
   check('rename and delete pass the session\'s directory', JSON.stringify(calls.find(call => call.method === 'renameSession')!.args) === JSON.stringify(['a', 'New title', { dir: workdir }]) && JSON.stringify(calls.find(call => call.method === 'deleteSession')!.args) === JSON.stringify(['b', { dir: workdir }]))
@@ -497,7 +492,7 @@ const sessionCatalog = {
     catalogCalls.push(scope?.allProjects === true ? 'list:all' : `list:${scope?.cwd ?? ''}`)
     return Promise.resolve(scope?.allProjects === true ? [...catalogRows, claudeSessionSummary(info({ sessionId: 'far-1', cwd: '/far/away', customTitle: 'Far' }) as never)] : catalogRows)
   },
-  preview: (id: string, options?: { cwd?: string }) => { catalogCalls.push(`preview:${id}:${options?.cwd ?? ''}`); return Promise.resolve([{ role: 'user' as const, text: 'hi', at: undefined }]) },
+  preview: (id: string, options?: { cwd?: string }) => { catalogCalls.push(`preview:${id}:${options?.cwd ?? ''}`); return Promise.resolve({ events: userTurn(1, 1, 'preview-user', 'hi', 'hello'), hasEarlier: false }) },
   rename: (id: string, title: string, cwd?: string) => { catalogCalls.push(`rename:${id}:${title}:${cwd ?? ''}`); return Promise.resolve() },
   delete: (id: string, cwd?: string) => { catalogCalls.push(`delete:${id}:${cwd ?? ''}`); return Promise.resolve() },
 }
@@ -549,8 +544,9 @@ try {
     const listed = await channel.listSessions(undefined, rows => { partials.push(rows.length) })
     check('the browser lists the directory first, then every project', JSON.stringify(catalogCalls.slice(0, 2)) === JSON.stringify([`list:${workdir}`, 'list:all']) && partials[0] === 2 && listed.length === 3 && listed.some(row => row.id === 'far-1'))
     check('… and caches the listing for the next first paint', channel.cachedSessions()?.length === 3)
-    await channel.previewSession('far-1')
-    check('preview reads in the row\'s own directory', catalogCalls.includes('preview:far-1:/far/away'))
+    const previewRows = await channel.previewSession('far-1')
+    check('preview reads the row\'s directory and adapts canonical events to browser exchanges', catalogCalls.includes('preview:far-1:/far/away')
+      && JSON.stringify(previewRows.map(row => [row.role, row.text])) === JSON.stringify([['user', 'hi'], ['assistant', 'hello']]))
 
     // Resume: history first, then live; the ledger follows the bound key.
     const resumed = await channel.resumeTo('here-1')
