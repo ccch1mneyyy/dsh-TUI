@@ -21,7 +21,7 @@ import { createClaudeCatalog } from './catalog.js'
 import { resolveStartPermissionMode, type StartPermissionMode } from './options.js'
 import { fileClaudePrefs, memoryClaudePrefs, type ClaudePrefs } from './prefs.js'
 import { buildClaudeEnv, readClaudeVersion, resolveClaudeExecutable, type ClaudeExecutable } from './process.js'
-import { activeProfileOf, fileClaudeChannels, hasChannelConnection, memoryClaudeChannels, type ClaudeChannelProfile, type ClaudeChannels } from './channels.js'
+import { activeProfileOf, fileClaudeChannels, memoryClaudeChannels, type ClaudeChannelProfile, type ClaudeChannels } from './channels.js'
 import { fileClaudeChannelTokens, type ClaudeChannelTokens } from '../shared/channel-tokens.js'
 import { replayClaudeTranscript, type ClaudeReplay, type ClaudeSubagentTranscript } from './replay.js'
 import { installedSdkVersion, loadClaudeSdk, type ClaudeSessionStoreSdk } from './sdk.js'
@@ -161,6 +161,28 @@ const rememberHost = (host: BackendHost): void => {
   installClaudeLocale(host.locale)
 }
 
+/**
+ * The channel profile's connection, its token read from the credential
+ * store; undefined when it shapes no spawn (no profile, a model mapping, a
+ * token reference the store no longer holds). A custom endpoint the profile
+ * gives no credential (no token, a dangling ref, no credential key in its
+ * env) never spawns; the refusal says where to add the token.
+ */
+function channelConnectionOf(profile: ClaudeChannelProfile | undefined, tokens: ClaudeChannelTokens): ClaudeChannelConnectionInput | undefined {
+  if (profile === undefined) return undefined
+  const token = profile.tokenRef === undefined ? undefined : tokens.read(profile.tokenRef)
+  if (profile.baseUrl === undefined && token === undefined && Object.keys(profile.env ?? {}).length === 0) return undefined
+  const connection: ClaudeChannelConnectionInput = {
+    ...(profile.baseUrl === undefined ? {} : { baseUrl: profile.baseUrl }),
+    ...(token === undefined ? {} : { token }),
+    ...(profile.env === undefined ? {} : { env: profile.env }),
+  }
+  if (channelMissingCredential(connection)) {
+    throw new ClaudeChannelConflictError(claudeText('claude-channel-token-missing', { name: profile.name, host: originHost(profile.baseUrl ?? '') }))
+  }
+  return connection
+}
+
 /** Reuse the winning probe; explicit env paths still need their first probe. */
 async function resolvedCliVersion(executable: ClaudeExecutable, host: BackendHost): Promise<string | undefined> {
   if (executable.version !== undefined) return executable.version
@@ -208,35 +230,27 @@ export const claudeBackend: AgentBackend = {
     let authHint: string | undefined
     try {
       const active = host.dataDir === undefined ? undefined : activeProfileOf(fileClaudeChannels(host.dataDir, host.debug).read())
-      if (active !== undefined && hasChannelConnection(active)) {
-        const connection: ClaudeChannelConnectionInput = {
-          ...(active.baseUrl === undefined ? {} : { baseUrl: active.baseUrl }),
-          ...(active.tokenRef === undefined ? {} : { token: fileClaudeChannelTokens(undefined, host.debug).read(active.tokenRef) }),
-          ...(active.env === undefined ? {} : { env: active.env }),
-        }
-        if (connection.baseUrl === undefined && connection.token === undefined && Object.keys(connection.env ?? {}).length === 0) {
-          // A removed token leaves no connection for open() to apply.
-          auth = await detectClaudeAuth(process.env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
-        } else if (channelMissingCredential(connection)) {
-          auth = 'missing'
-          authHint = claudeText('claude-channel-token-missing', { name: active.name, host: originHost(active.baseUrl ?? '') })
-        } else {
-          const plan = await resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion }), undefined, { channel: connection })
-          auth = await detectClaudeAuth(plan.env, undefined)
-        }
-      } else {
-        auth = await detectClaudeAuth(process.env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
-      }
+      const connection = channelConnectionOf(active, fileClaudeChannelTokens(undefined, host.debug))
+      // A channel connection replaces the ambient credentials, and open()
+      // never adds the dsh-auth login alongside it.
+      auth = connection === undefined
+        ? await detectClaudeAuth(process.env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
+        : await detectClaudeAuth((await resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion }), undefined, { channel: connection })).env, undefined)
     } catch (error) {
-      host.debug(`claude: credential detection failed (${errorText(error)})`)
+      if (error instanceof ClaudeChannelConflictError) {
+        auth = 'missing'
+        authHint = error.message
+      } else {
+        host.debug(`claude: credential detection failed (${errorText(error)})`)
+      }
     }
     try {
       const executable = await resolveClaudeExecutable()
       const version = await resolvedCliVersion(executable, host)
       const drift = cliVersionDrift(version) ?? sdkVersionDrift(installedSdkVersion())
       // The picker never blocks on a missing credential (the probe cannot see
-      // a settings-file env or an apiKeyHelper), and `/login`
-      // plus `/channel` work in-session: offer the sign-in-after-start note.
+      // a settings-file env or an apiKeyHelper), and `/login` plus
+      // `/channel` work in-session: offer the sign-in-after-start note.
       return { installed: true, auth, loginInSession: true, ...(version === undefined ? {} : { version }), ...(drift === undefined ? {} : { drift }), ...(auth === 'missing' ? { hint: authHint ?? claudeText('claude-auth-missing-hint') } : {}) }
     } catch (error) {
       host.debug(`claude: detection failed (${errorText(error)})`)
@@ -308,27 +322,14 @@ export const claudeBackend: AgentBackend = {
     // in ~/.claude/settings.json counts like one in the environment.
     const settings = async (): Promise<ClaudeRouteSettings> =>
       (await sdk.resolveSettings({ cwd, settingSources: ['user', 'project', 'local'] })).effective as ClaudeRouteSettings
-    // Capture the connection once: channel edits and token rotations belong
-    // to the next session, not a replacement CLI in this one.
     const channels: ClaudeChannels = host.dataDir === undefined
       ? memoryClaudeChannels({ channels: [] })
       : fileClaudeChannels(host.dataDir, message => host.debug(message))
     const tokens: ClaudeChannelTokens = fileClaudeChannelTokens(undefined, message => host.debug(message))
-    // A custom endpoint the profile gives no credential (no token, a
-    // dangling ref, no credential key in its env) never spawns; the refusal
-    // says where to add the token.
+    // Capture the connection once: channel edits and token rotations belong
+    // to the next session, not a replacement CLI in this one.
     const activeAtStart = activeProfileOf(channels.read())
-    let connection: ClaudeChannelConnectionInput | undefined
-    if (activeAtStart !== undefined && hasChannelConnection(activeAtStart)) {
-      connection = {
-        ...(activeAtStart.baseUrl === undefined ? {} : { baseUrl: activeAtStart.baseUrl }),
-        ...(activeAtStart.tokenRef === undefined ? {} : { token: tokens.read(activeAtStart.tokenRef) }),
-        ...(activeAtStart.env === undefined ? {} : { env: activeAtStart.env }),
-      }
-      if (channelMissingCredential(connection)) {
-        throw new ClaudeChannelConflictError(claudeText('claude-channel-token-missing', { name: activeAtStart.name, host: originHost(activeAtStart.baseUrl ?? '') }))
-      }
-    }
+    const connection = channelConnectionOf(activeAtStart, tokens)
     const startNotices: string[] = []
     // Once per start: which base URL wins this session (the profile's; the
     // settings file keeps its own for a plain `claude` run) and which
@@ -345,9 +346,9 @@ export const claudeBackend: AgentBackend = {
     try {
       plan = await resolveClaudeAuth(baseEnv, credentials, { settings, ...(connection === undefined ? {} : { channel: connection }) })
     } catch (error) {
-      // A channel connection that must not run (a tokenless custom
-      // endpoint, an apiKeyHelper conflict) refuses the start: never a
-      // silent fallback to ambient credentials or an anonymous request.
+      // A channel connection that must not run (an apiKeyHelper conflict)
+      // refuses the start: never a silent fallback to ambient credentials
+      // or an anonymous request.
       if (error instanceof ClaudeChannelConflictError) throw error
       // A failed refresh must not stop the start: the session runs on the
       // environment or the local login, and says why. The debug log gets a
@@ -372,17 +373,14 @@ export const claudeBackend: AgentBackend = {
       auth: {
         plan,
         // A reconnect re-reads the environment and settings, keeping this
-        // session's channel connection. After an
-        // authentication failure the refused token is refreshed only if
-        // dsh-auth still holds it (compare-and-swap); `/login` uses the
-        // stored credential as is.
-        renew: renewal => {
-          return resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion }), credentials, {
-            settings,
-            ...(renewal.rejected === undefined ? {} : { rejected: renewal.rejected }),
-            ...(connection === undefined ? {} : { channel: connection }),
-          })
-        },
+        // session's channel connection. After an authentication failure the
+        // refused token is refreshed only if dsh-auth still holds it
+        // (compare-and-swap); `/login` uses the stored credential as is.
+        renew: renewal => resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion }), credentials, {
+          settings,
+          ...(renewal.rejected === undefined ? {} : { rejected: renewal.rejected }),
+          ...(connection === undefined ? {} : { channel: connection }),
+        }),
         failureNotice: refreshFailedNotice,
       },
       prefs,
