@@ -233,7 +233,7 @@ process.stdin.on('end', () => { setTimeout(() => process.exit(0), 10) })
 
 // ── native Windows spawn keeps -c quoting byte-for-byte ────────────────
 if (process.platform === 'win32') {
-  const { spawnablePath } = await import('../src/backends/codex/rpc/binary.js')
+  const { readCodexVersion, spawnablePath } = await import('../src/backends/codex/rpc/binary.js')
   const dir = mkdtempSync(join(tmpdir(), 'codex-native-'))
   let transport: ReturnType<typeof spawnTransport> | undefined
   try {
@@ -261,6 +261,10 @@ if (process.platform === 'win32') {
     transport = spawnTransport({ executable: cmd, args: [script, ...cmdArgs], env: { CODEX_LAUNCH_NODE: process.execPath }, cwd: dir, onLine: line => lines.push(line), onStderr: () => undefined, onExit: () => undefined })
     for (let i = 0; i < 100 && lines.length === 0; i += 1) await tick(20)
     check('Windows cmd: a shim in a Unicode path with spaces preserves every argument', lines[0] === JSON.stringify(cmdArgs), lines)
+    const versionShim = join(cmdDir, 'version & 100%.cmd')
+    writeFileSync(versionShim, '@echo off\r\nif "%~1"=="--version" echo codex-cli 0.177.4\r\n')
+    const version = await readCodexVersion(versionShim)
+    check('Windows cmd: version probe handles a Unicode path with spaces, & and %', version === '0.177.4', version)
   } finally {
     await transport?.close()
     // This absolute temporary directory belongs to this test invocation.

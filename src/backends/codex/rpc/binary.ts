@@ -16,6 +16,7 @@
 import { execFile } from 'node:child_process'
 import { closeSync, existsSync, openSync, readSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
+import { spawnCommand } from '../../shared/spawn-command.js'
 import { parseCodexVersion } from '../contract.js'
 
 /** Where the executable came from (`/doctor`). */
@@ -59,12 +60,13 @@ export function buildCodexEnv(base: NodeJS.ProcessEnv = process.env, extra: Read
 
 /** Run `<executable> --version` (bounded); the parsed version or undefined. */
 export function readCodexVersion(executable: string, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
-  const shim = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(executable)
   return new Promise(resolve => {
     try {
-      execFile(shim ? (process.env.ComSpec ?? 'cmd.exe') : executable, shim ? ['/d', '/s', '/c', `"${executable}" --version`] : ['--version'], {
+      const { file, args, verbatim } = spawnCommand(executable, ['--version'])
+      execFile(file, args, {
         timeout: 10_000,
         windowsHide: true,
+        windowsVerbatimArguments: verbatim,
         env: buildCodexEnv(env),
       }, (error, stdout) => {
         if (error !== null) { resolve(undefined); return }
