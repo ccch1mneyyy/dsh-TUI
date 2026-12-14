@@ -88,6 +88,11 @@ Pi RPC turn after a failure.
 
 Detection only resolves the executable and reads its configured version; it does
 not start the ACP server. An installed agent exposes `catalog` immediately. The
+catalog object keeps its identity while detection or a successful open updates
+its context, so references retained before startup can use the opened connection.
+Each listing captures its host, launch, and discovery cache once; later selections
+cannot redirect its remaining pages. An older operation finishing late cannot
+overwrite a newer context selection. The
 catalog borrows the most recently established live connection advertising list
 support for the same `BackendHost` object, executable path and version, retaining
 its authentication. Authenticated connections are never borrowed across hosts.

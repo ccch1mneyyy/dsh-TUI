@@ -13,6 +13,13 @@ export interface AcpDiscovery {
   connections?: Map<AcpConnection, { readonly init: AcpInitializeResult; readonly host: BackendHost }>
 }
 
+/** One explicit detect/open selection, captured once by each listing. */
+export interface AcpCatalogContext {
+  readonly launch: AcpLaunch
+  readonly host: BackendHost
+  readonly discovery: AcpDiscovery
+}
+
 /** Capability objects advertise support; omitted, null, and malformed values do not. */
 const advertised = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value)
 export const supportsAcpList = (init: AcpInitializeResult): boolean => advertised(init.agentCapabilities?.sessionCapabilities?.list)
@@ -92,9 +99,12 @@ function sessionSummary(value: unknown, backendId: string): SessionSummary | und
   }
 }
 
-export function createAcpCatalog(backendId: string, launch: AcpLaunch, host: BackendHost, discovery: AcpDiscovery): SessionCatalog {
+export function createAcpCatalog(backendId: string, getContext: () => AcpCatalogContext | undefined): SessionCatalog {
   return {
     list(scope: SessionListScope = {}, onPartial?: (rows: readonly SessionSummary[]) => void) {
+      const context = getContext()
+      if (context === undefined) return Promise.resolve([])
+      const { launch, host, discovery } = context
       let borrowed: { connection: AcpConnection; init: AcpInitializeResult } | undefined
       let live = false
       for (const [connection, { init, host: owner }] of discovery.connections ?? []) {
