@@ -32,7 +32,7 @@ rl.on('line', line => {
     text === 'fail' ? { id: m.id, error: { code: -32603, message: 'prompt failed' } } : { id: m.id, result: { stopReason: 'end_turn' } },
     tool('tool_call', text + '-tool', 'in_progress'),
     tool('tool_call_update', text + '-tool', 'completed'),
-    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unsolicited' } }),
+    ...(text === 'ok' ? [] : [update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unsolicited' } })]),
     update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: text + '-done', description: seen.join() }] }),
   )
 })
@@ -110,6 +110,7 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
       ok(end >= 0 && next > end && closing?.type === 'turn.end' && closing.reason.kind === reason, `${text}: the reply closes its turn (${reason}) before the agent's next output`)
       const call = turn.find(event => event.type === 'tool.call')
       ok(call?.type === 'tool.call' && call.turn === userTurn! + 1 && call.step === 1, `${text}: unsolicited output after the reply opens step 1 of a turn of its own`)
+      if (text === 'ok') ok(turn.filter(event => event.type === 'tool.result' && event.callId === 'ok-tool').length === 1, 'a completed live tool after the reply settles without later assistant output')
     }
     const listed = events.find(event => event.type === 'commands.changed' && event.commands[0]?.name === 'fail-done')
     ok(listed?.type === 'commands.changed' && listed.commands[0]?.description === 'ok,fail', 'the agent only ever received the prompts that were sent')

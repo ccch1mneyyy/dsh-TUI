@@ -6,7 +6,7 @@
  * Streamed message chunks become `assistant.delta`s of the step's attempt;
  * the attempt settles into one `assistant.message` when a tool call starts,
  * the turn ends, or (replay) the next user message arrives.
- * A tool settles once: in a live prompt as soon as its terminal status has
+ * A tool settles once: in live delivery as soon as its terminal status has
  * content; otherwise (a replay may send the status before the content) when
  * the agent moves on to other output, or at the prompt/replay boundary.
  */
@@ -90,7 +90,7 @@ export class AcpTranslator {
   // duplicate cannot reopen a settled call; release its payload at the boundary.
   private readonly settledTools = new Set<string>()
   private turnOpen = false
-  /** The open turn is a live prompt (not a `session/load` replay). */
+  /** Live delivery continues after a prompt reply; replayed user chunks reset it. */
   private live = false
   /** The last cumulative session cost the agent reported. */
   private cost: CostReport | undefined
@@ -337,7 +337,6 @@ export class AcpTranslator {
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
     this.step = 0
     this.turnOpen = false
-    this.live = false
     this.afterTool = false
     // The shared ledger consumes usage events; this report spans the whole turn.
     if (usage !== undefined) events.push({ type: 'usage', seq: ++this.seq, turn: this.turn, usage, time: now() })
