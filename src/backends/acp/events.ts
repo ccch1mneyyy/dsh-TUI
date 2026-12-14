@@ -7,7 +7,6 @@ export function createAcpEventEmitter(listeners: ReadonlySet<Listener>) {
   const pending: { events: readonly AgentEvent[]; meta: AgentEventMeta; listeners: readonly Listener[] }[] = []
   let delivering = false
   return (events: readonly AgentEvent[], meta: AgentEventMeta = { replay: false, wake: 'sync' }): void => {
-    if (events.length === 0) return
     // A synchronous dispose may clear subscriptions before this batch drains.
     pending.push({ events, meta, listeners: [...listeners] })
     if (delivering) return
