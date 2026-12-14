@@ -39,6 +39,7 @@ export interface AcpConnectionHandlers {
   exit(info: { readonly code: number | null; readonly signal: string | null; readonly error?: Error }): void
 }
 
+// Decoded UTF-16 code units per physical line, before trimming; not UTF-8 bytes.
 const MAX_LINE = 32 * 1024 * 1024
 
 /** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly). */
@@ -52,16 +53,24 @@ function command(file: string, args: readonly string[]): { file: string; args: s
 
 function lines(onLine: (line: string) => void): (chunk: string) => void {
   let partial = ''
+  let dropping = false
   return chunk => {
-    partial += chunk
-    let at = partial.indexOf('\n')
+    let start = 0
+    let at = chunk.indexOf('\n')
     while (at >= 0) {
-      const line = partial.slice(0, at).trim()
-      partial = partial.slice(at + 1)
+      const line = !dropping && partial.length + at - start <= MAX_LINE ? (partial + chunk.slice(start, at)).trim() : ''
+      partial = ''
+      dropping = false
       if (line !== '') onLine(line)
-      at = partial.indexOf('\n')
+      start = at + 1
+      at = chunk.indexOf('\n', start)
     }
-    if (partial.length > MAX_LINE) partial = ''
+    if (!dropping) {
+      if (partial.length + chunk.length - start > MAX_LINE) {
+        partial = ''
+        dropping = true
+      } else partial += chunk.slice(start)
+    }
   }
 }
 
