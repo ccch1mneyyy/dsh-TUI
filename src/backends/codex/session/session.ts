@@ -222,20 +222,17 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     deliveries.push([events, meta, [...listeners]])
     if (delivering) return
     delivering = true
-    try {
-      for (const [next, nextMeta, recipients] of deliveries) {
-        for (const listener of recipients) {
-          try {
-            listener(next, nextMeta)
-          } catch (error) {
-            debug(`codex: listener failed (${errorText(error)})`)
-          }
+    for (const [next, nextMeta, recipients] of deliveries) {
+      for (const listener of recipients) {
+        try {
+          listener(next, nextMeta)
+        } catch (error) {
+          debug(`codex: listener failed (${errorText(error)})`)
         }
       }
-    } finally {
-      deliveries.length = 0
-      delivering = false
     }
+    deliveries.length = 0
+    delivering = false
   }
 
   const input = createInputQueue({
