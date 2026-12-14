@@ -84,8 +84,9 @@ come from `user_message_chunk`.
 
 `tool_call_update.content` replaces the previous snapshot. It is not an append
 delta. Only prefix growth relative to already emitted text becomes `tool.output`;
-non-prefix changes appear in the final result. A live tool with terminal status
-and non-empty content (including an image or terminal reference) settles immediately. Replay, or terminal status with only
+non-prefix changes appear in the final result. Once a live prompt has started,
+a tool with terminal status and non-empty content (including an image or terminal
+reference) settles immediately, including output after the prompt reply. Replay, or terminal status with only
 rawOutput, waits for formatted content and settles when the agent moves to other
 output or reaches the prompt/load boundary. Settled ids remain as session-level
 tombstones; tool payloads are released at settlement. Late duplicates cannot

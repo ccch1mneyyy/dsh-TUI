@@ -329,8 +329,9 @@ ACP 没有模型调用步骤边界。一个 prompt 打开一轮；工具调用�
 agent 已持久化的事实；回放用户消息取自 `user_message_chunk`。
 
 `tool_call_update.content` 是替换快照，不是追加片段；只有相对已发文本的前缀增长才发
-追加型 `tool.output`，非前缀改写在最终结果体现。live prompt 中，工具已到终态且有
-非空 content（包括图片或 terminal 引用）时立即结算。回放，或只有 rawOutput 的终态，则等待后续格式化内容；agent
+追加型 `tool.output`，非前缀改写在最终结果体现。开始 live prompt 后，工具已到终态且有
+非空 content（包括图片或 terminal 引用）时立即结算，prompt 答复后的自主输出也沿用该规则。
+回放，或只有 rawOutput 的终态，则等待后续格式化内容；agent
 转向其他输出或到 prompt/load 边界时结算。结算过的 id 留作会话级去重，负载在收口时释放，
 迟到的重复通知不会产生第二条 `tool.result`。去重 id 的内存随会话调用数增长。
 
