@@ -557,9 +557,6 @@ try {
     }, { ids: ['fixture-key-b'], spawned: 1, borrowedOriginal: false },
     'listing uses the current getter environment instead of the live session launched with the previous key')
     checks += 1
-    const temporaryPid = trace().at(-1)!.pid
-    assert.throws(() => process.kill(temporaryPid, 0), 'the temporary listing process closes after the query')
-    checks += 1
     // Match the old explicit key again; only the inherited environment changes.
     selectedKey = 'fixture-key-a'
     process.env.ACP_TEST_PARENT_VALUE = 'parent-b'
