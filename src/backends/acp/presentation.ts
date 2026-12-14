@@ -84,7 +84,6 @@ export function acpResultPresentation(call: AcpToolCallFields, text: string, isE
   const meta = kind(call)[1]
   const content = text === '' ? [] : [{ type: 'text', text }]
   const generic: ToolResultPresentation = { card: 'generic', title: label, content, ...meta }
-  if (isError) return generic
   const diffs = acpDiffs(call)
   if (diffs.length > 0) return { card: 'diff', title: label, diffs, ...meta }
   const hasText = call.content?.some(item => item.type === 'content' && item.content.type === 'text') === true || typeof call.rawOutput === 'string'
@@ -92,11 +91,11 @@ export function acpResultPresentation(call: AcpToolCallFields, text: string, isE
     // A terminal id alone does not provide output or an exit status.
     return { card: 'terminal', title: label, output: text, ...meta }
   }
-  if (call.kind === 'read' && hasText) {
+  if (call.kind === 'read' && hasText && !isError) {
     const path = string(record(acpToolInput(call))?.file_path)
     if (path !== undefined && (call.locations?.length ?? 0) <= 1) return { card: 'read', title: label, path, content, ...meta }
   }
-  if (call.kind === 'search') {
+  if (call.kind === 'search' && !isError) {
     const result = searchResult(call.rawOutput)
     if (result !== undefined) return { ...result, title: label, ...meta }
   }

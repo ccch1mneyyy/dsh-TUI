@@ -33,6 +33,10 @@ function toolContentText(content: readonly AcpToolCallContent[] | null | undefin
   }).filter(text => text !== '').join('\n')
 }
 
+function toolImages(call: AcpToolCallFields): ImageRef[] {
+  return (call.content ?? []).flatMap(item => item.type === 'content' ? acpImage(item.content) ?? [] : [])
+}
+
 function stopReason(reason: string): TurnEndReason {
   switch (reason) {
     case 'end_turn': return { kind: 'completed' }
@@ -248,7 +252,7 @@ export class AcpTranslator {
     const text = toolContentText(complete.content) || (typeof complete.rawOutput === 'string' ? complete.rawOutput : complete.rawOutput == null ? '' : JSON.stringify(complete.rawOutput))
     const diffs = (complete.content ?? []).filter(item => item.type === 'diff')
     const terminals = (complete.content ?? []).flatMap(item => item.type === 'terminal' ? [item.terminalId] : [])
-    const images = (complete.content ?? []).flatMap(item => item.type === 'content' ? acpImage(item.content) ?? [] : [])
+    const images = toolImages(complete)
     return [{
       type: 'tool.result',
       seq: ++this.seq,
@@ -272,7 +276,8 @@ export class AcpTranslator {
     for (const [callId, tool] of this.tools) {
       if (tool.settled) continue
       tool.settled = true
-      events.push({ type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError: true, time: now(), content: [], text: '', errorText: reason.kind === 'completed' ? '' : reason.kind })
+      const images = toolImages(tool.call)
+      events.push({ type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError: true, time: now(), content: [], text: '', errorText: reason.kind === 'completed' ? '' : reason.kind, presentation: acpResultPresentation(tool.call, '', true), ...(images.length === 0 ? {} : { images }) })
     }
     this.tools.clear()
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
