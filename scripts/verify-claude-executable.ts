@@ -7,7 +7,7 @@
  * Run: node --import tsx/esm scripts/verify-claude-executable.ts
  */
 import assert from 'node:assert/strict'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { readClaudeVersion, resolveClaudeExecutable } from '../src/backends/claude/process.js'
@@ -183,11 +183,46 @@ try {
     console.log('SKIP a hung candidate is skipped after the bounded probe (no spawnable hang fixture on Windows without a compiler)')
   } else {
     const hang = dir('hang-only')
-    deadClaude(join(hang, 'claude'), '#!/bin/sh\nsleep 30\n')
+    symlinkSync(process.execPath, join(hang, 'node'))
+    deadClaude(join(hang, 'claude'), [
+      '#!/usr/bin/env node',
+      "process.on('SIGTERM', () => {})",
+      "require('node:fs').writeFileSync(process.argv[1] + '.pid', JSON.stringify({ pid: process.pid, ppid: process.ppid }))",
+      'setInterval(() => {}, 1000)',
+      '',
+    ].join('\n'))
     withPath(hang)
+    const fixturePid = (): number => {
+      const record = JSON.parse(readFileSync(join(hang, 'claude.pid'), 'utf8')) as { pid: unknown; ppid: unknown }
+      assert.equal(record.ppid, process.pid)
+      assert.ok(typeof record.pid === 'number' && Number.isSafeInteger(record.pid) && record.pid > 1 && record.pid !== process.pid)
+      return record.pid
+    }
+    const alive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+        return false
+      }
+    }
     const started = Date.now()
-    const resolved = await resolveClaudeExecutable(envFor(dir('home-unused-4')))
-    check('a hung candidate is skipped after the bounded probe, then the SDK bundle', resolved.source === 'bundled' && resolved.path === undefined && Date.now() - started >= 9000, resolved)
+    const probe = resolveClaudeExecutable(envFor(dir('home-unused-4')))
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      const resolved = await Promise.race([
+        probe,
+        new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('hung probe exceeded its 13s upper bound')), 13000) }),
+      ])
+      const elapsed = Date.now() - started
+      const exited = !alive(fixturePid())
+      check('a SIGTERM-resistant candidate exits within the bounded probe, then the SDK bundle',
+        resolved.source === 'bundled' && resolved.path === undefined && elapsed >= 9000 && elapsed < 13000 && exited,
+        { resolved, elapsed, exited })
+    } finally {
+      if (deadline !== undefined) clearTimeout(deadline)
+      const pid = fixturePid()
+      if (alive(pid)) process.kill(pid, 'SIGKILL')
+      await probe
+    }
   }
 
   // ── CLAUDE_CODE_EXECUTABLE: explicit wins, and is never second-guessed ──
