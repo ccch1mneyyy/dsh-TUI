@@ -208,8 +208,18 @@ const keyTag = key === 'fixture-key-one' ? 'one' : key === 'fixture-key-two' ? '
 let authenticated = false
 let ownsSession = false
 let oldApprovalSent = false
+let heldConfig
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
 const update = value => send({ method: 'session/update', params: { sessionId: 'agy-session', update: value } })
+const config = currentValue => [{ id: 'model', category: 'model', type: 'select', name: 'Model', currentValue,
+  options: ['initial', 'stale', 'current'].map(value => ({ value, name: value })),
+}]
+if (mode === 'config-handoff') process.on('SIGTERM', () => {
+  if (heldConfig === undefined) return process.exit(0)
+  send({ id: heldConfig, result: { configOptions: config('stale') } })
+  heldConfig = undefined
+  setInterval(() => { if (fs.existsSync(process.env.AGY_AUTH_TRACE + '.release')) process.exit(0) }, 5)
+})
 const approval = (id, toolCallId) => send({ id, method: 'session/request_permission', params: {
   sessionId: 'agy-session', toolCall: { toolCallId, title: 'Read fixture', kind: 'read', status: 'pending' },
   options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
@@ -230,6 +240,12 @@ rl.on('line', line => {
   if (m.method === undefined) return
   const reply = result => send({ id: m.id, result })
   const error = (code, message) => send({ id: m.id, error: { code, message } })
+  if (mode === 'config-handoff' && m.method === 'session/set_config_option') {
+    if (!ownsSession) return reply({ configOptions: config(m.params.value) })
+    heldConfig = m.id
+    update({ sessionUpdate: 'session_info_update', title: 'configuration pending' })
+    return
+  }
   if (m.method === 'initialize' && mode === 'hold-init') return
   if (m.method === 'initialize') return reply({ protocolVersion: 1,
     authMethods: mode === 'no-methods' ? [] : [
@@ -267,8 +283,9 @@ rl.on('line', line => {
     return reply({})
   }
   if (m.method === 'session/new' || m.method === 'session/resume' || m.method === 'session/load') {
-    if (!authenticated && mode !== 'allow-open' && mode !== 'hold-session-auth' && !mode.startsWith('handoff-')) return error(-32000, 'Authentication required')
+    if (!authenticated && mode !== 'allow-open' && mode !== 'hold-session-auth' && mode !== 'config-handoff' && !mode.startsWith('handoff-')) return error(-32000, 'Authentication required')
     if (m.method === 'session/new') ownsSession = true
+    if (mode === 'config-handoff') return reply({ sessionId: 'agy-session', configOptions: config(ownsSession ? 'initial' : 'current') })
     if (m.method !== 'session/new' && (mode === 'resume-error' || mode === 'handoff-approval-fail')) return error(-32002, 'session is unavailable')
     if (m.method !== 'session/new') {
       send({ method: 'session/update', params: { sessionId: 'agy-session', update: { sessionUpdate: 'session_info_update', title: 'auth replay must not duplicate history' } } })
@@ -567,6 +584,26 @@ async function verifyAgyAuthentication(): Promise<number> {
         await observed.until(() => observed.events.some(event => event.type === 'turn.end' && event.reason.kind === 'completed'))
         if (mode === 'handoff-approval') ok(fixture.trace().filter(row => row.method === 'session/prompt').length === 1, 'only the later explicit prompt reaches the agent')
         else ok(observed.events.filter(event => event.type === 'user.message' && event.text === 'buffered old input').length === 1, 'the new prompt does not re-emit old buffered input')
+      }
+    }
+    if (process.platform === 'win32') console.log('configuration handoff late reply NOT_RUN (POSIX signal fixture)')
+    else {
+      const fixture = scenario('config-handoff')
+      const changing = await createAcpBackend(fixture.spec).open({ kind: 'create', cwd: dir }, fixture.host)
+      sessions.push(changing)
+      await changing.history()
+      const observed = watchAuth(changing, 'oauth-personal')
+      const setting = changing.capabilities.models!.set({ model: 'stale' })
+      await observed.until(() => observed.events.some(event => event.type === 'session.title' && event.title === 'configuration pending'))
+      const authenticating = changing.capabilities.auth!.login!()
+      try {
+        const receipt = await setting
+        ok(receipt.kind === 'refused' && changing.capabilities.models!.current().model === 'current'
+          && observed.events.filter(event => event.type === 'model.changed').map(event => event.model).join(',') === 'current',
+        'a retired connection cannot overwrite the adopted configuration or report a successful switch')
+      } finally {
+        writeFileSync(fixture.spec.env!.AGY_AUTH_TRACE! + '.release', '')
+        await authenticating
       }
     }
     return checks
