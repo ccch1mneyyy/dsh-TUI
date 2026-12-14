@@ -743,9 +743,10 @@ const collect = (session: AgentSession) => {
         : nextResolve(specifier, context)
     },
   })
-  const savedEnv = { CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }
+  const savedEnv = { CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, DSH_HOME: process.env.DSH_HOME }
   process.env.CLAUDE_CODE_EXECUTABLE = process.execPath
   process.env.CLAUDE_CONFIG_DIR = root
+  process.env.DSH_HOME = root
   let session: AgentSession | undefined
   try {
     const { claudeBackend } = await import('../src/backends/claude/backend.js')
@@ -772,6 +773,39 @@ const collect = (session: AgentSession) => {
       session.capabilities.channels!.activeId() === 'saved' && session.capabilities.channels!.list().some(row => row.id === 'saved'))
     session.capabilities.channels!.remove!('saved')
     check('backend.open: model display falls back to the host-directory cache', session.capabilities.models!.display!() === 'cached-model')
+
+    const beforeChannel = fake.queries.at(-1)!.params.options.env
+    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', baseUrl: 'https://first.invalid', token: 'fixture-first', env: { ROUTE_MARKER: 'first' } })
+    session.capabilities.channels!.setActive('relay')
+    await session.capabilities.auth!.reconnect()
+    check('backend.open: an account session does not adopt a newly selected channel on reconnect',
+      fake.queries.at(-1)!.params.options.env?.ANTHROPIC_BASE_URL === beforeChannel?.ANTHROPIC_BASE_URL)
+    await session.dispose()
+    session = await claudeBackend.open({ kind: 'create', cwd: root }, host)
+    const firstConnection = fake.queries.at(-1)!.params.options.env!
+    check('backend.open: a new session uses the selected channel',
+      firstConnection.ANTHROPIC_BASE_URL === 'https://first.invalid' && firstConnection.ANTHROPIC_AUTH_TOKEN === 'fixture-first')
+    const pinnedConnection = (): boolean => {
+      const options = fake.queries.at(-1)!.params.options
+      const flags = JSON.parse(readFileSync(options.settings as string, 'utf8')) as { env: Record<string, string> }
+      return ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ROUTE_MARKER'].every(key =>
+        options.env?.[key] === firstConnection[key] && flags.env[key] === firstConnection[key])
+    }
+    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', token: 'fixture-rotated' })
+    await session.capabilities.auth!.reconnect()
+    check('backend.open: reconnect keeps the original credential after token rotation', pinnedConnection())
+    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', baseUrl: 'https://second.invalid', env: { ROUTE_MARKER: 'second' } })
+    await session.capabilities.auth!.reconnect()
+    check('backend.open: reconnect keeps the original endpoint and private env after editing the channel', pinnedConnection())
+    const next = await claudeBackend.open({ kind: 'create', cwd: root }, host)
+    try {
+      const env = fake.queries.at(-1)!.params.options.env!
+      check('backend.open: another session uses the edited endpoint and rotated credential',
+        env.ANTHROPIC_BASE_URL === 'https://second.invalid' && env.ANTHROPIC_AUTH_TOKEN === 'fixture-rotated' && env.ROUTE_MARKER === 'second')
+    } finally { await next.dispose() }
+    session.capabilities.channels!.remove!('relay')
+    await session.capabilities.auth!.reconnect()
+    check('backend.open: removing the channel does not reroute an existing session', pinnedConnection())
   } finally {
     await session?.dispose()
     hooks.deregister()
