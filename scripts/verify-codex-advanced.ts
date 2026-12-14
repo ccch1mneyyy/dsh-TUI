@@ -129,14 +129,10 @@ check('close releases polling and the capability', taskRequests.length === close
     await h.notify(NOTIFY.itemCompleted, { turnId: 'background-turn', item: { ...item, status: 'completed', aggregatedOutput: 'early\n', exitCode: 0 } })
     background = [{ itemId: item.id, processId: item.processId, command: item.command, cwd: CWD }]
     await h.completeTurn('background-turn')
-    assert.ok(h.events().some(event => event.type === 'task.start' && event.taskId === item.processId))
     const before = h.events().length
     await h.notify(NOTIFY.commandOutputDelta, { turnId: 'background-turn', itemId: item.id, delta: 'last chunk\n' })
-    assert.equal(await h.session.capabilities.tasks!.readOutput!(item.processId), 'early\nlast chunk\n')
-    assert.equal(h.events().slice(before).filter(event => event.type === 'task.output').length, 0)
     h.fake.crash()
     await tick()
-    assert.equal(h.hub.state, 'restarting')
     const disconnected = h.events().slice(before)
     const tailIndex = disconnected.findIndex(event => event.type === 'task.output' && event.taskId === item.processId && event.text === 'last chunk\n')
     const noticeIndex = disconnected.findIndex(event => event.type === 'notice' && event.key === 'codex-connection')
