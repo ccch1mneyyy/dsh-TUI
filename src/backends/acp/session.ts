@@ -9,7 +9,7 @@
  */
 import { homedir } from 'node:os'
 import type { BackendHost, OpenTarget } from '../../agent/backend.js'
-import type { PermissionDecision, SessionCapabilities } from '../../agent/capabilities.js'
+import type { AgentInventory, PermissionDecision, SessionCapabilities } from '../../agent/capabilities.js'
 import type { AgentEvent, AgentEventMeta, CommandInfo, ContentBlockView, PermissionRequestView } from '../../agent/events.js'
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, CancelReceipt, SubmitPlacement } from '../../agent/session.js'
 import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpPromptResult, type AcpSessionState, type AcpSessionUpdate } from './protocol.js'
@@ -212,6 +212,13 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   const capabilities: SessionCapabilities = {
     native: {},
+    // Startup confirms which servers were supplied, not whether they connected.
+    inventory: () => Promise.resolve<AgentInventory>({
+      mcpServers: mcpServers.map(server => ({ name: server.name, status: 'pending', scope: null })),
+      skills: [],
+      subagents: [],
+      instructionFiles: [],
+    }),
     ...(authentication === undefined ? {} : { auth: authentication.capability, ...(authentication.questions === undefined ? {} : { questions: authentication.questions }) }),
     permissions: {
       respond(requestId: string, decision: PermissionDecision) {
