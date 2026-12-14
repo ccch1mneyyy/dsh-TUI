@@ -99,8 +99,8 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   const { hub } = deps
   const clock = deps.clock ?? REAL_CLOCK
   const debug = deps.host.debug
-  const channelModels = { ...deps.channelModels }
-  const actualModel = (id: string): string => Object.hasOwn(channelModels, id) ? channelModels[id]! : id
+  const channelModels = deps.channelModels ?? {}
+  const actualModel = (id: string): string => Object.hasOwn(channelModels, id) ? channelModels[id] : id
   const prefs = deps.prefs.read()
   const startPrefs = prefs.model === undefined ? prefs : { ...prefs, model: actualModel(prefs.model) }
   const startOverrides = resolveCodexStartOptions(startPrefs, deps.config, deps.host.sandboxAvailable, deps.host.mcpServers)
