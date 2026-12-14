@@ -9,13 +9,20 @@ const rl = require('node:readline').createInterface({ input: process.stdin })
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n')
 setInterval(() => {}, 10000)
 if (process.env.ACP_IGNORE_TERM === '1') process.on('SIGTERM', () => {})
-process.stdin.on('close', () => send({ method: 'input-closed', params: {} }))
+process.stdin.on('close', () => {
+  let fdClosed = false
+  try { require('node:fs').fstatSync(0) } catch (error) { fdClosed = error.code === 'EBADF' }
+  send({ method: 'input-closed', params: { fdClosed } })
+})
 rl.on('line', line => {
   const message = JSON.parse(line)
   if (message.method === 'initialize') return send({ id: message.id, result: { pid: process.pid } })
   if (message.method === 'echo') return send({ id: message.id, result: message.params })
   if (message.method === 'held') return send({ method: 'held-received', params: {} })
-  if (message.method === 'close-input') process.stdin.destroy()
+  if (message.method === 'close-input') {
+    process.stdin.destroy()
+    require('node:fs').closeSync(0)
+  }
 })
 `
 
@@ -33,6 +40,10 @@ function observed(promise: Promise<unknown>): Promise<{ ok: true } | { ok: false
 
 /** Closing the child's read side makes further client writes unusable. */
 export async function verifyAcpInputPipe(): Promise<number> {
+  if (process.platform === 'win32') {
+    console.log('verify:acp-input-pipe POSIX descriptor closure NOT_RUN (Windows host)')
+    return 0
+  }
   const dir = mkdtempSync(join(tmpdir(), 'verify-acp-input-pipe-'))
   const script = join(dir, 'agent.cjs')
   writeFileSync(script, FAKE_AGENT)
@@ -42,14 +53,18 @@ export async function verifyAcpInputPipe(): Promise<number> {
     for (const ignoreTerm of [false, true]) {
       let heldReceived!: () => void
       let inputClosed!: () => void
+      let descriptorClosed = false
       const heldBarrier = new Promise<void>(resolve => { heldReceived = resolve })
       const closeBarrier = new Promise<void>(resolve => { inputClosed = resolve })
       const exits: unknown[] = []
       const diagnostics: string[] = []
       const connection = new AcpConnection({ command: process.execPath, args: [script], cwd: dir, env: { ACP_IGNORE_TERM: ignoreTerm ? '1' : '0' } }, {
-        notification(method) {
+        notification(method, params) {
           if (method === 'held-received') heldReceived()
-          if (method === 'input-closed') inputClosed()
+          if (method === 'input-closed') {
+            descriptorClosed = (params as { fdClosed: boolean }).fdClosed
+            inputClosed()
+          }
         },
         request: async () => null,
         stderr(line) { diagnostics.push(line) },
@@ -64,6 +79,7 @@ export async function verifyAcpInputPipe(): Promise<number> {
         await bounded(heldBarrier, 'the first request did not reach the fixture')
         connection.notify('close-input', {})
         await bounded(closeBarrier, 'the fixture did not close its input handle')
+        ok(descriptorClosed, 'the fixture closes the OS descriptor, not only the Node stream')
         const unsendable = observed(connection.request('after-input-closed', {}))
         const results = await bounded(Promise.all([held, unsendable]), 'failed input pipe left requests pending')
         for (const result of results) ok(!result.ok && result.error instanceof AcpClosedError, 'input failure settles every outstanding request as closed')
