@@ -19,8 +19,11 @@ import { detectCodexAuth } from '../src/backends/codex/detect.js'
 import { fileCodexPrefs, memoryCodexPrefs, resolveCodexStartOptions } from '../src/backends/codex/prefs.js'
 import { closeAllCodexHubs, createCodexHub, type HubSettings } from '../src/backends/codex/rpc/hub.js'
 import type { RpcClock } from '../src/backends/codex/rpc/client.js'
+import { openCodexSession } from '../src/backends/codex/session/session.js'
+import { codexText } from '../src/backends/codex/text.js'
 import { channelTokenRef, fileChannelTokens, memoryChannelTokens } from '../src/backends/shared/channel-tokens.js'
-import { createFakeAppServer } from './lib/codex-fake-app-server.js'
+import { createFakeAppServer, FakeRpcError } from './lib/codex-fake-app-server.js'
+import { threadAnswer } from './lib/codex-session-harness.js'
 
 let passed = 0
 const check = (label: string, ok: boolean): void => { assert.ok(ok, label); passed += 1; console.log('PASS ' + label) }
@@ -52,6 +55,56 @@ function fixture(clock?: RpcClock) {
   const debug: string[] = []
   const hub = createCodexHub(SETTINGS, { transportFactory: fake.transportFactory, ...(clock === undefined ? {} : { clock }), debug: line => debug.push(line) })
   return { fake, hub, debug }
+}
+
+// A confirmed missing login refuses ordinary input before a turn is sent.
+// Empty account metadata also occurs with Headers/provider auth; failed
+// observations must not turn a previous missing source into a hard refusal.
+for (const kind of ['missing', 'headers', 'provider', 'account-unavailable', 'status-unavailable'] as const) {
+  const { fake, hub } = fixture()
+  let loggedIn = false
+  const config = kind === 'provider'
+    ? { model_provider: 'openai', model_providers: { openai: { name: 'OpenAI via env', env_key: 'PROVIDER_TOKEN', requires_openai_auth: true } } }
+    : { model_provider: 'openai' }
+  fake.on('config/read', () => ({ config }))
+  fake.on('account/read', () => ({ account: loggedIn ? { type: 'apiKey' } : null, requiresOpenaiAuth: true }))
+  fake.on('getAuthStatus', () => {
+    if (kind === 'status-unavailable') throw new FakeRpcError(-32601, 'method unavailable')
+    return { authMethod: kind === 'headers' ? 'headers' : loggedIn ? 'apikey' : null, authToken: null, requiresOpenaiAuth: true }
+  })
+  fake.on('account/login/start', params => { loggedIn = true; return { type: params.type } })
+  fake.on('thread/start', () => threadAnswer({ cwd: SETTINGS.cwd, modelProvider: 'openai' }))
+  fake.on('thread/unsubscribe', () => ({ status: 'unsubscribed' }))
+  fake.on('turn/interrupt', () => ({}))
+  fake.on('turn/start', () => ({ turn: { id: 'auth-turn', items: [], status: 'inProgress' } }))
+  const auth = createCodexAuth({ hub, cwd: SETTINGS.cwd, config })
+  await auth.start()
+  if (kind === 'account-unavailable') fake.on('account/read', () => { throw new FakeRpcError(-32603, 'account unavailable') })
+  const session = await openCodexSession({
+    hub, release: hub.retain(), target: { kind: 'create', cwd: SETTINGS.cwd }, cwd: SETTINGS.cwd,
+    prefs: memoryCodexPrefs(), config, auth,
+    executable: { path: '/fake/codex', source: 'env', version: '0.177.4' }, host: { debug: () => undefined },
+  })
+  const events: AgentEvent[] = []
+  session.subscribe(batch => events.push(...batch))
+  try {
+    const result = await session.submit({ text: 'hello', clientMessageId: 'auth-input' }, 'followup')
+    const starts = () => fake.requests.filter(request => request.method === 'turn/start')
+    if (kind === 'missing') {
+      check('auth input: missing login is refused with an explicit held-input reason', !result.accepted && result.dropped === true && result.reason === codexText('codex-auth-login-needed'))
+      check('auth input: a refused input sends no turn and emits no conversation events', starts().length === 0 && !events.some(event => event.type === 'user.message' || event.type === 'turn.start' || event.type === 'turn.end'))
+      const status = fake.requests.find(request => request.method === 'getAuthStatus')
+      check('auth input: confirmation does not request a token or explicit refresh', status?.params.includeToken === false && status.params.refreshToken === false)
+      await auth.apiKeyLogin(API_KEY)
+      const retried = await session.submit({ text: 'hello after login', clientMessageId: 'auth-retry' }, 'followup')
+      check('auth input: explicit login permits one new submission on the same session', retried.accepted && starts().length === 1 && starts()[0]!.params.clientUserMessageId === 'auth-retry')
+    } else {
+      check('auth input: ' + kind + ' preserves submission despite empty account metadata', result.accepted && starts().length === 1 && starts()[0]!.params.clientUserMessageId === 'auth-input')
+    }
+  } finally {
+    await session.dispose()
+    await hub.close()
+  }
 }
 
 // Every blocked route is independent; no token source is needed to inspect it.
