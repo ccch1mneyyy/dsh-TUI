@@ -93,6 +93,17 @@ function displayPath(reported: string, context: AcpPresentationPaths | undefined
 function diffHeading(call: AcpToolCallFields, label: string, diffs: ReturnType<typeof acpDiffs>, paths: AcpPresentationPaths | undefined): { title: string; filePath?: string } {
   if (diffs.length !== 1) return { title: label }
   const filePath = displayPath(diffs[0]!.path, paths)
+  const description = call.title ?? ''
+  for (const path of [diffs[0]!.path, filePath]) {
+    if (path === '') continue
+    // Match a whole reported/display path, not another directory or .bak file.
+    const escaped = path.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+    const match = new RegExp(String.raw`(^|[\s"'\x60(\[{=:])${escaped}(?=$|[\s"'\x60)\]},;:!?])`, 'u').exec(description)
+    if (match !== null) {
+      const start = match.index + match[1]!.length
+      return { title: description.slice(0, start) + filePath + description.slice(start + path.length), filePath }
+    }
+  }
   return { title: `${acpToolName(call)} ${filePath}${call.title ? ` · ${call.title}` : ''}`, filePath }
 }
 
