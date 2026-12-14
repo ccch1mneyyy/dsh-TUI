@@ -221,7 +221,7 @@ export function createInputQueue(deps: InputQueueDeps) {
     } finally {
       interruptInFlight -= 1
     }
-    if (forceTimer === undefined) {
+    if (forceTimer === undefined && activeTurnId === turnId) {
       forceTimer = deps.clock.setTimeout(() => {
         forceTimer = undefined
         if (activeTurnId !== turnId) return

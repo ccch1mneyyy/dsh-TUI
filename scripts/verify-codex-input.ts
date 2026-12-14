@@ -305,6 +305,33 @@ for (const forced of [false, true]) {
   await h.session.dispose()
 }
 {
+  const h = await openHarness({ forceSettleMs: 1000 })
+  try {
+    await h.session.submit(input('c1', 'first'), 'turn')
+    await h.startTurn('turn-1', 'c1', 'first')
+    h.fake.on('turn/interrupt', () => NO_REPLY)
+    const firstCancel = h.session.cancel('user')
+    const oldInterrupt = await h.fake.waitForRequest('turn/interrupt')
+    await h.session.submit(input('c2', 'next'), 'followup')
+    await h.completeTurn('turn-1')
+    await h.startTurn('turn-2', 'c2', 'next')
+    // The old success belongs to turn-1 even after turn-2 has started.
+    h.fake.reply(oldInterrupt.id, {})
+    await firstCancel
+    h.fake.on('turn/interrupt', () => ({}))
+    const receipt = await h.session.cancel('user')
+    h.clock.advance(1001)
+    await tick()
+    check('a late interrupt success cannot occupy the forced-settle timer of the next turn',
+      receipt.outcome === 'confirmed' && h.session.status === 'idle'
+        && JSON.stringify(h.sent('turn/interrupt').map(params => params.turnId)) === '["turn-1","turn-2"]'
+        && JSON.stringify(of(h.events(), 'turn.end').map(event => event.reason.kind)) === '["completed","interrupted"]')
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
+}
+{
   const h = await openHarness()
   await h.session.submit(input('c1', 'never echoed'), 'followup')
   const start = await h.fake.waitForRequest('turn/start')
