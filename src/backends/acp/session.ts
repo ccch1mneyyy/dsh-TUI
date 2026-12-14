@@ -177,11 +177,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         if (init.agentCapabilities?.loadSession === true) {
           const replay = new AcpConnection(initialLaunch, { notification, request, stderr: line => stderr(agy ? agyAuthStderr(initialLaunch, line) : line), exit() {} })
           try {
-            const replayInit = await initialize(replay)
-            if (agy && savedMethod === 'gemini-api-key') {
-              requireAgyAuthMethod(replayInit, savedMethod)
-              await withTimeout(replay.request('authenticate', { methodId: savedMethod }), SETUP_TIMEOUT_MS, 'authenticate')
-            }
+            await initialize(replay)
+            if (agy && savedMethod === 'gemini-api-key') await withTimeout(replay.request('authenticate', { methodId: savedMethod }), SETUP_TIMEOUT_MS, 'authenticate')
             await withTimeout(replay.request('session/load', params, loaded), SETUP_TIMEOUT_MS, 'session/load')
           } finally {
             await replay.close()
@@ -212,7 +209,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     locale: () => host.locale(), idle: () => status === 'idle',
     authenticate: (methodId, ask) => agy
       ? authenticateAgy(methodId, launch, host, ask, emit, async (next, id, signal, confirmed) => {
-        signal.throwIfAborted()
         const candidate = startConnection(next)
         candidates.add(candidate)
         const abort = (): void => { void candidate.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
@@ -220,7 +216,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         let previous: AcpConnection | undefined
         try {
           const candidateInit = await initialize(candidate)
-          requireAgyAuthMethod(candidateInit, id)
           signal.throwIfAborted()
           await candidate.request('authenticate', { methodId: id })
           signal.throwIfAborted()
@@ -229,7 +224,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             : candidateInit.agentCapabilities?.loadSession === true ? 'session/load' : undefined
           if (resume === undefined) throw new Error('The agent cannot restore the existing session')
           await withTimeout(candidate.request<AcpSessionState>(resume, { sessionId, cwd, mcpServers }, state => {
-            signal.throwIfAborted()
             if (disposed()) throw new Error('The session is closed')
             if (state.sessionId !== undefined && state.sessionId !== sessionId) throw new Error('The agent returned a different session')
             // Adopt exactly where the restore reply arrives. Any replay before
@@ -376,14 +370,13 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       return Promise.resolve({ stillQueued: [], outcome: 'confirmed' })
     },
     async dispose() {
-      if (status === 'disposed') {
-        await Promise.all([connection.close(), ...[...candidates].map(candidate => candidate.close())])
-        return
+      // An exited process already disposed the session; candidates may remain.
+      if (status !== 'disposed') {
+        authentication?.dispose()
+        status = 'disposed'
+        emit(settleAll())
+        listeners.clear()
       }
-      authentication?.dispose()
-      status = 'disposed'
-      emit(settleAll())
-      listeners.clear()
       await Promise.all([connection.close(), ...[...candidates].map(candidate => candidate.close())])
     },
   }

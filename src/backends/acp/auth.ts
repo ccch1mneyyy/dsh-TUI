@@ -75,14 +75,10 @@ export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, 
   const run = async (methodId?: string): Promise<boolean> => {
     // The session may be disposed before this microtask runs.
     if (disposed) return false
-    if (methodId !== undefined && !supported.some(method => method.id === methodId)) throw new Error(text('auth-unavailable'))
-    if (supported.length === 0) { notice('warning', externalText()); return false }
-    let selected = supported[0]!
-    if (methodId !== undefined) {
-      const method = supported.find(method => method.id === methodId)
-      if (method === undefined) throw new Error(text('auth-unavailable'))
-      selected = method
-    } else if (supported.length > 1) {
+    let selected = methodId === undefined ? supported[0] : supported.find(method => method.id === methodId)
+    if (methodId !== undefined && selected === undefined) throw new Error(text('auth-unavailable'))
+    if (selected === undefined) { notice('warning', externalText()); return false }
+    if (methodId === undefined && supported.length > 1) {
       const choices = new Map(supported.map((method, index) => [`${index + 1}. ${label(method)}`, method]))
       const answers = await ask({
         question: text('auth-choose'), purpose: 'auth', hideCustomInput: true,

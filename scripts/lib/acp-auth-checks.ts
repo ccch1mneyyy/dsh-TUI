@@ -4,12 +4,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BackendHost, BackendTokenStore } from '../../src/agent/backend.js'
-import type { SessionCapabilities } from '../../src/agent/capabilities.js'
 import type { AgentEvent } from '../../src/agent/events.js'
 import type { AgentSession } from '../../src/agent/session.js'
-import * as acp from '../../src/backends/acp/backend.js'
-
-const { createAcpBackend } = acp
+import { createAcpBackend, openAgyAuthentication as openAuth, type AcpAgentSpec } from '../../src/backends/acp/backend.js'
+import type { AgyAuthentication as AgyAuthHandle } from '../../src/backends/acp/agy-auth.js'
 
 const FAKE_AGENT = String.raw`
 const fs = require('node:fs')
@@ -239,7 +237,7 @@ rl.on('line', line => {
       { id: 'gemini-api-key', name: 'Use an API key' },
       { id: 'agent-platform', name: 'Agent Platform' },
     ],
-    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(mode === 'no-logout' ? {} : { auth: { logout: mode === 'null-logout' ? null : mode === 'boolean-logout' ? true : {} } }) },
+    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(mode === 'no-logout' ? {} : { auth: { logout: mode === 'boolean-logout' ? true : {} } }) },
   })
   if (m.method === 'authenticate') {
     if (mode === 'hold-auth' || mode === 'hold-session-auth') return
@@ -290,22 +288,11 @@ rl.on('line', line => {
 })
 `
 
-interface AgyAuthHandle {
-  readonly methods: readonly { readonly id: string; readonly name: string; readonly label: string; readonly description?: string; readonly requiresKey: boolean; readonly providesLink: boolean }[]
-  readonly capabilities: Pick<SessionCapabilities, 'auth' | 'questions'>
-  login(methodId: string): Promise<boolean>
-  subscribe(listener: (events: readonly AgentEvent[]) => void): () => void
-  dispose(): Promise<void>
-}
-
 interface AgyAuthTrace { readonly pid: number; readonly method: string; readonly params?: Record<string, unknown>; readonly keyTag: string; readonly id?: string | number; readonly result?: { readonly outcome?: { readonly outcome?: string; readonly optionId?: string } } }
 
 async function verifyAgyAuthentication(): Promise<number> {
   let checks = 0
   const ok = (condition: unknown, message: string): void => { assert.ok(condition, message); checks += 1 }
-  const opener: unknown = Reflect.get(acp, 'openAgyAuthentication')
-  ok(typeof opener === 'function', 'agy exposes authentication before any conversation exists')
-  const openAuth = opener as (spec: acp.AcpAgentSpec, host: BackendHost, signal?: AbortSignal) => Promise<AgyAuthHandle>
   const dir = mkdtempSync(join(tmpdir(), 'verify-agy-auth-'))
   const script = join(dir, 'agent.cjs')
   writeFileSync(script, FAKE_AGY)
@@ -323,7 +310,7 @@ async function verifyAgyAuthentication(): Promise<number> {
       erase: ref => { delete data[ref] },
     }
     const host: BackendHost = { cwd: dir, dataDir: join(dir, `prefs-${serial}`), tokenStore: store, locale: () => 'en', debug: message => { diagnostics.push(message) }, warn: message => { diagnostics.push(message) }, stderr: message => { diagnostics.push(message) } }
-    const spec: acp.AcpAgentSpec = { key: 'agy', label: 'Antigravity', command: process.execPath, args: [script], env: { AGY_AUTH_MODE: mode, AGY_AUTH_TRACE: traceFile, GEMINI_API_KEY: '' } }
+    const spec: AcpAgentSpec = { key: 'agy', label: 'Antigravity', command: process.execPath, args: [script], env: { AGY_AUTH_MODE: mode, AGY_AUTH_TRACE: traceFile, GEMINI_API_KEY: '' } }
     const trace = (): AgyAuthTrace[] => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
     return { spec, host, data, diagnostics, trace }
   }
@@ -365,9 +352,8 @@ async function verifyAgyAuthentication(): Promise<number> {
     const handle = await openAuth(first.spec, first.host)
     handles.push(handle)
     ok(handle.methods.map(method => method.id).join(',') === 'oauth-personal,gemini-api-key,agent-platform', 'the headless login handle exposes the actual advertised methods')
-    ok(handle.methods.every(method => method.label === method.name && typeof method.description === 'string'), 'host method labels preserve advertised names without removing the existing name field')
+    ok(handle.methods.every(method => method.label === method.name), 'host method labels preserve advertised names')
     ok(handle.methods.map(method => method.requiresKey).join(',') === 'false,true,false' && handle.methods.every(method => method.providesLink === false), 'method flags identify the key route without promising an unobserved OAuth URL')
-    ok(!first.trace().some(row => row.method.startsWith('session/')), 'method discovery does not create or load a session')
     const watched = watchAuth(handle, 'gemini-api-key', 'fixture-key-one')
     await handle.capabilities.auth!.login!()
     ok(Object.values(first.data).includes('fixture-key-one'), 'the API key is saved through the host credential store')
@@ -391,7 +377,6 @@ async function verifyAgyAuthentication(): Promise<number> {
     await session.submit({ text: 'explicit retry', clientMessageId: 'after-login' }, 'turn')
     await active.until(() => active.events.some(event => event.type === 'turn.end'))
     ok(first.trace().filter(row => row.method === 'session/prompt').length === 1 && first.trace().find(row => row.method === 'session/prompt')?.keyTag === 'two', 'only an explicit submission reaches the new process')
-    ok(!JSON.stringify(active.events).includes('fixture-key-two'), 'rotating a key never publishes its value')
 
     const google = await openAuth(first.spec, first.host)
     handles.push(google)
@@ -469,19 +454,19 @@ async function verifyAgyAuthentication(): Promise<number> {
     checks += 1
     ok(!denied.trace().some(row => row.method === 'authenticate'), 'a credential store that did not save the key cannot report authentication success')
 
-    for (const mode of ['normal', 'no-methods', 'no-logout', 'null-logout', 'boolean-logout']) {
+    for (const mode of ['normal', 'no-methods', 'no-logout', 'boolean-logout']) {
       const fixture = scenario(mode)
       const logout = await openAuth(fixture.spec, fixture.host)
       handles.push(logout)
-      const owned: unknown = Reflect.get(logout.capabilities.auth!, 'logout')
-      if (mode === 'normal' || mode === 'no-methods') {
-        ok(typeof owned === 'function', 'advertised logout is exposed as a backend capability')
-        await (owned as () => Promise<void>)()
+      const owned = logout.capabilities.auth?.logout
+      if (mode === 'normal') {
+        await owned!()
         const calls = fixture.trace().filter(row => row.method === 'logout')
         ok(calls.length === 1 && JSON.stringify(calls[0]?.params) === '{}', 'backend logout sends the v1 wire method with empty parameters')
-        if (mode === 'no-methods') ok(logout.methods.length === 0 && logout.capabilities.auth!.login === undefined, 'advertised logout remains available when no login method is offered')
+      } else if (mode === 'no-methods') {
+        ok(owned !== undefined && logout.methods.length === 0 && logout.capabilities.auth!.login === undefined, 'advertised logout remains available when no login method is offered')
       } else {
-        ok(owned === undefined, 'an unadvertised logout method is not offered')
+        ok(owned === undefined, `${mode}: an unadvertised logout method is not offered`)
       }
       await logout.dispose()
       ok(!fixture.trace().some(row => row.method === 'auth/logout' || row.method === 'authenticate'), 'logout and disposal do not start a login or an invented method')

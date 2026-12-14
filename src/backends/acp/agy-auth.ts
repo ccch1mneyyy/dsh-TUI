@@ -57,8 +57,7 @@ export function agyAuthLaunch(launch: AcpLaunch, host: BackendHost, methodId: st
   if (methodId === undefined) return { ...launch, env: { ...launch.env, GEMINI_API_KEY: launch.env?.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY ?? '' } }
   let key = ''
   if (methodId === 'gemini-api-key') {
-    try { key = host.tokenStore?.read(KEY_REF) ?? '' }
-    catch { throw new Error(acpText(host.locale(), 'agy-key-missing')) }
+    key = host.tokenStore?.read(KEY_REF) ?? ''
     if (key === '') throw new Error(acpText(host.locale(), 'agy-key-missing'))
   }
   return { ...launch, env: { ...launch.env, GEMINI_API_KEY: key } }
@@ -199,16 +198,13 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
   auth = createAcpAuth(init.authMethods, {
     locale: () => host.locale(), idle: () => !closed, interactive: true, emit,
     authenticate: (methodId, ask) => authenticateAgy(methodId, launch, host, ask, emit, async (next, id, signal, confirmed) => {
-      signal.throwIfAborted()
       const agent = spawn(next)
       const cancel = (): void => { void agent.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
       signal.addEventListener('abort', cancel, { once: true })
       try {
         const candidate = await initialize(agent)
-        requireAgyAuthMethod(candidate, id)
         signal.throwIfAborted()
         await agent.request('authenticate', { methodId: id })
-        signal.throwIfAborted()
         if (closed) throw new Error('Authentication handle was closed')
         const releaseQuestion = confirmed()
         const previous = current
