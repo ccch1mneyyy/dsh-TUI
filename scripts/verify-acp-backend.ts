@@ -388,6 +388,7 @@ try {
   const presets = GENERATED_BACKENDS.filter(entry => entry.manifest.id.startsWith('acp-'))
   assert.deepEqual(presets.map(entry => entry.manifest.id), ACP_PRESETS.map(spec => `acp-${spec.key}`))
   ok(presets.length === acpManifests.length, 'the generated index carries every ACP preset exactly once')
+  ok(presets.every(entry => entry.manifest.capabilities?.includes('inventory')), 'every ACP preset declares its inventory capability')
   const statuses: Record<string, BackendDetection> = {}
   const savedPath = process.env.PATH
   try {
