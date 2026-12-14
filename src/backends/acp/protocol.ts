@@ -58,6 +58,7 @@ export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'r
 
 export interface AcpPromptResult {
   readonly stopReason: AcpStopReason | string
+  /** Optional agent extension; not a required field of ACP v1 PromptResponse. */
   readonly usage?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly cachedReadTokens?: number; readonly cachedWriteTokens?: number }
 }
 
@@ -87,7 +88,7 @@ export type AcpSessionUpdate =
   | { readonly sessionUpdate: 'current_mode_update'; readonly currentModeId: string }
   | { readonly sessionUpdate: 'config_option_update'; readonly configOptions: readonly unknown[] }
   | { readonly sessionUpdate: 'session_info_update'; readonly title?: string | null }
-  | { readonly sessionUpdate: 'usage_update'; readonly used?: number; readonly size?: number }
+  | { readonly sessionUpdate: 'usage_update'; readonly used?: number; readonly size?: number; readonly cost?: { readonly amount: number; readonly currency: string } | null }
   | { readonly sessionUpdate: string; readonly [key: string]: unknown }
 
 export type AcpPermissionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'

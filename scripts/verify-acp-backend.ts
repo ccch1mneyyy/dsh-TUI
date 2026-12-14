@@ -13,6 +13,7 @@
  *  10. 认证：方法选择、终端方式说明、取消、并发与关闭，不重发失败输入。
  *  11. 预设的宿主身份、未安装提示、选择器禁用与启动记忆隔离。
  *  12. 工具卡片与图片：kind 映射、参数别名、diff/终端/搜索结果、回放与工具内图片。
+ *  13. 用量：累计费用、上下文占用与 prompt 用量扩展字段，不合法的数值视为未知。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -35,6 +36,7 @@ import { verifyAcpConfig } from './lib/acp-config-checks.js'
 import { verifyAcpAuth } from './lib/acp-auth-checks.js'
 import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
 import { verifyAcpPresentation } from './lib/acp-presentation-checks.js'
+import { verifyAcpUsage } from './lib/acp-usage-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -96,6 +98,7 @@ rl.on('line', line => {
         update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: allowed ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: allowed ? 'written' : 'denied' } }] })
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } })
         update(p.sessionId, { sessionUpdate: 'plan', entries: [{ content: 'write', status: 'completed', priority: 'high' }] })
+        update(p.sessionId, { sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount: 1.25, currency: 'USD' } })
         send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } })
       })
       return
@@ -173,6 +176,7 @@ try {
   if (request.type === 'permission.request') session.capabilities.permissions?.respond(request.request.requestId, { kind: 'reject' })
   const end = await ended
   ok(end.type === 'turn.end' && end.reason.kind === 'completed' && end.usage?.input === 10, 'end_turn closes the turn with its usage')
+  ok(end.type === 'turn.end' && end.cost?.amount === 1.25 && end.cost.currency === 'USD', 'wire usage_update reaches the turn boundary as cumulative cost')
   const types = live.events.map(e => e.type)
   ok(types.indexOf('turn.start') < types.indexOf('user.message'), 'the turn opens before the user message')
   const messages = live.events.filter(e => e.type === 'assistant.message')
@@ -350,6 +354,7 @@ try {
   checks += await verifyAcpConfig()
   checks += await verifyAcpAuth()
   checks += await verifyAcpPresentation()
+  checks += verifyAcpUsage()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }

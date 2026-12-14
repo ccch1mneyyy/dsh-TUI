@@ -10,10 +10,11 @@
  * content; otherwise (a replay may send the status before the content) when
  * the agent moves on to other output, or at the prompt/replay boundary.
  */
-import type { AgentEvent, ContentBlockView, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
+import type { AgentEvent, ContentBlockView, CostReport, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
 import { acpImage } from './images.js'
 import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName } from './presentation.js'
+import { acpCost, acpPromptUsage, tokenCount } from './usage.js'
 
 const now = (): number => Date.now()
 
@@ -83,6 +84,8 @@ export class AcpTranslator {
   private turnOpen = false
   /** The open turn is a live prompt (not a `session/load` replay). */
   private live = false
+  /** The last cumulative session cost the agent reported. */
+  private cost: CostReport | undefined
 
   constructor(private readonly sessionId: string) {}
 
@@ -146,8 +149,11 @@ export class AcpTranslator {
         return typeof title === 'string' && title !== '' ? [{ type: 'session.title', title, source: 'auto' }] : []
       }
       case 'usage_update': {
-        const { used, size } = update as { used?: number; size?: number }
-        return typeof used === 'number' ? [{ type: 'context.usage', used, ...(typeof size === 'number' ? { max: size } : {}) }] : []
+        const sample = update as { used?: unknown; size?: unknown; cost?: unknown }
+        this.cost = acpCost(sample.cost) ?? this.cost
+        const used = tokenCount(sample.used)
+        const max = tokenCount(sample.size)
+        return used === undefined ? [] : [{ type: 'context.usage', used, ...(max === undefined ? {} : { max }) }]
       }
       default: return []
     }
@@ -175,13 +181,7 @@ export class AcpTranslator {
 
   /** The `session/prompt` answer (or the replay's end) closes the turn. */
   promptEnd(result: AcpPromptResult): AgentEvent[] {
-    const usage: UsageDelta | undefined = result.usage === undefined ? undefined : {
-      ...(result.usage.inputTokens === undefined ? {} : { input: result.usage.inputTokens }),
-      ...(result.usage.outputTokens === undefined ? {} : { output: result.usage.outputTokens }),
-      ...(result.usage.cachedReadTokens === undefined ? {} : { cacheRead: result.usage.cachedReadTokens }),
-      ...(result.usage.cachedWriteTokens === undefined ? {} : { cacheWrite: result.usage.cachedWriteTokens }),
-    }
-    return this.closeTurn(stopReason(result.stopReason), usage)
+    return this.closeTurn(stopReason(result.stopReason), acpPromptUsage(result.usage))
   }
 
   promptFailed(message: string): AgentEvent[] {
@@ -312,7 +312,7 @@ export class AcpTranslator {
     this.turnOpen = false
     this.live = false
     this.afterTool = false
-    events.push({ type: 'turn.end', turn: this.turn, reason, time: now(), ...(usage === undefined ? {} : { usage }) })
+    events.push({ type: 'turn.end', turn: this.turn, reason, time: now(), ...(usage === undefined ? {} : { usage }), ...(this.cost === undefined ? {} : { cost: this.cost }) })
     return events
   }
 }
