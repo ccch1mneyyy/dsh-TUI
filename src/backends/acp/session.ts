@@ -195,7 +195,11 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let preparing: AbortController | undefined
 
   async function promptBlocks(input: AgentInput, signal: AbortSignal): Promise<AcpContentBlock[]> {
-    const blocks: AcpContentBlock[] = [{ type: 'text', text: input.text }]
+    const blocks: AcpContentBlock[] = []
+    for (const block of input.blocks ?? []) {
+      if (block.type === 'text' && block.text) blocks.push({ type: 'text', text: block.text })
+    }
+    if (blocks.length === 0) blocks.push({ type: 'text', text: input.text })
     if (images) {
       for (const image of input.images ?? []) {
         const bytes = await image.read(signal)
