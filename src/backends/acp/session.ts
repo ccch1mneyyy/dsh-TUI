@@ -7,6 +7,7 @@
  * (never queued here and replayed later: the agent would run it twice if the
  * first answer was only lost).
  */
+import { homedir } from 'node:os'
 import type { BackendHost, OpenTarget } from '../../agent/backend.js'
 import type { PermissionDecision, SessionCapabilities } from '../../agent/capabilities.js'
 import type { AgentEvent, AgentEventMeta, CommandInfo, ContentBlockView, PermissionRequestView } from '../../agent/events.js'
@@ -41,6 +42,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost): Promise<AgentSession> {
+  const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
+  const paths = { cwd, home: homedir() }
   const listeners = new Set<(batch: readonly AgentEvent[], meta: AgentEventMeta) => void>()
   const history: AgentEvent[] = []
   const permissions = new Map<string, { readonly view: PermissionRequestView; readonly settle: (outcome: AcpPermissionOutcome) => void }>()
@@ -49,7 +52,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   // Subscribing starts live delivery without replaying the earlier seed.
   let seeded = false
   let sessionId = target.kind === 'resume' ? target.sessionId : ''
-  let translator = new AcpTranslator(sessionId)
+  let translator = new AcpTranslator(sessionId, paths)
   let commands: readonly CommandInfo[] = []
   let permissionSeq = 0
   let authentication: ReturnType<typeof createAcpAuth>
@@ -143,7 +146,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     if (target.kind === 'create') {
       await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers }, state => {
         sessionId = typeof state.sessionId === 'string' ? state.sessionId : ''
-        translator = new AcpTranslator(sessionId)
+        translator = new AcpTranslator(sessionId, paths)
         emit(config.seed(state))
       }), SETUP_TIMEOUT_MS, 'session/new')
     } else {
@@ -178,7 +181,6 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     throw new Error(`${backendId}: session/new returned no session id`)
   }
 
-  const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
   const head: AgentEvent[] = [{ type: 'session.ready', sessionId, cwd, model: config.model ?? '', ...(init.agentInfo?.version ? { backendVersion: init.agentInfo.version } : {}) }]
   history.unshift(...head)
   status = 'idle'
