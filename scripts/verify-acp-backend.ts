@@ -32,6 +32,7 @@ import { buildKernelCatalog, kernelEntriesOf } from '../src/components/kernelCat
 import { verifyAcpTurnBoundaries } from './lib/acp-turn-checks.js'
 import { verifyAcpPermissionPreview } from './lib/acp-permission-checks.js'
 import { verifyAcpStartup } from './lib/acp-startup-checks.js'
+import { verifyAcpRpcEnvelopes } from './lib/acp-rpc-envelope-checks.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 import { verifyAcpResume } from './lib/acp-resume-checks.js'
 import { verifyAcpClose } from './lib/acp-close-checks.js'
@@ -368,6 +369,7 @@ try {
   checks += await verifyAcpTurnBoundaries()
   checks += verifyAcpPermissionPreview()
   checks += await verifyAcpStartup()
+  checks += await verifyAcpRpcEnvelopes()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }

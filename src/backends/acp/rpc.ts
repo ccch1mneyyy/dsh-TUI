@@ -171,11 +171,16 @@ export class AcpConnection {
       this.handlers.stderr(line)
       return
     }
+    // Valid JSON is not yet a message: never read fields off null, a number or a batch.
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+      this.handlers.stderr(line)
+      return
+    }
     if (message.method === undefined) {
       const waiter = typeof message.id === 'number' ? this.pending.get(message.id) : undefined
       if (waiter === undefined) return
       this.pending.delete(message.id as number)
-      if (message.error !== undefined) waiter.reject(new AcpRpcError(message.error.code, message.error.message, message.error.data))
+      if (message.error != null) waiter.reject(new AcpRpcError(message.error.code, message.error.message, message.error.data))
       else waiter.resolve(message.result)
       return
     }
@@ -184,7 +189,14 @@ export class AcpConnection {
       return
     }
     const id = message.id
-    this.handlers.request(message.method, message.params).then(
+    let answer: Promise<unknown>
+    try {
+      answer = this.handlers.request(message.method, message.params)
+    } catch (error) {
+      // A handler that throws before returning its promise (malformed params) still gets a reply.
+      answer = Promise.reject(error)
+    }
+    answer.then(
       result => this.write({ jsonrpc: '2.0', id, result: result ?? null }),
       (error: unknown) => this.write({ jsonrpc: '2.0', id, error: { code: error instanceof AcpRpcError ? error.code : -32603, message: error instanceof Error ? error.message : String(error) } }),
     )
