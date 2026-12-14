@@ -208,10 +208,28 @@ const mode = process.env.AGY_AUTH_MODE
 const key = process.env.GEMINI_API_KEY
 const keyTag = key === 'fixture-key-one' ? 'one' : key === 'fixture-key-two' ? 'two' : key ? 'other' : 'missing'
 let authenticated = false
+let ownsSession = false
+let oldApprovalSent = false
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+const update = value => send({ method: 'session/update', params: { sessionId: 'agy-session', update: value } })
+const approval = (id, toolCallId) => send({ id, method: 'session/request_permission', params: {
+  sessionId: 'agy-session', toolCall: { toolCallId, title: 'Read fixture', kind: 'read', status: 'pending' },
+  options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+} })
+if (mode.startsWith('handoff-')) fs.watch(require('node:path').dirname(process.env.AGY_AUTH_TRACE), () => {
+  if (!ownsSession || oldApprovalSent || !fs.existsSync(process.env.AGY_AUTH_TRACE + '.gate')) return
+  oldApprovalSent = true
+  if (mode === 'handoff-buffered-user') update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'buffered old input' } })
+  else {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old stream output' } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 'handoff-old-tool', title: 'Read fixture', kind: 'read', status: 'pending' })
+  }
+  approval('old-permission', 'handoff-old-tool')
+})
 rl.on('line', line => {
   const m = JSON.parse(line)
-  fs.appendFileSync(process.env.AGY_AUTH_TRACE, JSON.stringify({ pid: process.pid, method: m.method, params: m.params, keyTag }) + '\n')
+  fs.appendFileSync(process.env.AGY_AUTH_TRACE, JSON.stringify({ pid: process.pid, method: m.method ?? '[response]', id: m.id, result: m.result, params: m.params, keyTag }) + '\n')
+  if (m.method === undefined) return
   const reply = result => send({ id: m.id, result })
   const error = (code, message) => send({ id: m.id, error: { code, message } })
   if (m.method === 'initialize' && mode === 'hold-init') return
@@ -225,6 +243,17 @@ rl.on('line', line => {
   })
   if (m.method === 'authenticate') {
     if (mode === 'hold-auth' || mode === 'hold-session-auth') return
+    if (mode.startsWith('handoff-')) {
+      fs.writeFileSync(process.env.AGY_AUTH_TRACE + '.gate', '')
+      if (mode === 'handoff-approval-cancel') return
+      const waiting = setInterval(() => {
+        if (!fs.existsSync(process.env.AGY_AUTH_TRACE + '.ack')) return
+        clearInterval(waiting)
+        authenticated = true
+        reply({})
+      }, 5)
+      return
+    }
     if (m.params.methodId === 'gemini-api-key' && !key) return error(-32000, 'GEMINI_API_KEY is missing')
     if (mode === 'auth-error') {
       process.stderr.write('fixture rejected key: ' + key + '\n')
@@ -240,12 +269,18 @@ rl.on('line', line => {
     return reply({})
   }
   if (m.method === 'session/new' || m.method === 'session/resume' || m.method === 'session/load') {
-    if (!authenticated && mode !== 'allow-open' && mode !== 'hold-session-auth') return error(-32000, 'Authentication required')
-    if (m.method !== 'session/new' && mode === 'resume-error') return error(-32002, 'session is unavailable')
+    if (!authenticated && mode !== 'allow-open' && mode !== 'hold-session-auth' && !mode.startsWith('handoff-')) return error(-32000, 'Authentication required')
+    if (m.method === 'session/new') ownsSession = true
+    if (m.method !== 'session/new' && (mode === 'resume-error' || mode === 'handoff-approval-fail')) return error(-32002, 'session is unavailable')
     if (m.method !== 'session/new') {
       send({ method: 'session/update', params: { sessionId: 'agy-session', update: { sessionUpdate: 'session_info_update', title: 'auth replay must not duplicate history' } } })
       reply({ sessionId: 'agy-session' })
       send({ method: 'session/update', params: { sessionId: 'agy-session', update: { sessionUpdate: 'session_info_update', title: 'live after authentication' } } })
+      if (mode === 'handoff-approval' || mode === 'handoff-approval-new') update({ sessionUpdate: 'tool_call_update', toolCallId: 'handoff-old-tool', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'late duplicate from resumed agent' } }] })
+      if (mode === 'handoff-approval-new') {
+        update({ sessionUpdate: 'tool_call', toolCallId: 'handoff-new-tool', title: 'New process tool', kind: 'read', status: 'pending' })
+        approval('new-permission', 'handoff-new-tool')
+      }
       return
     }
     return reply({ sessionId: 'agy-session' })
@@ -263,7 +298,7 @@ interface AgyAuthHandle {
   dispose(): Promise<void>
 }
 
-interface AgyAuthTrace { readonly pid: number; readonly method: string; readonly params?: Record<string, unknown>; readonly keyTag: string }
+interface AgyAuthTrace { readonly pid: number; readonly method: string; readonly params?: Record<string, unknown>; readonly keyTag: string; readonly id?: string | number; readonly result?: { readonly outcome?: { readonly outcome?: string; readonly optionId?: string } } }
 
 async function verifyAgyAuthentication(): Promise<number> {
   let checks = 0
@@ -491,6 +526,62 @@ async function verifyAgyAuthentication(): Promise<number> {
     ok(liveSession.status === 'disposed' && !cancelLive.trace().some(row => row.method === 'session/resume' || row.method === 'session/prompt'), 'disposing a session cancels candidate authentication without restoring or replaying input')
     for (const observed of [watched, active, rejectedEvents, cancelled, pendingAuth, livePending]) {
       ok(observed.events.filter(event => event.type === 'question.request').every(event => event.type === 'question.request' && observed.events.filter(settled => settled.type === 'question.settled' && settled.requestId === event.request.requestId).length === 1), 'each observed authentication question settles exactly once')
+    }
+    for (const mode of ['handoff-approval', 'handoff-buffered-user', 'handoff-approval-new', 'handoff-approval-fail', 'handoff-approval-cancel']) {
+      const fixture = scenario(mode)
+      const changing = await createAcpBackend(fixture.spec).open({ kind: 'create', cwd: dir }, fixture.host)
+      sessions.push(changing)
+      await changing.history()
+      const observed = watchAuth(changing, 'oauth-personal')
+      let oldRequestId: string | undefined
+      let reentrant: ReturnType<AgentSession['submit']> | undefined
+      changing.subscribe(events => {
+        for (const event of events) {
+          if (event.type === 'permission.request' && event.request.callId === 'handoff-old-tool') {
+            oldRequestId = event.request.requestId
+            // The candidate may finish only after this real event was seen.
+            writeFileSync(fixture.spec.env!.AGY_AUTH_TRACE! + '.ack', '')
+          }
+          if (mode === 'handoff-approval' && event.type === 'permission.settled' && event.requestId === oldRequestId) {
+            changing.capabilities.permissions!.respond(event.requestId, { kind: 'allow-once' })
+            reentrant = changing.submit({ text: 'reentrant submit', clientMessageId: 'reentrant' }, 'turn')
+          }
+        }
+      })
+      const authentication = changing.capabilities.auth!.login!().then(() => true, () => false)
+      await observed.until(() => oldRequestId !== undefined)
+      if (mode === 'handoff-approval-cancel') {
+        const waiting = observed.events.findLast(event => event.type === 'question.request')!
+        assert.equal(waiting.type, 'question.request')
+        changing.capabilities.questions!.cancel(waiting.request.requestId)
+      }
+      const completed = await authentication
+      if (mode === 'handoff-approval-fail' || mode === 'handoff-approval-cancel') {
+        ok(completed === (mode === 'handoff-approval-cancel') && changing.status === 'requires-action' && changing.capabilities.permissions!.pending()[0]?.requestId === oldRequestId, `${mode}: failed or cancelled replacement preserves the old approval`)
+        if (mode === 'handoff-approval-cancel') continue
+        ok(!observed.events.some(event => event.type === 'permission.settled' || event.type === 'tool.result' || event.type === 'turn.end'), `${mode}: old work is not settled before replacement succeeds`)
+        changing.capabilities.permissions!.respond(oldRequestId!, { kind: 'reject' })
+        await called(fixture.trace, '[response]')
+        ok(fixture.trace().some(row => row.id === 'old-permission' && row.result?.outcome?.outcome === 'selected' && row.result.outcome.optionId === 'no'), `${mode}: the preserved approval still answers its original process`)
+        continue
+      }
+      if (mode === 'handoff-approval') {
+        ok(completed && changing.status === 'idle' && changing.capabilities.permissions!.pending().length === 0, 'successful handoff clears old approvals and returns idle')
+        ok(observed.events.filter(event => event.type === 'permission.settled' && event.requestId === oldRequestId).length === 1 && observed.events.some(event => event.type === 'permission.settled' && event.requestId === oldRequestId && event.outcome === 'cancelled'), 'the old approval settles once even with a synchronous stale answer')
+        ok(reentrant !== undefined && !(await reentrant).accepted && !fixture.trace().some(row => row.method === 'session/prompt'), 'settlement callbacks cannot reenter submission')
+        ok(observed.events.filter(event => event.type === 'tool.result' && event.callId === 'handoff-old-tool').length === 1 && observed.events.some(event => event.type === 'turn.end' && event.reason.kind === 'interrupted'), 'unfinished old tool and turn settle once before resumed duplicates')
+      } else if (mode === 'handoff-buffered-user') {
+        ok(observed.events.filter(event => event.type === 'user.message' && event.text === 'buffered old input').length === 1 && observed.events.some(event => event.type === 'turn.end' && event.reason.kind === 'interrupted'), 'buffered user input ends with its old connection')
+      }
+      if (mode === 'handoff-approval-new') {
+        ok(changing.status === 'requires-action' && changing.capabilities.permissions!.pending().length === 1 && changing.capabilities.permissions!.pending()[0]?.callId === 'handoff-new-tool', 'the replacement keeps its own immediately following approval and status')
+      } else {
+        const receipt = await changing.submit({ text: 'explicit after handoff', clientMessageId: 'after-handoff' }, 'turn')
+        assert.ok(receipt.accepted, `${mode}: a later explicit input is accepted`)
+        await observed.until(() => observed.events.some(event => event.type === 'turn.end' && event.reason.kind === 'completed'))
+        if (mode === 'handoff-approval') ok(fixture.trace().filter(row => row.method === 'session/prompt').length === 1, 'only the later explicit prompt reaches the agent')
+        else ok(observed.events.filter(event => event.type === 'user.message' && event.text === 'buffered old input').length === 1, 'the new prompt does not re-emit old buffered input')
+      }
     }
     return checks
   } finally {
