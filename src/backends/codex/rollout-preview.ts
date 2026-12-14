@@ -241,6 +241,8 @@ function turnsOf(rows: readonly Rec[], mode: 'legacy' | 'paginated'): Turn[] | u
   if (current?.explicit === false) return undefined
   finish() // Explicit inProgress turns stay inProgress, including a partial tool tail.
   // Check after late command ends and rollback have updated retained turns.
+  // Replay shares one context and can only keep the last turn open.
+  if (turns.some((turn, index) => turn.status === 'inProgress' && index < turns.length - 1)) return undefined
   // A closed turn is not evidence that each tool has a recorded settlement.
   if (turns.some(turn => turn.status !== 'inProgress' && turn.items.some(item => item.status === 'inProgress'))) return undefined
   return turns
