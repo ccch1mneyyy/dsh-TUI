@@ -19,6 +19,6 @@ export const manifest: readonly BackendManifest[] = ACP_PRESETS.map(spec => ({
   shortLabel: spec.label,
   inTree: true,
   backendExport: `${spec.key}Backend`,
-  capabilities: ['permissions', 'commands', 'images', 'models', 'modes'],
+  capabilities: ['permissions', 'questions', 'commands', 'images', 'models', 'modes', 'effort', 'auth'],
   grants: [],
 }))
