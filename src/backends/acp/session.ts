@@ -64,7 +64,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     for (const listener of listeners) listener(events, { replay: false, wake })
   }
   const setStatus = (next: AgentSessionStatus): void => {
-    if (next === status) return
+    if (next === status || status === 'disposed') return
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
@@ -78,8 +78,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
 
   const request = (method: string, params: unknown): Promise<unknown> => {
     if (method !== 'session/request_permission') return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`))
-    // No approval UI exists while restoring history; never park an old request.
-    if (status === 'starting') return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+    // No approval UI exists while restoring history or after the end; never park a request then.
+    if (status === 'starting' || status === 'disposed') return Promise.resolve({ outcome: { outcome: 'cancelled' } })
     const asked = params as AcpPermissionRequest
     const requestId = `${asked.toolCall.toolCallId}:${++permissionSeq}`
     return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
@@ -98,13 +98,17 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     stderr,
     exit(info) {
       authentication?.dispose()
-      settleAll()
       if (status === 'disposed') return
+      // Closed before the final events go out, so a listener reacting to them cannot submit.
+      status = 'disposed'
+      settleAll()
       const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
-      emit([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }])
-      setStatus('disposed')
+      emit([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
     },
   })
+
+  // A function, so a check after an await is not narrowed by the claim above it.
+  const disposed = (): boolean => status === 'disposed'
 
   function settleAll(): void {
     for (const [requestId, pending] of permissions) {
@@ -244,6 +248,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         if (status === 'running') status = 'idle'
         return { accepted: false, reason: errorText(error), dropped: true }
       }
+      // The session may have ended while the images were read.
+      if (disposed()) return { accepted: false, reason: 'disposed', dropped: true }
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
       emit([...translator.userPrompt(input.clientMessageId, input.text, blocks, input.images), { type: 'session.status', status: 'running' }])
       // The session is idle again by the time a listener sees `turn.end`.
@@ -277,8 +283,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     async dispose() {
       if (status === 'disposed') return
       authentication?.dispose()
-      settleAll()
       status = 'disposed'
+      settleAll()
       listeners.clear()
       await connection.close()
     },

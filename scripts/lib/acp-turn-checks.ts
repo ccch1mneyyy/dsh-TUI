@@ -1,4 +1,4 @@
-/** Prompt replies and the output an agent sends right after them, over a real child-process pipe. */
+/** Prompt replies, the output an agent sends right after them, and its exit, over a real child-process pipe. */
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,11 +16,13 @@ const tool = (sessionUpdate, toolCallId, status) => update({ sessionUpdate, tool
   ...(status === 'completed' ? { content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] } : {}) })
 rl.on('line', line => {
   const m = JSON.parse(line)
-  if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+  // Exit only once the client has read everything before the barrier.
+  if (m.method === undefined && m.id === 'barrier') process.exit(7)
+  if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } })
   if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 'turns' } })
   if (m.method !== 'session/prompt') return
   const text = m.params.prompt[0].text
-  if (text === 'crash') process.exit(7)
+  if (text === 'bye') return send({ id: m.id, result: { stopReason: 'end_turn' } }, tool('tool_call', 'bye-tool', 'in_progress'), { id: 'barrier', method: '_barrier', params: {} })
   // The reply and the agent's next, unsolicited output share one stdout write.
   send(
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } }),
@@ -102,19 +104,30 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
     const problem = boundaryProblem(events)
     ok(problem === undefined, problem ?? 'steps pair within their turns')
 
-    // A process exit is not a reply: the session never looks idle on the way to disposed.
+    // The agent exits while idle, its own turn still open: the final events
+    // already see a disposed session, and the pending tool settles before the end.
     const failure = (event: AgentEvent): boolean => event.type === 'turn.end' && event.reason.kind === 'error'
-    let retried: Promise<{ accepted: boolean }> | undefined
-    const crashed = until(failure)
+    let retried: Promise<{ accepted: boolean; reason?: string }> | undefined
     session.subscribe(batch => {
       if (retried === undefined && batch.some(failure)) retried = session.submit({ text: 'again', clientMessageId: 'again' }, 'turn')
     })
-    const ends = events.filter(event => event.type === 'turn.end').length
-    await session.submit({ text: 'crash', clientMessageId: 'crash' }, 'turn')
-    await crashed
-    ok(retried !== undefined && !(await retried).accepted, 'an exited agent never exposes an idle session that accepts input')
-    await new Promise(resolve => setTimeout(resolve, 20))
-    ok(events.filter(event => event.type === 'turn.end').length === ends + 2, 'the exit closes the open turn and the prompt turn once each')
+    const from = events.length
+    const gone = until(event => event.type === 'session.status' && event.status === 'disposed')
+    await session.submit({ text: 'bye', clientMessageId: 'bye' }, 'turn')
+    await gone
+    const retry = await retried
+    ok(retry?.accepted === false && retry.reason === 'disposed', 'a listener of the final events cannot submit to an exited agent')
+    const tail = events.slice(from).map(event => event.type === 'tool.result' ? `result:${event.callId}` : failure(event) ? 'failed' : event.type)
+    ok(tail.indexOf('result:bye-tool') >= 0 && tail.indexOf('result:bye-tool') < tail.indexOf('failed') && tail.indexOf('failed') < tail.indexOf('session.status', tail.indexOf('failed')), 'the pending tool and the turn settle before the session reports disposed')
+
+    // Disposed while the prompt's images are still being read: nothing is sent.
+    const late = await backend.open({ kind: 'create', cwd: dir }, host)
+    let release!: (bytes: Uint8Array) => void
+    const submitted = late.submit({ text: 'late', clientMessageId: 'late', images: [{ id: 'image', width: 1, height: 1, read: () => new Promise(resolve => { release = resolve }) }] }, 'turn')
+    await late.dispose()
+    release(new Uint8Array([1]))
+    const receipt = await submitted
+    ok(!receipt.accepted && receipt.reason === 'disposed', 'input whose images finish reading after disposal is refused')
     return checks
   } finally {
     await session.dispose()
