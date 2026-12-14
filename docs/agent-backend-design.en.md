@@ -2,8 +2,25 @@
 
 [Documentation index](README.md) · [中文 ACP 章节](agent-backend-design.md#acp)
 
-This English page covers the ACP chapter. The shared architecture and the DSH,
+This English page covers ACP and headless session inventory. The shared architecture and the DSH,
 Claude, and Codex implementation notes remain in [the Chinese design document](agent-backend-design.md).
+
+## Headless session inventory
+
+The narrow `src/agent-backends.ts` entry exports `inventory(session)`,
+`instructionFile(session, path)` and `instructionFileSave(session, path, text)`.
+Inventory contains `mcpServers`, `skills`, `subagents` and `instructionFiles`;
+a missing capability reports `unsupported`. Every file read or write obtains
+the session's current inventory and accepts only an exactly listed path.
+Saving may create a listed missing file.
+Claude uses the current query's init skill/subagent names and live MCP status
+and tool counts. A replacement query does not inherit the old names. Unknown
+descriptions are empty strings, scopes are null, and tool counts are omitted.
+Ordinary slash commands are not classified as skills. Instruction files are
+the project's `CLAUDE.md`, `.claude/CLAUDE.md` when present, and `CLAUDE.md` in
+the current Claude config directory (by default `~/.claude/CLAUDE.md`). Existence
+comes from the filesystem. Saving does not guarantee an already running agent
+reloads the file immediately.
 
 ## ACP
 

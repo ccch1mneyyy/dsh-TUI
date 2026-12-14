@@ -1124,6 +1124,7 @@ const GROUPS = {
 // 真实 CLI 的 verify-claude-live / verify-claude-headless 只在 DSH_TUI_CLAUDE_LIVE=1
 // 时跑，不进 CI（花真实用量、需要凭证）。
     ["verify-claude-session-lifecycle", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-session-lifecycle.ts']],
+    ["verify-claude-inventory", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-inventory.ts']],
 // Claude 会话恢复回放：fixtures/claude/transcripts/ 的脱敏转录经 replay + 共享投影器与
 // golden 比较；turn 切分、行锚点、排队提问、中断/通知/压缩摘要、工具结果配对、子代理
 // 不进主转录、回放与 live 一致、resume 后编号接续。

@@ -36,7 +36,7 @@ export const manifest: BackendManifest = {
   // reads the declaration as "may answer to", which is what admission needs to
   // state before anything runs.
   capabilities: [
-    'native', 'permissions', 'questions', 'models', 'effort', 'modes', 'channels',
+    'native', 'inventory', 'permissions', 'questions', 'models', 'effort', 'modes', 'channels',
     'init', 'compact', 'commands', 'mcp', 'context', 'fork', 'rewind', 'rename',
     'subagents', 'tasks', 'sideQuery', 'images', 'color', 'transcript', 'account',
     'auth', 'workingActivity', 'diagnostics',
