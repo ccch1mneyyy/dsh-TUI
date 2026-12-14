@@ -69,6 +69,11 @@ function readPath(call: AcpToolCallFields, context: AcpPresentationPaths | undef
   if (context === undefined || call.kind !== 'read' || (call.locations?.length ?? 0) > 1) return undefined
   const reported = string(record(acpToolInput(call))?.file_path)
   if (!reported || /^[a-z][a-z\d+.-]*:\/\//iu.test(reported)) return undefined
+  return displayPath(reported, context)
+}
+
+function displayPath(reported: string, context: AcpPresentationPaths | undefined): string {
+  if (context === undefined) return reported
   const windows = win32.isAbsolute(context.cwd) && !posix.isAbsolute(context.cwd)
   const paths = windows ? win32 : posix
   // agy can report `C:/x` as the URL pathname `/C:/x`.
@@ -85,6 +90,12 @@ function readPath(call: AcpToolCallFields, context: AcpPresentationPaths | undef
   return slashes(absolute)
 }
 
+function diffHeading(call: AcpToolCallFields, label: string, diffs: ReturnType<typeof acpDiffs>, paths: AcpPresentationPaths | undefined): { title: string; filePath?: string } {
+  if (diffs.length !== 1) return { title: label }
+  const filePath = displayPath(diffs[0]!.path, paths)
+  return { title: `${acpToolName(call)} ${filePath}${call.title ? ` · ${call.title}` : ''}`, filePath }
+}
+
 export function acpCallPresentation(call: AcpToolCallFields, paths?: AcpPresentationPaths): ToolCallPresentation {
   const mcp = mcpTool(call)
   if (mcp !== undefined) return { card: 'generic', title: mcp.title, category: 'other' }
@@ -96,7 +107,7 @@ export function acpCallPresentation(call: AcpToolCallFields, paths?: AcpPresenta
     return { card: 'terminal', title: label, ...(cwd === undefined ? {} : { cwd }), ...(call.title && call.title !== label ? { description: call.title } : {}), ...meta }
   }
   const diffs = acpDiffs(call)
-  if (diffs.length > 0 && ['edit', 'delete', 'move'].includes(call.kind ?? '')) return { card: 'diff', title: label, diffs, ...meta }
+  if (diffs.length > 0 && ['edit', 'delete', 'move'].includes(call.kind ?? '')) return { card: 'diff', ...diffHeading(call, label, diffs, paths), diffs, ...meta }
   return { card: 'generic', title: label, ...(filePath === undefined ? {} : { filePath }), ...meta }
 }
 
@@ -131,7 +142,7 @@ export function acpResultPresentation(call: AcpToolCallFields, text: string, isE
   const meta = kind(call)[1]
   const generic: ToolResultPresentation = { card: 'generic', title: label, content, ...(filePath === undefined ? {} : { filePath }), ...meta }
   const diffs = acpDiffs(call)
-  if (diffs.length > 0) return { card: 'diff', title: label, diffs, ...meta }
+  if (diffs.length > 0) return { card: 'diff', ...diffHeading(call, label, diffs, paths), diffs, ...meta }
   const hasText = call.content?.some(item => item.type === 'content' && item.content.type === 'text') === true || typeof call.rawOutput === 'string'
   if (call.kind === 'execute' && hasText) {
     // A terminal id alone does not provide output or an exit status.

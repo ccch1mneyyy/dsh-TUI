@@ -62,8 +62,16 @@ export async function verifyAcpPresentation(): Promise<number> {
   check(editCall?.type === 'tool.call' && JSON.parse(editCall.argsJson).path === diff.path, 'file location also supplies the native path alias')
   const structured = editResult?.type === 'tool.result' ? editResult.structured as { diffs?: unknown[] } : undefined
   check(JSON.stringify(structured?.diffs) === JSON.stringify([{ path: diff.path, oldText: null, newText: diff.newText }]), 'structured diffs use the shared before/after shape')
-  const late = settle({ toolCallId: 'late', kind: 'move', title: 'Move later' }, { content: [{ ...diff, oldText: 'old' }] })
+  const work = { cwd: '/work', home: '/home/person' }
+  const late = settle({ toolCallId: 'late', kind: 'move', title: 'Move later' }, { content: [{ ...diff, oldText: 'old' }] }, work)
   check(late.some(e => e.type === 'tool.call' && e.presentation?.card === 'generic') && late.some(e => e.type === 'tool.result' && e.presentation?.card === 'diff'), 'result-only diff upgrades a generic card')
+  const diffHeadings = (events: AgentEvent[]): unknown[] => events.flatMap(e => (e.type === 'tool.call' || e.type === 'tool.result') && e.presentation?.card === 'diff' ? [[e.presentation.title, e.presentation.filePath]] : [])
+  assert.deepEqual(diffHeadings(late), [['Edit 中文 file.txt · Move later', '中文 file.txt']], 'a result-only single-file diff names its file relative to cwd')
+  const single = settle({ toolCallId: 'single', kind: 'edit', title: 'Patch file', content: [diff] }, {}, work)
+  assert.deepEqual(diffHeadings(single), [['Edit 中文 file.txt · Patch file', '中文 file.txt'], ['Edit 中文 file.txt · Patch file', '中文 file.txt']], 'a single-file diff call names its file too')
+  const multiple = settle({ toolCallId: 'multiple', kind: 'edit', title: 'Patch two files', content: [diff, { ...diff, path: '/work/other.txt' }] }, {}, work)
+  assert.deepEqual(diffHeadings(multiple), [['Patch two files', undefined], ['Patch two files', undefined]], 'a multi-file diff keeps its label and names no single file')
+  checks += 3
   const read = settle({ toolCallId: 'read', kind: 'read', locations: [{ path: diff.path }] }, { content: [{ type: 'content', content: { type: 'text', text: 'file body' } }] })
   check(read.some(e => e.type === 'tool.result' && e.presentation?.card === 'read' && e.presentation.path === diff.path && e.presentation.content?.[0]?.text === 'file body'), 'read pairs observed path and text')
   const checkPath = (path: string, shown: string, paths: { readonly cwd: string; readonly home: string }, location = false): void => {
