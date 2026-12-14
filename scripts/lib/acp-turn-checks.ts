@@ -32,6 +32,7 @@ rl.on('line', line => {
   if (request.method === 'initialize') return send([reply({ protocolVersion: 1, agentCapabilities: {} })])
   if (request.method === 'session/new') return send([reply({ sessionId: 'turn-order' })])
   if (request.method !== 'session/prompt') return send([{ id: request.id, error: { code: -32601, message: 'unsupported' } }])
+  if (request.params.prompt[0].text === 'crash') process.exit(7)
   if (request.params.prompt[0].text === 'next') return send([message('next user reply'), reply({ stopReason: 'end_turn' }), command('next-done')])
   const before = [message('user before tool'), tool('tool_call', 'user-tool', 'in_progress'),
     tool('tool_call_update', 'user-tool', 'completed'), message('user after tool')]
@@ -153,6 +154,31 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
           }
         }
       }
+    }
+
+    const crashing = createAcpBackend({ key: 'crash', label: 'Crash', command: process.execPath, args: [agentFile], env: { ACP_TURN_SCENARIO: 'success:chunk:message' } })
+    const crashed = await crashing.open({ kind: 'create', cwd: dir }, host)
+    let crashTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await crashed.history()
+      const events: AgentEvent[] = []
+      let attempted = false
+      const nextAttempt = new Promise<{ accepted: boolean }>((resolve, reject) => {
+        crashTimer = setTimeout(() => reject(new Error('missing crash boundary')), 10_000)
+        crashed.subscribe(batch => {
+          events.push(...batch)
+          if (attempted || !batch.some(event => event.type === 'turn.end')) return
+          attempted = true
+          clearTimeout(crashTimer)
+          void crashed.submit({ text: 'next', clientMessageId: 'after-crash' }, 'turn').then(resolve, reject)
+        })
+      })
+      await crashed.submit({ text: 'crash', clientMessageId: 'crash' }, 'turn')
+      check(!(await nextAttempt).accepted, 'a process failure never exposes a transient idle session that accepts input')
+      check(events.filter(event => event.type === 'turn.start').length === 1 && events.filter(event => event.type === 'turn.end').length === 1, 'process closure ends the pending turn only once')
+    } finally {
+      clearTimeout(crashTimer)
+      await crashed.dispose()
     }
 
     const translator = new AcpTranslator('replay-boundary')

@@ -65,6 +65,8 @@ export class AcpTranslator {
   // duplicate cannot reopen a settled call; release its payload at the boundary.
   private readonly settledTools = new Set<string>()
   private turnOpen = false
+  // Output without a user prompt has no reported turn completion reason.
+  private autonomous = false
   /** The open turn is a live prompt (not a `session/load` replay). */
   private live = false
 
@@ -74,7 +76,7 @@ export class AcpTranslator {
 
   /** A live user prompt opens a turn. */
   userPrompt(id: string, text: string, blocks: readonly ContentBlockView[], live = true): AgentEvent[] {
-    const events = this.closeTurn({ kind: 'completed' })
+    const events = this.closeTurn(this.autonomous ? { kind: 'other', label: 'unknown' } : { kind: 'completed' })
     this.turn += 1
     this.step = 0
     this.turnOpen = true
@@ -168,7 +170,7 @@ export class AcpTranslator {
 
   /** End of a `session/load` replay: settle whatever is still open. */
   replayEnd(): AgentEvent[] {
-    return [...this.flushUser(), ...this.closeTurn({ kind: 'completed' })]
+    return [...this.flushUser(), ...this.closeTurn(this.autonomous ? { kind: 'other', label: 'unknown' } : { kind: 'completed' })]
   }
 
   private flushUser(): AgentEvent[] {
@@ -186,6 +188,7 @@ export class AcpTranslator {
       // Output without a prompt of ours (a replay that starts mid-turn).
       this.turn += 1
       this.turnOpen = true
+      this.autonomous = true
       events.push({ type: 'turn.start', turn: this.turn, origin: 'system', time: now() })
     }
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
@@ -218,6 +221,7 @@ export class AcpTranslator {
     if (!this.turnOpen) {
       this.turn += 1
       this.turnOpen = true
+      this.autonomous = true
       events.push({ type: 'turn.start', turn: this.turn, origin: 'system', time: now() })
     }
     if (this.step === 0) {
@@ -287,7 +291,9 @@ export class AcpTranslator {
     for (const [callId, tool] of this.tools) events.push(this.settle(callId, tool, reason))
     this.tools.clear()
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
+    this.step = 0
     this.turnOpen = false
+    this.autonomous = false
     this.live = false
     this.afterTool = false
     events.push({ type: 'turn.end', turn: this.turn, reason, time: now(), ...(usage === undefined ? {} : { usage }) })

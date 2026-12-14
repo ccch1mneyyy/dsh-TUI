@@ -224,16 +224,22 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
       emit([...translator.userPrompt(input.clientMessageId, input.text, blocks), { type: 'session.status', status: 'running' }])
       // The session is idle again by the time a listener sees `turn.end`.
+      let finished = false
       const finish = (events: readonly AgentEvent[]): void => {
+        finished = true
         settleAll()
         if (status === 'disposed') return emit(events)
         status = 'idle'
         emit([...events, { type: 'session.status', status: 'idle' }])
       }
-      connection.request<AcpPromptResult>('session/prompt', { sessionId, prompt }).then(
+      void connection.request<AcpPromptResult>('session/prompt', { sessionId, prompt },
         result => finish(translator.promptEnd(result)),
-        (error: unknown) => finish(translator.promptFailed(errorText(error))),
-      )
+        error => finish(translator.promptFailed(errorText(error))),
+      ).catch((error: unknown) => {
+        // A closed connection or malformed reply may reject before a consumer
+        // finishes. A consumed RPC error must not close later unsolicited output.
+        if (!finished) finish(translator.promptFailed(errorText(error)))
+      })
       return { accepted: true }
     },
     cancel(_cause: CancelCause): Promise<CancelReceipt> {
