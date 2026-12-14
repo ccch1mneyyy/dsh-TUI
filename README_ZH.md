@@ -47,7 +47,7 @@ dsh-tui   # 或短别名 dst
 
 <br>
 
-<h3 align="center">一套终端界面，驱动三大编程内核</h3>
+<h3 align="center">一套终端界面，连接多种编程内核</h3>
 
 <p align="center"><code>/kernel</code> 随时切换 <strong>DSH</strong>、<strong>Claude</strong> 与 <strong>Codex</strong>，自带专属品牌主题与像素陪伴；<code>dsh-tui migrate</code> 只读无损导入多代理历史会话。</p>
 
@@ -57,6 +57,8 @@ dsh-tui   # 或短别名 dst
     <img src="docs/assets/readme/f-kernels-zh-light.webp" alt="dsh-TUI 三大内核实机渲染：DeepSeek 雾蓝、Claude 陶土橙、Codex 薰衣草紫与启动落地页" width="100%">
   </picture>
 </p>
+
+ACP agent 也共用这套界面：`acp-agy`、`acp-opencode`、`acp-gemini`、`acp-qwen`、`acp-pi`。先安装对应 CLI，再通过 `/kernel` 或 `dsh-tui --backend <id>` 选择；具体功能取决于 agent 声明的能力，Pi 使用社区 `pi-acp` 桥接。见 [ACP 架构与限制](docs/agent-backend-design.md#acp)。
 
 <br>
 

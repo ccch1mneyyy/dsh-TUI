@@ -2,9 +2,9 @@
 
 [文档索引](README.md) · [架构与限制](architecture.md) · [Claude 后端用户说明](claude-backend.md) · [Codex 后端用户说明](codex-backend.md)
 
-dsh-TUI 的会话可以跑在三个后端上：DeepSeek Harness（默认，下称 DSH）、实验性的
-Claude Agent 后端（经 Agent SDK 驱动本机 `claude` CLI）与 Codex 原生后端
-（驱动用户安装的 `codex app-server`）。三者共用同一套 Channel、投影器与界面；
+dsh-TUI 的会话可以跑在 DeepSeek Harness（默认，下称 DSH）、实验性的
+Claude Agent 后端（经 Agent SDK 驱动本机 `claude` CLI）、Codex 原生后端
+（驱动用户安装的 `codex app-server`）以及通用 ACP 后端上。它们共用同一套 Channel、投影器与界面；
 后端差异只体现在翻译器和会话能力上。本文说明分层、身份映射、后端实现与回归边界。
 Codex 的具体实施/实测状态以[施工日志](codex-backend-progress.md)为准。
 
@@ -60,7 +60,7 @@ SDK/原生进程；agent 读取 ports 类型并使用中立 helper。目录与 i
   `{backendId, sessionId}`、工具卡形态的中立描述（界面按 `presentation` 选卡片，
   不按工具名）。
 
-身份字段在三个后端上的含义：
+身份字段在 DSH、Claude、Codex 上的含义如下；ACP 的推断边界见 [ACP](#acp)。
 
 | 字段 | DSH | Claude | Codex |
 | --- | --- | --- | --- |
@@ -98,12 +98,13 @@ SDK/原生进程；agent 读取 ports 类型并使用中立 helper。目录与 i
 | DSH 会话 | DSH 会话事件日志 | `~/.dsh-tui` 下既有的偏好与元数据 |
 | Claude 会话 | CLI 写的 `~/.claude/projects/<cwd>/<id>.jsonl`，经 SDK 的读写 API 访问 | `~/.dsh-tui/backends/claude/`：`prefs.json`（`/model`、`/effort`、`/permission` 选择、上次会话、最近使用、`/color`）、置顶、`channels.json`；不写转录，不写 Claude 的设置文件 |
 | Codex 会话 | 官方 `$CODEX_HOME` 的 thread/rollout 存储，经 app-server 的 thread/turn API 访问 | `~/.dsh-tui/backends/codex/` 下偏好、渠道元数据；不写官方 config，不另存转录；渠道 key 由 DSH 凭据库管理 |
+| ACP 会话 | agent 自己的存储，经声明支持的 `session/list`、`session/load`、`session/resume` 访问 | `host.dataDir` 下的上次会话与有界最近使用记录；不另存转录、不猜 agent 的磁盘布局 |
 | 回放 | DSH：全量日志；Claude：`getSessionMessages` 与原生 JSONL；Codex：`itemsView: full` 的分页回合 | 无 |
 | 权限状态 | 后端（DSH：permission presets；Claude：CLI 的会话与设置规则） | 无 |
 | 用量/费用 | 后端上报优先（Claude 的 `total_cost_usd`），DSH 为本地估算 | 无 |
 | 后端选择 | `--backend` / 配置行 / `/kernel` 记忆 | `~/.dsh-tui/kernel.json` |
 
-用户消息不在提交时乐观插入，等后端确认（DSH：日志事件；Claude：
+DSH、Claude、Codex 的用户消息不在提交时乐观插入，等后端确认（DSH：日志事件；Claude：
 `command_lifecycle` 的 `started`；Codex：`userMessage` item）后才落行。
 
 ## Claude 后端（`src/backends/claude/`）
@@ -269,6 +270,117 @@ SDK `settings` 选项把路由钉回 `https://api.anthropic.com`。CLI 拒绝令
   费用；真实订阅登录、带凭据模型调用、真实 TTY 本轮未运行。假进程/fixture 与
   无头界面回归不能替代它们。门禁与偏离见[施工日志](codex-backend-progress.md)。
 
+## ACP
+
+[English ACP chapter](agent-backend-design.en.md)
+
+`src/backends/acp/` 实现 ACP v1 的 stdio JSON-RPC 客户端，使用手写协议子集，不增加
+ACP SDK 依赖。Claude / Codex 继续走各自原生适配；ACP 给 Antigravity 和其他提供
+ACP 入口的 agent 使用。一条路径失败或结果不明时，不切换协议、不自动重发 prompt。
+
+### 入口、身份与静态注册
+
+| TUI 后端 id | 启动命令 | 安装与登录归属 |
+| --- | --- | --- |
+| `acp-agy` | `agy acp` | 已安装的 Antigravity CLI；登录由该 CLI 管理 |
+| `acp-opencode` | `opencode acp` | 已安装的 OpenCode |
+| `acp-gemini` | `gemini --experimental-acp` | 已安装的 Gemini CLI |
+| `acp-qwen` | `qwen --experimental-acp` | 已安装的 Qwen Code |
+| `acp-pi` | `pi-acp` | Pi 加社区 `pi-acp` 适配器；先在 `pi` 中登录 |
+
+例如 `dsh-tui --backend acp-agy`。`/kernel` 检测已装的命令，缺失时给安装提示；
+没有对应的宿主安装配方，不提供一键安装按钮。命令在 PATH 上不证明已经登录，
+也不证明它支持所有可选方法；功能取决于 `initialize` 和会话返回的能力。
+
+一份纯静态 manifest 声明这些实例，由生成索引按导出名延迟加载实现。TUI id 使用
+`acp-<key>`，可以作为 Windows 数据目录名；无界面入口 `createAcpBackend(spec)`
+默认保留 `acp:<key>`，显式传入宿主 id 才改变它。ACP 自己的 session id 原样保留。
+manifest 覆盖实现可能提供的能力，打开后仍按 agent 的实际声明决定可用性。
+
+Pi 的这条路线是社区适配，不是 Pi 自带的 ACP 模式。核对的
+[Pi CLI 源码](https://github.com/earendil-works/pi/blob/3a1c523d46ffe8c2b1fa9287c6f845ca067c2eaf/packages/coding-agent/src/cli/args.ts)
+只有 text/json/rpc；[pi-acp 源码](https://github.com/svkozak/pi-acp/tree/0f7cafcf761949d6b9a5d2d8e9a4d90a279066f1)
+通过 Pi RPC 桥接 ACP。预设只启动 `pi-acp`，不会在故障后另开一轮 Pi RPC。
+
+### 目录与恢复
+
+声明 `sessionCapabilities.list` 才提供 `catalog`。检测与目录查询使用短命进程；
+目录查询在初始化后只读 `session/list`，跟随不透明的分页游标，整个查询有时限并关闭进程。
+目录没有正文、血缘或 token 数时就保留未知，不拿标题推造历史，不新建会话来探测。
+
+| agent 声明 | 恢复路径 | `history()` 的来源 |
+| --- | --- | --- |
+| resume 与 load | 单独的短命进程 load；确认该进程关闭，再在 live 进程 resume | load 的通知，经同一翻译器形成种子 |
+| 仅 resume | live 进程 resume | 只有已知会话状态；resume 本身不提供历史 |
+| 仅 load | live 进程 load | load 回放形成种子，之后续接同一连接 |
+| 两者均无 | 明确拒绝恢复 | 不伪造空历史后偷偷新建 |
+
+`session/list` 只是目录，不代替转录。恢复失败不改走另一方法；短命 loader 未能确认关闭
+也不继续 resume。恢复期间收到的审批取消，不把旧审批挂在一个尚不存在的交互界面上。
+`history()` 与 `subscribe()` 按合同在同一 tick 先读后订阅，回放与 live 共用编号。
+
+### 事件翻译与工具结算
+
+ACP 没有模型调用步骤边界。一个 prompt 打开一轮；工具调用后首次助手输出推断下一步。
+`turn`、`step`、`seq`、`attemptId` 和消息 anchor 是本地翻译器身份，只有 `callId`
+直接采用 ACP 的会话级 `toolCallId`。实时用户消息表示客户端已接受的输入，不声称是
+agent 已持久化的事实；回放用户消息取自 `user_message_chunk`。
+
+`tool_call_update.content` 是替换快照，不是追加片段；只有相对已发文本的前缀增长才发
+追加型 `tool.output`，非前缀改写在最终结果体现。live prompt 中，工具已到终态且有
+可展示文本时立即结算。回放，或只有 rawOutput 的终态，则等待后续格式化内容；agent
+转向其他输出或到 prompt/load 边界时结算。结算过的 id 留作会话级去重，负载在收口时释放，
+迟到的重复通知不会产生第二条 `tool.result`。去重 id 的内存随会话调用数增长。
+
+这保证已识别调用的结算配对，不等于证明 ACP 未表达的模型步骤或消息边界。
+连续用户回放块合成一条消息；没有边界信号时不能从两段文字判断是否是两个独立输入。
+live 立即结算后的迟到修订不会产生第二个结果。例如搜索 rawOutput 在终态文本之后到达时，
+live 可能已显示通用卡片，replay 则仍能合并结构化信息。若要两者结果等价，agent 必须在
+结算信号前提供完整内容和展示元数据。仅图片的终态内容仍在轮末收口，尚不保证即时显示。
+
+| ACP kind | 原生工具名 / 形态 | 内容不足时 |
+| --- | --- | --- |
+| execute | Bash / terminal | 仅有 terminal id 时显示通用引用，不猜输出或退出码 |
+| edit、delete、move | Edit / diff | 没有 diff 则保留通用结果 |
+| read | Read / read 结果 | 无单一已知路径或文本时保留通用结果 |
+| search | Grep / search 结果 | 没有明确文件、计数等结构时不从自由文本猜匹配项 |
+| fetch | WebFetch / 通用 URL 信息 | 只使用 agent 提供的 URL |
+| think、other、未知 kind | 保留 kind / 通用结果 | 不伪造原生工具类别 |
+
+保留 rawInput，并按已知字段补 `command`、`file_path` / `path`、`pattern`、`url`。
+diff 结果规范为 `{ path, oldText, newText }`，未知旧文本为 `null`，不与空文件混同。
+失败 diff 仍在事件里；现有错误卡片只展示错误正文，不能据此声称富 diff 已显示。
+客户端不声明 terminal RPC，terminal 引用也不等于本地执行或可交互终端。
+
+用户回放、助手和工具内容中的内联图片映射为 `ImageRef`，`read()` 延迟解码且支持取消。
+可识别文件头提供媒体类型与尺寸，尺寸未知为 0；预览布局使用有限回退尺寸，不改写元数据。
+不按图片 URI 自动取网络内容，也不把资源链接当成本地文件读取。
+
+### 能力、费用与边界
+
+- `authMethods` 为空不声明 auth。agent/default 方法调用 `authenticate`；多方法经问卷
+  选择实际 id。terminal、旧 terminal-auth 和未知类型只提示去外部登录，不用一次空响应
+  冒充已登录。`-32000` 结束本轮并提示需登录；无自动重发、自动重连或托管 OAuth。
+- select 配置按明确 category 映射 model、mode、thought_level（effort）。配置数组是
+  全量快照，包括空数组；一旦进入配置接口，不再恢复旧式 models/modes。回复在 RPC
+  接收点同步应用，后到的通知不能被 await continuation 覆盖。无法映射的类型不声明。
+  没有 ACP 默认重置语义时拒绝 effort Auto；能力移除没有通用 UI 刷新事件，已有显示可能
+  保留到后续状态刷新。
+- `usage_update.used/size` 是上下文占用，不能当作输入/输出 token 数。`cost` 是累计
+  报告，以最新有效值替换，币种原样保留，不做累加或默认美元。缺失不等于零。
+  prompt reply 的 usage 是兼容的可选扩展，ACP v1 不要求提供；仅映射明确有效的字段。
+- 忙时提交拒收，不在客户端排队重放；取消通知不等于 agent 已确认停止。未收到确认时
+  回执不能声称队列已清空或执行已撤销。
+- 保持 `fs.readTextFile`、`fs.writeTextFile` 与 `terminal` 为 false。当前没有编辑器
+  未保存 buffer/save 服务，磁盘包装不提供这些语义；false 也不是 agent 自身文件访问的沙箱。
+
+规范依据：[ACP schema](https://github.com/agentclientprotocol/agent-client-protocol/blob/6cfd016aa671d049c7ae35a0354f09b68168050c/schema/v1/schema.json)、
+[工具调用](https://agentclientprotocol.com/protocol/v1/tool-calls)、
+[会话配置](https://agentclientprotocol.com/protocol/v1/session-config-options)。
+`scripts/verify-acp-backend.ts` 用假进程测 RPC、回放、能力与翻译行为；边界与注册表分别用
+`verify:boundary`、`verify:backend-registry`。Windows `.cmd`、真实 agent 登录/模型调用与
+inline/fullscreen 图像和卡片仍需对应环境验证，假进程通过不能替代它们。
+
 ## DSH 后端
 
 `src/dsh-adapter/backend/translate.ts` 把 DSH 会话事件与流帧翻成 `AgentEvent`，
@@ -395,5 +507,6 @@ claude（SDK peer + 安装向导）与 codex（系统 CLI + 进程池）必须�
 | Channel | `verify-backend-channel`、`verify-backend-chat`、`verify-channel-composition`、`verify-channel-rollback`、`verify-permission-store`、`verify-approval-panel-options` |
 | Claude 后端 | `verify:claude-contract`（在 `build` 里）与 `scripts/verify-claude-*`（假 SDK，在 CI 组里） |
 | Codex 后端 | `verify:codex-contract` 与对应 `scripts/verify-codex-*`（假 app-server）；脱敏 fixture、live/replay 与事件流不变量检查覆盖协议/映射，不代替真实账号或 TTY |
+| ACP 后端 | `scripts/verify-acp-backend.ts`（假 agent）与 `scripts/lib/acp-*.ts`；目录、恢复、登录、配置、用量、图片和工具快照；不代替真实 Windows/agent 或渲染门禁 |
 | 中立增量 | `verify-usage-event`、`verify-init-capability`、`verify-agent-event-invariants`；`verify-backend-logout` 验证仅清 OAuth 存储，`verify-session-archive` 对照归档/普通删除文案；保留 DSH 黄金投影与 Claude 回归 |
 | 真实 CLI | `verify:claude-live`/`verify:claude-headless` 与 `verify-codex-live`、`scripts/probes/*`：消耗真实用量，不进 CI；只走对应 `claude-haiku-only.mjs` / `codex-cheap-only.mjs` 守卫，并单独记录真实凭据、平台、TTY 未验证项 |
