@@ -214,7 +214,10 @@ export const claudeBackend: AgentBackend = {
           ...(active.tokenRef === undefined ? {} : { token: fileClaudeChannelTokens(undefined, host.debug).read(active.tokenRef) }),
           ...(active.env === undefined ? {} : { env: active.env }),
         }
-        if (channelMissingCredential(connection)) {
+        if (connection.baseUrl === undefined && connection.token === undefined && Object.keys(connection.env ?? {}).length === 0) {
+          // A removed token leaves no connection for open() to apply.
+          auth = await detectClaudeAuth(process.env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
+        } else if (channelMissingCredential(connection)) {
           auth = 'missing'
           authHint = claudeText('claude-channel-token-missing', { name: active.name, host: originHost(active.baseUrl ?? '') })
         } else {
