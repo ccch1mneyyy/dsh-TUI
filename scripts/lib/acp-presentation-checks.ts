@@ -72,6 +72,29 @@ export async function verifyAcpPresentation(): Promise<number> {
   const multiple = settle({ toolCallId: 'multiple', kind: 'edit', title: 'Patch two files', content: [diff, { ...diff, path: '/work/other.txt' }] }, {}, work)
   assert.deepEqual(diffHeadings(multiple), [['Patch two files', undefined], ['Patch two files', undefined]], 'a multi-file diff keeps its label and names no single file')
   checks += 3
+  for (const [title, expected] of [
+    ['Edit 中文 file.txt', 'Edit 中文 file.txt'],
+    ['Patch 中文 file.txt to update imports', 'Patch 中文 file.txt to update imports'],
+    ['Edit /work/中文 file.txt', 'Edit 中文 file.txt'],
+    ['Compare 中文 file.txt.bak', 'Edit 中文 file.txt · Compare 中文 file.txt.bak'],
+    ['Compare other/中文 file.txt', 'Edit 中文 file.txt · Compare other/中文 file.txt'],
+    ['Compare "/work/中文 file.txt backup"', 'Edit 中文 file.txt · Compare "/work/中文 file.txt backup"'],
+    ['Compare `中文 file.txt backup`', 'Edit 中文 file.txt · Compare `中文 file.txt backup`'],
+    ['Compare "other 中文 file.txt backup"', 'Edit 中文 file.txt · Compare "other 中文 file.txt backup"'],
+    ['', 'Edit 中文 file.txt'],
+  ] as const) {
+    const named = settle({ toolCallId: 'named', kind: 'edit', title, content: [diff] }, {}, work)
+    assert.deepEqual(diffHeadings(named), [[expected, '中文 file.txt'], [expected, '中文 file.txt']], 'single diff target is named once without losing its description: ' + title)
+    checks += 1
+  }
+  const quoted = settle({ toolCallId: 'quoted', kind: 'edit', title: 'Patch "a[1]+b.ts"', content: [{ ...diff, path: '/work/a[1]+b.ts' }] }, {}, work)
+  assert.deepEqual(diffHeadings(quoted), [['Patch "a[1]+b.ts"', 'a[1]+b.ts'], ['Patch "a[1]+b.ts"', 'a[1]+b.ts']], 'quoted file names are matched literally')
+  const windowsDiff = { ...diff, path: 'C:\\work\\src\\hello world.ts' }
+  const windows = settle({ toolCallId: 'windows', kind: 'edit', title: 'Edit ' + windowsDiff.path, content: [windowsDiff] }, {}, { cwd: 'C:\\work', home: 'C:\\Users\\Person' })
+  assert.deepEqual(diffHeadings(windows), [['Edit src/hello world.ts', 'src/hello world.ts'], ['Edit src/hello world.ts', 'src/hello world.ts']], 'a raw Windows target becomes the same displayed clickable path')
+  const lateNamed = settle({ toolCallId: 'late-named', kind: 'move', title: 'Move later' }, { title: 'Moved /work/中文 file.txt', content: [diff] }, work)
+  assert.deepEqual(diffHeadings(lateNamed), [['Moved 中文 file.txt', '中文 file.txt']], 'result-only diffs use the updated title without duplicating the target')
+  checks += 3
   const read = settle({ toolCallId: 'read', kind: 'read', locations: [{ path: diff.path }] }, { content: [{ type: 'content', content: { type: 'text', text: 'file body' } }] })
   check(read.some(e => e.type === 'tool.result' && e.presentation?.card === 'read' && e.presentation.path === diff.path && e.presentation.content?.[0]?.text === 'file body'), 'read pairs observed path and text')
   const checkPath = (path: string, shown: string, paths: { readonly cwd: string; readonly home: string }, location = false): void => {
