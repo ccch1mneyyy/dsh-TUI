@@ -24,6 +24,7 @@ export interface CodexSessionDeps {
   readonly executable: CodexExecutable & { readonly version?: string }
   readonly host: {
     debug(message: string): void
+    readonly sandboxAvailable?: boolean
     /** The host's live language, when the caller has one: a session the host
      *  opened has already installed it in `detect()`/`open()`, and a caller
      *  that builds the deps itself (a regression fixture) says so here or

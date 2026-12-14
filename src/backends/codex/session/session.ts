@@ -100,7 +100,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   const clock = deps.clock ?? REAL_CLOCK
   const debug = deps.host.debug
   const prefs = deps.prefs.read()
-  const startOverrides = resolveCodexStartOptions(prefs, deps.config)
+  const startOverrides = resolveCodexStartOptions(prefs, deps.config, deps.host.sandboxAvailable)
 
   // Traffic for a resumed thread can arrive before the resume answers; it is
   // held until the replay fixed the numbering.

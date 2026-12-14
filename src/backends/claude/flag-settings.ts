@@ -14,6 +14,19 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Settings } from '@anthropic-ai/claude-agent-sdk'
+
+export interface FlagSettings {
+  readonly env?: Readonly<Record<string, string>>
+  readonly sandbox?: Pick<NonNullable<Settings['sandbox']>, 'failIfUnavailable'>
+}
+
+/** Keep the host fallback in the private flag layer: SDK 0.3.346 cannot
+ *  combine a settings file path with its separate sandbox option. This
+ *  changes neither sandbox.enabled nor the session's permission mode. */
+export function flagSettingsForHost(settings: FlagSettings | undefined, sandboxAvailable?: boolean): FlagSettings | undefined {
+  return sandboxAvailable === false ? { ...settings, sandbox: { failIfUnavailable: false } } : settings
+}
 
 export interface FlagSettingsFile {
   /** What to pass as the SDK `settings` option. */
@@ -37,7 +50,7 @@ function remove(dir: string): void {
 
 /** Write one run's flag settings; throws when the file cannot be written
  *  (the caller must not fall back to the inline form). */
-export function writeFlagSettingsFile(settings: { readonly env: Readonly<Record<string, string>> }): FlagSettingsFile {
+export function writeFlagSettingsFile(settings: FlagSettings): FlagSettingsFile {
   if (!exitHooked) {
     exitHooked = true
     process.once('exit', () => { for (const dir of [...live]) remove(dir) })
@@ -46,7 +59,7 @@ export function writeFlagSettingsFile(settings: { readonly env: Readonly<Record<
   live.add(dir)
   const path = join(dir, 'settings.json')
   try {
-    writeFileSync(path, JSON.stringify({ env: settings.env }), { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    writeFileSync(path, JSON.stringify({ env: settings.env, sandbox: settings.sandbox }), { encoding: 'utf8', flag: 'wx', mode: 0o600 })
   } catch (error) {
     remove(dir)
     throw error

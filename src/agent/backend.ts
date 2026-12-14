@@ -143,6 +143,10 @@ export interface HostMcpServer {
 /** Host services a backend may use while detecting or opening. */
 export interface BackendHost {
   readonly cwd: string
+  /** Known availability of command sandboxing. Only explicit false changes
+   *  backend fallback defaults; absent means unknown. This does not replace
+   *  user-selected permission modes. */
+  readonly sandboxAvailable?: boolean
   /** MCP servers every session opened through this host gets: how an agent
    *  reaches the host's own tools (asking DSH, for one). A backend that
    *  cannot hand servers to its agent leaves them out. */

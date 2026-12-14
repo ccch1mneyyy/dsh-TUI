@@ -20,7 +20,7 @@
  */
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { claudeText } from './text.js'
-import { writeFlagSettingsFile, type FlagSettingsFile } from './flag-settings.js'
+import { writeFlagSettingsFile, type FlagSettings, type FlagSettingsFile } from './flag-settings.js'
 import { buildSideQueryOptions } from './options.js'
 import type { ClaudeSdkModule } from './sdk.js'
 import { errorText, rec, str } from './narrow.js'
@@ -42,7 +42,7 @@ export interface ClaudeSideQueryDeps {
   /** The model the session runs ('' = not known yet: the CLI's default). */
   model(): string
   /** The session's spawn environment and route pin, as of now. */
-  spawn(): { readonly env: Record<string, string>; readonly settings?: { readonly env: Readonly<Record<string, string>> }; readonly executable: string | undefined }
+  spawn(): { readonly env: Record<string, string>; readonly settings?: FlagSettings; readonly executable: string | undefined }
   debug(message: string): void
 }
 

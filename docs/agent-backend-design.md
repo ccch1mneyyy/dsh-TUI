@@ -457,6 +457,11 @@ claude（SDK peer + 安装向导）与 codex（系统 CLI + 进程池）必须�
    这次进程不落盘，**不要**自己拼一条宿主数据目录下的路径）、`locale()`（当前界面语言，
    实时读：`/lang` 切换对下一条字符串生效）、`appVersion?`（跑着的 TUI 版本）；`tokenStore`、
    `oauthCredential`、`stderr` 同样是可选成员——缺席即自己降级，不要假设它一定在。
+   `sandboxAvailable?: boolean` 是宿主已知的命令沙箱可用性，未给表示未知；只有显式
+   `false` 改变后端缺省策略。Codex 在 prefs 与原生配置都未指定的字段上使用 full-access，
+   已选 `default_permissions` 原生命名方案也不覆盖，未知 config 不猜缺省。Claude 将 `failIfUnavailable:false`
+   合入原有私密 flag-settings 文件，保留凭据、permissionMode 和沙箱 enabled 配置；
+   不额外传 SDK `sandbox` option（它不能与 settings 文件路径并用）。
    `launch.sessionPrefs(host)` 拿到的也是这个 host（启动器在会话打开之前就要问上次会话）。
    收口分两层：会话级资源归 `session.dispose()`，`unloadExport` 只用于模块级/进程级资源池，
    且宿主只对真的加载过的条目记账并调用。

@@ -56,7 +56,7 @@ import { envSlotsServeModel, mergedModelEnv } from '../modelEnv.js'
 import { claudeConfigDir } from '../transcript-file.js'
 import { CLAUDE_IMAGE_LIMITS, claudeImageBlocks } from '../images.js'
 import { createClaudeSideQuery } from '../side-query.js'
-import { writeFlagSettingsFile } from '../flag-settings.js'
+import { flagSettingsForHost, writeFlagSettingsFile } from '../flag-settings.js'
 import { createClaudeTranslator } from '../translate.js'
 import { errorText, rec, type Rec } from '../narrow.js'
 import { accountLines, authSourceLabel, createSessionAuth } from './auth.js'
@@ -256,7 +256,8 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     const startEffort = prefs.read().effort ?? deps.effort
     // The plan's flag layer (a channel token may ride it) goes by file, out
     // of the CLI's argv; it lives as long as this run.
-    const flagSettings = authPlan.settings === undefined ? undefined : writeFlagSettingsFile(authPlan.settings)
+    const settings = flagSettingsForHost(authPlan.settings, deps.host.sandboxAvailable)
+    const flagSettings = settings === undefined ? undefined : writeFlagSettingsFile(settings)
     let query: Run['query']
     try {
       query = deps.sdk.query({
@@ -297,7 +298,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     sessionId: () => currentSessionId,
     persisted: () => persisted,
     model: () => translator.model,
-    spawn: () => ({ env: authPlan.env, ...(authPlan.settings === undefined ? {} : { settings: authPlan.settings }), executable: deps.executable.path }),
+    spawn: () => ({ env: authPlan.env, settings: flagSettingsForHost(authPlan.settings, deps.host.sandboxAvailable), executable: deps.executable.path }),
     debug: deps.host.debug,
   })
 

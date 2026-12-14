@@ -59,6 +59,7 @@ export interface ClaudeSessionDeps {
   readonly effort?: string
   readonly host: {
     debug(message: string): void
+    readonly sandboxAvailable?: boolean
     /** One child stderr line (deduplicated into notices by the host). */
     stderr?(line: string): void
     /** This backend's own data directory (`BackendHost.dataDir`). Absent = a
