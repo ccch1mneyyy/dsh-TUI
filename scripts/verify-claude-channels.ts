@@ -994,6 +994,52 @@ const wizardHarness = (initial: Parameters<typeof memoryClaudeChannels>[0], init
 }
 
 try {
+// A host owns import outcomes: refused writes must not become "nothing to import".
+{
+  const home = mkdtempSync(join(tmpdir(), 'dshtui-channel-notices-'))
+  try {
+    mkdirSync(join(home, '.credentials.yaml'))
+    let importSettings = true
+    let calls = 0
+    const channels = createClaudeControls({
+      query: () => { throw new Error('channel storage must not call the SDK') },
+      emit: () => undefined, submitText: async () => undefined,
+      currentModel: () => 'm', currentMode: () => 'default', noteModel: () => [], noteMode: () => [],
+      prefs: memoryClaudePrefs(), channels: memoryClaudeChannels({ active: 'existing', channels: [{ id: 'existing', name: 'Existing' }] }),
+      tokens: fileClaudeChannelTokens(home), debug: () => undefined,
+      settingsEnv: () => importSettings ? { ANTHROPIC_BASE_URL: 'https://import.example', ANTHROPIC_AUTH_TOKEN: 'fixture-token' } : {},
+    }).capabilities.channels
+    const channel = channelsChannel({ ...channels,
+      importFromSettings: () => { calls++; return channels.importFromSettings() },
+      setActive: () => { calls++; throw new Error('activation fixture rejected') },
+    })
+    const host = channel.backendChannels()!
+    let before = channel.notifications.length
+    const imported = host.importFromSettings()
+    let notices = channel.notifications.slice(before)
+    check('host: refused import reports its actual error once', imported === undefined && notices.length === 1
+      && notices[0]?.color === 'error' && notices[0]?.text.includes(claudeText('claude-channel-token-write-failed')), notices)
+    importSettings = false
+    before = channel.notifications.length
+    const absent = host.importFromSettings()
+    notices = channel.notifications.slice(before)
+    check('host: a normal empty import reports only the no-items outcome', absent === undefined && notices.length === 1
+      && notices[0]?.color === 'warning' && notices[0]?.text === t('channel-import-none'), notices)
+    before = channel.notifications.length
+    let activated: { ok: boolean; restart: boolean } | undefined
+    let escaped = false
+    try { activated = host.activate('existing') } catch { escaped = true }
+    notices = channel.notifications.slice(before)
+    check('host: activation errors return failure with one reason', !escaped && activated?.ok === false && activated.restart === false
+      && notices.length === 1 && notices[0]?.text.includes('activation fixture rejected'), { activated, escaped, notices })
+    channel.releaseContributions()
+    before = channel.notifications.length
+    const called = calls
+    check('host: a released accessor neither writes nor reports', host.importFromSettings() === undefined && !host.activate('existing').ok
+      && calls === called && channel.notifications.length === before)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+}
+
 // ---- 13. same connection vs restart ----------------------------------------
 {
   const conn = (fingerprint: string, baseUrl?: string) => ({ baseUrl, hasToken: true, envKeys: [] as string[], fingerprint })
