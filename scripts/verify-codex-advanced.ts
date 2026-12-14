@@ -1,4 +1,5 @@
-/** Codex C4 goals/tasks over a scripted hub and a manual clock. No I/O. */
+/** Codex C4 goals/tasks over scripted hubs and a fake-server session,
+ * with manual clocks. No CLI process, credentials or network. */
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import type { AgentEvent } from '../src/agent/events.js'
@@ -9,6 +10,7 @@ import { CodexRpcError } from '../src/backends/codex/rpc/client.js'
 import { setLang } from '../src/i18n.js'
 import { codexText } from '../src/backends/codex/text.js'
 import { manualClock } from './lib/claude-fake-sdk.js'
+import { CWD, openHarness, tick } from './lib/codex-session-harness.js'
 
 setLang('en')
 type Rec = Record<string, unknown>
@@ -111,6 +113,43 @@ tasks.close()
 const closedCalls = taskRequests.length
 clock.advance(20_000)
 check('close releases polling and the capability', taskRequests.length === closedCalls && tasks.capability === undefined)
+
+// A received background delta must survive the session's connection-loss
+// reset even when the 100ms output timer has not fired yet.
+{
+  let background: Rec[] = []
+  const h = await openHarness({ configureFake(fake) {
+    fake.on(CLIENT.backgroundTerminalsList, () => ({ data: background, nextCursor: null }))
+  } })
+  try {
+    await h.startTurn('background-turn', 'background-client', 'run background work')
+    const item = { type: 'commandExecution', id: 'background-command', command: 'background work', cwd: CWD,
+      source: 'agent', processId: 'background-process', status: 'inProgress', commandActions: [], aggregatedOutput: '', exitCode: null }
+    await h.notify(NOTIFY.itemStarted, { turnId: 'background-turn', item })
+    await h.notify(NOTIFY.itemCompleted, { turnId: 'background-turn', item: { ...item, status: 'completed', aggregatedOutput: 'early\n', exitCode: 0 } })
+    background = [{ itemId: item.id, processId: item.processId, command: item.command, cwd: CWD }]
+    await h.completeTurn('background-turn')
+    assert.ok(h.events().some(event => event.type === 'task.start' && event.taskId === item.processId))
+    const before = h.events().length
+    await h.notify(NOTIFY.commandOutputDelta, { turnId: 'background-turn', itemId: item.id, delta: 'last chunk\n' })
+    assert.equal(await h.session.capabilities.tasks!.readOutput!(item.processId), 'early\nlast chunk\n')
+    assert.equal(h.events().slice(before).filter(event => event.type === 'task.output').length, 0)
+    h.fake.crash()
+    await tick()
+    assert.equal(h.hub.state, 'restarting')
+    const disconnected = h.events().slice(before)
+    const tailIndex = disconnected.findIndex(event => event.type === 'task.output' && event.taskId === item.processId && event.text === 'last chunk\n')
+    const noticeIndex = disconnected.findIndex(event => event.type === 'notice' && event.key === 'codex-connection')
+    h.clock.advance(100) // before the 500ms reconnect delay
+    await tick()
+    check('connection loss flushes the received task tail once before its notice, then clears the cache',
+      tailIndex >= 0 && noticeIndex > tailIndex && h.events().slice(before).filter(event => event.type === 'task.output').length === 1
+      && h.session.capabilities.tasks?.readOutput === undefined)
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
+}
 
 for (const code of [-32601, -32602]) {
   const notices: AgentEvent[] = []
