@@ -1,6 +1,6 @@
 /** Startup failures over real Node fake processes. */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BackendHost } from '../../src/agent/backend.js'
@@ -16,6 +16,17 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   if (mode === 'version') return send({ id: m.id, result: { protocolVersion: 99 } })
   if (mode === 'exit') return process.stderr.write('configuration file missing', () => process.exit(7))
   send({ id: m.id, result: { protocolVersion: 1 } })
+})
+`
+
+// Answers with the path it was started as, so the caller sees which copy ran.
+const LOOKUP_AGENT = String.raw`
+const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+if (process.argv.includes('--version')) {
+  if (process.env.ACP_LOOKUP === 'configured') console.log('6.7.8')
+} else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line)
+  send({ id: m.id, result: m.method === 'initialize' ? { protocolVersion: 1 } : { sessionId: process.argv0 } })
 })
 `
 
@@ -42,6 +53,27 @@ export async function verifyAcpStartup(): Promise<number> {
     await new Promise(resolve => setTimeout(resolve, 50))
     assert.ok(logs.includes('configuration file missing'), 'a last stderr line without a newline still reaches the host')
     checks += 2
+
+    // POSIX lookup follows the launch's own PATH and cwd and needs no `which`;
+    // Windows keeps `where`, which this fixture (a symlinked node) cannot use.
+    if (process.platform !== 'win32') {
+      const lookup = join(dir, 'lookup.cjs')
+      writeFileSync(lookup, LOOKUP_AGENT)
+      for (const project of ['first', 'second']) {
+        mkdirSync(join(dir, project, 'bin'), { recursive: true })
+        symlinkSync(process.execPath, join(dir, project, 'bin', 'acp-lookup-fixture'))
+      }
+      const backend = createAcpBackend({
+        key: 'lookup', label: 'Lookup', command: 'acp-lookup-fixture', args: [lookup], versionArgs: [lookup, '--version'],
+        env: { PATH: 'bin', ACP_LOOKUP: 'configured' },
+      })
+      const detected = await backend.detect({ ...host, cwd: join(dir, 'first') })
+      assert.ok(detected.installed && detected.version === '6.7.8', 'a command on the configured PATH is found, and its version probe runs with that environment')
+      const session = await backend.open({ kind: 'create', cwd: join(dir, 'second') }, { ...host, cwd: join(dir, 'first') })
+      assert.equal(session.ref.sessionId, join(dir, 'second', 'bin', 'acp-lookup-fixture'), 'a session opened elsewhere resolves the command from its own cwd')
+      await session.dispose()
+      checks += 2
+    }
     return checks
   } finally {
     rmSync(dir, { recursive: true, force: true })
