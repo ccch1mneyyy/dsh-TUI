@@ -237,7 +237,7 @@ export async function openCodexBackendSession(target: OpenTarget, host: BackendH
   const open = (active: CodexRuntime): Promise<AgentSession> => openCodexSession({
     ...active, target,
     prefs: options.prefs ?? (host.dataDir === undefined ? memoryCodexPrefs() : fileCodexPrefs(host.dataDir, host.debug)),
-    host: { debug: host.debug, locale: host.locale, sandboxAvailable: host.sandboxAvailable },
+    host: { debug: host.debug, locale: host.locale, sandboxAvailable: host.sandboxAvailable, mcpServers: host.mcpServers },
     doctor: { get bubblewrapMissing() { return active.hub.bubblewrapMissing } },
   })
   try {

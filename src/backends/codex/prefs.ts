@@ -12,6 +12,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { HostMcpServer } from '../../agent/backend.js'
 import { writeFileAtomic } from '../shared/atomic-file.js'
 import { CODEX_MODE_PARAMS, DEFAULT_CODEX_MODE, isCodexModeId, type CodexModeId } from './modes.js'
 import { rec, type Rec } from './narrow.js'
@@ -99,16 +100,27 @@ function forgotten(current: CodexPrefsData, threadId: string): CodexPrefsData {
 
 /** Per-field start overrides: explicit prefs > config/read > defaults.
  * An unreadable config is not evidence that a user has no configuration. */
-export function resolveCodexStartOptions(prefs: CodexPrefsData, config?: Rec, sandboxAvailable?: boolean): Rec {
+export function resolveCodexStartOptions(prefs: CodexPrefsData, config?: Rec, sandboxAvailable?: boolean, mcpServers?: readonly HostMcpServer[]): Rec {
   const mode = prefs.mode === undefined ? undefined : CODEX_MODE_PARAMS[prefs.mode]
   const defaults = CODEX_MODE_PARAMS[sandboxAvailable === false ? 'full-access' : DEFAULT_CODEX_MODE]
   // Native named profiles are an explicit choice, not missing sandbox config.
   const nativeProfile = sandboxAvailable === false && config?.default_permissions != null
+  // Per-server overrides leave the user's other MCP servers in their native
+  // configuration layers; never replace the whole mcp_servers table.
+  const threadConfig = {
+    ...(prefs.effort === undefined ? {} : { model_reasoning_effort: prefs.effort }),
+    ...Object.fromEntries((mcpServers ?? []).map(server => [`mcp_servers.${server.name}`, {
+      command: server.command,
+      args: [...server.args],
+      ...(server.env === undefined ? {} : { env: { ...server.env } }),
+      ...(server.name === 'dsh' ? { tool_timeout_sec: 180 } : {}),
+    }])),
+  }
   return {
     ...(mode !== undefined ? { approvalPolicy: mode.approvalPolicy } : config !== undefined && !nativeProfile && config.approval_policy == null ? { approvalPolicy: defaults.approvalPolicy } : {}),
     ...(mode !== undefined ? { sandbox: mode.sandbox } : config !== undefined && !nativeProfile && config.sandbox_mode == null ? { sandbox: defaults.sandbox } : {}),
     ...(prefs.model === undefined ? {} : { model: prefs.model }),
-    ...(prefs.effort === undefined ? {} : { config: { model_reasoning_effort: prefs.effort } }),
+    ...(Object.keys(threadConfig).length === 0 ? {} : { config: threadConfig }),
   }
 }
 

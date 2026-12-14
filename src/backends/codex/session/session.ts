@@ -25,7 +25,7 @@ import type { AgentSessionRef } from '../../../agent/refs.js'
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, SubmitPlacement } from '../../../agent/session.js'
 import { codexText, installCodexLocale } from '../text.js'
 import { CODEX_BACKEND_ID, codexVersionDrift, compareCodexVersions, MIN_CODEX_BEFORE_TURN_FORK_VERSION, parseCodexVersion, VALIDATED_CODEX_VERSIONS } from '../contract.js'
-import { CODEX_MODE_PARAMS, DEFAULT_CODEX_MODE, isCodexModeId, modeIdOf } from '../modes.js'
+import { DEFAULT_CODEX_MODE, isCodexModeId, modeIdOf } from '../modes.js'
 import { arr, errorText, num, rec, str, text, type Rec } from '../narrow.js'
 import { CLIENT, NOTIFY } from '../protocol/index.js'
 import { REAL_CLOCK, rpcCode, RPC_ERROR } from '../rpc/client.js'
@@ -100,7 +100,19 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   const clock = deps.clock ?? REAL_CLOCK
   const debug = deps.host.debug
   const prefs = deps.prefs.read()
-  const startOverrides = resolveCodexStartOptions(prefs, deps.config, deps.host.sandboxAvailable)
+  const configuredMcp = rec(deps.config?.mcp_servers) ?? {}
+  // A session override must not replace a server the user already configured.
+  // Codex splits override keys on dots; those names cannot be added this way
+  // without replacing the whole CLI layer's MCP table.
+  const mcpServers = deps.config === undefined ? [] : (deps.host.mcpServers ?? []).filter(server => {
+    if (Object.hasOwn(configuredMcp, server.name) || server.name.includes('.')) {
+      debug(`codex: host MCP server ${server.name} was not added (configured name or unsupported dotted override)`)
+      return false
+    }
+    return true
+  })
+  if (deps.config === undefined && deps.host.mcpServers?.length) debug('codex: host MCP servers were not added without readable configuration')
+  const startOverrides = resolveCodexStartOptions(prefs, deps.config, deps.host.sandboxAvailable, mcpServers)
 
   // Traffic for a resumed thread can arrive before the resume answers; it is
   // held until the replay fixed the numbering.
@@ -149,11 +161,11 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   const settings: SettingsSnapshot = { model: opened.model, effort: opened.effort, modeId: opened.modeId, permissionMode: opened.permissionMode, approvalPolicy: opened.approvalPolicy, sandboxPolicy: opened.sandboxPolicy, collaborationMode: opened.collaborationMode }
   /** What a resubscribe sends: the same overrides the open sent, as they
    *  stand now (the mode and model the session runs). */
-  const resumeOverrides = (): Rec => ({
-    ...(isCodexModeId(settings.permissionMode) ? CODEX_MODE_PARAMS[settings.permissionMode] : {}),
-    ...(settings.effort === null ? {} : { config: { model_reasoning_effort: settings.effort } }),
+  const resumeOverrides = (): Rec => resolveCodexStartOptions({
+    ...(isCodexModeId(settings.permissionMode) ? { mode: settings.permissionMode } : {}),
+    ...(settings.effort === null ? {} : { effort: settings.effort }),
     ...(settings.model === '' ? {} : { model: settings.model }),
-  })
+  }, undefined, undefined, mcpServers)
   // The replay fixes the numbering before any live event (resume only).
   const historyResponse = deps.target.kind === 'resume' ? response : { initialTurnsPage: { data: [], nextCursor: null } }
   let history = createCodexTranscriptHistory({ hub, get threadId() { return threadId }, cwd: opened.cwd, response: historyResponse, ctx, notice: event => emit([event]) })

@@ -1,6 +1,6 @@
 /** Dependencies and live query handles for a Claude session. */
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import type { BackendLocale } from '../../../agent/backend.js'
+import type { BackendLocale, HostMcpServer } from '../../../agent/backend.js'
 import type { ClaudeAuthPlan } from '../auth.js'
 import type { StartPermissionMode } from '../options.js'
 import type { ClaudeExecutable } from '../process.js'
@@ -60,6 +60,7 @@ export interface ClaudeSessionDeps {
   readonly host: {
     debug(message: string): void
     readonly sandboxAvailable?: boolean
+    readonly mcpServers?: readonly HostMcpServer[]
     /** One child stderr line (deduplicated into notices by the host). */
     stderr?(line: string): void
     /** This backend's own data directory (`BackendHost.dataDir`). Absent = a

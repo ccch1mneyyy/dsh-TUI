@@ -336,7 +336,9 @@ await scenario('Host MCP servers reach native start and resume', async () => {
   fake.on(CLIENT.backgroundTerminalsList, () => ({ data: [], nextCursor: null }))
   fake.on(CLIENT.threadGoalGet, () => ({ goal: null }))
   const server = { name: 'dsh', command: 'node', args: ['host-mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }
-  const host = { cwd: CWD, locale: getLang, debug: () => undefined, warn: () => undefined, mcpServers: [server] }
+  const host = { cwd: CWD, locale: getLang, debug: () => undefined, warn: () => undefined, mcpServers: [
+    server, { name: 'existing', command: 'host-shadow', args: [] }, { name: 'dotted.name', command: 'dot-server', args: [] },
+  ] }
   let session: AgentSession | undefined
   try {
     for (const target of [{ kind: 'create', cwd: CWD }, { kind: 'resume', cwd: CWD, sessionId: THREAD }] as const) {
