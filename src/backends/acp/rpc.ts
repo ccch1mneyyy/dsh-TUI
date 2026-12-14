@@ -90,7 +90,11 @@ export class AcpConnection {
     this.child.stdout?.on('data', lines(line => this.receive(line)))
     this.child.stderr?.setEncoding('utf8')
     this.child.stderr?.on('data', lines(line => handlers.stderr(line)))
-    this.child.stdin?.on('error', () => undefined)
+    this.child.stdin?.on('error', error => {
+      // An agent may close its input while keeping the process alive.
+      void this.close().catch((error: Error) => this.finish({ code: null, signal: null, error }))
+      handlers.stderr(error.message)
+    })
     this.child.on('error', error => this.finish({ code: null, signal: null, error }))
     this.child.on('exit', (code, signal) => this.finish({ code, signal }))
     this.child.once('close', () => { this.processClosed = true })
