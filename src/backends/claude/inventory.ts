@@ -48,7 +48,7 @@ export function createClaudeInventory(deps: {
           name: server.name,
           status: server.status,
           ...(server.tools === undefined ? {} : { toolCount: server.tools.length }),
-          scope: scopeOf(server.scope ?? initServers.find(row => row?.name === server.name)?.source),
+          scope: scopeOf(server.scope ?? server.source ?? initServers.find(row => row?.name === server.name)?.source),
         })),
         // The init arrays contain names, not descriptions or skill scopes.
         // slash_commands also contains built-ins; it is not a skill roster.
