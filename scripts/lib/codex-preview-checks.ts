@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { zstdCompressSync } from 'node:zlib'
 import type { AgentEvent } from '../../src/agent/events.js'
 import { createCodexCatalog } from '../../src/backends/codex/catalog.js'
 import { createItemContext } from '../../src/backends/codex/translate/items.js'
@@ -133,6 +134,53 @@ export async function verifyCodexSessionPreview(): Promise<number> {
     check('preview: unhandled inherited history is unavailable instead of a false empty transcript', await catalog.preview!(ids.paginated) === undefined)
     check('preview: a missing local session is unavailable without starting a runtime', await catalog.preview!('33333333-3333-4333-8333-333333333333') === undefined)
     check('preview: all local reads avoid acquiring an app-server', acquisitions === 0)
+    // The same bytes in native compressed storage retain the same identities.
+    rmSync(paths.paginated)
+    const compressed = paths.paginated + '.zst'
+    const encode = (rows: readonly unknown[]): string => rows.map(row => JSON.stringify(row)).join('\n') + '\n'
+    writeFileSync(compressed, zstdCompressSync(Buffer.from(encode(paginated))))
+    const zipped = previewOf(await catalog.preview!(ids.paginated))
+    check('preview: the same compressed rollout preserves formal replay identities', JSON.stringify(identities(zipped.events)) === JSON.stringify(identities(replayTurns(native('paginated'), createItemContext({ cwd })))))
+    // Both are valid JSONL: the first has a large metadata string, the second
+    // only trailing whitespace. Sparse NUL-filled files would be a false RED.
+    writeFileSync(compressed, zstdCompressSync(Buffer.from(encode([
+      meta(ids.paginated, 'paginated', { base_instructions: { text: ' '.repeat(1024 * 1024) } }), ...paginated.slice(1),
+    ]))))
+    const largeHeader = await catalog.preview!(ids.paginated)
+    writeFileSync(compressed, zstdCompressSync(Buffer.from(encode(paginated) + ' '.repeat(64 * 1024 * 1024))))
+    const largeBody = await catalog.preview!(ids.paginated)
+    console.log('Codex preview decoded read limits:', JSON.stringify({ headerUnavailable: largeHeader === undefined, bodyUnavailable: largeBody === undefined }))
+    check('preview: decoded headers over 1 MiB and whole files over 64 MiB are unavailable', largeHeader === undefined && largeBody === undefined)
+    rmSync(compressed)
+    // The production backend captures this host before detection completes.
+    // A nonexistent executable prevents a real agent or app-server startup.
+    const { codexBackend } = await import('../../src/backends/codex/backend.js')
+    const { fileCodexChannels } = await import('../../src/backends/codex/channels.js')
+    const channelHome = join(dir, 'channel-home'), channelDir = join(dir, 'channels')
+    const channelFolder = join(channelHome, 'sessions', '2026', '01', '02')
+    mkdirSync(channelFolder, { recursive: true })
+    save(join(channelFolder, `rollout-2026-01-02T03-04-05-${ids.legacy}.jsonl`), [
+      meta(ids.legacy, 'legacy'), start('channel-turn', 300), user('channel-owned question'), end('channel-turn', 301),
+    ])
+    const channels = fileCodexChannels(channelDir)
+    channels.save({ id: 'preview-home', name: 'Preview home', baseUrl: 'https://example.invalid/v1', tokenRef: 'fixture-token-ref', env: { CODEX_HOME: channelHome } })
+    channels.setActive('preview-home')
+    const previousExecutable = process.env.CODEX_EXECUTABLE
+    process.env.CODEX_EXECUTABLE = join(dir, 'missing-codex')
+    let tokenReads = 0
+    const noToken = (): never => { tokenReads += 1; throw new Error('offline preview read a credential') }
+    try {
+      await codexBackend.detect!({ cwd, dataDir: channelDir, locale: () => 'zh', debug: () => {}, warn: () => {},
+        tokenStore: { read: noToken, write: noToken, erase: noToken, declared: noToken } })
+      const selected = previewOf(await codexBackend.catalog.preview!(ids.legacy))
+      const messages = selected.events.flatMap(event => event.type === 'user.message' ? [event.text] : [])
+      console.log('Codex preview selected home messages:', JSON.stringify({ messages, tokenReads }))
+      check('preview: the active channel home wins over the ambient store for the same session ID', messages.length === 1 && messages[0] === 'channel-owned question')
+      check('preview: locating a channel rollout does not read credentials', tokenReads === 0)
+    } finally {
+      if (previousExecutable === undefined) delete process.env.CODEX_EXECUTABLE
+      else process.env.CODEX_EXECUTABLE = previousExecutable
+    }
   } finally {
     if (previousHome === undefined) delete process.env.CODEX_HOME
     else process.env.CODEX_HOME = previousHome
