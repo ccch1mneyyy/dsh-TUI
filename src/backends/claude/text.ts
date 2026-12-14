@@ -76,6 +76,7 @@ const texts = {
     zh: 'settings.json 配置了 apiKeyHelper，与当前渠道冲突：它生成的 x-api-key 会随请求发到渠道端点。请从 settings.json 删掉 apiKeyHelper，或在 /channel 里停用该渠道后再启动。',
     en: 'settings.json sets apiKeyHelper, which conflicts with the active channel: the x-api-key it produces would be sent to the channel endpoint. Remove apiKeyHelper from settings.json, or deactivate the channel in /channel, then retry.',
   },
+  'claude-channel-token-write-failed': { zh: '渠道 token 未能保存，请检查凭据库后重试', en: 'The channel token could not be saved; check the credential store and try again' },
   'claude-auth-refresh-status': { zh: ' · HTTP {{status}}', en: ' · HTTP {{status}}' },
   'claude-auth-reconnect-failed': { zh: '重新连接 Claude 会话失败；可用 /login 重新登录', en: 'Reconnecting the Claude session failed; sign in again with /login' },
   'claude-auth-reconnect-deferred': { zh: '当前回合结束后再用新凭证重新连接', en: 'Reconnecting with the new credential once the current turn ends' },
