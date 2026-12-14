@@ -39,6 +39,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 }
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost): Promise<AgentSession> {
   const listeners = new Set<(batch: readonly AgentEvent[], meta: AgentEventMeta) => void>()
@@ -70,10 +71,17 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   }
   const config = new AcpConfig((method, params, receive) => connection.request(method, { sessionId, ...params }, receive), emit)
   const notification = (method: string, params: unknown): void => {
-    if (method !== 'session/update') return
-    const { sessionId: target, update } = params as { sessionId: string; update: AcpSessionUpdate }
+    if (method !== 'session/update' || !record(params) || typeof params.sessionId !== 'string') return
+    const { sessionId: target, update } = params
     if (target !== sessionId && sessionId !== '') return
-    emit([...translator.update(update), ...config.update(update)], update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
+    if (!record(update) || typeof update.sessionUpdate !== 'string') return
+    // A damaged complete plan is not an instruction to clear the last valid one.
+    // Check the fields we consume; unknown update types keep their existing path.
+    if (update.sessionUpdate === 'plan' && (!Array.isArray(update.entries) || !update.entries.every(entry =>
+      record(entry) && typeof entry.content === 'string' && typeof entry.status === 'string',
+    ))) return
+    const value = update as AcpSessionUpdate
+    emit([...translator.update(value), ...config.update(value)], value.sessionUpdate === 'agent_message_chunk' || value.sessionUpdate === 'agent_thought_chunk' ? 'frame' : 'sync')
   }
 
   const request = (method: string, params: unknown): Promise<unknown> => {
