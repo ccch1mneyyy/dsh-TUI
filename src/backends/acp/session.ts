@@ -76,7 +76,13 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
-  const config = new AcpConfig((method, params, receive) => connection.request(method, { sessionId, ...params }, receive), emit)
+  const config = new AcpConfig((method, params, receive) => {
+    const agent = connection
+    return agent.request(method, { sessionId, ...params }, result => {
+      if (connection !== agent) throw new Error('The agent connection was replaced')
+      receive?.(result)
+    })
+  }, emit)
   const notification = (method: string, params: unknown): void => {
     if (method !== 'session/update') return
     const { sessionId: target, update } = (params ?? {}) as { sessionId?: unknown; update?: AcpSessionUpdate | null }
