@@ -154,8 +154,9 @@
 - id: tool-pwsh
   disabled: true
 
-- id: tool-ralph
-  disabled: true
+# `tool-ralph` carries no disable row: it is only registered by the opt-in
+# experimental `@deepseek-ai/dsh-tool-ralph` bundle, not by dsh-base, so a
+# disable row here is inert and logs an unapplied-patch warning on boot.
 
 - id: tool-result-pruner
   disabled: true
@@ -181,8 +182,8 @@
 - id: tool-subagent-fork
   disabled: true
 
-- id: tool-subagent-list-agents
-  disabled: true
+# `tool-subagent-list-agents` carries no disable row: dsh-base no longer
+# registers it, so a disable row here targets a missing id on boot.
 
 - id: tool-todo
   disabled: true
