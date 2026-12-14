@@ -1,6 +1,6 @@
 /** Startup failures over real Node fake processes. */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BackendHost } from '../../src/agent/backend.js'
@@ -90,6 +90,36 @@ export async function verifyAcpStartup(): Promise<number> {
       assert.equal(session.ref.sessionId, join(dir, 'second', 'bin', 'acp-lookup-fixture'), 'a session opened elsewhere resolves the command from its own cwd')
       await session.dispose()
       checks += 2
+
+      // A timed-out version probe must stop even when it ignores SIGTERM.
+      const hungVersion = join(dir, 'hung-version.cjs')
+      const versionPid = join(dir, 'version.pid')
+      writeFileSync(hungVersion, String.raw`
+process.on('SIGTERM', () => {})
+require('node:fs').writeFileSync(process.argv[2], String(process.pid))
+process.stdout.write('7.8.9\n')
+setTimeout(() => process.exit(97), 20_000)
+`)
+      const detecting = createAcpBackend({
+        key: 'hung-version', label: 'Hung version', command: process.execPath, args: [], versionArgs: [hungVersion, versionPid],
+      }).detect(host)
+      let deadline: ReturnType<typeof setTimeout> | undefined
+      try {
+        const detected = await Promise.race([
+          detecting,
+          new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('ACP version probe exceeded its timeout')), 13_000) }),
+        ])
+        assert.ok(detected.installed && detected.version === undefined, 'a timed-out probe discards its partial version output')
+        assert.throws(() => process.kill(Number(readFileSync(versionPid, 'utf8')), 0), { code: 'ESRCH' }, 'the timed-out version process has exited')
+        checks += 2
+      } finally {
+        clearTimeout(deadline)
+        if (existsSync(versionPid)) {
+          try { process.kill(Number(readFileSync(versionPid, 'utf8')), 'SIGKILL') }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+        }
+        await detecting
+      }
     }
 
     // A Windows .cmd/.bat agent starts through cmd.exe and must still get each argument unchanged.
