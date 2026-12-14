@@ -296,7 +296,10 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
         const profile: ClaudeChannelProfile = token !== undefined && deps.tokens !== undefined
           ? { ...imported, tokenRef: ref }
           : imported
-        if (token !== undefined && deps.tokens !== undefined) deps.tokens.write(ref, token)
+        if (token !== undefined && deps.tokens !== undefined) {
+          deps.tokens.write(ref, token)
+          if (deps.tokens.read(ref) !== token) throw new Error(claudeText('claude-channel-token-write-failed'))
+        }
         deps.channels.save(profile)
         return profileView(profile, deps.tokens)
       },
@@ -321,6 +324,7 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
           } else {
             const target = storedTokenRef ?? channelTokenRef(input.id)
             deps.tokens.write(target, input.token)
+            if (deps.tokens.read(target) !== input.token) throw new Error(claudeText('claude-channel-token-write-failed'))
             storedTokenRef = target
           }
         }
