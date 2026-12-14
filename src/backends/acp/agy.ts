@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { BackendHost } from '../../agent/backend.js'
 import type { TodoPanelItem } from '../../agent/index.js'
 import { writeFileAtomic } from '../shared/atomic-file.js'
-import type { AcpBypassMode } from './config.js'
+import type { AcpBypassMode, AcpPickedSettings } from './config.js'
 import { acpText } from './text.js'
 
 /** agy answers no permission request in this mode: this client allows each one. */
@@ -14,30 +14,39 @@ export function agyBypassMode(host: BackendHost): AcpBypassMode {
   }
 }
 
-// agy starts every process (resume, load, a new sign-in) on its default mode,
-// so the mode picked for a conversation is kept here, newest last.
+// Keep explicit choices for a conversation across process changes, newest last.
 const MODES_FILE = 'agy-modes.json'
 const MAX_MODES = 200
-const memory = new WeakMap<BackendHost, Record<string, string>>()
+const memory = new WeakMap<BackendHost, Record<string, AcpPickedSettings>>()
 
-function pickedModes(host: BackendHost): Record<string, string> {
+function pickedSettings(host: BackendHost): Record<string, AcpPickedSettings> {
   if (host.dataDir === undefined) return memory.get(host) ?? {}
   try {
     const value: unknown = JSON.parse(readFileSync(join(host.dataDir, MODES_FILE), 'utf8'))
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
-    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+    return Object.fromEntries(Object.entries(value).flatMap(([id, raw]) => {
+      if (typeof raw === 'string') return [[id, { mode: raw }]]
+      const fields = record(raw)
+      if (fields === undefined) return []
+      const picked: AcpPickedSettings = {
+        ...(typeof fields.mode === 'string' ? { mode: fields.mode } : {}),
+        ...(typeof fields.model === 'string' ? { model: fields.model } : {}),
+        ...(typeof fields.effort === 'string' ? { effort: fields.effort } : {}),
+      }
+      return Object.keys(picked).length === 0 ? [] : [[id, picked]]
+    }))
   } catch {
     return {}
   }
 }
 
-export function pickedAgyMode(host: BackendHost, sessionId: string): string | undefined {
-  return pickedModes(host)[sessionId]
+export function pickedAgySettings(host: BackendHost, sessionId: string): AcpPickedSettings | undefined {
+  return pickedSettings(host)[sessionId]
 }
 
-export function rememberAgyMode(host: BackendHost, sessionId: string, modeId: string): void {
-  const { [sessionId]: _, ...rest } = pickedModes(host)
-  const next = Object.fromEntries([...Object.entries(rest), [sessionId, modeId]].slice(-MAX_MODES))
+export function rememberAgySettings(host: BackendHost, sessionId: string, settings: AcpPickedSettings): void {
+  const { [sessionId]: previous, ...rest } = pickedSettings(host)
+  const next = Object.fromEntries([...Object.entries(rest), [sessionId, { ...previous, ...settings }]].slice(-MAX_MODES))
   if (host.dataDir === undefined) memory.set(host, next)
   else writeFileAtomic(host.dataDir, MODES_FILE, `${JSON.stringify(next, null, 2)}\n`)
 }

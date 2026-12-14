@@ -34,10 +34,16 @@ export interface AcpBypassMode {
   readonly under: string
 }
 
+export interface AcpPickedSettings {
+  readonly mode?: string
+  readonly model?: string
+  readonly effort?: string
+}
+
 export interface AcpConfigExtras {
   readonly bypass?: AcpBypassMode
-  /** A mode picked through `modes.set`, once it is in place. */
-  readonly picked?: (id: string) => void
+  /** A setting explicitly picked through its capability, once it is in place. */
+  readonly picked?: (settings: AcpPickedSettings) => void
 }
 
 export class AcpConfig {
@@ -47,7 +53,7 @@ export class AcpConfig {
   private modeId: string | undefined
   private modelId: string | undefined
   private bypassing = false
-  private picked: string | undefined
+  private picked: AcpPickedSettings = {}
 
   constructor(
     private readonly request: (method: string, params: Record<string, unknown>, receive?: (result: unknown) => void) => Promise<unknown>,
@@ -93,18 +99,24 @@ export class AcpConfig {
       current: () => this.shown(this.agentMode()),
       set: async id => {
         await this.pick(id)
-        this.extras.picked?.(id)
+        this.extras.picked?.({ mode: id })
       },
     }
   }
 
   /**
-   * A new agent process starts on its own default mode: put back [picked],
-   * by default the mode last picked here. Nothing is sent when the agent
-   * already runs it.
+   * Put explicit choices back on a new process when they are still offered.
+   * A model change may replace the thought-level choices, so restore it first.
    */
   async restore(picked = this.picked): Promise<void> {
-    if (picked !== undefined && this.modes?.list().some(mode => mode.id === picked)) await this.pick(picked)
+    this.picked = picked
+    if (picked.mode !== undefined && this.modes?.list().some(mode => mode.id === picked.mode)) await this.pick(picked.mode)
+    const models = this.models
+    if (picked.model !== undefined && models !== undefined && models.current().model !== picked.model
+      && (await models.list()).some(model => model.id === picked.model)) await this.setModel(picked.model)
+    const effort = this.find('thought_level')
+    if (picked.effort !== undefined && effort !== undefined && effort.current !== picked.effort
+      && effort.options.some(level => level.id === picked.effort)) await this.set('thought_level', picked.effort)
   }
 
   private agentModes(): readonly ModeOption[] {
@@ -136,7 +148,7 @@ export class AcpConfig {
       this.bypassing = was
       throw error
     }
-    this.picked = id
+    this.picked = { ...this.picked, mode: id }
   }
 
   private async setAgentMode(id: string): Promise<void> {
@@ -155,10 +167,12 @@ export class AcpConfig {
       levelsAvailable: true,
       levels: () => this.find('thought_level')?.options ?? [],
       current: () => this.find('thought_level')?.current,
-      set: id => {
+      set: async id => {
         // ACP defines no reset/default value; initial currentValue is not one.
-        if (id === null) return Promise.reject(new Error('ACP does not define a default reasoning-effort reset'))
-        return this.set('thought_level', id)
+        if (id === null) throw new Error('ACP does not define a default reasoning-effort reset')
+        await this.set('thought_level', id)
+        this.picked = { ...this.picked, effort: id }
+        this.extras.picked?.({ effort: id })
       },
     }
   }
@@ -172,21 +186,25 @@ export class AcpConfig {
       current: () => ({ model: this.find('model')?.current ?? (this.options === undefined ? this.modelId ?? '' : '') }),
       set: async ref => {
         try {
-          if (this.options !== undefined) await this.set('model', ref.model)
-          else {
-            if (!this.legacyModels) throw new Error('ACP session models are unavailable')
-            await this.request('session/set_model', { modelId: ref.model }, () => {
-              if (this.options !== undefined) return
-              this.modelId = ref.model
-              this.emit([{ type: 'model.changed', model: ref.model, source: 'user' }])
-            })
-          }
+          await this.setModel(ref.model)
+          this.picked = { ...this.picked, model: ref.model }
+          this.extras.picked?.({ model: ref.model })
           return { kind: 'switched' }
         } catch (error) {
           return { kind: 'refused', reason: error instanceof Error ? error.message : String(error) }
         }
       },
     }
+  }
+
+  private async setModel(id: string): Promise<void> {
+    if (this.options !== undefined) return this.set('model', id)
+    if (!this.legacyModels) throw new Error('ACP session models are unavailable')
+    await this.request('session/set_model', { modelId: id }, () => {
+      if (this.options !== undefined) return
+      this.modelId = id
+      this.emit([{ type: 'model.changed', model: id, source: 'user' }])
+    })
   }
 
   private find(category: Category): Select | undefined {

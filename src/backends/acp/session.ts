@@ -16,10 +16,10 @@ import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, t
 import { supportsAcpResume } from './catalog.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
 import { AcpTranslator } from './translate.js'
-import { AcpConfig } from './config.js'
+import { AcpConfig, type AcpPickedSettings } from './config.js'
 import { createAcpAuth, isAcpAuthRequired } from './auth.js'
 import { agyAuthLaunch, agyAuthStderr, authenticateAgy, logoutAgy, requireAgyAuthMethod, selectedAgyAuth, supportsAgyLogout } from './agy-auth.js'
-import { agyBypassMode, pickedAgyMode, rememberAgyMode } from './agy.js'
+import { agyBypassMode, pickedAgySettings, rememberAgySettings } from './agy.js'
 import { acpText } from './text.js'
 import { createAcpEventEmitter } from './events.js'
 
@@ -89,16 +89,16 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     })
   }, emit, agy ? {
     bypass: agyBypassMode(host),
-    picked: id => {
-      try { rememberAgyMode(host, sessionId, id) } catch (error) { host.warn(`${backendId}: the picked mode was not saved (${errorText(error)})`) }
+    picked: settings => {
+      try { rememberAgySettings(host, sessionId, settings) } catch (error) { host.warn(`${backendId}: the picked session settings were not saved (${errorText(error)})`) }
     },
   } : {})
-  /** agy runs a new process on its default mode: the one picked here goes back on. */
-  const restoreMode = async (picked?: string): Promise<void> => {
+  /** Put the conversation's explicit choices back on the new agy process. */
+  const restoreSettings = async (picked?: AcpPickedSettings): Promise<void> => {
     try {
-      await withTimeout(config.restore(picked), SETUP_TIMEOUT_MS, 'restoring the mode')
+      await withTimeout(config.restore(picked), SETUP_TIMEOUT_MS, 'restoring session settings')
     } catch (error) {
-      emit([{ type: 'notice', level: 'warning', text: acpText(host.locale(), 'agy-mode-restore-failed', { error: errorText(error) }) }])
+      emit([{ type: 'notice', level: 'warning', text: acpText(host.locale(), 'agy-settings-restore-failed', { error: errorText(error) }) }])
     }
   }
   const notification = (method: string, params: unknown): void => {
@@ -231,7 +231,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     throw new Error(`${backendId}: session/new returned no session id`)
   }
   if (agy && target.kind === 'resume') {
-    await restoreMode(pickedAgyMode(host, sessionId))
+    await restoreSettings(pickedAgySettings(host, sessionId))
     if (disposed()) throw new Error(`${backendId}: the agent process exited while the session opened`)
   }
 
@@ -271,7 +271,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             emit([...settled, ...config.seed(state), { type: 'session.status', status: 'idle' }])
             releaseQuestion()
           }), SETUP_TIMEOUT_MS, resume)
-          await restoreMode()
+          await restoreSettings()
         } finally {
           signal.removeEventListener('abort', abort)
           if (connection !== candidate) await candidate.close()
