@@ -95,10 +95,13 @@ cannot redirect its remaining pages. An older operation finishing late cannot
 overwrite a newer context selection. An unresolved or unavailable context rejects
 instead of reporting a complete empty catalog. The
 catalog borrows the most recently established live connection advertising list
-support for the same `BackendHost` object, executable path and version, retaining
-its authentication. Authenticated connections are never borrowed across hosts.
-Replaced, disposed, or exited connections are no longer borrowed. With no live
-connection for this host, listing initializes a short-lived process and caches
+support for the same `BackendHost` object, executable path and version, whose
+captured environment, merging `process.env` and launch `env`, matches this query's
+expanded values, retaining its authentication.
+Each query resolves environment getters once and also uses that snapshot for a
+temporary process. Connections are never borrowed across hosts or environments.
+Replaced, disposed, or exited connections are no longer borrowed. With no matching
+live connection for this host, listing initializes a short-lived process and caches
 capabilities and auth methods within that backend instance. Real session
 initialization also fills this cache. Missing `sessionCapabilities.list` yields
 an empty list without more probes for that version; handshake failures still reject.
