@@ -21,6 +21,8 @@ export interface CodexSessionDeps {
   readonly config?: Rec
   readonly auth?: CodexAuthRuntime
   readonly channels?: CodexChannelsRuntime
+  /** Aliases captured with the hub's launch route, not the live channel picker. */
+  readonly channelModels?: Readonly<Record<string, string>>
   readonly executable: CodexExecutable & { readonly version?: string }
   readonly host: {
     debug(message: string): void
