@@ -29,6 +29,7 @@ export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use:
     exit() {},
   })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let active = true
   try {
     return await Promise.race([
       (async () => {
@@ -37,14 +38,19 @@ export async function withAcpAgent<T>(launch: AcpLaunch, host: BackendHost, use:
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
           clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
         })
+        if (!active) throw new Error('ACP session discovery timed out')
         if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new Error(`Unsupported ACP protocol version: ${init.protocolVersion}`)
         return use(connection, init)
       })(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('ACP session discovery timed out')), QUERY_TIMEOUT_MS)
+        timer = setTimeout(() => {
+          active = false
+          reject(new Error('ACP session discovery timed out'))
+        }, QUERY_TIMEOUT_MS)
       }),
     ])
   } finally {
+    active = false
     clearTimeout(timer)
     await connection.close()
   }
