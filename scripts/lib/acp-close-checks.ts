@@ -26,8 +26,9 @@ const gone = (pid: number): boolean => {
 // A descendant keeps stdio open, but only writes after the parent's exit
 // callback releases it. The order does not depend on a sleep duration.
 const DRAINING_AGENT = String.raw`
+require('node:readline').createInterface({ input: process.stdin }).on('line', () => process.exit(7))
 const child = require('node:child_process').spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', process.stdout, process.stderr, 'ipc'] })
-child.once('message', () => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'before' }) + '\n', () => process.exit(7)))
+child.once('message', () => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'before' }) + '\n'))
 child.on('error', () => process.exit(8))
 `
 const TAIL_WRITER = String.raw`
@@ -72,7 +73,7 @@ export async function verifyAcpClose(): Promise<number> {
     let onExit: () => void = () => undefined
     const exited = new Promise<void>(resolve => { onExit = resolve })
     const draining = new AcpConnection({ command: process.execPath, args: [drainingFile, writerFile, gate, dir], cwd: dir }, {
-      notification: method => { frames.push(`notification:${method}`) },
+      notification: method => { frames.push(`notification:${method}`); if (method === 'before') draining.notify('exit', {}) },
       request: async method => { frames.push(`request:${method}`); return null },
       stderr: line => { stderr.push(line) },
       exit() { frames.push('exit'); writeFileSync(gate, 'go'); onExit() },
