@@ -474,10 +474,15 @@ try {
     const before = trace().length
     const beforeBorrow = boots().length
     let detecting: Promise<BackendDetection> | undefined
+    let unavailable: Promise<boolean> | undefined
     const rows = await sharedCatalog.list({}, () => {
-      detecting ??= shared.detect({ ...sharedHost, dataDir: join(dir, 'another-host') })
+      if (detecting !== undefined) return
+      detecting = shared.detect({ ...sharedHost, dataDir: join(dir, 'another-host') })
+      unavailable = sharedCatalog.list().then(() => false,
+        (error: unknown) => error instanceof Error && /unavailable/u.test(error.message))
     })
     await detecting
+    ok(await unavailable, 'a retained catalog rejects while detection is pending instead of reporting a complete empty list')
     ok(rows.length === 3 && boots().length === beforeBorrow
       && trace().slice(before).every(row => row.pid === newerPid && row.method === 'session/list'),
     'a retained catalog borrows the opened host and keeps that source through pagination despite a later detection')
