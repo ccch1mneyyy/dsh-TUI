@@ -174,7 +174,7 @@ export function verifyAcpRpcEnvelopes(): number {
       'listener-throw',
     ]
     for (const mode of modes) {
-      const result = spawnSync(process.execPath, [...process.execArgv, driver, source, agent, mode, dir], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 })
+      const result = spawnSync(process.execPath, [...process.execArgv, driver, source, agent, mode, tmpdir()], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 })
       if (mode === 'listener-throw') {
         if (result.status === 0 || !result.stderr.includes('intentional-ui-listener-failure')) failures.push('notification listener exceptions were swallowed')
         else checks += 1

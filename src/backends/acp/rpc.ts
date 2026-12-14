@@ -40,6 +40,8 @@ export interface AcpConnectionHandlers {
 }
 
 const MAX_LINE = 32 * 1024 * 1024
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const requestId = (value: unknown): value is string | number | null => value === null || typeof value === 'string' || typeof value === 'number' && Number.isInteger(value)
 
 /** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly). */
 function command(file: string, args: readonly string[]): { file: string; args: string[] } {
@@ -125,29 +127,60 @@ export class AcpConnection {
   }
 
   private receive(line: string): void {
-    let message: { id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string; data?: unknown } }
+    let message: unknown
     try {
-      message = JSON.parse(line) as typeof message
+      message = JSON.parse(line)
     } catch {
       this.handlers.stderr(line)
       return
     }
-    if (message.method === undefined) {
+    if (!record(message)) {
+      this.handlers.stderr('Invalid ACP JSON-RPC message envelope')
+      return
+    }
+    const hasMethod = Object.hasOwn(message, 'method')
+    const hasResult = Object.hasOwn(message, 'result')
+    const hasError = Object.hasOwn(message, 'error')
+    if (!hasMethod || hasResult || hasError) {
       const waiter = typeof message.id === 'number' ? this.pending.get(message.id) : undefined
       if (waiter === undefined) return
       this.pending.delete(message.id as number)
-      if (message.error !== undefined) waiter.reject(new AcpRpcError(message.error.code, message.error.message, message.error.data))
-      else waiter.resolve(message.result)
+      const invalid = (): void => waiter.reject(new Error('Invalid ACP JSON-RPC response'))
+      if (message.jsonrpc !== '2.0' || hasMethod || hasResult === hasError) invalid()
+      else if (hasError) {
+        const error = message.error
+        if (!record(error) || typeof error.code !== 'number' || !Number.isInteger(error.code) || typeof error.message !== 'string') invalid()
+        else waiter.reject(new AcpRpcError(error.code, error.message, error.data))
+      } else waiter.resolve(message.result)
       return
     }
-    if (message.id === undefined) {
+    const hasId = Object.hasOwn(message, 'id')
+    // ACP's outer envelope also permits omitted or null params.
+    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' || hasId && !requestId(message.id) || message.params !== undefined && typeof message.params !== 'object') {
+      if (hasId) this.write({ jsonrpc: '2.0', id: requestId(message.id) ? message.id : null, error: { code: -32600, message: 'Invalid Request' } })
+      else this.handlers.stderr('Invalid ACP JSON-RPC notification envelope')
+      return
+    }
+    if (!hasId) {
       this.handlers.notification(message.method, message.params)
       return
     }
     const id = message.id
-    this.handlers.request(message.method, message.params).then(
+    const failed = (error: unknown): void => this.write({ jsonrpc: '2.0', id, error: {
+      code: error instanceof AcpRpcError ? error.code : -32603,
+      message: error instanceof Error ? error.message : String(error),
+      ...(error instanceof AcpRpcError && error.data !== undefined ? { data: error.data } : {}),
+    } })
+    let result: Promise<unknown>
+    try {
+      result = this.handlers.request(message.method, message.params)
+    } catch (error) {
+      failed(error)
+      return
+    }
+    result.then(
       result => this.write({ jsonrpc: '2.0', id, result: result ?? null }),
-      (error: unknown) => this.write({ jsonrpc: '2.0', id, error: { code: error instanceof AcpRpcError ? error.code : -32603, message: error instanceof Error ? error.message : String(error) } }),
+      failed,
     )
   }
 
