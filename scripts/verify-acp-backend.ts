@@ -29,6 +29,7 @@ import { ACP_PRESETS, createAcpBackend } from '../src/backends/acp/backend.js'
 import { manifest as acpManifests } from '../src/backends/acp/manifest.js'
 import { GENERATED_BACKENDS } from '../src/dsh-adapter/backends.generated.js'
 import { buildKernelCatalog, kernelEntriesOf } from '../src/components/kernelCatalog.js'
+import { verifyAcpTurnBoundaries } from './lib/acp-turn-checks.js'
 import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 import { verifyAcpResume } from './lib/acp-resume-checks.js'
 import { verifyAcpClose } from './lib/acp-close-checks.js'
@@ -361,6 +362,7 @@ try {
   checks += await verifyAcpAuth()
   checks += await verifyAcpPresentation()
   checks += verifyAcpUsage()
+  checks += await verifyAcpTurnBoundaries()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }

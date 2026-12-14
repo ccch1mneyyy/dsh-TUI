@@ -244,21 +244,24 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
       emit([...translator.userPrompt(input.clientMessageId, input.text, blocks, input.images), { type: 'session.status', status: 'running' }])
       // The session is idle again by the time a listener sees `turn.end`.
+      let finished = false
       const finish = (events: readonly AgentEvent[]): void => {
+        finished = true
         settleAll()
         if (status === 'disposed') return emit(events)
         status = 'idle'
         emit([...events, { type: 'session.status', status: 'idle' }])
       }
-      connection.request<AcpPromptResult>('session/prompt', { sessionId, prompt }).then(
-        result => finish(translator.promptEnd(result)),
-        (error: unknown) => {
-          if (!isAcpAuthRequired(error)) return finish(translator.promptFailed(errorText(error)))
-          authentication?.required()
-          const message = acpText(host.locale(), authentication === undefined ? 'auth-open-required' : 'auth-required')
-          finish([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }])
-        },
-      )
+      const failed = (error: unknown): void => {
+        if (!isAcpAuthRequired(error)) return finish(translator.promptFailed(errorText(error)))
+        authentication?.required()
+        const message = acpText(host.locale(), authentication === undefined ? 'auth-open-required' : 'auth-required')
+        finish([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }])
+      }
+      // The reply closes the turn before the next line from the agent is read,
+      // so output sent right after it opens a turn of its own.
+      void connection.request<AcpPromptResult>('session/prompt', { sessionId, prompt }, result => finish(translator.promptEnd(result)), failed)
+        .catch((error: unknown) => { if (!finished) failed(error) })
       return { accepted: true }
     },
     cancel(_cause: CancelCause): Promise<CancelReceipt> {

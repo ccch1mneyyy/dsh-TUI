@@ -309,6 +309,7 @@ export class AcpTranslator {
     for (const [callId, tool] of this.tools) events.push(this.settle(callId, tool, reason))
     this.tools.clear()
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
+    this.step = 0
     this.turnOpen = false
     this.live = false
     this.afterTool = false

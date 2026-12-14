@@ -98,8 +98,10 @@ export class AcpConnection {
 
   get alive(): boolean { return !this.closed }
 
-  /** `receive` applies state synchronously, in wire order with notifications. */
-  request<T>(method: string, params: unknown, receive?: (result: T) => void): Promise<T> {
+  /** `receive`/`receiveError` apply the agent's reply synchronously, in wire
+   * order with notifications. A closed process is not a reply: it reaches
+   * `handlers.exit` first and only rejects the promise. */
+  request<T>(method: string, params: unknown, receive?: (result: T) => void, receiveError?: (error: AcpRpcError) => void): Promise<T> {
     if (this.closed) return Promise.reject(new AcpClosedError(`${method}: agent process is not running`))
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
@@ -112,7 +114,14 @@ export class AcpConnection {
             reject(error)
           }
         },
-        reject,
+        reject: error => {
+          try {
+            if (error instanceof AcpRpcError) receiveError?.(error)
+            reject(error)
+          } catch (consumerError) {
+            reject(consumerError)
+          }
+        },
       })
       this.write({ jsonrpc: '2.0', id, method, params })
     })
