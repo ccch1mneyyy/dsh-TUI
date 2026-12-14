@@ -17,6 +17,7 @@ import type { BackendHost } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
 import { createAcpBackend } from '../src/backends/acp/backend.js'
+import { verifyAcpUsage } from './lib/acp-usage-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -57,6 +58,7 @@ rl.on('line', line => {
         update(p.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: allowed ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: allowed ? 'written' : 'denied' } }] })
         update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } })
         update(p.sessionId, { sessionUpdate: 'plan', entries: [{ content: 'write', status: 'completed', priority: 'high' }] })
+        update(p.sessionId, { sessionUpdate: 'usage_update', used: 100, size: 1000, cost: { amount: 1.25, currency: 'USD' } })
         send({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } })
       })
       return
@@ -133,6 +135,7 @@ try {
   if (request.type === 'permission.request') session.capabilities.permissions?.respond(request.request.requestId, { kind: 'reject' })
   const end = await ended
   ok(end.type === 'turn.end' && end.reason.kind === 'completed' && end.usage?.input === 10, 'end_turn closes the turn with its usage')
+  ok(end.type === 'turn.end' && end.cost?.amount === 1.25 && end.cost.currency === 'USD', 'wire usage_update reaches the turn boundary as cumulative cost')
   const types = live.events.map(e => e.type)
   ok(types.indexOf('turn.start') < types.indexOf('user.message'), 'the turn opens before the user message')
   const messages = live.events.filter(e => e.type === 'assistant.message')
@@ -181,6 +184,7 @@ try {
   ok(resumed.status === 'disposed', 'an exited agent leaves the session disposed')
   ok(!(await resumed.submit({ text: 'x', clientMessageId: 'c5' }, 'turn')).accepted, 'a disposed session refuses input')
 
+  checks += verifyAcpUsage()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
