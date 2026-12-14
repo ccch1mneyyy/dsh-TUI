@@ -75,7 +75,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       const request = params as AcpPermissionRequest
       const requestId = `${request.toolCall.toolCallId}:${++permissionSeq}`
       return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
-        const event = translator.permission(requestId, request)
+        const event = translator.permission(requestId, request, host.locale())
         if (event.type !== 'permission.request') return
         permissions.set(requestId, { view: event.request, settle: outcome => resolve({ outcome }) })
         emit([event])

@@ -7,8 +7,10 @@
  * the attempt settles into one `assistant.message` when a tool call starts,
  * the turn ends, or (replay) the next user message arrives.
  */
+import type { BackendLocale } from '../../agent/backend.js'
 import type { AgentEvent, ContentBlockView, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
+import { permissionDiffText } from './permission.js'
 
 const now = (): number => Date.now()
 
@@ -119,17 +121,21 @@ export class AcpTranslator {
     }
   }
 
-  permission(requestId: string, params: AcpPermissionRequest): AgentEvent {
+  permission(requestId: string, params: AcpPermissionRequest, locale: BackendLocale = 'en'): AgentEvent {
     const call = params.toolCall
     const open = this.tools.get(call.toolCallId)
     const title = call.title ?? open?.name ?? 'tool'
+    const command = [
+      (call.locations ?? []).map(location => `${location.path}${location.line == null ? '' : `:${location.line}`}`).join('\n'),
+      ...(call.content ?? []).map(item => item.type === 'diff' ? permissionDiffText(item, locale) : toolContentText([item])),
+    ].filter(text => text !== '').join('\n\n')
     const request: PermissionRequestView = {
       requestId,
       toolName: title,
       callId: call.toolCallId,
       displayName: title,
       ...(call.rawInput !== undefined && typeof call.rawInput === 'object' && call.rawInput !== null ? { input: call.rawInput as Record<string, unknown> } : {}),
-      ...(call.content ? { command: toolContentText(call.content) || undefined } : {}),
+      ...(command === '' ? {} : { command }),
       options: params.options.map(option => ({
         id: option.optionId,
         kind: option.kind === 'allow_once' ? 'allow-once' : option.kind === 'allow_always' ? 'allow-always' : 'reject',

@@ -17,6 +17,7 @@ import type { BackendHost } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
 import { createAcpBackend } from '../src/backends/acp/backend.js'
+import { verifyAcpPermissionPreview } from './lib/acp-permission-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -67,8 +68,11 @@ rl.on('line', line => {
 })
 function askPermission(sessionId, then) {
   const id = nextId++
-  waiting.set(id, result => then(result.outcome))
-  send({ id, method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 't1', title: 'Write a.txt' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }] } })
+  waiting.set(id, result => {
+    update(sessionId, { sessionUpdate: 'session_info_update', title: JSON.stringify(result.outcome) })
+    then(result.outcome)
+  })
+  send({ id, method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 't1', title: 'Write a.txt', locations: [{ path: '/project/a.txt', line: 4 }], content: [{ type: 'diff', path: '/project/a.txt', oldText: 'before\n', newText: 'after\n' }] }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }] } })
 }
 `
 
@@ -128,6 +132,7 @@ try {
   ok(!busy.accepted && busy.dropped === true, 'a submission during a turn is refused, not queued')
   const request = await asked
   ok(request.type === 'permission.request' && request.request.options.map(o => o.kind).join() === 'allow-once,reject', 'permission options map to the shared kinds')
+  ok(request.type === 'permission.request' && request.request.command?.includes('-before') && request.request.command.includes('+after') && request.request.command.includes('/project/a.txt:4'), 'wire permission details reach the approval preview')
   ok(session.status === 'requires-action', 'a parked permission puts the session in requires-action')
   const ended = live.until('turn.end')
   if (request.type === 'permission.request') session.capabilities.permissions?.respond(request.request.requestId, { kind: 'reject' })
@@ -142,6 +147,7 @@ try {
   const result = live.events.find(e => e.type === 'tool.result')
   ok(result?.type === 'tool.result' && result.isError && result.text === 'denied', 'a failed tool settles as an error with its content')
   ok(live.events.some(e => e.type === 'permission.settled' && e.outcome === 'rejected'), 'the rejection is recorded')
+  ok(live.events.some(e => e.type === 'session.title' && e.title === '{"outcome":"selected","optionId":"no"}'), 'the preview preserves the user-selected wire permission option')
   ok(live.events.some(e => e.type === 'todo.write' && e.items[0]?.status === 'completed'), 'plans become todo snapshots')
   ok(session.status === 'idle', 'the session is idle after the turn')
 
@@ -181,6 +187,7 @@ try {
   ok(resumed.status === 'disposed', 'an exited agent leaves the session disposed')
   ok(!(await resumed.submit({ text: 'x', clientMessageId: 'c5' }, 'turn')).accepted, 'a disposed session refuses input')
 
+  checks += verifyAcpPermissionPreview()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
