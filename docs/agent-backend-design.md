@@ -120,6 +120,30 @@ SDK/原生进程；agent 读取 ports 类型并使用中立 helper。目录与 i
 DSH、Claude、Codex 的用户消息不在提交时乐观插入，等后端确认（DSH：日志事件；Claude：
 `command_lifecycle` 的 `started`；Codex：`userMessage` item）后才落行。
 
+### 会话目录的离线预览
+
+窄入口 `src/agent-backends.ts` 导出的 `SessionCatalog` 提供可选的同名方法
+`preview(sessionId, { cwd?, limit? })`，返回 `Promise<SessionPreview | undefined>`。
+`SessionPreview` 为 `{ events: readonly AgentEvent[], hasEarlier: boolean }`，事件使用
+`session.history()` 的词汇与身份字段。Claude 只读原生 JSONL，Codex 只读本地 rollout；
+预览不加载 SDK、不启动 CLI 或 app-server。ACP 不提供此方法，不从目录标题拼造历史。
+
+`limit` 是正整数事件目标，默认 200；窗口会向前扩展到已有回合起点，并补回跨窗口工具
+结果的调用。因此返回数可以超过目标。事件 id、anchor、callId 和已有编号不重写；
+`hasEarlier` 表示确有更早的主线内容被省略，单独舍去元数据不算更早对话。
+为保证身份与正式回放相同，先恢复可靠的完整源段再取窗口，读取代价不保证为 `O(limit)`。
+
+无法唯一定位、主链不完整或格式不受支持时返回 `undefined`；确认空历史才返回
+`{ events: [], hasEarlier: false }`。Claude 超过 64 MiB 也返回 `undefined`。
+已选定文件的其它读取错误通过 rejected Promise 返回，不冒作成功空历史。
+既有 TUI 文本预览从这些事件中提取最后六条用户/助手文字，图片提问保留占位；
+未知快照在该旧文字接口中仍显示为空，不会自动打开会话。
+
+宿主可在没有本地缓存时展示预览，并标为“上次的记录”。它不进入计费、回合状态或
+实时事件去重链。用户发消息而真正恢复后，以正式历史按 id/anchor **整体替换**预览，
+不把两份内容追加到一起。文件仍可能在预览后被写入或回退；正式恢复是当前权威。
+Codex 冷目录仍使用原生 app-server，离线预览不代表离线目录已实现。
+
 ## Claude 后端（`src/backends/claude/`）
 
 ### 依赖与版本

@@ -661,17 +661,20 @@ Codex 渠道 = 一个 OpenAI 兼容的 Responses API 端点（中转站）。存
 - 预取失败：调试日志，游标保留，下次 `older()` 时重试一次；连续失败 3 次后 `hasOlder()` 返回
   false 并 notice。
 
-**目录 `SessionCatalog`**（`catalog.ts`，复用同一 hub）：
+**目录 `SessionCatalog`**（`catalog.ts`，除离线 preview 外复用同一 hub）：
 
 | 方法 | 实现 |
 | --- | --- |
 | `list({cwd, allProjects})` | `thread/list{cwd: allProjects ? undefined : cwd, limit:200, sortKey:'recency'?, archived:false}` 翻页至多 500 条 → `SessionSummary{backendId:'codex', sessionId:id, title: name ?? preview, cwd, updatedAt, model, …}`（字段按 `SessionSummary` 定义填，**实现前读** `channel-session.ts`） |
 | `info(id)` | `thread/read{threadId, includeTurns:false}` |
-| `preview(id, {limit})` | `thread/turns/list{threadId, sortDirection:'desc', limit, itemsView:'summary'}` → `PreviewEntry`（用户/助手文本） |
+| `preview(id, {cwd?, limit?})` | 只读本地 rollout，恢复受支持的原生 items 后经 `replayTurns` 返回 `{events, hasEarlier}`；不借用或启动 app-server；无法可靠恢复来源时为 `undefined` |
 | `rename(id, title)` | `thread/name/set` |
 | `delete(id)` | `thread/archive`（D13）；界面文案"归档"。`-32600`（活动的内部 worker）→ 本地化拒绝 |
 
-目录在浏览器打开时需要 hub：首次 ≈0.5 s（显示"加载中"）。
+冷目录仍需 app-server；已有活 hub 时复用。离线 preview 与目录分别读取，不保证本地
+rollout 可以替代原生完整列表。预览默认目标 200 事件，可为回合与工具配对向前扩展；
+保留 id/anchor，正式恢复后整体替换，不追加、不进入计费或回合状态链。合同和错误语义见
+[离线预览](agent-backend-design.md#会话目录的离线预览)。
 
 **fork / rewind**：
 - anchor = 用户消息 item id（`userMessage.id`）。翻译器维护 `anchor → turnId` 映射（回放与
