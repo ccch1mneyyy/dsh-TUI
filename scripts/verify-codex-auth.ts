@@ -22,8 +22,8 @@ import type { RpcClock } from '../src/backends/codex/rpc/client.js'
 import { openCodexSession } from '../src/backends/codex/session/session.js'
 import { codexText } from '../src/backends/codex/text.js'
 import { channelTokenRef, fileChannelTokens, memoryChannelTokens } from '../src/backends/shared/channel-tokens.js'
-import { createFakeAppServer, FakeRpcError } from './lib/codex-fake-app-server.js'
-import { threadAnswer } from './lib/codex-session-harness.js'
+import { createFakeAppServer, FakeRpcError, NO_REPLY } from './lib/codex-fake-app-server.js'
+import { THREAD, threadAnswer } from './lib/codex-session-harness.js'
 
 let passed = 0
 const check = (label: string, ok: boolean): void => { assert.ok(ok, label); passed += 1; console.log('PASS ' + label) }
@@ -63,6 +63,7 @@ function fixture(clock?: RpcClock) {
 for (const kind of ['missing', 'headers', 'provider', 'account-unavailable', 'status-unavailable'] as const) {
   const { fake, hub } = fixture()
   let loggedIn = false
+  let turnCount = 0
   const config = kind === 'provider'
     ? { model_provider: 'openai', model_providers: { openai: { name: 'OpenAI via env', env_key: 'PROVIDER_TOKEN', requires_openai_auth: true } } }
     : { model_provider: 'openai' }
@@ -76,7 +77,7 @@ for (const kind of ['missing', 'headers', 'provider', 'account-unavailable', 'st
   fake.on('thread/start', () => threadAnswer({ cwd: SETTINGS.cwd, modelProvider: 'openai' }))
   fake.on('thread/unsubscribe', () => ({ status: 'unsubscribed' }))
   fake.on('turn/interrupt', () => ({}))
-  fake.on('turn/start', () => ({ turn: { id: 'auth-turn', items: [], status: 'inProgress' } }))
+  fake.on('turn/start', () => ({ turn: { id: 'auth-turn-' + ++turnCount, items: [], status: 'inProgress' } }))
   const auth = createCodexAuth({ hub, cwd: SETTINGS.cwd, config })
   await auth.start()
   if (kind === 'account-unavailable') fake.on('account/read', () => { throw new FakeRpcError(-32603, 'account unavailable') })
@@ -88,7 +89,16 @@ for (const kind of ['missing', 'headers', 'provider', 'account-unavailable', 'st
   const events: AgentEvent[] = []
   session.subscribe(batch => events.push(...batch))
   try {
-    const result = await session.submit({ text: 'hello', clientMessageId: 'auth-input' }, 'followup')
+    if (kind === 'headers') fake.on('config/read', () => NO_REPLY)
+    const first = session.submit({ text: 'hello', clientMessageId: 'auth-input' }, 'followup')
+    const second = kind === 'headers' ? session.submit({ text: 'next', clientMessageId: 'auth-second' }, 'followup') : undefined
+    if (kind === 'headers') {
+      const held = await fake.waitForRequest('config/read')
+      await tick()
+      check('auth input: overlapping ordinary submissions share one held confirmation', fake.requests.filter(request => request.method === 'config/read').length === 1)
+      fake.reply(held.id, { config })
+    }
+    const result = await first
     const starts = () => fake.requests.filter(request => request.method === 'turn/start')
     if (kind === 'missing') {
       check('auth input: missing login is refused with an explicit held-input reason', !result.accepted && result.dropped === true && result.reason === codexText('codex-auth-login-needed'))
@@ -100,6 +110,13 @@ for (const kind of ['missing', 'headers', 'provider', 'account-unavailable', 'st
       check('auth input: explicit login permits one new submission on the same session', retried.accepted && starts().length === 1 && starts()[0]!.params.clientUserMessageId === 'auth-retry')
     } else {
       check('auth input: ' + kind + ' preserves submission despite empty account metadata', result.accepted && starts().length === 1 && starts()[0]!.params.clientUserMessageId === 'auth-input')
+      if (second !== undefined) {
+        check('auth input: the second Headers input waits in the existing queue', (await second).accepted && starts().length === 1)
+        fake.notify('turn/started', { threadId: THREAD, turn: { id: 'auth-turn-1', items: [], status: 'inProgress' } })
+        fake.notify('turn/completed', { threadId: THREAD, turn: { id: 'auth-turn-1', items: [], status: 'completed', error: null } })
+        await tick()
+        check('auth input: shared confirmation preserves client message order', JSON.stringify(starts().map(request => request.params.clientUserMessageId)) === '["auth-input","auth-second"]')
+      }
     }
   } finally {
     await session.dispose()
