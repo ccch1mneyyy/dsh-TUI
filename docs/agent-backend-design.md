@@ -369,8 +369,8 @@ diff 结果规范为 `{ path, oldText, newText }`，未知旧文本为 `null`，
 - `usage_update.used/size` 是上下文占用，不能当作输入/输出 token 数。`cost` 是累计
   报告，以最新有效值替换，币种原样保留，不做累加或默认美元。缺失不等于零。
   prompt reply 的 usage 是兼容的可选扩展，ACP v1 不要求提供；仅映射明确有效的字段。
-- 忙时提交拒收，不在客户端排队重放；取消通知不等于 agent 已确认停止。未收到确认时
-  回执不能声称队列已清空或执行已撤销。
+- 忙时提交拒收，不在客户端排队重放。取消通知不等于 agent 已确认停止；ACP 后端
+  不保存待发队列，CancelReceipt 只确认队列为空，不是运行中执行已停止或撤销的回执。
 - 保持 `fs.readTextFile`、`fs.writeTextFile` 与 `terminal` 为 false。当前没有编辑器
   未保存 buffer/save 服务，磁盘包装不提供这些语义；false 也不是 agent 自身文件访问的沙箱。
 

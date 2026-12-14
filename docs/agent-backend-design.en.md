@@ -140,8 +140,9 @@ and resource links are not read as local files.
   values are not zero. Prompt-reply usage is a compatible optional extension,
   not a requirement of ACP v1; only explicitly valid fields are mapped.
 - Submitting while busy is refused instead of queued for later replay. Sending
-  cancellation does not confirm the agent stopped. An unconfirmed receipt must
-  not assert that execution was undone or the queue cleared.
+  cancellation does not confirm the agent stopped. This adapter keeps no queue;
+  CancelReceipt confirms that empty queue, not that running execution stopped
+  or was undone.
 - `fs.readTextFile`, `fs.writeTextFile`, and `terminal` remain false. There is no
   editor buffer/save service here; a disk wrapper would not provide that
   semantic. These false values do not sandbox the agent's own file access.
