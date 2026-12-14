@@ -37,6 +37,8 @@ dsh-tui --backend codex
 - Your `$CODEX_HOME` (default `~/.codex`) and official configuration still apply. dsh-TUI
   **does not write `~/.codex/config.toml`**. Its model, effort and permission choices live
   in `~/.dsh-tui/backends/codex/prefs.json` and apply through per-thread requests.
+- The MCP name `dsh` is reserved for the host: its explicit `command`, `args` and matching
+  `env` keys take precedence; user servers with other names are retained.
 - Backend identification/title displays Codex. With the brand setting on `auto` (the
   default) the whole look goes lavender: the CODEX title, the "Build anything with Codex"
   tagline and the `codex-lavender`/`codex-paper` theme pair (monochrome base with lavender
