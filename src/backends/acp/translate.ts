@@ -47,6 +47,7 @@ interface OpenTool {
   name: string
   input: unknown
   status: AcpToolStatus
+  output: string
   content?: readonly AcpToolCallContent[]
   rawOutput?: unknown
 }
@@ -221,7 +222,7 @@ export class AcpTranslator {
     }
     this.afterTool = true
     const name = call.title ?? call.kind ?? 'tool'
-    const tool: OpenTool = { step: this.step, name, input: call.rawInput ?? {}, status: 'pending' }
+    const tool: OpenTool = { step: this.step, name, input: call.rawInput ?? {}, status: 'pending', output: '' }
     this.tools.set(call.toolCallId, tool)
     events.push({ type: 'tool.call', seq: ++this.seq, turn: this.turn, step: this.step, callId: call.toolCallId, name, argsJson: JSON.stringify(tool.input), time: now() })
     events.push(...this.toolUpdate(call))
@@ -232,7 +233,6 @@ export class AcpTranslator {
     if (this.settledTools.has(call.toolCallId)) return []
     const tool = this.tools.get(call.toolCallId)
     if (tool === undefined) return call.status == null ? [] : this.toolCall({ ...call, status: call.status })
-    const previous = toolContentText(tool.content)
     if (typeof call.title === 'string') tool.name = call.title
     if (call.rawInput != null) tool.input = call.rawInput
     if (call.rawOutput != null) tool.rawOutput = call.rawOutput
@@ -241,7 +241,8 @@ export class AcpTranslator {
     // The wire replaces content, whereas tool.output only appends. Send
     // actual growth once; non-prefix replacements wait for the final result.
     const text = toolContentText(tool.content)
-    const appended = text.startsWith(previous) ? text.slice(previous.length) : ''
+    const appended = text.startsWith(tool.output) ? text.slice(tool.output.length) : ''
+    if (appended !== '') tool.output = text
     return appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
   }
 

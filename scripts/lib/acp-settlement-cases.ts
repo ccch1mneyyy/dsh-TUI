@@ -50,6 +50,19 @@ export function verifyAcpToolSettlement(): number {
     check(results(raw.events)[0]?.text === 'retained', 'null rawOutput leaves the reported value unchanged')
   }
 
+  // Once a snapshot is replaced, its suffix must not extend the old preview.
+  {
+    const { translator, events } = start()
+    events.push(...translator.update({ sessionUpdate: 'tool_call', toolCallId: 'replacement', status: 'pending', content: content('old') }))
+    for (const text of ['old prefix', 'new', 'new tail', 'new tail']) {
+      events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'replacement', content: content(text) }))
+    }
+    check(events.filter(event => event.type === 'tool.output').map(event => event.text).join('') === 'old prefix', 'non-prefix replacement cannot append a suffix onto stale live output')
+    events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'replacement', status: 'completed' }))
+    events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
+    check(results(events)[0]?.text === 'new tail', 'the result replaces stale live output with the final snapshot')
+  }
+
   // Independent status/content/raw-output updates commute at the boundary.
   const updates: AcpSessionUpdate[] = [
     { sessionUpdate: 'tool_call_update', toolCallId: 'ordered', status: 'completed' },
