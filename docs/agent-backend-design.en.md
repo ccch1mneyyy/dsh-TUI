@@ -25,6 +25,48 @@ the current Claude config directory (by default `~/.claude/CLAUDE.md`). Existenc
 comes from the filesystem. Saving does not guarantee an already running agent
 reloads the file immediately.
 
+## Offline session preview
+
+`SessionCatalog`, exported through `src/agent-backends.ts`, keeps the optional
+`preview(sessionId, { cwd?, limit? })` method. It returns
+`Promise<SessionPreview | undefined>`, where `SessionPreview` contains
+`events: readonly AgentEvent[]` and `hasEarlier: boolean`. Events use the same
+vocabulary and identities as `session.history()`. Claude reads its native JSONL;
+Codex reads local rollout files. Neither preview loads an SDK or starts a CLI
+or app-server. ACP does not expose preview or manufacture history from titles.
+
+`limit` is a positive integer event budget, defaulting to 200. A window expands
+back to an existing turn start and includes the calls for retained tool results,
+so its length can exceed the budget. Event ids, anchors, callIds and existing
+sequence numbers stay unchanged. `hasEarlier` means earlier mainline content
+was omitted; discarded metadata alone does not count. Readers reconstruct a
+reliable source segment before windowing, so reading is not guaranteed to cost
+`O(limit)`.
+
+An ambiguous or missing source, incomplete chain, or unsupported format returns
+`undefined`. Only confirmed empty history returns `{ events: [], hasEarlier: false }`.
+Claude files larger than 64 MiB also return `undefined`. Codex limits decoded
+JSONL or zstd bodies to 64 MiB and each first metadata record to 1 MiB.
+It inspects candidates' metadata to identify the canonical session id rather
+than trusting filenames, so locating a file also costs work proportional to
+the candidate metadata read. The current channel's explicit `CODEX_HOME`
+selects its store; relative or unresolved roots are unavailable. Other read failures
+after selecting a file reject instead of reporting successful empty history.
+Codex declines an unconfirmed implicit EOF tail. After late results and rollbacks
+are applied, a running turn before the last turn, or a closed turn with unfinished
+tools, also returns `undefined`.
+A running tail stays open; a turn-completion record does not substitute for a tool result.
+The existing TUI text preview projects up to six trailing user/assistant exchanges from this window,
+including an image placeholder. That older text surface still displays an
+unavailable snapshot as empty; it never opens a session as a fallback.
+
+A host may display a preview when it has no local cache, labelled as the last
+recorded conversation. Preview events must not enter billing, live turn state,
+or live deduplication. After opening the session to send a message, replace the
+preview as a whole using the formal history's ids and anchors. Do not append
+both snapshots. The file may change or roll back meanwhile; formal restoration
+is authoritative. Codex's cold catalog still uses its native app-server.
+
 ## Codex without a system sandbox
 
 Only an explicit `host.sandboxAvailable === false` changes the permission
