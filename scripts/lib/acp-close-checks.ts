@@ -23,6 +23,27 @@ const gone = (pid: number): boolean => {
   try { process.kill(pid, 0); return false } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
 }
 
+// A descendant keeps stdio open, but only writes after the parent's exit
+// callback releases it. The order does not depend on a sleep duration.
+const DRAINING_AGENT = String.raw`
+const child = require('node:child_process').spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', process.stdout, process.stderr, 'ipc'] })
+child.once('message', () => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'before' }) + '\n', () => process.exit(7)))
+child.on('error', () => process.exit(8))
+`
+const TAIL_WRITER = String.raw`
+const fs = require('node:fs')
+const gate = process.argv[2]
+const watcher = fs.watch(process.argv[3], () => {
+  if (!fs.existsSync(gate)) return
+  watcher.close()
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'late' }) + '\n')
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 'late-request', method: 'late' }) + '\n', () => {
+    process.stderr.write('drained', () => process.exit(0))
+  })
+})
+process.send('ready')
+`
+
 export async function verifyAcpClose(): Promise<number> {
   let checks = 0
   const dir = mkdtempSync(join(tmpdir(), 'verify-acp-close-'))
@@ -41,6 +62,36 @@ export async function verifyAcpClose(): Promise<number> {
     return { connection, exited, exitCount: () => exitCount }
   }
   try {
+    const gate = join(dir, 'release')
+    const drainingFile = join(dir, 'draining.cjs')
+    const writerFile = join(dir, 'writer.cjs')
+    writeFileSync(drainingFile, DRAINING_AGENT)
+    writeFileSync(writerFile, TAIL_WRITER)
+    const frames: string[] = []
+    const stderr: string[] = []
+    let onExit: () => void = () => undefined
+    const exited = new Promise<void>(resolve => { onExit = resolve })
+    const draining = new AcpConnection({ command: process.execPath, args: [drainingFile, writerFile, gate, dir], cwd: dir }, {
+      notification: method => { frames.push(`notification:${method}`) },
+      request: async method => { frames.push(`request:${method}`); return null },
+      stderr: line => { stderr.push(line) },
+      exit() { frames.push('exit'); writeFileSync(gate, 'go'); onExit() },
+    })
+    connections.push(draining)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([exited, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('draining agent did not exit')), 5000)
+      })])
+      await draining.close()
+      assert.deepEqual(frames, ['notification:before', 'exit'], 'an exited connection cannot dispatch late notifications or requests')
+      assert.deepEqual(stderr, ['drained'], 'stderr still drains its final line after the process exits')
+      checks += 2
+    } finally {
+      clearTimeout(timer)
+      writeFileSync(gate, 'go')
+    }
+
     const normal = connect()
     const { pid } = await normal.connection.request<{ pid: number }>('ready', {})
     const pending = assert.rejects(normal.connection.request('pending', {}), AcpClosedError)
