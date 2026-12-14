@@ -15,6 +15,7 @@
  *  12. 工具卡片与图片：kind 映射、参数别名、diff/终端/搜索结果、回放与工具内图片。
  *  13. 用量：累计费用、上下文占用与 prompt 用量扩展字段，不合法的数值视为未知。
  *  14. stdio 分帧：超长整行持续丢弃至换行；合法 UTF-8、CRLF 和多行顺序保留。
+ *  15. 会话标题：省略保持，null/空串清空，回放与实时一致且不增加回合。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -48,6 +49,11 @@ const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } })
+const sendTitles = sessionId => {
+  for (const fields of [{ title: 'Old title' }, {}, { title: null }, { title: 'Old again' }, { title: '' }, { title: ' \t' }, { title: 42 }, { title: 'New title' }]) {
+    update(sessionId, { sessionUpdate: 'session_info_update', ...fields })
+  }
+}
 const catalog = process.env.ACP_TEST_CATALOG
 let nextId = 1000
 const waiting = new Map()
@@ -83,6 +89,7 @@ rl.on('line', line => {
       if (p.mcpServers.length > 0) return send({ id: m.id, result: { sessionId: 'mcp:' + JSON.stringify(p.mcpServers) } })
       return send({ id: m.id, result: { sessionId: 's1', models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'Model One' }, { modelId: 'm2', name: 'Model Two' }] }, modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }] } } })
     case 'session/load':
+      sendTitles(p.sessionId)
       update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hel' } })
       update(p.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'lo' } })
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi there' } })
@@ -96,6 +103,7 @@ rl.on('line', line => {
       const text = p.prompt[0].text
       if (text === 'crash') process.exit(3)
       if (text === 'slow') { cancelPrompt = () => send({ id: m.id, result: { stopReason: 'cancelled' } }); askPermission(p.sessionId, () => {}); return }
+      sendTitles(p.sessionId)
       update(p.sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } })
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me ' } })
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'write.' } })
@@ -208,6 +216,10 @@ try {
   ok(live.events.some(e => e.type === 'todo.write' && e.items[0]?.status === 'completed'), 'plans become todo snapshots')
   ok(live.events.filter(e => e.type === 'todo.write').length === 1, 'malformed updates and plans are ignored, keeping the last valid plan')
   ok(session.status === 'idle', 'the session is idle after the turn')
+  const expectedTitles = ['Old title', '', 'Old again', '', ' \t', 'New title']
+  assert.deepEqual(live.events.filter(e => e.type === 'session.title').map(e => e.title), expectedTitles, 'live title updates retain omitted values, clear null/empty titles, and preserve later strings')
+  checks += 1
+  ok(live.events.filter(e => e.type === 'turn.start').length === 1 && live.events.filter(e => e.type === 'turn.end').length === 1, 'title updates do not split the live turn')
 
   // model switch
   ok((await session.capabilities.models!.set({ model: 'm2' })).kind === 'switched', 'set_model switches')
@@ -234,6 +246,9 @@ try {
   ok(reply?.type === 'assistant.message' && reply.blocks[0]?.text === 'hi there', 'the replayed reply settles')
   ok(replay.at(-1)?.type === 'turn.end', 'the replay closes its turn')
   ok(resumed.capabilities.models?.current().model === 'm2', 'the loaded session reports its model')
+  assert.deepEqual(replay.filter(e => e.type === 'session.title').map(e => e.title), expectedTitles, 'replayed title updates have the same clear and keep semantics as live updates')
+  checks += 1
+  ok(replay.filter(e => e.type === 'turn.start').length === 1 && replay.filter(e => e.type === 'turn.end').length === 1, 'metadata before replayed messages does not open another turn')
 
   // 6. crash
   const tail = record(resumed)
