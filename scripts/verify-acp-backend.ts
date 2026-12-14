@@ -222,16 +222,12 @@ try {
 
   // 2. a turn with a rejected permission
   const live = record(session)
-  try {
-    ok((await session.submit({ text: 'go', clientMessageId: 'c1' }, 'followup')).accepted, 'an idle session accepts a followup as its next turn')
-    // 3. busy refusal
-    const busy = await session.submit({ text: 'again', clientMessageId: 'c2' }, 'followup')
-    ok(!busy.accepted && busy.reason === 'busy' && busy.dropped === true, 'a followup during a turn is refused, not queued')
-  } catch (error) {
-    await session.dispose()
-    throw error
-  }
-  const request = live.events.find(event => event.type === 'permission.request') ?? await live.until('permission.request')
+  const asked = live.until('permission.request')
+  ok((await session.submit({ text: 'go', clientMessageId: 'c1' }, 'followup')).accepted, 'an idle session accepts a followup as its next turn')
+  // 3. busy refusal
+  const busy = await session.submit({ text: 'again', clientMessageId: 'c2' }, 'followup')
+  ok(!busy.accepted && busy.reason === 'busy' && busy.dropped === true, 'a followup during a turn is refused, not queued')
+  const request = await asked
   ok(request.type === 'permission.request' && request.request.options.map(o => o.kind).join() === 'allow-once,reject', 'permission options map to the shared kinds')
   ok(request.type === 'permission.request' && request.request.command === '/project/a.txt:4\nedit /project/a.txt\n-before\n+after', 'the approval preview shows the supplied locations and both sides of the diff')
   ok(session.status === 'requires-action', 'a parked permission puts the session in requires-action')
