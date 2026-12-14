@@ -31,7 +31,7 @@ export function verifyAcpUsage(): number {
   unknown.userPrompt('unknown', '', [])
   unknown.update({ sessionUpdate: 'usage_update', used: 500, size: 1000 })
   const unknownEnd = end(unknown.promptEnd({ stopReason: 'end_turn' }))
-  check(unknownEnd?.cost === undefined && unknownEnd.usage === undefined, 'context occupancy is not fabricated as prompt tokens or cost')
+  check(unknownEnd !== undefined && unknownEnd.cost === undefined && unknownEnd.usage === undefined, 'context occupancy is not fabricated as prompt tokens or cost')
 
   for (const value of [null, {}, { amount: 1 }, { currency: 'USD' }, { amount: '2', currency: 'USD' }, { amount: Number.POSITIVE_INFINITY, currency: 'USD' }]) {
     const malformed = new AcpTranslator('malformed-cost')
