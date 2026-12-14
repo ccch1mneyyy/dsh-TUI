@@ -19,6 +19,7 @@ import type { BackendHost } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
 import { createAcpBackend } from '../src/backends/acp/backend.js'
+import { verifyAcpToolSettlement } from './lib/acp-settlement-cases.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -129,6 +130,7 @@ function record(session: AgentSession): { events: AgentEvent[]; until(type: Agen
 }
 
 try {
+  checks += verifyAcpToolSettlement()
   ok(backend.id === 'acp:fake', 'the backend id is acp:<key>')
 
   // 1. open
