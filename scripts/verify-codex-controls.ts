@@ -4,12 +4,15 @@
  * Run: node --import tsx/esm scripts/verify-codex-controls.ts
  */
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import type { OpenTarget } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import { getLang, setLang } from '../src/i18n.js'
 import { memoryCodexChannels, type CodexChannelProfile, type CodexChannels } from '../src/backends/codex/channels.js'
 import { memoryCodexPrefs, type CodexPrefs } from '../src/backends/codex/prefs.js'
 import { CLIENT, NOTIFY } from '../src/backends/codex/protocol/index.js'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createItemContext } from '../src/backends/codex/translate/items.js'
 import type { SettingsSnapshot } from '../src/backends/codex/translate/live.js'
@@ -40,8 +43,8 @@ const model = (slug: string, effort: string[] = ['low', 'high'], defaultEffort =
 // 固定窗:探针 fake pipe notification delivery; no wall-clock performance assertions.
 const settle = (): Promise<void> => new Promise(resolve => { setTimeout(resolve, 0) })
 
-async function fixture(options: { answer?: Rec; channel?: boolean; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
-  const fake = createFakeAppServer()
+async function fixture(options: { answer?: Rec; channel?: boolean; initialize?: Rec; target?: OpenTarget; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
+  const fake = createFakeAppServer({ initialize: options.initialize })
   const clock = manualClock()
   const prefs = memoryCodexPrefs({})
   const events: AgentEvent[] = []
@@ -49,6 +52,7 @@ async function fixture(options: { answer?: Rec; channel?: boolean; configure?(fa
   const hub = createCodexHub({ executable: '/fake/codex', args: ['app-server'], env: {}, cwd: CWD }, { transportFactory: fake.transportFactory, clock, debug: line => debug.push(line) })
   await hub.ready
   fake.on(CLIENT.threadStart, () => options.answer ?? threadAnswer())
+  fake.on(CLIENT.threadResume, () => options.answer ?? threadAnswer())
   fake.on(CLIENT.threadUnsubscribe, () => ({}))
   fake.on(CLIENT.collaborationModeList, () => ({ data: [{ mode: 'default' }, { mode: 'plan' }] }))
   fake.on(CLIENT.modelList, () => ({ data: [model('gpt-5.6-terra'), model('limited', ['medium'], 'medium')], nextCursor: null }))
@@ -61,7 +65,7 @@ async function fixture(options: { answer?: Rec; channel?: boolean; configure?(fa
   let session: Awaited<ReturnType<typeof openCodexSession>>
   try {
     await auth?.start()
-    session = await openCodexSession({ hub, release: hub.retain(), target: { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang }, clock, ...(auth === undefined ? {} : { auth }) })
+    session = await openCodexSession({ hub, release: hub.retain(), target: options.target ?? { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang }, clock, ...(auth === undefined ? {} : { auth }) })
   } catch (error) { await hub.close(); throw error }
   session.subscribe(batch => events.push(...batch))
   await settle()
@@ -78,8 +82,8 @@ async function scenario(name: string, run: () => Promise<void>): Promise<void> {
 }
 
 let channelFixtureId = 0
-async function channelFixture(channels: CodexChannels, prefs: CodexPrefs, options: { readonly resume?: boolean; duringPrepare?(): void } = {}) {
-  const fake = createFakeAppServer()
+async function channelFixture(channels: CodexChannels, prefs: CodexPrefs, options: { readonly resume?: boolean; readonly initialize?: Rec; readonly env?: NodeJS.ProcessEnv; duringPrepare?(): void } = {}) {
+  const fake = createFakeAppServer({ initialize: options.initialize })
   const clock = manualClock()
   const target = options.resume ? { kind: 'resume' as const, sessionId: THREAD, cwd: CWD } : { kind: 'create' as const, cwd: CWD }
   const host = { cwd: CWD, debug: () => {}, warn: () => {}, locale: getLang }
@@ -92,7 +96,7 @@ async function channelFixture(channels: CodexChannels, prefs: CodexPrefs, option
   fake.on(CLIENT.modelList, () => ({ data: [], nextCursor: null }))
   fake.on(CLIENT.threadSettingsUpdate, () => ({}))
   const preparing = prepareCodexRuntime(target, host, {
-    channels, env: {}, executable: { path: '/fake/channel-models-' + ++channelFixtureId, source: 'env', version: '0.177.4' },
+    channels, env: options.env ?? {}, executable: { path: '/fake/channel-models-' + ++channelFixtureId, source: 'env', version: '0.177.4' },
     hubDeps: { transportFactory: fake.transportFactory, clock },
   })
   options.duringPrepare?.()
@@ -563,6 +567,92 @@ await scenario('busy Plan rejected on next turn rolls back only experimental kno
     check('turn failure preserves stable permission selection', recovered.approvalPolicy === 'on-request' && object(recovered.sandboxPolicy).type === 'readOnly')
     check('turn failure removes experimental mode without clearing stable pending', Object.hasOwn(recovered, 'collaborationMode'), false)
   } finally { await f.close() }
+})
+
+await scenario('inventory keeps native MCP states, skill metadata and session instruction paths', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'codex-inventory-'))
+  const project = join(temp, 'recorded-project')
+  const home = join(temp, 'server-home')
+  mkdirSync(project)
+  mkdirSync(home)
+  writeFileSync(join(project, 'AGENTS.md'), '# Project\n')
+  const statuses = ['notStarted', 'starting', 'connected', 'authenticationRequired', 'failed', 'cancelled', 'disabled']
+  const f = await fixture({
+    initialize: { codexHome: home },
+    target: { kind: 'resume', sessionId: THREAD },
+    answer: threadAnswer({ cwd: project, initialTurnsPage: { data: [], nextCursor: null } }),
+    configure: fake => {
+      fake.on(CLIENT.mcpServerStatusList, params => params.cursor === undefined ? {
+        data: statuses.map(runtimeStatus => ({ name: runtimeStatus, runtimeStatus, authStatus: 'oAuth', tools: { a: {}, b: {} }, httpUrl: 'https://example.invalid/?secret=synthetic' })), nextCursor: 'inventory-next',
+      } : { data: [
+        { name: 'login', runtimeStatus: null, authStatus: 'notLoggedIn', tools: {} },
+        { name: 'discovery', runtimeStatus: null, toolsError: 'catalog unavailable', tools: {} },
+        { name: 'token-only', runtimeStatus: null, authStatus: 'bearerToken', tools: {} },
+        { name: 'unknown', runtimeStatus: 'future-state', tools: {} },
+        { name: 'no-catalog', runtimeStatus: 'starting' },
+      ], nextCursor: null })
+      fake.on(CLIENT.skillsList, () => ({ data: [{ cwd: project, skills: [
+        { name: 'review', description: 'Native reserved-name skill', scope: 'repo', path: '/unused/review' },
+        { name: 'With Spaces', description: 'Not a slash-command spelling', scope: 'user' },
+        { name: 'disabled', description: 'A configured disabled skill', scope: 'admin', enabled: false },
+      ] }] }))
+    },
+  })
+  try {
+    check('Codex session exposes inventory', typeof f.session.capabilities.inventory, 'function')
+    if (f.session.capabilities.inventory === undefined) return
+    const inventory = await f.session.capabilities.inventory()
+    check('inventory has exactly the four agreed arrays', Object.keys(inventory).sort(), ['instructionFiles', 'mcpServers', 'skills', 'subagents'])
+    check('inventory maps runtime and fallback states', inventory.mcpServers.map(row => [row.name, row.status, row.toolCount, row.scope]), [
+      ['notStarted', 'pending', 2, null], ['starting', 'pending', 2, null], ['connected', 'connected', 2, null],
+      ['authenticationRequired', 'needs-auth', 2, null], ['failed', 'failed', 2, null], ['cancelled', 'failed', 2, null], ['disabled', 'disabled', 2, null],
+      ['login', 'needs-auth', 0, null], ['discovery', 'failed', 0, null], ['token-only', 'pending', 0, null], ['unknown', 'pending', 0, null],
+      ['no-catalog', 'pending', undefined, null],
+    ])
+    check('inventory strips private MCP fields', inventory.mcpServers.every(row => Object.keys(row).every(key => ['name', 'status', 'toolCount', 'scope'].includes(key))))
+    check('inventory MCP request is bound to the session and paginated', f.sent(CLIENT.mcpServerStatusList).map(params => [params.threadId, params.detail, params.cursor]), [[THREAD, 'toolsAndAuthOnly', undefined], [THREAD, 'toolsAndAuthOnly', 'inventory-next']])
+    check('inventory skill list does not apply command-menu filters', inventory.skills, [
+      { name: 'review', description: 'Native reserved-name skill', scope: 'repo' },
+      { name: 'With Spaces', description: 'Not a slash-command spelling', scope: 'user' },
+      { name: 'disabled', description: 'A configured disabled skill', scope: 'admin' },
+    ])
+    check('inventory skills use the resumed thread directory', f.last(CLIENT.skillsList).cwds, [project])
+    check('inventory does not invent subagent definitions', inventory.subagents, [])
+    check('inventory binds instruction paths to the resumed cwd and server home', inventory.instructionFiles, [
+      { path: join(project, 'AGENTS.md'), scope: 'project', exists: true },
+      { path: join(home, 'AGENTS.md'), scope: 'user', exists: false },
+    ])
+    writeFileSync(join(home, 'AGENTS.md'), '# User\n')
+    check('inventory refreshes instruction file existence', (await f.session.capabilities.inventory()).instructionFiles[1]?.exists, true)
+  } finally { await f.close(); rmSync(temp, { recursive: true, force: true }) }
+})
+
+await scenario('inventory only treats unsupported skill RPC as an empty skill list', async () => {
+  const f = await fixture({ configure: fake => fake.on(CLIENT.mcpServerStatusList, () => ({ data: [], nextCursor: null })) })
+  try {
+    if (f.session.capabilities.inventory === undefined) return
+    check('unsupported skills return an empty array', (await f.session.capabilities.inventory()).skills, [])
+    f.fake.on(CLIENT.skillsList, () => { throw new FakeRpcError(-32603, 'skill scan failed') })
+    await assert.rejects(f.session.capabilities.inventory(), /skill scan failed/u)
+    check('skill scan failure remains an error', true)
+    f.fake.on(CLIENT.skillsList, () => ({ data: [] }))
+    f.fake.on(CLIENT.mcpServerStatusList, () => { throw new FakeRpcError(-32603, 'MCP discovery failed') })
+    await assert.rejects(f.session.capabilities.inventory(), /MCP discovery failed/u)
+    check('MCP discovery failure remains an error', true)
+  } finally { await f.close() }
+})
+
+await scenario('inventory captures a launch CODEX_HOME when the handshake has none', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'codex-inventory-home-'))
+  const env = { CODEX_HOME: join(temp, 'configured-home') }
+  const f = await channelFixture(memoryCodexChannels(), memoryCodexPrefs(), { initialize: { codexHome: '' }, env })
+  f.fake.on(CLIENT.mcpServerStatusList, () => ({ data: [], nextCursor: null }))
+  f.fake.on(CLIENT.skillsList, () => ({ data: [] }))
+  try {
+    if (f.session.capabilities.inventory === undefined) return
+    env.CODEX_HOME = join(temp, 'later-home')
+    check('inventory preserves the captured launch home', (await f.session.capabilities.inventory()).instructionFiles.find(file => file.scope === 'user')?.path, join(temp, 'configured-home', 'AGENTS.md'))
+  } finally { await f.close(); rmSync(temp, { recursive: true, force: true }) }
 })
 
 console.log('\nCodex controls/commands: ' + passed + ' passed, ' + failures.length + ' failed')
