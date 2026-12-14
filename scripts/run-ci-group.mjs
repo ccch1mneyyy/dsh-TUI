@@ -1228,6 +1228,7 @@ const GROUPS = {
 // Codex 录制 fixture 的脱敏检查：凭据形状（sk-/Bearer/JWT）、白名单外的 URL 主机
 // （中转站主机名必须已换成 relay.invalid）、临时目录与 home 路径、机器标识。
     ["verify-codex-fixtures", ['node', 'scripts/lib/codex-fixture-sanitize.mjs', '--check']],
+    ['verify-codex-fixture-cli', ['node', 'scripts/verify-codex-fixture-cli.mjs']],
 // 假 Codex app-server 自测（不起进程、不走网络）：脚本化应答/错误/延后应答、服务端
 // 请求等待客户端作答、崩溃、录制回放的 id 映射与 thread 改写、两路回放交错各自保序。
     ["verify-codex-fake-app-server", ['node', '--import', 'tsx/esm', 'scripts/verify-codex-fake-app-server.ts']],
