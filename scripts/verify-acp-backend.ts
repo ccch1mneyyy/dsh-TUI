@@ -14,6 +14,7 @@
  *  11. 预设的宿主身份、未安装提示、选择器禁用与启动记忆隔离。
  *  12. 工具卡片与图片：kind 映射、参数别名、diff/终端/搜索结果、回放与工具内图片。
  *  13. 用量：累计费用、上下文占用与 prompt 用量扩展字段，不合法的数值视为未知。
+ *  14. stdio 分帧：超长整行持续丢弃至换行；合法 UTF-8、CRLF 和多行顺序保留。
  * 运行：node --import tsx/esm scripts/verify-acp-backend.ts
  */
 import assert from 'node:assert/strict'
@@ -41,6 +42,7 @@ import { verifyAcpAuth } from './lib/acp-auth-checks.js'
 import { verifyAcpResumeCommand } from './lib/acp-resume-cases.js'
 import { verifyAcpPresentation } from './lib/acp-presentation-checks.js'
 import { verifyAcpUsage } from './lib/acp-usage-checks.js'
+import { verifyAcpFraming } from './lib/acp-framing-checks.js'
 
 const FAKE_AGENT = String.raw`
 const rl = require('node:readline').createInterface({ input: process.stdin })
@@ -377,6 +379,7 @@ try {
   checks += verifyAcpPermissionPreview()
   checks += await verifyAcpStartup()
   checks += await verifyAcpRpcEnvelopes()
+  checks += await verifyAcpFraming()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }
