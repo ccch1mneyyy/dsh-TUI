@@ -10,10 +10,12 @@
  *     notifications, server requests);
  *  3. no protocol-shaped string literal anywhere else in the backend names a
  *     method the generated unions lack (a typo, or a method an upgrade
- *     removed);
+ *     removed), save the removed server requests the tables keep answering
+ *     for older binaries (`REMOVED_SERVER_REQUEST`, which must stay absent
+ *     from the generated unions);
  *  4. `package.json` declares no Codex npm package (the backend drives the
  *     user's own binary; the platform packages are huge);
- *  5. the version helpers agree with the policy (`0.160.x` ≥ the validated
+ *  5. the version helpers agree with the policy (`0.177.x` ≥ the validated
  *     patch is compatible, another minor drifts, below the minimum is
  *     unsupported).
  *
@@ -73,9 +75,11 @@ check('protocol/index.ts: every NOTIFY / opt-out method is a generated server no
   missing(PROTOCOL_NAMES.notifications, serverNotifications).length === 0, missing(PROTOCOL_NAMES.notifications, serverNotifications))
 check('protocol/index.ts: every SERVER_REQUEST method is a generated server request',
   missing(PROTOCOL_NAMES.serverRequests, serverRequests).length === 0, missing(PROTOCOL_NAMES.serverRequests, serverRequests))
+const stillGenerated = PROTOCOL_NAMES.removedServerRequests.filter(name => serverRequests.has(name))
+check('protocol/index.ts: every REMOVED_SERVER_REQUEST method is absent from the generated server requests', stillGenerated.length === 0, stillGenerated)
 
 // ── 3. protocol-shaped literals in the backend ──────────────────────────
-const every = new Set([...clientRequests, ...clientNotifications, ...serverNotifications, ...serverRequests])
+const every = new Set([...clientRequests, ...clientNotifications, ...serverNotifications, ...serverRequests, ...PROTOCOL_NAMES.removedServerRequests])
 const NAMESPACES = ['thread', 'turn', 'item', 'account', 'model', 'mcpServer', 'mcpServerStatus', 'serverRequest', 'hook', 'config', 'skills',
   'collaborationMode', 'permissionProfile', 'review', 'autoApprovalReview', 'command', 'process', 'fs', 'app', 'attestation', 'currentTime']
 const LITERAL = new RegExp(`'((?:${NAMESPACES.join('|')})/[A-Za-z_/]+)'`, 'gu')

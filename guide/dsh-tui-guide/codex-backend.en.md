@@ -9,7 +9,7 @@ official CLI, with no history migration required. `dsh-tui migrate codex` is dif
 imports history into **DSH**, rather than opening a native Codex thread.
 
 > This guide describes the development branch, not a released version. The protocol
-> validation baseline is **codex-cli 0.160.1**; the minimum is **0.144.0**. Other versions
+> validation baseline is **codex-cli 0.177.4**; the minimum is **0.144.0**. Other versions
 > may show a drift warning; the minimum does not guarantee every advanced API. Controls,
 > lifecycle and advanced features follow the capabilities actually declared by the backend.
 > Protocol/fake-app-server regressions and credential-free offline checks do not prove real
@@ -22,7 +22,7 @@ imports history into **DSH**, rather than opening a native Codex thread.
 Install dsh-TUI using the [installation guide](getting-started.en.md), then install your own Codex:
 
 ```sh
-npm install -g @openai/codex@0.160.1
+npm install -g @openai/codex@0.177.4
 codex --version
 dsh-tui --backend codex
 ```
@@ -329,6 +329,7 @@ tested in this round.
 
 ## Verification in this round
 
-- The real official 0.160.1 app-server passed nine offline checks under an isolated home: handshake/home isolation, thread creation, model listing, zero-context reading, orthogonal permission/Plan settings, persistent rename, ephemeral fork, full-page resume and archive. There was no model turn or charge and no write to user ~/.codex/config.toml.
+- The real official 0.177.4 app-server passed 14 offline checks under an isolated home (`scripts/verify-codex-offline.ts`: handshake/home isolation, thread creation, model listing, zero-context reading, orthogonal permission/Plan settings, persistent rename, catalog hub sharing, ephemeral fork, first-message rewind and full-page resume). There was no model turn or charge and no write to user ~/.codex/config.toml. The same kind of nine checks ran on 0.160.1.
+- One real model turn ran on 0.177.4 with an existing ChatGPT login through the headless entry (`src/agent-backends.ts`): detection reported no drift, the turn completed, and the resumed history matched the live one.
 - Protocol/mapping, controls, lifecycle and advanced interfaces use fake-app-server and redacted-fixture regressions. Focused tests also drive the real headless browser for archive/default-delete semantics and the production channel for host OAuth-only logout. They prove wiring, state and boundaries, not acceptance of every real account/model request.
-- Not run in this round: real ChatGPT OAuth/device-code/API-key login, credentialed model turns, real vision/subagent/background-terminal/goal/side-query turns, or real-TTY inline/fullscreen/narrow-terminal interaction. Missing credentials or an interactive terminal are recorded as unverified, not passed; see the progress log for exact results.
+- Not run in this round: the real ChatGPT OAuth/device-code/API-key login flows, credentialed model turns inside the TUI, real vision/subagent/background-terminal/goal/side-query turns, or real-TTY inline/fullscreen/narrow-terminal interaction. Missing credentials or an interactive terminal are recorded as unverified, not passed; see the progress log for exact results.

@@ -33,7 +33,7 @@ await goals.initialize()
 const initial = events[0]
 check('initial goal uses the native get call and token/time budget', requests[0]?.method === CLIENT.threadGoalGet && initial?.type === 'goal.change' && initial.goal?.budget?.tokensUsed === 12 && initial.goal.budget.timeUsedSeconds === 3)
 await goals.capability.set('New objective', { tokenBudget: 50 })
-check('set sends the objective/budget and publishes the server acknowledgement', requests.at(-1)?.params.objective === 'New objective' && requests.at(-1)?.params.tokenBudget === 50 && events.at(-1)?.type === 'goal.change')
+check('set sends the objective/budget as a user mutation and publishes the server acknowledgement', requests.at(-1)?.params.objective === 'New objective' && requests.at(-1)?.params.tokenBudget === 50 && requests.at(-1)?.params.origin === 'user' && events.at(-1)?.type === 'goal.change')
 await goals.capability.pause()
 check('pause changes only status, retaining the native objective', requests.at(-1)?.params.status === 'paused' && !('objective' in requests.at(-1)!.params))
 await goals.capability.resume()
@@ -50,7 +50,7 @@ const prior = events.length
 goals.notification(NOTIFY.threadGoalUpdated, { threadId: 'foreign', goal })
 check('a foreign goal does not replace the parent goal', events.length === prior)
 await goals.capability.clear()
-check('clear reports a clear fact', events.at(-1)?.type === 'goal.change' && (events.at(-1) as Extract<AgentEvent, { type: 'goal.change' }>).operation === 'clear')
+check('clear is a user mutation and reports a clear fact', requests.at(-1)?.params.origin === 'user' && events.at(-1)?.type === 'goal.change' && (events.at(-1) as Extract<AgentEvent, { type: 'goal.change' }>).operation === 'clear')
 goals.close()
 
 const clock = manualClock()

@@ -7,7 +7,7 @@ dsh-TUI 可以作为你本机 Codex 的前端：界面不变，会话由 `codex 
 `AGENTS.md`、skills、hooks 与 MCP；thread 与官方 CLI 共用，不需要迁移历史。
 `dsh-tui migrate codex` 是另一件事：它把历史导入 **DSH**，不是打开原生 Codex thread。
 
-> 本文描述当前开发分支，不表示已发布。协议验证基线为 **codex-cli 0.160.1**，最低
+> 本文描述当前开发分支，不表示已发布。协议验证基线为 **codex-cli 0.177.4**，最低
 > **0.144.0**；其他版本可能有 drift 提示，最低版本并不保证每项进阶接口都可用。
 > 控制面、会话生命周期与进阶能力按实际能力声明提供。协议/假 app-server 回归与
 > 无凭据离线检查不等于真实 ChatGPT 登录、真实模型回合或真实 TTY 验证；本轮这些
@@ -18,7 +18,7 @@ dsh-TUI 可以作为你本机 Codex 的前端：界面不变，会话由 `codex 
 先按[安装说明](getting-started.md)安装 dsh-TUI，再安装你自己的 Codex：
 
 ```sh
-npm install -g @openai/codex@0.160.1
+npm install -g @openai/codex@0.177.4
 codex --version
 dsh-tui --backend codex
 ```
@@ -274,6 +274,7 @@ Codex 的 imageView/已完成 imageGeneration 也会显示图片：生成结果�
 
 ## 本轮验证范围
 
-- 真实官方 0.160.1 app-server 在隔离 home 下 9 项离线检查通过：握手/隔离 home、新建 thread、模型列表、零上下文读数、权限与 Plan 正交、改名持久化、临时 fork、完整页恢复、归档。没有模型回合，不收费，不写用户的 ~/.codex/config.toml。
+- 真实官方 0.177.4 app-server 在隔离 home 下 14 项离线检查通过（`scripts/verify-codex-offline.ts`：握手/隔离 home、新建 thread、模型列表、零上下文读数、权限与 Plan 正交、改名持久化、目录共用 hub、临时 fork、首条消息回退、完整页恢复）。没有模型回合，不收费，不写用户的 ~/.codex/config.toml。0.160.1 时跑过同类 9 项。
+- 0.177.4 + 已有 ChatGPT 登录经无头入口（`src/agent-backends.ts`）跑过一次真实模型回合：检测无 drift，回合正常结束，恢复后的历史与实时一致。
 - 协议/映射、控制面、生命周期与进阶接口用假 app-server 和脱敏 fixture 回归；归档/普通删除的真实无头浏览器与宿主 OAuth-only 登出也有聚焦回归。它们验证接线、状态与安全边界，不等于真实服务端已经接受所有账号/模型请求。
-- 本轮未运行：真实 ChatGPT OAuth/设备码/API-key 登录、带凭据模型回合、真实图片/子代理/后台终端/goal/旁问回合，以及真实 TTY 的 inline/fullscreen/窄终端操作。凭据缺失或没有交互终端时不把跳过写为通过；详细结果见施工日志。
+- 本轮未运行：真实 ChatGPT OAuth/设备码/API-key 登录流程、TUI 里的带凭据模型回合、真实图片/子代理/后台终端/goal/旁问回合，以及真实 TTY 的 inline/fullscreen/窄终端操作。凭据缺失或没有交互终端时不把跳过写为通过；详细结果见施工日志。

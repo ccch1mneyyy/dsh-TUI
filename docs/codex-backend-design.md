@@ -11,8 +11,8 @@
 > 三者的权威顺序：施工日志（实测）＞ 本文（设计）＞ 交接文档（操作指引）。
 > 标注 **C0 已验证** 的段落已按实测就地修订；**C1 实施修订**/**评审修订**标注实现阶段确认的规则。
 
-- 验证基线：`codex-cli 0.160.1`（2026-10-06 npm `latest`），协议源码 tag `rust-v0.160.1`；
-  最低支持 `0.144.0`（V16）。
+- 验证基线：`codex-cli 0.177.4`（2026-12-14 npm `latest`，协议类型据此重新生成）；最初设计与
+  下文 F/V 编号的实测基于 `codex-cli 0.160.1`（协议源码 tag `rust-v0.160.1`）；最低支持 `0.144.0`（V16）。
 - 调研材料：原始调研机器上的生成类型、源码检出、探针与录制原件**不随仓库**；实现所需部分已入库
   （`src/backends/codex/protocol/generated/`、`scripts/fixtures/codex/`、`scripts/probes/codex-*.mjs`）。
   需要对照 Codex 源码时按交接文档 §3 检出 `rust-v0.160.1`。
@@ -494,7 +494,7 @@ interface CodexSessionState {
 | `mcpServer/elicitation/request` | 经中立的 `src/backends/shared/elicitation.ts`（N2 从 Claude 迁来，**B-3 从 `src/channel/` 移到后端中立接缝并去掉自带文案**：调用方交一份 `ElicitationText`）转 `question.request` | 应答 `{action:'accept'\|'decline'\|'cancel', content, _meta:null}`；URL 模式 → 链接问题（与 Claude 一致） |
 | `account/chatgptAuthTokens/refresh` | 不进界面，hub 的 auth 处理（§5.10） | — |
 | `applyPatchApproval` / `execCommandApproval`（v1 遗留） | 不应出现（v2 客户端）；出现则 `respondError(-32601)` 并调试日志 | — |
-| `item/tool/call`、`attestation/generate`、`currentTime/read` | 不声明 dynamic tools / attestation：`respondError(-32601)`；`currentTime/read` 应答当前时间 | — |
+| `item/tool/call`、`attestation/generate`、`currentTime/read` | 不声明 dynamic tools / attestation：`respondError(-32601)`；`currentTime/read` 应答当前时间（0.177 起已从协议移除，旧版二进制仍会发，名字留在 `REMOVED_SERVER_REQUEST`） | — |
 
 - `permissions.respond(requestId, decision)`：映射见上表；发出后**不**立即发
   `permission.settled`，等 `serverRequest/resolved`（F12）或 item 完成再发，防止乐观状态。

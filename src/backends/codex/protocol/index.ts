@@ -149,10 +149,19 @@ export const SERVER_REQUEST = {
   dynamicToolCall: 'item/tool/call',
   chatgptAuthTokensRefresh: 'account/chatgptAuthTokens/refresh',
   attestation: 'attestation/generate',
-  currentTime: 'currentTime/read',
   legacyApplyPatchApproval: 'applyPatchApproval',
   legacyExecCommandApproval: 'execCommandApproval',
 } as const satisfies Readonly<Record<string, ServerRequest['method']>>
+
+/**
+ * Server requests the vendored protocol no longer declares but a supported
+ * older binary (at or above `MIN_CODEX_VERSION`) still sends:
+ * `currentTime/read` left the protocol in 0.177. `verify:codex-contract`
+ * checks each is absent from the generated unions.
+ */
+export const REMOVED_SERVER_REQUEST = {
+  currentTime: 'currentTime/read',
+} as const
 
 /**
  * High-rate notifications the backend never reads, suppressed at
@@ -186,4 +195,5 @@ export const PROTOCOL_NAMES = {
   client: Object.values(CLIENT),
   notifications: [...Object.values(NOTIFY), ...OPT_OUT_NOTIFICATIONS],
   serverRequests: Object.values(SERVER_REQUEST),
+  removedServerRequests: Object.values(REMOVED_SERVER_REQUEST),
 } as const
