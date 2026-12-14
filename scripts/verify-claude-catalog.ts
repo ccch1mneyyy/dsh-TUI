@@ -33,6 +33,7 @@ import { join } from 'node:path'
 const home = mkdtempSync(join(tmpdir(), 'dsh-tui-claude-catalog-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
+process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
 
 const [
   { createClaudeCatalog, claudeSessionSummary },
