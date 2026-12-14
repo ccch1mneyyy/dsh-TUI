@@ -235,12 +235,13 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     },
   })
 
-  const stderrSink = createStderrSink(line => {
-    deps.host.debug(`[claude-stderr] ${line}`)
-    deps.host.stderr?.(line)
-  })
-
   const startRun = (resume: boolean): Run => {
+    // Partial stderr belongs to this query, including any callbacks that
+    // arrive after a replacement query has started.
+    const stderrSink = createStderrSink(line => {
+      deps.host.debug(`[claude-stderr] ${line}`)
+      deps.host.stderr?.(line)
+    })
     const inbox = createInbox<SDKUserMessage>()
     const abortController = new AbortController()
     const startModel = prefs.read().model ?? deps.model
