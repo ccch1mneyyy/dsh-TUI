@@ -588,6 +588,32 @@ const MSG = {
     en: reason => `[dsh-tui] \`migrate\` could not run: ${reason}`,
     zh: reason => `[dsh-tui] \`migrate\` 无法运行：${reason}`,
   },
+  updateHelpText: {
+    en:
+      `Usage: dsh-tui|dst update [--help|-h]
+
+` +
+      `Align the TUI profile, dsh engine, and global launcher as one set.
+
+` +
+      `Options:
+` +
+      `  -h, --help             Show this help without modifying the installation`,
+    zh:
+      `用法：dsh-tui|dst update [--help|-h]
+
+` +
+      `一次对齐 TUI profile、dsh 引擎与全局启动器。
+
+` +
+      `选项：
+` +
+      `  -h, --help             显示本帮助（不修改当前安装）`,
+  },
+  updateUnknownArg: {
+    en: arg => `[dsh-tui] \`update\` does not accept \`${arg}\`. Run \`dsh-tui update --help\` for usage.`,
+    zh: arg => `[dsh-tui] \`update\` 不接受参数 \`${arg}\`。运行 \`dsh-tui update --help\` 查看用法。`,
+  },
   helpText: {
     en:
       `Usage: dsh-tui|dst [command] [options] [path|url]\n\n` +
@@ -1734,6 +1760,15 @@ if (subcommand === 'safe') {
 // 编译产物缺失或没有 cliUpdate 导出（半更新的旧版）给手工升级指引退出 1。
 // 判定先于工作区目标嗅探：cwd 里名为 update 的文件不再被当成路径。
 if (subcommand === 'update') {
+  const updateArgs = process.argv.slice(3)
+  if (updateArgs.some(arg => arg === '--help' || arg === '-h' || arg === 'help')) {
+    console.log(msg('updateHelpText'))
+    process.exit(0)
+  }
+  if (updateArgs.length > 0) {
+    console.error(msg('updateUnknownArg')(updateArgs[0]))
+    process.exit(2)
+  }
   if (!profileReady()) bootstrapProfile()
   {
     const probe = spawnSync(...cmd('dsh', ['--version']), { stdio: 'pipe', ...shellOpt })
