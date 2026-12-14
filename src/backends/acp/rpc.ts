@@ -50,9 +50,15 @@ function command(file: string, args: readonly string[]): { file: string; args: s
   return { file, args: [...args] }
 }
 
-function lines(onLine: (line: string) => void): (chunk: string) => void {
+function lines(onLine: (line: string) => void): (chunk: string | null) => void {
   let partial = ''
   return chunk => {
+    if (chunk === null) {
+      const line = partial.trim()
+      partial = ''
+      if (line !== '') onLine(line)
+      return
+    }
     partial += chunk
     let at = partial.indexOf('\n')
     while (at >= 0) {
@@ -87,10 +93,12 @@ export class AcpConnection {
     this.child.stdout?.setEncoding('utf8')
     this.child.stdout?.on('data', lines(line => this.receive(line)))
     this.child.stderr?.setEncoding('utf8')
-    this.child.stderr?.on('data', lines(line => handlers.stderr(line)))
+    const stderr = lines(line => handlers.stderr(line))
+    this.child.stderr?.on('data', stderr)
+    this.child.stderr?.on('end', () => stderr(null))
     this.child.stdin?.on('error', () => undefined)
     this.child.on('error', error => this.finish({ code: null, signal: null, error }))
-    this.child.on('exit', (code, signal) => this.finish({ code, signal }))
+    this.child.on('exit', (code, signal) => { stderr(null); this.finish({ code, signal }) })
   }
 
   get alive(): boolean { return !this.closed }

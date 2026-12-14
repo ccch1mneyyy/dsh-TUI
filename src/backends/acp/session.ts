@@ -11,6 +11,7 @@ import type { AgentEvent, AgentEventMeta, CommandInfo, ContentBlockView, Permiss
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, CancelReceipt, SubmitPlacement } from '../../agent/session.js'
 import { ACP_PROTOCOL_VERSION, type AcpContentBlock, type AcpInitializeResult, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpPromptResult, type AcpSessionState, type AcpSessionUpdate } from './protocol.js'
 import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
+import { acpStartupText, createAcpStartupDiagnostics } from './startup.js'
 import { AcpTranslator } from './translate.js'
 
 const INITIALIZE_TIMEOUT_MS = 60_000
@@ -46,6 +47,9 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let translator = new AcpTranslator(sessionId)
   let commands: readonly CommandInfo[] = []
   let permissionSeq = 0
+  const startup = createAcpStartupDiagnostics(launch, () => host.locale())
+  let startupStage = 'initialize'
+  let spawnCode: string | undefined
 
   const emit = (events: readonly AgentEvent[], wake: AgentEventMeta['wake'] = 'sync'): void => {
     if (events.length === 0) return
@@ -82,8 +86,12 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         setStatus('requires-action')
       })
     },
-    stderr: line => host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`),
+    stderr(line) {
+      startup.record(line)
+      host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`)
+    },
     exit(info) {
+      if (info.error !== undefined) spawnCode = (info.error as NodeJS.ErrnoException).code
       settleAll()
       if (status === 'disposed') return
       const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
@@ -108,23 +116,27 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'dsh-agent-backends', version: host.appVersion ?? '0' },
     }), INITIALIZE_TIMEOUT_MS, 'initialize')
+    if (init === null || typeof init !== 'object' || !Number.isInteger(init.protocolVersion)) throw new Error(acpStartupText(host.locale(), 'invalid-initialize'))
+    if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new Error(acpStartupText(host.locale(), 'version', { actual: init.protocolVersion, expected: ACP_PROTOCOL_VERSION }))
     if (target.kind === 'create') {
-      state = await connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] })
-      sessionId = state.sessionId ?? ''
+      startupStage = 'session/new'
+      state = await withTimeout(connection.request<AcpSessionState>('session/new', { cwd: target.cwd, mcpServers: [] }), INITIALIZE_TIMEOUT_MS, startupStage)
+      if (state === null || typeof state !== 'object' || typeof state.sessionId !== 'string' || state.sessionId === '') throw new Error(acpStartupText(host.locale(), 'invalid-session'))
+      sessionId = state.sessionId
       translator = new AcpTranslator(sessionId)
     } else {
+      startupStage = 'session/load'
       if (init.agentCapabilities?.loadSession !== true) throw new Error(`${backendId} cannot resume a saved session`)
-      state = await connection.request<AcpSessionState>('session/load', { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] })
+      state = await withTimeout(connection.request<AcpSessionState>('session/load', { sessionId: target.sessionId, cwd: target.cwd ?? host.cwd, mcpServers: [] }), INITIALIZE_TIMEOUT_MS, startupStage)
+      if (state === null || typeof state !== 'object') throw new Error(acpStartupText(host.locale(), 'invalid-state', { stage: startupStage }))
       emit(translator.replayEnd())
     }
   } catch (error) {
-    await connection.close()
-    throw error
+    try { await connection.close() }
+    catch (closeError) { startup.record(acpStartupText(host.locale(), 'cleanup', { error: errorText(closeError) })) }
+    throw startup.failure(error, startupStage, spawnCode)
   }
-  if (sessionId === '') {
-    await connection.close()
-    throw new Error(`${backendId}: session/new returned no session id`)
-  }
+  startup.clear()
 
   const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
   let modelId = state.models?.currentModelId
