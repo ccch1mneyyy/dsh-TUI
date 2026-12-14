@@ -165,6 +165,38 @@ for (const forced of [false, true]) {
   } finally { await h.session.dispose() }
 }
 
+// ── completion before a turn/start answer ─────────────────────────────
+{
+  const h = await openHarness({ configureFake: fake => fake.on('turn/start', () => NO_REPLY) })
+  try {
+    const submitting = h.session.submit(input('early-completion', 'first input'), 'turn')
+    const request = await h.fake.waitForRequest('turn/start')
+    await h.startTurn('early-turn', 'early-completion', 'first input')
+    await h.completeTurn('early-turn')
+    await h.session.submit(input('queued-before-answer', 'next input'), 'followup')
+    const cancelling = h.session.cancel('user')
+    h.fake.reply(request.id, { turn: { id: 'early-turn', status: 'inProgress', items: [] } })
+    const submitted = await submitting
+    const cancelled = await cancelling
+    await tick()
+    check('a completed turn start answer cannot revive its id and releases the retained followup',
+      submitted.accepted && cancelled.outcome === 'confirmed' && h.sent('turn/interrupt').length === 0
+      && JSON.stringify(h.sent('turn/start').map(params => params.clientUserMessageId)) === '["early-completion","queued-before-answer"]'
+      && of(h.events(), 'turn.end').length === 1,
+      { starts: h.sent('turn/start'), interrupts: h.sent('turn/interrupt'), cancelled })
+    // The drained start still owns its pending answer: another input must wait.
+    await h.session.submit(input('queued-during-next-start', 'third input'), 'followup')
+    check('releasing the old start does not clear the next start wait', h.sent('turn/start').length === 2)
+  } finally {
+    for (const request of h.fake.requests.filter(request => request.method === 'turn/start')) {
+      h.fake.reply(request.id, { turn: { id: 'cleanup-turn', status: 'inProgress', items: [] } })
+    }
+    await tick()
+    await h.session.dispose()
+    await h.hub.close()
+  }
+}
+
 // ── `now` beats a pending steer (review fix) ────────────────────────────
 {
   const h = await openHarness()

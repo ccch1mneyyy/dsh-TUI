@@ -50,6 +50,8 @@ export interface InputQueueDeps {
   /** Retire a rejected experimental setting; never retry the user's input. */
   startFailed?(error: unknown, overrides: Rec): void
   closed(): boolean
+  /** A turn already settled by its completion or a forced close. */
+  ended(turnId: string): boolean
   /** The open turn could not be settled by the server: close it here. */
   forceClose(turnId: string, reviewTurnId?: string): void
   readonly clock: RpcClock
@@ -131,6 +133,7 @@ export function createInputQueue(deps: InputQueueDeps) {
     let resolveStart!: (id: string | undefined) => void
     starting = new Promise(resolve => { resolveStart = resolve })
     const overrides = deps.overrides()
+    let endedBeforeAnswer = false
     try {
       const answer = rec(await deps.call(CLIENT.turnStart, {
         threadId: deps.threadId,
@@ -139,8 +142,9 @@ export function createInputQueue(deps: InputQueueDeps) {
         ...overrides,
       }))
       const turnId = str(rec(answer?.turn)?.id)
-      if (turnId !== undefined && activeTurnId === undefined) activeTurnId = turnId
-      resolveStart(turnId ?? activeTurnId)
+      endedBeforeAnswer = turnId !== undefined && deps.ended(turnId)
+      if (turnId !== undefined && !endedBeforeAnswer && activeTurnId === undefined) activeTurnId = turnId
+      resolveStart(endedBeforeAnswer ? undefined : turnId ?? activeTurnId)
       return { accepted: true }
     } catch (error) {
       deps.startFailed?.(error, overrides)
@@ -162,6 +166,8 @@ export function createInputQueue(deps: InputQueueDeps) {
       return { accepted: false, reason, ...(refused ? { dropped: true } : {}) }
     } finally {
       starting = undefined
+      // Completion could not drain while this start still awaited its answer.
+      if (endedBeforeAnswer) drain()
     }
   }
 

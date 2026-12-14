@@ -233,6 +233,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     overrides: () => controls.turnOverrides(),
     startFailed: (error, overrides) => controls.turnFailed(error, overrides),
     closed: () => disposing || permanentlyLost,
+    ended: turnId => seenTurns.get(turnId)?.ended === true,
     forceClose: (turnId, reviewTurnId) => {
       output.flush()
       asyncQuestions.withdraw()
