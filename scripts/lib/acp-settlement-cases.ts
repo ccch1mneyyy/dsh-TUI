@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import type { AgentEvent } from '../../src/agent/events.js'
-import type { AcpSessionUpdate } from '../../src/backends/acp/protocol.js'
+import type { AcpSessionUpdate, AcpToolCallContent } from '../../src/backends/acp/protocol.js'
 import { AcpTranslator } from '../../src/backends/acp/translate.js'
 import { assertAgentEventInvariants } from './agent-event-invariants.js'
 
@@ -43,6 +43,22 @@ export function verifyAcpToolSettlement(): number {
     check(results(events).length === 1 && results(events)[0]?.text === 'expanded result', 'a live tool settles once its terminal status has content')
     events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
     check(results(events).length === 1, 'the turn boundary does not settle it again')
+    assertAgentEventInvariants(events)
+  }
+
+  // Content need not be text: image- and terminal-only results settle live too.
+  const nonText: readonly AcpToolCallContent[] = [
+    { type: 'content', content: { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' } },
+    { type: 'terminal', terminalId: 'terminal-1' },
+  ]
+  for (const item of nonText) {
+    const { translator, events } = start()
+    events.push(...translator.update({ sessionUpdate: 'tool_call', toolCallId: 'non-text', status: 'failed' }))
+    check(results(events).length === 0, 'a live call waits for its content')
+    events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'non-text', content: [item] }))
+    check(results(events).length === 1 && results(events)[0]?.isError, `${item.type} content settles a live call with its terminal status`)
+    events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
+    check(results(events).length === 1, 'the prompt boundary does not settle it again')
     assertAgentEventInvariants(events)
   }
 
