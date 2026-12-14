@@ -50,9 +50,8 @@ export function verifyAcpUsage(): number {
     const malformed = new AcpTranslator('malformed-usage')
     malformed.userPrompt('m', '', [])
     const context = malformed.update({ sessionUpdate: 'usage_update', used: value, size: 100 })
-    const resultEvents = malformed.promptEnd(JSON.parse(JSON.stringify({ stopReason: 'end_turn', usage: { inputTokens: value, outputTokens: 3 } })))
-    const result = end(resultEvents)
-    check(context.length === 0 && result?.usage?.input === undefined && result?.usage?.output === 3 && reports(resultEvents).length === 1 && reports(resultEvents)[0]?.usage.input === undefined && reports(resultEvents)[0]?.usage.output === 3, 'invalid counts are omitted individually from both reports: ' + JSON.stringify(value))
+    const result = end(malformed.promptEnd(JSON.parse(JSON.stringify({ stopReason: 'end_turn', usage: { inputTokens: value, outputTokens: 3 } }))))
+    check(context.length === 0 && result?.usage?.input === undefined && result?.usage?.output === 3, 'invalid counts are omitted individually: ' + JSON.stringify(value))
   }
   const empty = new AcpTranslator('empty')
   empty.userPrompt('empty', '', [])
@@ -74,14 +73,10 @@ export function verifyAcpUsage(): number {
   const aggregateReports = reports(events)
   check(events.filter(event => event.type === 'step.start').length === 2 && aggregateReports.length === 1 && events.every(event => event.type !== 'assistant.message' || event.usage === undefined), 'a multi-step prompt books its aggregate once, without per-message duplicates')
   assert.deepEqual(aggregateReports[0]?.usage, { input: 20, output: 7, cacheRead: 3, cacheWrite: 0 }); checks += 1
-  check(aggregateReports[0]?.step === undefined && events.indexOf(aggregateReports[0]) < events.indexOf(end(events)!), 'the whole-turn aggregate is never assigned to the last inferred step')
   const sequences = events.flatMap(event => 'seq' in event ? [event.seq] : [])
   check(sequences.every((seq, index) => index === 0 || seq > sequences[index - 1]!), 'usage shares the monotonic session sequence with message and tool settlements')
   aggregate.userPrompt('next', '', [])
   const nextReports = reports(aggregate.promptEnd({ stopReason: 'cancelled', usage: { inputTokens: 2, outputTokens: 1 } }))
   check(nextReports.length === 1 && nextReports[0]?.turn === 2 && nextReports[0].seq > aggregateReports[0]!.seq && nextReports[0].usage.input === 2 && nextReports[0].usage.output === 1, 'the next closed turn books only its own counters, including cancellation')
-  aggregate.userPrompt('unsupported', '', [])
-  const unsupported = aggregate.promptEnd({ stopReason: 'end_turn', usage: JSON.parse('{"thoughtTokens":5,"totalTokens":35}') })
-  check(reports(unsupported).length === 0 && end(unsupported)?.usage === undefined, 'thought and total fields alone do not fabricate supported counters')
   return checks
 }

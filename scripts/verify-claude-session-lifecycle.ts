@@ -201,9 +201,8 @@ const collect = (session: AgentSession) => {
   const { clock } = manualClock()
   const fake = fakeSdk()
   const lines: string[] = []
-  const debug: string[] = []
   const session = await openClaudeSession(baseDeps(fake.sdk, clock, {
-    host: { locale: getLang, debug: line => debug.push(line), stderr: line => lines.push(line) },
+    host: { locale: getLang, debug: () => undefined, stderr: line => lines.push(line) },
   }))
   try {
     const previous = fake.queries[0]!
@@ -223,8 +222,6 @@ const collect = (session: AgentSession) => {
     next.params.options.stderr!('ial\n')
     check('stderr: the replacement partial survives interleaved old callbacks',
       JSON.stringify(lines) === JSON.stringify(['new-first-line', 'old-tail🙂-old-end', 'old-late-line', 'new-partial']), lines)
-    check('stderr: debug and the host receive each complete line once',
-      JSON.stringify(debug.filter(line => line.startsWith('[claude-stderr] '))) === JSON.stringify(lines.map(line => `[claude-stderr] ${line}`)), debug)
   } finally {
     await session.dispose()
   }

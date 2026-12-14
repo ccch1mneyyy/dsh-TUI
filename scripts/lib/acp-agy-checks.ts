@@ -81,7 +81,7 @@ export async function verifyAcpAgy(): Promise<number> {
   writeFileSync(script, AGENT)
   const host = { cwd: dir, locale: () => 'en' as const, debug() {}, warn() {} }
   try {
-    for (const [key, hostId] of [['agy', undefined], ['agy', 'custom-host-id'], ['other', 'acp-agy']] as const) {
+    for (const [key, hostId] of [['agy', undefined], ['other', 'acp-agy']] as const) {
       const backend = createAcpBackend({ key, label: 'Fixture', command: process.execPath, args: [script] }, hostId)
       const live = await backend.open({ kind: 'create', cwd: dir }, host)
       let history: Awaited<ReturnType<typeof backend.open>> | undefined

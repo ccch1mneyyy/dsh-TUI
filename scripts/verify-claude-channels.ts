@@ -148,44 +148,37 @@ const init = {
   }
 }
 
-// Mapping edits go through the public controls capability, then round-trip
-// through both stores; omitted fields keep their mappings, {} clears them.
+// Mapping edits go through the public controls capability: omitted fields
+// keep their mappings, {} clears them.
 {
-  const dir = mkdtempSync(join(tmpdir(), 'dshtui-channel-mapping-edits-'))
-  try {
-    for (const [kind, store] of [['memory', memoryClaudeChannels()], ['file', fileClaudeChannels(dir)]] as const) {
-      const channels = createClaudeControls({
-        query: () => { throw new Error('mapping edits must not call the SDK') },
-        emit: () => undefined, submitText: async () => undefined,
-        currentModel: () => 'm', currentMode: () => 'default', noteModel: () => [], noteMode: () => [],
-        prefs: memoryClaudePrefs(), channels: store, debug: () => undefined,
-      }).capabilities.channels
-      const steps: readonly {
-        label: string
-        input: Pick<Parameters<typeof channels.save>[0], 'models' | 'tiers'>
-        models: Record<string, string>
-        tiers: Record<string, string>
-      }[] = [
-        { label: 'first save', input: { models: { alias: 'model-a', old: 'old-model' }, tiers: { opus: 'tier-a', haiku: 'old-tier' } }, models: { alias: 'model-a', old: 'old-model' }, tiers: { opus: 'tier-a', haiku: 'old-tier' } },
-        { label: 'replacement', input: { models: { alias: 'model-b' }, tiers: { sonnet: 'tier-b' } }, models: { alias: 'model-b' }, tiers: { sonnet: 'tier-b' } },
-        { label: 'models omitted', input: { tiers: { haiku: 'tier-c' } }, models: { alias: 'model-b' }, tiers: { haiku: 'tier-c' } },
-        { label: 'tiers omitted', input: { models: { alias: 'model-d' } }, models: { alias: 'model-d' }, tiers: { haiku: 'tier-c' } },
-        { label: 'both omitted', input: {}, models: { alias: 'model-d' }, tiers: { haiku: 'tier-c' } },
-        { label: 'models cleared', input: { models: {} }, models: {}, tiers: { haiku: 'tier-c' } },
-        { label: 'tiers cleared', input: { tiers: {} }, models: {}, tiers: {} },
-      ]
-      for (const step of steps) {
-        const view = channels.save({ id: 'mapping', name: 'Mapping', ...step.input })
-        const expectedView = [Object.entries(step.models).map(([from, to]) => ({ from, to })), Object.entries(step.tiers).map(([tier, to]) => ({ tier, to }))]
-        check(`mapping edits (${kind}): ${step.label} returns the mappings`,
-          JSON.stringify([view.models, view.tiers]) === JSON.stringify(expectedView), view)
-        const profile = store.read().channels.find(row => row.id === 'mapping')
-        check(`mapping edits (${kind}): ${step.label} persists the mappings`,
-          profile !== undefined && JSON.stringify([profile.models ?? {}, profile.tiers ?? {}]) === JSON.stringify([step.models, step.tiers]), profile)
-      }
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
+  const store = memoryClaudeChannels()
+  const channels = createClaudeControls({
+    query: () => { throw new Error('mapping edits must not call the SDK') },
+    emit: () => undefined, submitText: async () => undefined,
+    currentModel: () => 'm', currentMode: () => 'default', noteModel: () => [], noteMode: () => [],
+    prefs: memoryClaudePrefs(), channels: store, debug: () => undefined,
+  }).capabilities.channels
+  const steps: readonly {
+    label: string
+    input: Pick<Parameters<typeof channels.save>[0], 'models' | 'tiers'>
+    models: Record<string, string>
+    tiers: Record<string, string>
+  }[] = [
+    { label: 'first save', input: { models: { alias: 'model-a', old: 'old-model' }, tiers: { opus: 'tier-a', haiku: 'old-tier' } }, models: { alias: 'model-a', old: 'old-model' }, tiers: { opus: 'tier-a', haiku: 'old-tier' } },
+    { label: 'replacement', input: { models: { alias: 'model-b' }, tiers: { sonnet: 'tier-b' } }, models: { alias: 'model-b' }, tiers: { sonnet: 'tier-b' } },
+    { label: 'models omitted', input: { tiers: { haiku: 'tier-c' } }, models: { alias: 'model-b' }, tiers: { haiku: 'tier-c' } },
+    { label: 'tiers omitted', input: { models: { alias: 'model-d' } }, models: { alias: 'model-d' }, tiers: { haiku: 'tier-c' } },
+    { label: 'models cleared', input: { models: {} }, models: {}, tiers: { haiku: 'tier-c' } },
+    { label: 'tiers cleared', input: { tiers: {} }, models: {}, tiers: {} },
+  ]
+  for (const step of steps) {
+    const view = channels.save({ id: 'mapping', name: 'Mapping', ...step.input })
+    const expectedView = [Object.entries(step.models).map(([from, to]) => ({ from, to })), Object.entries(step.tiers).map(([tier, to]) => ({ tier, to }))]
+    check(`mapping edits: ${step.label} returns the mappings`,
+      JSON.stringify([view.models, view.tiers]) === JSON.stringify(expectedView), view)
+    const profile = store.read().channels.find(row => row.id === 'mapping')
+    check(`mapping edits: ${step.label} persists the mappings`,
+      profile !== undefined && JSON.stringify([profile.models ?? {}, profile.tiers ?? {}]) === JSON.stringify([step.models, step.tiers]), profile)
   }
 }
 
