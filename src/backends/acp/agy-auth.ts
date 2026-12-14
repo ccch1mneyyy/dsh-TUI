@@ -86,6 +86,7 @@ export async function authenticateAgy(methodId: string, launch: AcpLaunch, host:
   run: (launch: AcpLaunch, methodId: string, signal: AbortSignal, confirmed: () => void) => Promise<void>,
 ): Promise<boolean> {
   const text = (key: Parameters<typeof acpText>[1]) => acpText(host.locale(), key)
+  let authenticatedLaunch: AcpLaunch
   if (methodId === 'gemini-api-key') {
     const answer = await ask({ question: text('agy-key-ask'), purpose: 'auth', secret: true, options: [] }).answer
     const key = answer?.answers[0]?.custom?.trim()
@@ -95,8 +96,11 @@ export async function authenticateAgy(methodId: string, launch: AcpLaunch, host:
       host.tokenStore.write(KEY_REF, key)
       if (host.tokenStore.read(KEY_REF) !== key) throw new Error('Credential was not saved')
     } catch { throw new Error(text('agy-key-save-failed')) }
+    // Capture before an event/await gives another settings page a chance to
+    // edit the shared store. This login belongs to the key it just accepted.
+    authenticatedLaunch = { ...launch, env: { ...launch.env, GEMINI_API_KEY: key } }
     emit([{ type: 'notice', level: 'info', text: text('agy-key-saved') }])
-  }
+  } else authenticatedLaunch = agyAuthLaunch(launch, host, methodId)
   const waiting = ask({ question: text(methodId === 'oauth-personal' ? 'agy-google-wait' : 'agy-auth-wait'), purpose: 'auth', hideCustomInput: true, options: [{ label: text('agy-auth-cancel') }] })
   const controller = new AbortController()
   let finished = false
@@ -105,7 +109,7 @@ export async function authenticateAgy(methodId: string, launch: AcpLaunch, host:
     // A synchronous question cancellation is observed before spawning.
     await Promise.resolve()
     if (controller.signal.aborted) return false
-    await run(agyAuthLaunch(launch, host, methodId), methodId, controller.signal, () => {
+    await run(authenticatedLaunch, methodId, controller.signal, () => {
       controller.signal.throwIfAborted()
       selectMethod(host, methodId)
       // Once the agent's success is adopted, cancellation must not kill the

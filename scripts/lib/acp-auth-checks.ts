@@ -214,13 +214,14 @@ rl.on('line', line => {
   fs.appendFileSync(process.env.AGY_AUTH_TRACE, JSON.stringify({ pid: process.pid, method: m.method, params: m.params, keyTag }) + '\n')
   const reply = result => send({ id: m.id, result })
   const error = (code, message) => send({ id: m.id, error: { code, message } })
+  if (m.method === 'initialize' && mode === 'hold-init') return
   if (m.method === 'initialize') return reply({ protocolVersion: 1,
-    authMethods: [
+    authMethods: mode === 'no-methods' ? [] : [
       { id: 'oauth-personal', name: 'Continue with Google' },
       { id: 'gemini-api-key', name: 'Use an API key' },
       { id: 'agent-platform', name: 'Agent Platform' },
     ],
-    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(mode === 'no-logout' ? {} : { auth: { logout: {} } }) },
+    agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, ...(mode === 'no-logout' ? {} : { auth: { logout: mode === 'null-logout' ? null : mode === 'boolean-logout' ? true : {} } }) },
   })
   if (m.method === 'authenticate') {
     if (mode === 'hold-auth' || mode === 'hold-session-auth') return
@@ -269,7 +270,7 @@ async function verifyAgyAuthentication(): Promise<number> {
   const ok = (condition: unknown, message: string): void => { assert.ok(condition, message); checks += 1 }
   const opener: unknown = Reflect.get(acp, 'openAgyAuthentication')
   ok(typeof opener === 'function', 'agy exposes authentication before any conversation exists')
-  const openAuth = opener as (spec: acp.AcpAgentSpec, host: BackendHost) => Promise<AgyAuthHandle>
+  const openAuth = opener as (spec: acp.AcpAgentSpec, host: BackendHost, signal?: AbortSignal) => Promise<AgyAuthHandle>
   const dir = mkdtempSync(join(tmpdir(), 'verify-agy-auth-'))
   const script = join(dir, 'agent.cjs')
   writeFileSync(script, FAKE_AGY)
@@ -368,8 +369,9 @@ async function verifyAgyAuthentication(): Promise<number> {
     sessions.push(next)
     const nextPid = first.trace().at(-1)!.pid
     ok(first.trace().filter(row => row.pid === nextPid).every(row => row.keyTag === 'missing' && row.method !== 'authenticate'), 'opening after Google selection neither injects the stored key nor starts another browser sign-in')
+    first.data.UNRELATED_TOKEN = 'fixture-unrelated'
     await google.capabilities.auth!.logout!()
-    ok(Object.keys(first.data).length === 0 && (await google.capabilities.auth!.status()).lines.join(' ').includes('required'), 'explicit agent logout clears only the saved Gemini key and marks authentication required')
+    ok(Object.keys(first.data).join(',') === 'UNRELATED_TOKEN' && first.data.UNRELATED_TOKEN === 'fixture-unrelated' && (await google.capabilities.auth!.status()).lines.join(' ').includes('required'), 'explicit agent logout clears only the saved Gemini key and marks authentication required')
     const repair = await openAuth(first.spec, first.host)
     handles.push(repair)
     ok(repair.methods.length === 3, 'login discovery remains available after the saved credential was removed')
@@ -431,22 +433,32 @@ async function verifyAgyAuthentication(): Promise<number> {
     checks += 1
     ok(!denied.trace().some(row => row.method === 'authenticate'), 'a credential store that did not save the key cannot report authentication success')
 
-    for (const mode of ['normal', 'no-logout']) {
+    for (const mode of ['normal', 'no-methods', 'no-logout', 'null-logout', 'boolean-logout']) {
       const fixture = scenario(mode)
       const logout = await openAuth(fixture.spec, fixture.host)
       handles.push(logout)
       const owned: unknown = Reflect.get(logout.capabilities.auth!, 'logout')
-      if (mode === 'normal') {
+      if (mode === 'normal' || mode === 'no-methods') {
         ok(typeof owned === 'function', 'advertised logout is exposed as a backend capability')
         await (owned as () => Promise<void>)()
         const calls = fixture.trace().filter(row => row.method === 'logout')
         ok(calls.length === 1 && JSON.stringify(calls[0]?.params) === '{}', 'backend logout sends the v1 wire method with empty parameters')
+        if (mode === 'no-methods') ok(logout.methods.length === 0 && logout.capabilities.auth!.login === undefined, 'advertised logout remains available when no login method is offered')
       } else {
         ok(owned === undefined, 'an unadvertised logout method is not offered')
       }
       await logout.dispose()
       ok(!fixture.trace().some(row => row.method === 'auth/logout' || row.method === 'authenticate'), 'logout and disposal do not start a login or an invented method')
     }
+
+    const initializing = scenario('hold-init')
+    const controller = new AbortController()
+    const opening = openAuth(initializing.spec, initializing.host, controller.signal)
+    await called(initializing.trace, 'initialize')
+    controller.abort()
+    await assert.rejects(opening)
+    checks += 1
+    ok(initializing.trace().every(row => row.method === 'initialize'), 'cancelling pre-session initialization cannot create a session or send authentication')
 
     const held = scenario('hold-auth')
     const waiting = await openAuth(held.spec, held.host)
