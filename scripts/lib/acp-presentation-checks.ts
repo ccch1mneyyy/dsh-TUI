@@ -78,6 +78,9 @@ export async function verifyAcpPresentation(): Promise<number> {
     ['Edit /work/中文 file.txt', 'Edit 中文 file.txt'],
     ['Compare 中文 file.txt.bak', 'Edit 中文 file.txt · Compare 中文 file.txt.bak'],
     ['Compare other/中文 file.txt', 'Edit 中文 file.txt · Compare other/中文 file.txt'],
+    ['Compare "/work/中文 file.txt backup"', 'Edit 中文 file.txt · Compare "/work/中文 file.txt backup"'],
+    ['Compare `中文 file.txt backup`', 'Edit 中文 file.txt · Compare `中文 file.txt backup`'],
+    ['Compare "other 中文 file.txt backup"', 'Edit 中文 file.txt · Compare "other 中文 file.txt backup"'],
     ['', 'Edit 中文 file.txt'],
   ] as const) {
     const named = settle({ toolCallId: 'named', kind: 'edit', title, content: [diff] }, {}, work)
