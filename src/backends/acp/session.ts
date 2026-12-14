@@ -89,7 +89,8 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       if (event.type !== 'permission.request') return
       permissions.set(requestId, { view: event.request, settle: outcome => resolve({ outcome }) })
       emit([event])
-      setStatus('requires-action')
+      // A subscriber may answer synchronously while the request is emitted.
+      if (permissions.size > 0) setStatus('requires-action')
     })
   }
   const stderr = (line: string): void => host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`)
