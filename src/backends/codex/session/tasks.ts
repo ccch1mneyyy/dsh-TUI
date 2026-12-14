@@ -150,6 +150,7 @@ export function createCodexTasks(deps: {
     get capability() { return enabled && !closed ? capability : undefined },
     initialize: refresh,
     refresh,
+    flushOutput,
     notification(method: string, params: Rec): boolean {
       if (closed || !enabled || str(params.threadId) !== deps.threadId()) return false
       if (method === NOTIFY.turnStarted || method === NOTIFY.turnCompleted) { void refresh(); return false }
