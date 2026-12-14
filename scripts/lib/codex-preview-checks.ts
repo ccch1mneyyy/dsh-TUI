@@ -157,6 +157,26 @@ export async function verifyCodexSessionPreview(): Promise<number> {
     check('preview: implicit user-only EOF is unavailable without terminal evidence', userOnly === undefined)
     check('preview: implicit command-begin EOF is unavailable without a settlement', beginOnly === undefined)
     check('preview: turn completion cannot stand in for an absent command settlement', turnEndedBeforeCommand === undefined)
+    // A later completed turn cannot close an earlier still-running turn.
+    const overlapping = [
+      meta(ids.legacy, 'legacy'), start('overlap-first', 100), user('first question'),
+      event('exec_command_begin', { ...command, call_id: 'call-overlap', turn_id: 'overlap-first', started_at_ms: 100010 }),
+      start('overlap-next', 200), user('second question'), end('overlap-next', 201),
+    ]
+    save(paths.legacy, overlapping)
+    check('preview: a nonfinal running turn is unavailable before another turn can settle its pending call',
+      await catalog.preview!(ids.legacy) === undefined)
+    // Late records in the same file can satisfy the replay precondition.
+    save(paths.legacy, [...overlapping,
+      event('exec_command_end', { ...command, call_id: 'call-overlap', turn_id: 'overlap-first', completed_at_ms: 100011, aggregated_output: 'preview\n', exit_code: 0, duration: { secs: 0, nanos: 1000000 }, status: 'completed' }),
+      end('overlap-first', 101),
+    ])
+    const settledOverlap = previewOf(await catalog.preview!(ids.legacy))
+    check('preview: late earlier completion restores separate turns and one recorded successful settlement',
+      JSON.stringify(settledOverlap.events.flatMap(event => event.type === 'user.message' ? [[event.text, event.turn]] : []))
+        === JSON.stringify([['first question', 1], ['second question', 2]])
+      && settledOverlap.events.filter(event => event.type === 'tool.result' && event.callId === 'call-overlap').length === 1
+      && settledOverlap.events.some(event => event.type === 'tool.result' && event.callId === 'call-overlap' && !event.isError))
     save(paths.paginated, [meta(ids.paginated, 'paginated', { history_base: { thread_id: ids.legacy, end_ordinal_exclusive: 3, end_byte_offset: 100 } }), ...paginated.slice(1)])
     check('preview: unhandled inherited history is unavailable instead of a false empty transcript', await catalog.preview!(ids.paginated) === undefined)
     check('preview: a missing local session is unavailable without starting a runtime', await catalog.preview!('33333333-3333-4333-8333-333333333333') === undefined)
