@@ -274,13 +274,18 @@ try {
 
   // ── AC-4 (parser shape): the `.cmd` text is followed on any platform ───
   {
-    const install = npmInstall('npm-cmd-text/中文 安装', { script: true, wrapper: 'cmd' })
-    const cmd = `@node "${install.entry}" %*\r\n`
+    const install = npmInstall('npm-cmd-text', { script: true, wrapper: 'cmd' })
+    // Only the wrapper text names the UTF-8 path: Windows `where` prints the
+    // wrapper's own path in the console code page.
+    const entry = join(dir('中文 安装'), ...PACKAGE_ENTRY)
+    mkdirSync(dirname(entry), { recursive: true })
+    copyFileSync(install.entry!, entry)
+    const cmd = `@node "${entry}" %*\r\n`
     deadClaude(install.wrapper, `#!/nonexistent/dsh-tui-interpreter\n${cmd}`)
     deadClaude(join(install.prefix, 'claude.cmd'), cmd)
     withPath(install.prefix, nodeDir)
     const resolved = await resolveClaudeExecutable(envFor(dir('home-no-native-2')))
-    check('AC-4 UTF-8 wrapper text preserves a CLI path with spaces and Chinese characters', resolved.path === install.entry, resolved)
+    check('AC-4 UTF-8 wrapper text preserves a CLI path with spaces and Chinese characters', resolved.path === entry, resolved)
   }
 
   // ── R2: the runtime a wrapper names is never the CLI ───────────────────
