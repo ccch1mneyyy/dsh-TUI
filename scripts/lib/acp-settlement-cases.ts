@@ -21,15 +21,28 @@ export function verifyAcpToolSettlement(): number {
   }
 
   // pi-acp's load path sends the terminal call before its formatted result.
+  const late = (translator: AcpTranslator): AgentEvent[] => [
+    ...translator.update({ sessionUpdate: 'tool_call', toolCallId: 'late', title: 'Read', status: 'completed', rawOutput: { content: 'raw' } }),
+    ...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'late', status: 'completed', content: content('expanded result') }),
+    ...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'late', status: 'completed' }),
+  ]
   {
-    const { translator, events } = start()
-    events.push(...translator.update({ sessionUpdate: 'tool_call', toolCallId: 'late', title: 'Read', status: 'completed', rawOutput: { content: 'raw' } }))
-    events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'late', status: 'completed', content: content('expanded result') }))
-    events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'late', status: 'completed' }))
-    check(results(events).length === 0, 'terminal status may still receive content before the turn boundary')
-    events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
+    const translator = new AcpTranslator('settlement')
+    const events = late(translator)
+    check(results(events).length === 0, 'a replayed terminal status may still receive content before the boundary')
+    events.push(...translator.replayEnd())
     check(results(events).length === 1 && results(events)[0]?.text === 'expanded result', 'late content settles exactly once')
     check(events.filter(event => event.type === 'tool.call').length === 1, 'repeated terminal updates do not repeat the call')
+    assertAgentEventInvariants(events)
+  }
+
+  // Live, a tool settles as soon as its terminal status carries content.
+  {
+    const { translator, events } = start()
+    events.push(...late(translator))
+    check(results(events).length === 1 && results(events)[0]?.text === 'expanded result', 'a live tool settles once its terminal status has content')
+    events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
+    check(results(events).length === 1, 'the turn boundary does not settle it again')
     assertAgentEventInvariants(events)
   }
 
@@ -90,7 +103,7 @@ export function verifyAcpToolSettlement(): number {
     events.push(...translator.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'continuing' } }))
     events.push(...translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', content: content('A'), status: 'completed' }))
     events.push(...translator.promptEnd({ stopReason: 'end_turn' }))
-    check(results(events).map(event => `${event.callId}:${event.step}:${event.text}`).join() === 'a:1:A,b:1:B', 'interleaved tools settle in call order at their original steps')
+    check(results(events).map(event => `${event.callId}:${event.step}:${event.text}`).join() === 'b:1:B,a:1:A', 'interleaved live tools settle as they finish, at their original steps')
     assertAgentEventInvariants(events)
     check(translator.promptEnd({ stopReason: 'end_turn' }).length === 0, 'a repeated prompt result cannot settle a closed turn')
     const old = translator.update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed', content: content('late duplicate') })

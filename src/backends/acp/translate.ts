@@ -6,8 +6,9 @@
  * Streamed message chunks become `assistant.delta`s of the step's attempt;
  * the attempt settles into one `assistant.message` when a tool call starts,
  * the turn ends, or (replay) the next user message arrives.
- * Tool fields remain mutable through the prompt/replay boundary, including
- * after a terminal status. Only that boundary emits their single result.
+ * A tool settles once: in a live prompt as soon as its terminal status has
+ * content; otherwise (a replay may send the status before the content) when
+ * the agent moves on to other output, or at the prompt/replay boundary.
  */
 import type { AgentEvent, ContentBlockView, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields, AcpToolStatus } from './protocol.js'
@@ -64,17 +65,20 @@ export class AcpTranslator {
   // duplicate cannot reopen a settled call; release its payload at the boundary.
   private readonly settledTools = new Set<string>()
   private turnOpen = false
+  /** The open turn is a live prompt (not a `session/load` replay). */
+  private live = false
 
   constructor(private readonly sessionId: string) {}
 
   get currentTurn(): number { return this.turn }
 
   /** A live user prompt opens a turn. */
-  userPrompt(id: string, text: string, blocks: readonly ContentBlockView[]): AgentEvent[] {
+  userPrompt(id: string, text: string, blocks: readonly ContentBlockView[], live = true): AgentEvent[] {
     const events = this.closeTurn({ kind: 'completed' })
     this.turn += 1
     this.step = 0
     this.turnOpen = true
+    this.live = live
     const time = now()
     events.push({ type: 'turn.start', turn: this.turn, origin: 'user', userMessageId: id, time })
     events.push({ type: 'user.message', id, anchor: `${this.sessionId}#${this.turn}`, seq: ++this.seq, turn: this.turn, time, source: 'user', text, blocks })
@@ -96,7 +100,7 @@ export class AcpTranslator {
       case 'agent_thought_chunk': {
         const text = blockText((update as { content: AcpContentBlock }).content)
         if (text === '') return []
-        const events = this.ensureAttempt()
+        const events = [...this.settleFinished(), ...this.ensureAttempt()]
         const attempt = this.attempt!
         const reasoning = update.sessionUpdate === 'agent_thought_chunk'
         if (reasoning) attempt.reasoning += text
@@ -172,7 +176,7 @@ export class AcpTranslator {
     if (text === undefined) return []
     this.userText = undefined
     const id = `${this.sessionId}#u${this.turn + 1}`
-    return this.userPrompt(id, text, [{ type: 'text', text }])
+    return this.userPrompt(id, text, [{ type: 'text', text }], false)
   }
 
   private ensureAttempt(): AgentEvent[] {
@@ -210,7 +214,7 @@ export class AcpTranslator {
   private toolCall(call: AcpToolCallFields): AgentEvent[] {
     if (this.settledTools.has(call.toolCallId)) return []
     if (this.tools.has(call.toolCallId)) return this.toolUpdate(call)
-    const events = this.settleAttempt()
+    const events = [...this.settleFinished(), ...this.settleAttempt()]
     if (!this.turnOpen) {
       this.turn += 1
       this.turnOpen = true
@@ -243,27 +247,48 @@ export class AcpTranslator {
     const text = toolContentText(tool.content)
     const appended = text.startsWith(tool.output) ? text.slice(tool.output.length) : ''
     if (appended !== '') tool.output = text
-    return appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
+    const events: AgentEvent[] = appended === '' ? [] : [{ type: 'tool.output', callId: call.toolCallId, text: appended, time: now() }]
+    const terminal = tool.status === 'completed' || tool.status === 'failed'
+    // Raw output alone may still be followed by the formatted content (pi-acp).
+    if (this.live && terminal && text !== '') {
+      events.push(this.settle(call.toolCallId, tool, { kind: 'completed' }))
+      this.tools.delete(call.toolCallId)
+    }
+    return events
+  }
+
+  /** Terminal tools still waiting for late content settle once the agent moves on. */
+  private settleFinished(): AgentEvent[] {
+    const events: AgentEvent[] = []
+    for (const [callId, tool] of this.tools) {
+      if (tool.status !== 'completed' && tool.status !== 'failed') continue
+      events.push(this.settle(callId, tool, { kind: 'completed' }))
+      this.tools.delete(callId)
+    }
+    return events
+  }
+
+  private settle(callId: string, tool: OpenTool, reason: TurnEndReason): AgentEvent {
+    const isError = tool.status !== 'completed'
+    const text = toolContentText(tool.content) || (typeof tool.rawOutput === 'string' ? tool.rawOutput : tool.rawOutput === undefined ? '' : JSON.stringify(tool.rawOutput))
+    const diffs = (tool.content ?? []).filter(item => item.type === 'diff')
+    this.settledTools.add(callId)
+    return {
+      type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError, time: now(),
+      content: text === '' ? [] : [{ type: 'text', text }], text,
+      ...(isError ? { errorText: tool.status === 'failed' ? text : reason.kind === 'completed' ? '' : reason.kind } : {}),
+      ...(diffs.length > 0 ? { structured: { diffs } } : {}),
+    }
   }
 
   private closeTurn(reason: TurnEndReason, usage?: UsageDelta): AgentEvent[] {
     if (!this.turnOpen) return []
     const events = this.settleAttempt()
-    for (const [callId, tool] of this.tools) {
-      const isError = tool.status !== 'completed'
-      const text = toolContentText(tool.content) || (typeof tool.rawOutput === 'string' ? tool.rawOutput : tool.rawOutput === undefined ? '' : JSON.stringify(tool.rawOutput))
-      const diffs = (tool.content ?? []).filter(item => item.type === 'diff')
-      events.push({
-        type: 'tool.result', seq: ++this.seq, turn: this.turn, step: tool.step, callId, isError, time: now(),
-        content: text === '' ? [] : [{ type: 'text', text }], text,
-        ...(isError ? { errorText: tool.status === 'failed' ? text : reason.kind === 'completed' ? '' : reason.kind } : {}),
-        ...(diffs.length > 0 ? { structured: { diffs } } : {}),
-      })
-      this.settledTools.add(callId)
-    }
+    for (const [callId, tool] of this.tools) events.push(this.settle(callId, tool, reason))
     this.tools.clear()
     if (this.step > 0) events.push({ type: 'step.end', turn: this.turn, step: this.step })
     this.turnOpen = false
+    this.live = false
     this.afterTool = false
     events.push({ type: 'turn.end', turn: this.turn, reason, time: now(), ...(usage === undefined ? {} : { usage }) })
     return events
