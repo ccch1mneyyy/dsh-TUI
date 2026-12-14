@@ -28,15 +28,13 @@ let commands = [
   { name: 'compact', description: 'Compact the conversation', argumentHint: '', builtin: true },
   { name: 'release', description: 'Prepare a release', argumentHint: '' },
 ]
-const fake = fakeClaudeSdk(undefined, { mcpServerStatus: () => servers, supportedCommands: () => commands })
+let agents = [{ name: 'Explore', description: 'Inspect the codebase' }]
+const fake = fakeClaudeSdk(undefined, { mcpServerStatus: () => servers, supportedCommands: () => commands, supportedAgents: () => agents })
 const session = await openClaudeSession(claudeDeps(fake.sdk, {
   cwd,
   env: { CLAUDE_CONFIG_DIR: configDir },
   channelTokens: memoryChannelTokens(),
 }))
-Object.assign(fake.queries[0]!, {
-  supportedAgents: async () => [{ name: 'Explore', description: 'Inspect the codebase' }],
-})
 let passed = 0
 const check = (label: string): void => { passed += 1; console.log(`PASS ${label}`) }
 
@@ -106,6 +104,7 @@ try {
   check('a missing inventory capability reports unsupported')
 
   commands = []
+  agents = []
   await session.capabilities.auth!.reconnect()
   const renewed = await inventory(session)
   assert.deepEqual(renewed.skills, [])

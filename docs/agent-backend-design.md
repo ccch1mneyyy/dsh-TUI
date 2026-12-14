@@ -15,7 +15,7 @@ Codex 的具体实施/实测状态以[施工日志](codex-backend-progress.md)�
 `subagents`、`instructionFiles`；没有会话能力时报 `unsupported`。读写每次重新取该会话的清单，
 只接受其中逐字相等的指令路径；保存可以创建已列出但尚不存在的文件。
 Claude 清单保留当前 query 的 init 技能/子代理名单与顺序，由同一 query 的 `supportedCommands()` /
-`supportedAgents()` 按完全相同名称补入描述；目录方法不存在或没有匹配描述时为空字符串。
+`supportedAgents()` 按完全相同名称补入描述；没有匹配描述时为空字符串。
 重连不沿用旧 query 的名称或描述；子代理描述遵循 SDK 的初始化快照，不保证插件热重载后即时更新。
 技能 scope 保持 null，MCP 状态与工具数实时读取，未知工具数省略。普通 slash 命令不当作技能。
 指令路径为项目 `CLAUDE.md`、存在时的 `.claude/CLAUDE.md`、当前 Claude 配置目录的 `CLAUDE.md`
