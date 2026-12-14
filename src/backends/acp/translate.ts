@@ -326,6 +326,8 @@ export class AcpTranslator {
     this.turnOpen = false
     this.live = false
     this.afterTool = false
+    // The shared ledger consumes usage events; this report spans the whole turn.
+    if (usage !== undefined) events.push({ type: 'usage', seq: ++this.seq, turn: this.turn, usage, time: now() })
     events.push({ type: 'turn.end', turn: this.turn, reason, time: now(), ...(usage === undefined ? {} : { usage }), ...(this.cost === undefined ? {} : { cost: this.cost }) })
     return events
   }
