@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentEvent } from '../../src/agent/events.js'
 import { createAcpBackend } from '../../src/backends/acp/backend.js'
+import { AcpTranslator } from '../../src/backends/acp/translate.js'
 import { assertAgentEventInvariants } from './agent-event-invariants.js'
 
 const AGENT = String.raw`
@@ -47,8 +48,33 @@ const canonical = (events: readonly AgentEvent[]) => events
   .filter(event => !['session.ready', 'session.status', 'assistant.delta', 'tool.output'].includes(event.type))
   .map(event => { const { time, ...rest } = event as AgentEvent & { time?: number }; return rest })
 
+function verifyInterleavedTodos(): number {
+  const histories: AgentEvent[][] = []
+  for (const live of [true, false]) {
+    const translator = new AcpTranslator('interleaved', undefined, 'agy')
+    const events = translator.userPrompt('interleaved#u1', 'go', [], [], live)
+    for (const id of ['a', 'b']) events.push(...translator.update({
+      sessionUpdate: 'tool_call', toolCallId: id, name: 'update_steps', kind: 'other', status: 'pending',
+      rawInput: { steps: [{ title: id, status: 'pending' }] },
+    }))
+    for (const id of ['b', 'a']) events.push(...translator.update({
+      sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'updated' } }],
+    }))
+    events.push(...translator.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } }))
+    events.push(...(live ? translator.promptEnd({ stopReason: 'end_turn' }) : translator.replayEnd()))
+    assertAgentEventInvariants(events)
+    assert.deepEqual(events.filter(event => event.type === 'tool.result').map(event => event.callId).sort(), ['a', 'b'], 'interleaved calls still settle exactly once')
+    histories.push(events)
+  }
+  const snapshots = histories.map(events => events.filter(event => event.type === 'todo.write').map(event => event.items))
+  assert.deepEqual(snapshots[0], snapshots[1], 'interleaved successful todo snapshots have the same live and replay order')
+  assert.deepEqual(snapshots[0], [[{ content: 'a', status: 'pending' }], [{ content: 'b', status: 'pending' }]], 'both snapshots apply in call order, leaving the later list visible')
+  return 6
+}
+
 export async function verifyAcpAgy(): Promise<number> {
-  let checks = 0
+  let checks = verifyInterleavedTodos()
   const ok = (value: unknown, label: string): void => { assert.ok(value, label); checks += 1 }
   const dir = mkdtempSync(join(tmpdir(), 'verify-acp-agy-'))
   const script = join(dir, 'agent.cjs')
