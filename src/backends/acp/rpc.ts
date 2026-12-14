@@ -26,7 +26,7 @@ export interface AcpLaunch {
   readonly command: string
   readonly args: readonly string[]
   readonly cwd: string
-  readonly env?: Readonly<Record<string, string>>
+  readonly env?: Readonly<Record<string, string | undefined>>
 }
 
 export interface AcpConnectionHandlers {

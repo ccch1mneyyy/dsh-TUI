@@ -96,7 +96,8 @@ overwrite a newer context selection. An unresolved or unavailable context reject
 instead of reporting a complete empty catalog. The
 catalog borrows the most recently established live connection advertising list
 support for the same `BackendHost` object, executable path and version, whose
-captured launch `env` matches this query's expanded values, retaining its authentication.
+captured environment, merging `process.env` and launch `env`, matches this query's
+expanded values, retaining its authentication.
 Each query resolves environment getters once and also uses that snapshot for a
 temporary process. Connections are never borrowed across hosts or environments.
 Replaced, disposed, or exited connections are no longer borrowed. With no matching
