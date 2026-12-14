@@ -1,6 +1,6 @@
 /** Prompt replies, the output an agent sends right after them, cancellation before sending, and exit, over a real child-process pipe. */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BackendHost } from '../../src/agent/backend.js'
@@ -8,6 +8,7 @@ import type { AgentEvent } from '../../src/agent/events.js'
 import { createAcpBackend } from '../../src/backends/acp/backend.js'
 
 const FAKE_AGENT = String.raw`
+if (process.argv[2]) require('node:fs').writeFileSync(process.argv[2], String(process.pid))
 const rl = require('node:readline').createInterface({ input: process.stdin })
 const wire = m => JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n'
 const send = (...messages) => process.stdout.write(messages.map(wire).join(''))
@@ -143,9 +144,33 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
     ok((await cancelled).reason === 'cancelled', 'the withdrawn input is not sent once its image arrives')
     const disposed = late.submit({ text: 'late', clientMessageId: 'late-2', images: [image] }, 'turn')
     await late.dispose()
+    const aborted = signal?.aborted === true
     release(new Uint8Array([1]))
     const refused = await disposed
-    ok(!refused.accepted && refused.reason === 'disposed', 'input whose images finish reading after disposal is refused')
+    ok(aborted && !refused.accepted && refused.reason === 'disposed', 'disposal aborts the image read and refuses its late result as disposed')
+
+    // Unexpected child exit must withdraw the same local preparation.
+    const pidFile = join(dir, 'image-reader.pid')
+    const exitingBackend = createAcpBackend({ key: 'turns', label: 'Turns', command: process.execPath, args: [agentFile, pidFile] })
+    const exiting = await exitingBackend.open({ kind: 'create', cwd: dir }, host)
+    const reading = exiting.submit({ text: 'image-exit', clientMessageId: 'image-exit', images: [image] }, 'turn')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const goneWhileReading = new Promise<void>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('agent did not exit during image read')), 10_000)
+      exiting.subscribe(batch => { if (batch.some(event => event.type === 'session.status' && event.status === 'disposed')) resolve() })
+    })
+    try {
+      process.kill(Number(readFileSync(pidFile, 'utf8')))
+      await goneWhileReading
+      const aborted = signal?.aborted === true
+      release(new Uint8Array([1]))
+      ok(aborted && (await reading).reason === 'disposed', 'child exit aborts image preparation and preserves the disposed reason')
+    } finally {
+      clearTimeout(timer)
+      release(new Uint8Array([1]))
+      await reading
+      await exiting.dispose()
+    }
     return checks
   } finally {
     await session.dispose()
