@@ -20,6 +20,8 @@
  *  - a consumer error (process death) marks the session disposed, closes the
  *    open turn and says so; unknown message types are ignored;
  *  - a failed handshake throws after tearing the query down;
+ *  - stderr partial lines belong to one query, including callbacks from a
+ *    replaced query after the next one has started;
  *  - every handshake resets the CLI capabilities and picks the user-row
  *    source explicitly: a missing/empty capabilities list (an older CLI
  *    without msg_lifecycle_v1) confirms inputs by their replay echo —
@@ -192,6 +194,40 @@ const collect = (session: AgentSession) => {
   await Promise.all(all.map(query => query.reader))
   check('×50: every input stream ended (stdin EOF)', true)
   check('×50: no timer left behind', outstanding() === 0, outstanding())
+}
+
+// ── stderr lines belong to the query that supplied their chunks ────────
+{
+  const { clock } = manualClock()
+  const fake = fakeSdk()
+  const lines: string[] = []
+  const debug: string[] = []
+  const session = await openClaudeSession(baseDeps(fake.sdk, clock, {
+    host: { locale: getLang, debug: line => debug.push(line), stderr: line => lines.push(line) },
+  }))
+  try {
+    const previous = fake.queries[0]!
+    previous.params.options.stderr!('old-tail🙂')
+    await session.capabilities.auth!.reconnect()
+    const next = fake.queries[1]!
+    next.params.options.stderr!('new-first-line\n')
+    check('stderr: a replacement first line does not inherit the old partial',
+      JSON.stringify(lines) === JSON.stringify(['new-first-line']), lines)
+
+    // Model a retained callback: closing the query is not an assumed
+    // stderr EOF. Its continuation must stay with its own partial.
+    next.params.options.stderr!('new-part')
+    previous.params.options.stderr!('-old-end\nold-late-line\n')
+    check('stderr: late old callbacks complete only the old lines',
+      JSON.stringify(lines) === JSON.stringify(['new-first-line', 'old-tail🙂-old-end', 'old-late-line']), lines)
+    next.params.options.stderr!('ial\n')
+    check('stderr: the replacement partial survives interleaved old callbacks',
+      JSON.stringify(lines) === JSON.stringify(['new-first-line', 'old-tail🙂-old-end', 'old-late-line', 'new-partial']), lines)
+    check('stderr: debug and the host receive each complete line once',
+      JSON.stringify(debug.filter(line => line.startsWith('[claude-stderr] '))) === JSON.stringify(lines.map(line => `[claude-stderr] ${line}`)), debug)
+  } finally {
+    await session.dispose()
+  }
 }
 
 // ── submit placements ─────────────────────────────────────────────────
