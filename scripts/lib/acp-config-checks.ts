@@ -7,6 +7,7 @@ import type { BackendHost } from '../../src/agent/backend.js'
 import type { AgentEvent } from '../../src/agent/events.js'
 import type { AgentSession } from '../../src/agent/session.js'
 import { createAcpBackend } from '../../src/backends/acp/backend.js'
+import { AcpConfig } from '../../src/backends/acp/config.js'
 
 const FAKE_AGENT = String.raw`
 const fs = require('node:fs')
@@ -165,6 +166,31 @@ export async function verifyAcpConfig(): Promise<number> {
     }
   }
   try {
+    // A later setup response may omit fields already observed while loading.
+    const seeded = new AcpConfig(async () => { throw new Error('unexpected request') }, () => undefined)
+    seeded.seed({
+      modes: { currentModeId: 'loaded', availableModes: [{ id: 'loaded', name: 'Loaded' }, { id: 'late-load', name: 'Late load' }] },
+      models: { currentModelId: 'loaded-model', availableModels: [{ modelId: 'loaded-model', name: 'Loaded model' }] },
+    })
+    seeded.update({ sessionUpdate: 'current_mode_update', currentModeId: 'late-load' })
+    seeded.seed({})
+    ok(seeded.modes?.current() === 'late-load' && seeded.modes.list().length === 2, 'omitted setup modes retain the selector and later observed current mode')
+    ok(seeded.models?.current().model === 'loaded-model' && (await seeded.models.list()).length === 1, 'omitted setup models retain the loaded model and catalog')
+    seeded.seed({ modes: null })
+    ok(seeded.modes === undefined && seeded.models?.current().model === 'loaded-model', 'explicit null modes withdraw that selector without clearing omitted models')
+    seeded.seed({ modes: { currentModeId: 'resumed', availableModes: [{ id: 'resumed', name: 'Resumed' }] } })
+    ok(seeded.modes?.current() === 'resumed' && seeded.models?.current().model === 'loaded-model', 'a newly supplied mode snapshot replaces the prior observation')
+    seeded.seed({ models: null })
+    ok(seeded.models === undefined && seeded.model === 'loaded-model' && seeded.modes?.current() === 'resumed', 'explicit null models withdraw the selector while the observed model identity remains known')
+    seeded.seed({ models: { currentModelId: 'resumed-model', availableModels: [{ modelId: 'resumed-model', name: 'Resumed model' }] } })
+    ok(seeded.models?.current().model === 'resumed-model' && seeded.modes?.current() === 'resumed', 'a new model snapshot replaces the model without clearing omitted modes')
+    seeded.seed({ configOptions: [{ id: 'policy', name: 'Policy', type: 'select', category: 'mode', currentValue: 'configured', options: [{ value: 'configured', name: 'Configured' }] }] })
+    seeded.seed({})
+    ok(seeded.modes?.current() === 'configured' && seeded.models === undefined, 'omitted fields do not leave the preferred config path')
+    seeded.seed({ configOptions: [] })
+    seeded.seed({})
+    ok(seeded.modes === undefined && seeded.models === undefined, 'an empty config snapshot is not undone by a later omitted snapshot')
+
     const current = await open('configured')
     const caps = current.session.capabilities
     ok(caps.modes?.current() === 'review' && caps.modes.list()[0]?.description === 'Read first', 'config modes supersede legacy modes and keep descriptions')

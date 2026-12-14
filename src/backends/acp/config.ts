@@ -43,8 +43,9 @@ export class AcpConfig {
   get model(): string | undefined { return this.modelId }
 
   seed(state: AcpSessionState): readonly AgentEvent[] {
-    this.legacyModes = state.modes
-    this.legacyModels = state.models
+    // A later setup response may omit previously observed selectors.
+    if (state.modes !== undefined) this.legacyModes = state.modes
+    if (state.models !== undefined) this.legacyModels = state.models
     this.modeId = state.modes?.currentModeId ?? this.modeId
     this.modelId = state.models?.currentModelId ?? this.modelId
     const events = this.replace(state.configOptions, 'resume')
