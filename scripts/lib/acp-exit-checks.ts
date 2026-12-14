@@ -28,6 +28,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   if (m.id === 701 && m.method === undefined) return process.exit(7)
   if (m.method === 'initialize') return send([{ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } }])
   if (m.method === 'session/new') return send([{ id: m.id, result: { sessionId: 'exit-admission' } }])
+  if (m.method === 'session/prompt' && process.env.ACP_EXIT_MODE === 'dispose-on-permission') return send([710, 711].map(id => ({ id, method: 'session/request_permission', params: {
+    sessionId: 'exit-admission', toolCall: { toolCallId: 'permission-' + id }, options: [{ optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+  } })))
   if (m.method === 'session/prompt') return send([{ id: m.id, result: { stopReason: 'end_turn' } }, { id: 700, method: '_barrier', params: {} }])
 })
 `
@@ -136,6 +139,36 @@ export async function verifyAcpExitAdmission(): Promise<number> {
       check(!receipt.accepted && receipt.reason === 'disposed', 'synchronous disposal during the input event prevents the subsequent wire request')
       check(!reentrant.trace().some(row => row.method === 'session/prompt'), 'synchronous disposal never sends the prepared prompt')
     } finally { await reentrant.session.dispose() }
+
+    const permission = await open('dispose-on-permission')
+    try {
+      const requests: AgentEvent[] = []
+      let first!: () => void
+      const requested = new Promise<void>(resolve => { first = resolve })
+      let observed!: () => void
+      const afterRequest = new Promise<void>(resolve => { observed = resolve })
+      let disposing: Promise<void> | undefined
+      permission.session.subscribe(batch => {
+        for (const event of batch) {
+          if (event.type !== 'permission.request') continue
+          requests.push(event)
+          disposing ??= permission.session.dispose()
+          queueMicrotask(() => {
+            check(permission.session.status === 'disposed', 'the permission handler cannot revive status after its listener disposes')
+            check(permission.session.capabilities.permissions!.pending().length === 0, 'a same-batch permission after disposal is not parked until process exit')
+            observed()
+          })
+          first()
+        }
+      })
+      await permission.session.submit({ text: 'dispose during permission', clientMessageId: 'dispose-on-permission' }, 'turn')
+      await requested
+      await afterRequest
+      await disposing
+      check(permission.session.status === 'disposed', 'synchronous disposal during permission.request cannot revive the session status')
+      check(permission.session.capabilities.permissions!.pending().length === 0, 'a permission received after synchronous disposal cannot remain pending')
+      check(requests.length === 1, 'only the request before disposal is presented')
+    } finally { await permission.session.dispose() }
 
     assert.deepEqual(failures, [], 'ACP exit admission failures')
     return checks

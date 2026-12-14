@@ -57,7 +57,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     for (const listener of listeners) listener(events, { replay: false, wake })
   }
   const setStatus = (next: AgentSessionStatus): void => {
-    if (next === status) return
+    if (next === status || status === 'disposed') return
     status = next
     if (next !== 'starting') emit([{ type: 'session.status', status: next }])
   }
@@ -72,6 +72,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     request(method, params) {
       if (method !== 'session/request_permission') return Promise.reject(new AcpRpcError(-32601, `${method} is not supported by this client`))
+      if (status === 'disposed') return Promise.resolve({ outcome: { outcome: 'cancelled' } })
       const request = params as AcpPermissionRequest
       const requestId = `${request.toolCall.toolCallId}:${++permissionSeq}`
       return new Promise<{ outcome: AcpPermissionOutcome }>(resolve => {
@@ -84,20 +85,25 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     },
     stderr: line => host.stderr?.(line) ?? host.debug(`${backendId}: ${line}`),
     exit(info) {
-      settleAll()
       if (status === 'disposed') return
+      // Close admission before any consumer can re-enter through final events.
+      // Keep the terminal marker last, so teardown cannot hide tool results.
+      status = 'disposed'
       const message = info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`
-      emit([...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }])
-      setStatus('disposed')
+      emit([...settleAll(), ...translator.promptFailed(message), { type: 'notice', level: 'error', text: message }, { type: 'session.status', status: 'disposed' }])
     },
   })
 
-  function settleAll(): void {
+  const closed = (): boolean => status === 'disposed' || !connection.alive
+
+  function settleAll(): AgentEvent[] {
+    const events: AgentEvent[] = []
     for (const [requestId, pending] of permissions) {
       pending.settle({ outcome: 'cancelled' })
-      emit([{ type: 'permission.settled', requestId, outcome: 'cancelled' }])
+      events.push({ type: 'permission.settled', requestId, outcome: 'cancelled' })
     }
     permissions.clear()
+    return events
   }
 
   let init: AcpInitializeResult
@@ -209,7 +215,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       return () => { listeners.delete(listener) }
     },
     async submit(input: AgentInput, placement: SubmitPlacement) {
-      if (status === 'disposed') return { accepted: false, reason: 'disposed', dropped: true }
+      if (closed()) return { accepted: false, reason: 'disposed', dropped: true }
       if (status !== 'idle' || placement === 'steer' || placement === 'followup') return { accepted: false, reason: 'busy', dropped: true }
       // Claim the session before the first await, so a second submission in
       // the same tick is refused too.
@@ -221,11 +227,13 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         if (status === 'running') status = 'idle'
         return { accepted: false, reason: errorText(error), dropped: true }
       }
+      if (closed()) return { accepted: false, reason: 'disposed', dropped: true }
       const blocks: readonly ContentBlockView[] = input.blocks ?? [{ type: 'text', text: input.text }]
       emit([...translator.userPrompt(input.clientMessageId, input.text, blocks), { type: 'session.status', status: 'running' }])
+      if (closed()) return { accepted: false, reason: 'disposed', dropped: true }
       // The session is idle again by the time a listener sees `turn.end`.
       const finish = (events: readonly AgentEvent[]): void => {
-        settleAll()
+        emit(settleAll())
         if (status === 'disposed') return emit(events)
         status = 'idle'
         emit([...events, { type: 'session.status', status: 'idle' }])
@@ -239,14 +247,14 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     cancel(_cause: CancelCause): Promise<CancelReceipt> {
       if (status === 'running' || status === 'requires-action') {
         connection.notify('session/cancel', { sessionId })
-        settleAll()
+        emit(settleAll())
       }
       return Promise.resolve({ stillQueued: [], outcome: 'confirmed' })
     },
     async dispose() {
       if (status === 'disposed') return
-      settleAll()
       status = 'disposed'
+      emit(settleAll())
       listeners.clear()
       await connection.close()
     },
