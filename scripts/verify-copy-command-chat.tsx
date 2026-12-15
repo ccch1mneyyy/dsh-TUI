@@ -248,7 +248,23 @@ check('/copy 2 restores a folded reply across frozen snapshots in one call and s
   if (submitCalls !== 0) throw new Error(`expected submitCalls === 0, got ${submitCalls}`)
 })
 
-// --- 3. Late notify after ChannelUi lifetime ended must not reject unhandled ---
+// --- 3. Bad argument toast hints the `/copy N` form ---
+stdin.write('/copy nope\r')
+const hitUsage = await settled(
+  () => channel.notifications.at(-1)?.text === t('copy-usage'),
+  { timeoutMs: 4000 },
+)
+
+check('invalid /copy argument toast hints the /copy N usage', () => {
+  if (!hitUsage) throw new Error('usage toast not shown within 4s')
+  const text = channel.notifications.at(-1)?.text ?? ''
+  if (!text.includes('/copy [N]') || !text.includes('/copy 2')) {
+    throw new Error(`usage toast does not hint /copy N: ${JSON.stringify(text)}`)
+  }
+  if (submitCalls !== 0) throw new Error(`expected submitCalls === 0, got ${submitCalls}`)
+})
+
+// --- 4. Late notify after ChannelUi lifetime ended must not reject unhandled ---
 notifyLifetimeEnded = true
 stdin.write('/copy\r')
 
