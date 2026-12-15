@@ -68,7 +68,7 @@ export const OPTION_POLICY = {
   maxBudgetUsd: 'omit',
   taskBudget: 'omit',
   mcpServers: 'set',
-  mcpServersDelivery: 'omit', // the SDK's initialize default
+  mcpServersDelivery: 'set', // argv when the host's servers carry nothing private (buildQueryOptions)
   model: 'set', // the persisted `/model` choice
   outputFormat: 'omit',
   pathToClaudeCodeExecutable: 'set',
@@ -268,6 +268,10 @@ export function buildQueryOptions(input: ProfileInput): Options {
     tools: { type: 'preset', preset: 'claude_code' },
     ...(input.mcpServers?.length ? {
       mcpServers: Object.fromEntries(input.mcpServers.map(({ name, command, args, env }) => [name, { type: 'stdio' as const, command, args: [...args], env }])),
+      // Claude Code before 2.1.326 reads servers from its command line only, and the
+      // SDK ends the session otherwise. Other users of the machine can read that line,
+      // so a server that carries environment still goes the private way.
+      ...(input.mcpServers.every(server => server.env === undefined) ? { mcpServersDelivery: 'argv' as const } : {}),
     } : {}),
     // Additive + pre-approval only (see TODO_PANEL_TOOLS): the preset above
     // stays the base set; this frees the todo-panel family from approval

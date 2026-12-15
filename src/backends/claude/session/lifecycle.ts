@@ -302,6 +302,9 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
       flagSettings?.dispose()
       throw error
     }
+    // The CLI may refuse to start before the handshake below listens; that must reach
+    // whoever opens the session, not end this process as an unhandled rejection.
+    void query.initializationResult().catch(() => {})
     return { inbox, abortController, query, ...(flagSettings === undefined ? {} : { flagSettings }), consumer: Promise.resolve() }
   }
   let run = startRun(resumed)
