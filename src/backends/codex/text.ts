@@ -57,6 +57,7 @@ const texts = {
   'codex-turn-failed': { zh: '回合失败', en: 'The turn failed' },
   'codex-turn-start-failed': { zh: 'Codex 没有接受这条消息：{{err}}', en: 'Codex did not take this message: {{err}}' },
   'codex-steer-fallback': { zh: '当前回合无法插话，这条消息会在回合结束后发送', en: 'The running turn cannot take this message now; it will be sent when the turn ends' },
+  'codex-steer-unconfirmed': { zh: '无法确认 Codex 是否接受了这次插话，未自动重发：{{err}}', en: 'Could not confirm whether Codex accepted this steer; it was not automatically resent: {{err}}' },
   'codex-cancel-forced': { zh: '中断 15 秒未得到确认，已在本地结束本回合', en: 'The interrupt was not confirmed within 15s; the turn was closed here' },
   'codex-session-closed': { zh: 'Codex 会话已关闭', en: 'The Codex session is closed' },
   'codex-retrying': { zh: '请求失败，Codex 正在重试：{{message}}', en: 'The request failed; Codex is retrying: {{message}}' },

@@ -432,9 +432,15 @@ interface CodexSessionState {
 | placement | 空闲 | 回合进行中 |
 | --- | --- | --- |
 | `turn` | `turn/start` | 当作 `followup` |
-| `steer` | `turn/start` | `turn/steer{expectedTurnId: activeTurnId}`；失败码为 `activeTurnNotSteerable`（`codexErrorInfo`）或 turn 已变 → 降级为 `followup` 并 `notice` 一次 |
+| `steer` | `turn/start` | `turn/steer{expectedTurnId: activeTurnId}`；仍在本会话跟踪的输入收到 JSON-RPC `-32600` / `-32602` 明确拒绝 → 降级为 `followup` 并 `notice` 一次 |
 | `followup` | `turn/start` | 入客户端队列，`pending.changed` 显示；`turn/completed` 后按 FIFO 逐个 `turn/start`（一次只发一个，等它的 `turn/started` 再发下一个前不再发） |
 | `now` | `turn/start` | `turn/interrupt`，等 `turn/completed` 后 `turn/start`（等待上限见下方"强制收尾"） |
+
+`turn/steer` 的拒绝分类依据固定公开 Codex 0.177.4 路径：`-32600` / `-32602` 在接纳前拒绝；
+不从 `codexErrorInfo` 或错误文字猜测。超时、断线、internal 与其它错误均保留结果不确定，
+不自动排队或标为 `dropped`。仍跟踪的 pending 只移除一次；断线已移除的项不重复结算。
+若同一 client ID 的用户回显已认领输入，迟到的错误不撤销该事实。此规则不改普通
+`turn/start` 或用户主动取消后的既有队列语义。
 
 **队列顺序**（**评审修订**）：`now` 项 → 被这次中断丢弃、按 `user` 取消语义重新排队的 steer →
 其余 followup。`now` 永远是中断后发出的第一个回合。
@@ -868,7 +874,7 @@ catalog 的 `snapshotKey` 走 codex 自己的家目录（`codexHomeDir()` + `COD
 - 每题一个面板，`questionId` 用 Codex 稳定问题标识（F32）；有建议答案时首项
   `defaultSelected`，自由输入始终可用（上游工具规约：建议答案按展示顺序、首个默认预选，
   自由输入由 UI 自带）。
-- 应答经 `input.submit(..., 'steer')` 送回（§5.7）：`turn/steer` 被拒时输入队列自行降级为
+- 应答经 `input.submit(..., 'steer')` 送回（§5.7）：`turn/steer` 明确拒绝时输入队列自行降级为
   下一回合的排队 follow-up；`turn/start` 失败时报 notice、结算旧 requestId 并以新 id 重开
   该题，面板可重试。
 - 撤回时机与阻塞问卷不同：回合结束、连接断开、清空上下文/换 thread、`cancel` 的
@@ -1114,7 +1120,7 @@ catalog 的 `snapshotKey` 走 codex 自己的家目录（`codexHomeDir()` + `COD
 | `usageLimitExceeded` / `rateLimitExceeded` | warning notice，含最近 `rateLimits` 的重置时间 |
 | `contextWindowExceeded` | error notice 建议 `/compact` |
 | `serverOverloaded` / `httpConnectionFailed` / `responseStream*` | `willRetry` 期间 retry notice（同 key 覆盖）；最终失败 → turn.end error |
-| `activeTurnNotSteerable` | steer 降级 followup（§5.7） |
+| `activeTurnNotSteerable` | 仅随明确的 steer 协议拒绝降级 followup（§5.7），不单凭该文本/字段重发 |
 | `sandboxError` | error notice；Linux 且无 bubblewrap 时附安装提示 |
 | `cyberPolicy` / `misalignmentPolicyViolation` | error notice 原文 |
 | JSON-RPC `-32601`（方法不存在） | 对应能力关闭 + 一次 notice「当前 Codex 版本不支持 X，请升级」 |

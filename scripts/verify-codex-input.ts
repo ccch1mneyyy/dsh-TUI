@@ -17,6 +17,7 @@ import { setLang } from '../src/i18n.js'
 import { codexText } from '../src/backends/codex/text.js'
 import { FakeRpcError, NO_REPLY } from './lib/codex-fake-app-server.js'
 import { CWD, openHarness, THREAD, threadAnswer, tick } from './lib/codex-session-harness.js'
+import { settled } from './lib/term-test.mjs'
 
 setLang('en')
 let passed = 0
@@ -48,11 +49,19 @@ const of = <T extends AgentEvent['type']>(events: readonly AgentEvent[], type: T
   await h.session.submit(input('q1', 'first queued'), 'followup')
   await h.session.submit(input('q2', 'second queued'), 'turn')
   check('running: followup / turn wait in the client queue', h.sent('turn/start').length === 1)
-  await h.session.submit(input('s1', 'steer me'), 'steer')
+  h.fake.on('turn/steer', () => NO_REPLY)
+  const steering = h.session.submit(input('s1', 'steer me'), 'steer')
+  const steerRequest = await h.fake.waitForRequest('turn/steer')
   const steer = h.sent('turn/steer')[0]!
   check('running: steer → turn/steer with the expected turn id and client id', steer.expectedTurnId === 'turn-1' && steer.clientUserMessageId === 's1')
   await h.notify('item/started', { turnId: 'turn-1', item: { type: 'userMessage', id: 'item-s1', clientId: 's1', content: [{ type: 'text', text: 'steer me', text_elements: [] }] } })
   check('a steer is claimed when its user message arrives (F10)', of(h.events(), 'pending.changed').some(event => event.claimed?.[0] === 's1') && of(h.events(), 'user.message').some(event => event.id === 's1'))
+  h.fake.replyError(steerRequest.id, -32603, 'steer reply lost after input echo')
+  const steered = await steering
+  check('an echoed steer remains accepted after a late error, without fallback or another settlement', steered.accepted
+    && of(h.events(), 'pending.changed').filter(event => event.claimed?.includes('s1')).length === 1
+    && !of(h.events(), 'pending.changed').some(event => event.discarded?.includes('s1') || event.dropped?.includes('s1'))
+    && !of(h.events(), 'notice').some(event => event.text === codexText('codex-steer-fallback')))
   await h.completeTurn('turn-1')
   await tick()
   const starts = h.sent('turn/start')
@@ -63,7 +72,7 @@ const of = <T extends AgentEvent['type']>(events: readonly AgentEvent[], type: T
   check('FIFO: the next one follows the next completion', h.sent('turn/start').length === 3 && h.sent('turn/start')[2]!.clientUserMessageId === 'q2')
   await h.startTurn('turn-3', 'q2', 'second queued')
   // A refused steer falls back to the queue, said once.
-  h.fake.on('turn/steer', () => { throw new FakeRpcError(-32600, 'cannot steer a compact turn') })
+  h.fake.on('turn/steer', params => { throw new FakeRpcError(params.clientUserMessageId === 's3' ? -32602 : -32600, 'cannot steer a compact turn') })
   await h.session.submit(input('s2', 'late steer'), 'steer')
   await h.session.submit(input('s3', 'another'), 'steer')
   check('a refused steer queues as a follow-up, with one notice', of(h.events(), 'notice').filter(event => event.text === codexText('codex-steer-fallback')).length === 1)
@@ -486,6 +495,48 @@ for (const forced of [false, true]) {
   check('restore: the thread is resumed on the new child', h.fake.requests.filter(request => request.method === 'thread/resume' && request.generation === 2).length === 1)
   check('restore: a reconnected notice and the queue drains', of(h.events(), 'notice').some(event => event.text === codexText('codex-reconnected')) && h.sent('turn/start').at(-1)?.clientUserMessageId === 'q1')
   await h.session.dispose()
+}
+
+{
+  const h = await openHarness()
+  try {
+    await h.session.submit(input('initial', 'original turn'), 'followup')
+    await h.startTurn('turn-1', 'initial', 'original turn')
+    h.fake.on('turn/steer', () => NO_REPLY)
+    const steering = h.session.submit(input('steer-once', 'single steered request'), 'steer')
+    await h.fake.waitForRequest('turn/steer')
+    // The server consumed the steer, but neither its reply nor user echo
+    // arrived before disconnect. Native recovery establishes consumption.
+    h.fake.on('thread/resume', () => threadAnswer({ initialTurnsPage: { data: [{
+      id: 'turn-1', status: 'completed', itemsView: 'full', error: null,
+      items: [
+        { type: 'userMessage', id: 'item-initial', clientId: 'initial', content: [{ type: 'text', text: 'original turn', text_elements: [] }] },
+        { type: 'userMessage', id: 'item-steer', clientId: 'steer-once', content: [{ type: 'text', text: 'single steered request', text_elements: [] }] },
+      ],
+    }], nextCursor: null } }))
+    h.fake.crash({ code: 9 })
+    const result = await steering
+    h.clock.advance(500)
+    await h.hub.ready
+    check('lost steer reply: recovery shows the consumed input once', await settled(() =>
+      of(h.events(), 'notice').some(event => event.text === codexText('codex-reconnected'))
+      && of(h.events(), 'user.message').filter(event => event.id === 'steer-once').length === 1))
+    // Let the existing fake's refresh RPC microtasks reach the queue drain.
+    await tick()
+    await tick()
+    check('lost steer reply: native recovery does not automatically resend the same input',
+      h.sent('turn/steer').length === 1 && h.sent('turn/start').length === 1,
+      h.fake.requests.filter(request => request.method === 'turn/start' || request.method === 'turn/steer'))
+    check('lost steer reply: the receipt remains uncertain, not a definite rejection',
+      !result.accepted && result.dropped !== true && result.reason !== undefined, result)
+    check('lost steer reply: connection loss settles its pending input once without holding it for retry',
+      of(h.events(), 'pending.changed').flatMap(event => event.discarded ?? []).filter(id => id === 'steer-once').length === 1
+      && !of(h.events(), 'pending.changed').some(event => event.dropped?.includes('steer-once')),
+      of(h.events(), 'pending.changed'))
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
 }
 
 // ── resume: the replay seed and continued numbering ────────────────────
