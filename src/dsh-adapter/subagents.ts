@@ -2,8 +2,8 @@ import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { addUsageToCostBuckets, cloneCostBuckets, emptyCostBuckets, isDeepSeekOfficialProvider, isPeakHour, priceForModel } from '../deepseekPricing.js'
 import { toolResultPayload } from './compat/messages.js'
 import { preview, toolFailureText } from './channel/transcript.js'
-import type { CostTokenBuckets, SubagentCostEntry, SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenUsage } from '../adapter/ports/channel-view.js'
-export type { SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenUsage, SubagentCostEntry } from '../adapter/ports/channel-view.js'
+import type { CostTokenBuckets, SubagentCostEntry, SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenTotals, SubagentTokenUsage } from '../adapter/ports/channel-view.js'
+export type { SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenTotals, SubagentTokenUsage, SubagentCostEntry } from '../adapter/ports/channel-view.js'
 
 
 const MAX_OUTPUT_EVENTS = 160
@@ -20,6 +20,42 @@ const MAX_EARLY_LABELS = 64
 export interface SubagentCostSnapshot {
   entries: SubagentCostEntry[]
   unpriced: CostTokenBuckets
+}
+
+/** One settled request's usage sample — the shape `setTokens` has always
+ *  accepted (live chunks and durable settlements both report it). */
+interface UsageSample {
+  inputTokens?: number
+  outputTokens?: number
+  input?: number
+  output?: number
+  total?: number
+  context?: number
+}
+
+/** The last `usage` chunk of a durable Assistant settlement. A failed/retried
+ *  `assistant/attempt` carries its usage only in the stream records, never on
+ *  the event itself (same source the host tokenUsage projection reads). */
+function lastStreamUsage(stream: unknown): UsageSample | undefined {
+  if (!Array.isArray(stream)) return undefined
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const record = stream[index]
+    if (record === null || typeof record !== 'object') continue
+    const chunk = (record as { type?: unknown; chunk?: { type?: unknown; usage?: unknown } }).chunk
+    if ((record as { type?: unknown }).type !== 'chunk' || chunk === null || typeof chunk !== 'object') continue
+    if (chunk.type !== 'usage' || chunk.usage === null || typeof chunk.usage !== 'object') continue
+    return chunk.usage as UsageSample
+  }
+  return undefined
+}
+
+/** Same totals (feed and snapshot deliver the same key repeatedly). */
+function sameTokenTotals(left: SubagentTokenTotals, right: SubagentTokenTotals): boolean {
+  return left.input === right.input
+    && left.output === right.output
+    && left.cacheRead === right.cacheRead
+    && left.cacheWrite === right.cacheWrite
+    && left.total === right.total
 }
 
 interface AssistantOutputStream {
@@ -49,6 +85,11 @@ export class SubagentActivityStore {
   private costUnpriced = emptyCostBuckets()
   /** 每个 agent 已消费的最大 durable 事件 seq（同一事件重投不重复计费）。 */
   private costSeq = new Map<string, number>()
+  /** 每个 agent 最近一次请求样本所在的 (turn, step)：replacement slot 由
+   *  `llm/retry-started` 关闭（宿主 tokenUsage 投影的 last 语义）。 */
+  private lastUsageAt = new Map<string, { turn?: number; step?: number }>()
+  /** 最近一次请求样本已消费的最大 durable seq：重投的事件不重复消费。 */
+  private lastUsageSeq = new Map<string, number>()
   /** 描述的来源。spawn 首帧的描述来自一条**无身份**的 FIFO 队列（并发派发
    *  时可能是别的 child 的），只有 childId-keyed 的权威 label
    *  （`subagent/catalog`、子会话 `subagent/descriptor`）能定案：`bound`
@@ -103,6 +144,7 @@ export class SubagentActivityStore {
         local: info.local,
         parentSessionId: info.parentSessionId,
         sessionId: info.sessionId,
+        hostMetered: true,
         output: [],
         outputEvents: [],
         settledRuns: [],
@@ -136,6 +178,8 @@ export class SubagentActivityStore {
       existing.outputEvents = []
       existing.toolCalls = []
       existing.tokens = undefined
+      // 累计属于子会话（跨 run），不随 runId 清空；last 槽位重新开始。
+      this.lastUsageAt.delete(agentId)
       existing.description = settled ?? existing.description
       if (settled !== undefined) this.descriptionSource.set(agentId, source)
       existing.local = info.local ?? existing.local
@@ -230,6 +274,7 @@ export class SubagentActivityStore {
       status: info.live ? 'running' : 'unknown',
       startedAt: info.childCreatedAt ?? Date.now(),
       sessionId: agentId,
+      hostMetered: true,
       ...(info.mode === undefined ? {} : { mode: info.mode }),
       output: [],
       outputEvents: [],
@@ -375,8 +420,10 @@ export class SubagentActivityStore {
       }
       case 'assistant/message': {
         if (Array.isArray(data.stream)) this.settleAssistant(agentId, data.message?.content, data.turn, data.step, ev.seq)
+        // 与宿主 usageOf 同源：事件自带 usage 优先，其次 stream 里的最后一个。
+        const sample = data.usage ?? lastStreamUsage(data.stream)
+        if (sample !== undefined) this.foldLastUsage(agentId, sample, data.turn, data.step, ev.seq)
         if (data.usage) {
-          this.setTokens(agentId, data.usage)
           // durable usage 才进费用累计：live assistant/chunk 的 usage 只更新
           // 展示 token（见 setTokens 调用点），两路同时到达也只计这一路。
           this.accumulateCost(agentId, data.usage, ev.time, ev.seq)
@@ -389,6 +436,12 @@ export class SubagentActivityStore {
         if (stream !== undefined && attempt !== undefined && (attempt.turn === undefined || (attempt.turn === data.turn && attempt.step === data.step))) {
           this.restoreAttempt(agentId, stream)
         }
+        const sample = lastStreamUsage(data.stream)
+        if (sample !== undefined) this.foldLastUsage(agentId, sample, data.turn, data.step, ev.seq)
+        break
+      }
+      case 'llm/retry-started': {
+        this.clearLastUsageOnRetry(agentId, data.turn, data.step, ev.seq)
         break
       }
       case 'tool/call': {
@@ -453,13 +506,71 @@ export class SubagentActivityStore {
     this.notify()
   }
 
-  setTokens(agentId: string, usage: { inputTokens?: number; outputTokens?: number; input?: number; output?: number; total?: number; context?: number }): void {
+  setTokens(agentId: string, usage: UsageSample): void {
     const state = this.states.get(agentId)
-    if (!state) return
+    if (!state || !this.applyTokens(state, usage)) return
+    this.notify()
+  }
+
+  /** 把一次用量样本写进 last（保留 live 帧带来的 context）；无字段不写。 */
+  private applyTokens(state: SubagentState, usage: UsageSample): boolean {
     const input = usage.input ?? usage.inputTokens
     const output = usage.output ?? usage.outputTokens
-    if (input === undefined && output === undefined && usage.total === undefined) return
+    if (input === undefined && output === undefined && usage.total === undefined) return false
     state.tokens = { ...state.tokens, input, output, total: usage.total ?? ((input ?? 0) + (output ?? 0) || undefined) }
+    return true
+  }
+
+  /** 写入宿主 tokenUsage 投影的累计值。feed 与绑定快照会先后送来同一笔，
+   *  同值不重复 emit。 */
+  setCumulativeTokens(agentId: string, totals: SubagentTokenTotals | undefined): void {
+    const state = this.states.get(agentId)
+    if (state === undefined) return
+    const current = state.cumulativeTokens
+    if (totals === undefined) {
+      if (current === undefined) return
+      state.cumulativeTokens = undefined
+      this.notify()
+      return
+    }
+    if (current !== undefined && sameTokenTotals(current, totals)) return
+    state.cumulativeTokens = { ...totals }
+    this.notify()
+  }
+
+  /** durable 结算的 last 样本：同一 (turn, step) 替换该位置的样本，并按
+   *  (agent, seq) 去重，重复投递的事件不得改写读数。 */
+  private foldLastUsage(agentId: string, usage: UsageSample, turn: unknown, step: unknown, seq: unknown): void {
+    const state = this.states.get(agentId)
+    if (state === undefined) return
+    if (typeof seq === 'number') {
+      const consumed = this.lastUsageSeq.get(agentId)
+      if (consumed !== undefined && seq <= consumed) return
+      this.lastUsageSeq.set(agentId, seq)
+    }
+    if (!this.applyTokens(state, usage)) return
+    this.lastUsageAt.set(agentId, {
+      ...(typeof turn === 'number' ? { turn } : {}),
+      ...(typeof step === 'number' ? { step } : {}),
+    })
+    this.notify()
+  }
+
+  /** llm/retry-started 关闭同一 (turn, step) 的 replacement slot：被放弃的
+   *  尝试样本将被重试请求替换，不能继续充当“最近一次请求”。 */
+  private clearLastUsageOnRetry(agentId: string, turn: unknown, step: unknown, seq: unknown): void {
+    const state = this.states.get(agentId)
+    if (state === undefined) return
+    if (typeof seq === 'number') {
+      const consumed = this.lastUsageSeq.get(agentId)
+      if (consumed !== undefined && seq <= consumed) return
+      this.lastUsageSeq.set(agentId, seq)
+    }
+    const at = this.lastUsageAt.get(agentId)
+    if (at === undefined || at.turn !== turn || at.step !== step) return
+    this.lastUsageAt.delete(agentId)
+    if (state.tokens === undefined) return
+    state.tokens = undefined
     this.notify()
   }
 
@@ -583,12 +694,14 @@ export class SubagentActivityStore {
     this.costByModel.clear()
     this.costUnpriced = emptyCostBuckets()
     this.costSeq.clear()
+    this.lastUsageAt.clear()
+    this.lastUsageSeq.clear()
     this.descriptionSource.clear()
     this.earlyLabels.clear()
     this.notify()
   }
 
-  snapshot(): SubagentState[] { return Array.from(this.states.values()).map(state => ({ ...state, output: [...state.output], outputEvents: [...state.outputEvents], toolCalls: state.toolCalls.map(tool => ({ ...tool })), tokens: state.tokens ? { ...state.tokens } : undefined, settledRuns: state.settledRuns?.map(run => ({ ...run })) })) }
+  snapshot(): SubagentState[] { return Array.from(this.states.values()).map(state => ({ ...state, output: [...state.output], outputEvents: [...state.outputEvents], toolCalls: state.toolCalls.map(tool => ({ ...tool })), tokens: state.tokens ? { ...state.tokens } : undefined, cumulativeTokens: state.cumulativeTokens ? { ...state.cumulativeTokens } : undefined, settledRuns: state.settledRuns?.map(run => ({ ...run })) })) }
   get(agentId: string): SubagentState | undefined { return this.snapshot().find(state => state.agentId === agentId) }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener) }
   private notify(): void { for (const listener of this.listeners) listener() }

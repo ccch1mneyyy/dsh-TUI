@@ -4,8 +4,8 @@ import { markChannelReadDirty } from '../../adapter/channel/read-view.js'
 import { agentMessageFailureOf, agentMessageTextOf, agentRelaySourceOf, foldAgentMessage } from '../../agent/messages.js'
 import { SubagentActivityStore, type SubagentState } from '../subagents.js'
 import type { SubagentTranscriptPage, SubagentTranscriptWindow } from '../../agent/capabilities.js'
-import type { AgentIdentity, AgentMessageControl, AgentMessageSubmitInput, AgentMessageSubmitResult, AgentMessageView } from '../../adapter/ports/channel-view.js'
-import type { ChannelState, ChatRow, SubagentControl, SubagentRow } from './types.js'
+import type { AgentIdentity, AgentMessageControl, AgentMessageSubmitInput, AgentMessageSubmitResult, AgentMessageView, SubagentTokenTotals, SubagentTokenUsage } from '../../adapter/ports/channel-view.js'
+import type { ChannelState, ChatRow, SubagentControl, SubagentRow, SubagentTokenRequestScope } from './types.js'
 import { isSubagentToolName } from './projection-helpers.js'
 import { teamMailboxAsRelay } from '../compat/agent-team-0.2.0.js'
 import { teamMessageOf } from '../team-tools.js'
@@ -23,6 +23,42 @@ function relayTextOf(source: unknown, content: unknown): string {
  * consuming a later delegation's title without retaining unbounded text.
  */
 const MAX_PENDING_TASK_DESCRIPTIONS = 32
+
+/** The projection key the host token meter publishes (its client-visible
+ *  whole value is the four cumulative buckets). */
+export const TOKEN_USAGE_PROJECTION_KEY = 'tokenUsage'
+
+/** A cumulative token count on the wire: non-negative safe integer, else this
+ *  bucket is unknown. A malformed bucket is never read as 0 here; how an
+ *  incomplete value is treated belongs to the mapping below. */
+const tokenCountOf = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+
+/**
+ * Map the host `tokenUsage` wire value to this app's display totals.
+ *
+ * Structural copy of `@deepseek-ai/dsh-token-meter`'s `TokenUsageProjection`
+ * (four disjoint buckets, reasoning already inside `outputTokens`): the value
+ * is host data, so it is read and displayed, never folded here. `total` is the
+ * sum of the four. A value carrying no known bucket — absent, malformed, or a
+ * future shape — is `undefined` (the views render `—`, not 0). Once at least
+ * one bucket is known, the missing ones read as 0: the host wire always
+ * carries all four, so an incomplete value is malformed as a whole rather
+ * than partially readable.
+ * @param value - Raw projection value.
+ * @returns the display totals, or `undefined` when nothing usable is present.
+ */
+export function subagentTokenTotalsOf(value: unknown): SubagentTokenTotals | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const input = tokenCountOf(record.uncachedInputTokens)
+  const output = tokenCountOf(record.outputTokens)
+  const cacheRead = tokenCountOf(record.cacheReadTokens)
+  const cacheWrite = tokenCountOf(record.cacheWriteTokens)
+  if (input === undefined && output === undefined && cacheRead === undefined && cacheWrite === undefined) return undefined
+  const buckets = { input: input ?? 0, output: output ?? 0, cacheRead: cacheRead ?? 0, cacheWrite: cacheWrite ?? 0 }
+  return { ...buckets, total: buckets.input + buckets.output + buckets.cacheRead + buckets.cacheWrite }
+}
 
 type ProjectionState = Pick<ChannelState, 'rows' | 'subagents' | 'subagentCost' | 'emit' | 'emitStream'>
 
@@ -153,6 +189,24 @@ interface ProjectionDependencies {
    *  UI. The reader re-captures parent identity, binding generation and
    *  child ownership on every call, so a plain pass-through is fence-safe. */
   readChildTranscript?: (agentId: string, window?: SubagentTranscriptWindow) => Promise<SubagentTranscriptPage | null>
+  /** The host `tokenUsage` whole value for one live child Session
+   *  (`sessionProjections.snapshot(session, ['tokenUsage'])`). Read once at
+   *  link/start as the baseline the change feed cannot replay; the feed is
+   *  authoritative afterwards. Optional: a composition without the meter
+   *  simply shows `—`. */
+  tokenTotals?(session: unknown): SubagentTokenTotals | undefined
+  /** The host `tokenUsage` change feed, already mapped to display totals and
+   *  filtered to that key by the caller. Every delivery is routed by the
+   *  child session it names, so a sibling tree's value can never land here.
+   *  Returns the unsubscribe the projection's `dispose` calls. */
+  watchTokenUsage?(listener: (session: unknown, totals: SubagentTokenTotals) => void): () => void
+  /** Historical cumulative totals of a child with no live Session:
+   *  `sessionPersistence.stat` -> `sessionProjectionCache.cachedSnapshot(
+   *  header, ['tokenUsage'])`. Zero log reads; `undefined` = nothing to show. */
+  historicalTotals?(agentId: string): Promise<SubagentTokenTotals | undefined>
+  /** The last settled request of a child with no live Session, read from the
+   *  child log's bounded tail through the same fold the live path uses. */
+  historicalLast?(agentId: string): Promise<SubagentTokenUsage | undefined>
 }
 
 /**
@@ -174,6 +228,14 @@ export function createSubagentProjection(getState: () => ProjectionState, deps: 
   let active = make()
   let activeParent = deps.agent()
   let restored = false
+  /** One host feed for every parked reducer: each delivery is routed by the
+   *  child session it names, so an unowned session (a sibling tree, a peer
+   *  top-level session) finds no reducer and is dropped. */
+  const offTokenUsage = deps.watchTokenUsage?.((session, totals) => {
+    for (const projection of [...parked.values(), active]) {
+      if (projection.applyTokenTotals(session, totals)) return
+    }
+  })
 
   const childProjection = (id: string, parent?: object | null, parentSessionId?: string): Projection | undefined => {
     // rc.2 names the direct creator in the payload but dispatches on its
@@ -231,6 +293,9 @@ export function createSubagentProjection(getState: () => ProjectionState, deps: 
       let child: ReturnType<typeof deps.lookupChild>
       try { child = deps.lookupChild(saved.agentId) } catch { continue }
       if (child !== undefined && child.status !== 'running') active.store.patch(saved.agentId, { status: 'unknown' })
+      // The feed only reports CHANGES: a resumed child whose totals were last
+      // written before this process started needs the bind snapshot.
+      active.syncTokenBaseline(saved.agentId)
     }
   }
   /**
@@ -268,6 +333,9 @@ export function createSubagentProjection(getState: () => ProjectionState, deps: 
     get pendingTaskDescriptions() { return active.pendingTaskDescriptions },
     control: {
       interrupt: (id: string) => active.control.interrupt(id),
+      // The view-triggered historical backfill: the views hold the
+      // current session's control, so it delegates to the active reducer.
+      requestTokens: (id: string, scope?: SubagentTokenRequestScope) => active.control.requestTokens?.(id, scope),
       // The shared transcript page source: the capability exists exactly
       // when the injected reader does.
       ...(deps.readChildTranscript === undefined ? {} : { history: deps.readChildTranscript }),
@@ -315,7 +383,12 @@ export function createSubagentProjection(getState: () => ProjectionState, deps: 
     dropRows: () => active.dropRows(),
     park, restore,
     forget(agent: Agent) { parked.delete(agent) },
-    dispose() { parked.clear(); active.reset() },
+    dispose() { offTokenUsage?.(); parked.clear(); active.reset() },
+    // The outgoing reducer is NOT reset here: a switch that keeps the previous
+    // Agent parks it first (`park`), and its store is exactly what the later
+    // `restore` re-activates. A switch that keeps nothing simply abandons the
+    // reference; its lifetime fence only fires on `dispose` (the whole
+    // projection is torn down).
     reset() { active = make(); activeParent = deps.agent(); restored = false; getState().subagents = []; getState().subagentCost = [] },
   }
 }
@@ -357,6 +430,12 @@ function createSessionSubagentProjection(
   /** Children that earned a transcript card (live discovery only). */
   const cardedIds = new Set<string>()
   let streamDirty = false
+  /** Lifetime fence for view-triggered historical reads: `dispose` retires
+   *  the whole projection, and a late answer must not write into its state. */
+  let live = true
+  /** One historical backfill per agent and scope. A miss is final, so a row
+   *  showing `—` never re-reads the cache/tail on every mount. */
+  const tokenBackfill = new Map<string, 'loading' | 'ready' | 'unavailable'>()
 
   const syncRows = (snapshot: readonly SubagentState[] = store.snapshot()): void => {
     const state = getState()
@@ -376,6 +455,8 @@ function createSessionSubagentProjection(
         status: sub.status, startedAt: sub.startedAt, completedAt: sub.completedAt,
         durationMs: sub.completedAt ? sub.completedAt - sub.startedAt : Date.now() - sub.startedAt,
         outputLines: sub.output.slice(-3), toolCalls: sub.toolCalls, tokens: sub.tokens,
+        cumulativeTokens: sub.cumulativeTokens,
+        hostMetered: sub.hostMetered,
         summary: sub.summary, stopReason: sub.stopReason, error: sub.error,
       }
       row.subagent = view
@@ -400,6 +481,103 @@ function createSessionSubagentProjection(
     if (!streamDirty) return false
     syncNow()
     return true
+  }
+  /** Refresh one tracked child's cumulative value from the host snapshot.
+   *  The change feed only reports changes, so a bind/start (or a resumed
+   *  session) needs this read to show totals that were last published before
+   *  this process started. A missing service or a throwing read is not fatal:
+   *  the row simply stays without a cumulative reading (`—`). */
+  const syncTokenBaseline = (agentId: string): void => {
+    if (deps.tokenTotals === undefined || !store.has(agentId)) return
+    let child: ReturnType<typeof deps.lookupChild>
+    try { child = deps.lookupChild(agentId) } catch { return }
+    const session = child?.session
+    if (session === undefined || session === null) return
+    let totals: SubagentTokenTotals | undefined
+    try { totals = deps.tokenTotals(session) } catch { return }
+    if (totals === undefined) return
+    store.setCumulativeTokens(agentId, totals)
+    syncNow()
+    getState().emit()
+  }
+  /** One host `tokenUsage` delivery, applied only to the reducer that owns
+   *  the child session it names. Returns whether it was owned here. */
+  const applyTokenTotals = (session: unknown, totals: SubagentTokenTotals): boolean => {
+    const agentId = store.getSubagentIdBySession(session)
+    if (agentId === undefined || !store.has(agentId)) return false
+    // `setCumulativeTokens` is already value-idempotent; a duplicate delivery
+    // (the bind snapshot followed by the same feed value) costs one sync only.
+    store.setCumulativeTokens(agentId, totals)
+    syncNow()
+    getState().emit()
+    return true
+  }
+  /** One backfill per agent and scope: a miss is final, a live reading that
+   *  lands while the read is in flight wins, and an answer that arrives after
+   *  this reducer is retired is dropped. */
+  const backfillTokens = <T>(
+    agentId: string,
+    scope: 'cumulative' | 'last',
+    read: (id: string) => Promise<T | undefined>,
+    apply: (value: T) => boolean,
+  ): void => {
+    if (!live) return
+    const key = `${scope}:${agentId}`
+    if (tokenBackfill.has(key)) return
+    tokenBackfill.set(key, 'loading')
+    void read(agentId).then(value => {
+      if (!live || !store.has(agentId)) return
+      if (value === undefined) {
+        tokenBackfill.set(key, 'unavailable')
+        return
+      }
+      if (!apply(value)) {
+        // The value lost to a newer reading or to a run that started mid-read:
+        // drop the dedupe entry so a later view can ask again.
+        tokenBackfill.delete(key)
+        return
+      }
+      tokenBackfill.set(key, 'ready')
+      syncNow()
+      getState().emit()
+    }, () => {
+      if (live) tokenBackfill.set(key, 'unavailable')
+    })
+  }
+  /** View-triggered historical cumulative backfill. */
+  const ensureTokenTotals = (agentId: string): void => {
+    const read = deps.historicalTotals
+    if (read === undefined) return
+    const state = store.get(agentId)
+    if (state === undefined || state.cumulativeTokens !== undefined) return
+    backfillTokens(agentId, 'cumulative', read, totals => {
+      // The read is async: a live feed delivery may have filled the field
+      // meanwhile, and the older history must not overwrite the newer reading.
+      // The cumulative spans runs by design, so a run that started mid-read
+      // does not reject it.
+      if (store.get(agentId)?.cumulativeTokens !== undefined) return false
+      store.setCumulativeTokens(agentId, totals)
+      return true
+    })
+  }
+  /** View-triggered historical last-request backfill (detail only). */
+  const ensureLastUsage = (agentId: string): void => {
+    const read = deps.historicalLast
+    if (read === undefined) return
+    const state = store.get(agentId)
+    if (state === undefined || state.tokens !== undefined) return
+    const run = state.runId
+    backfillTokens(agentId, 'last', read, sample => {
+      const current = store.get(agentId)
+      if (current?.tokens !== undefined) return false
+      if (current?.runId !== run) return false
+      store.setTokens(agentId, sample)
+      return true
+    })
+  }
+  const requestTokens = (agentId: string, scope: SubagentTokenRequestScope = 'all'): void => {
+    if (scope === 'cumulative' || scope === 'all') ensureTokenTotals(agentId)
+    if (scope === 'last' || scope === 'all') ensureLastUsage(agentId)
   }
   /** A relay delivered into a tracked child: the durable
    *  AgentMessageSource names the sending session, the receiving side is
@@ -512,7 +690,13 @@ function createSessionSubagentProjection(
     })
     if (info.runId !== undefined) store.patch(childId, { runId: info.runId })
     if (child?.session) store.linkSession(childId, child.session)
-    if (running) cardedIds.add(childId)
+    if (running) {
+      cardedIds.add(childId)
+      // A live child's baseline is one registry read. Historical (idle)
+      // children are read on demand instead: a resume with 100 of them must
+      // not mirror 100 rows before the first paint.
+      syncTokenBaseline(childId)
+    }
   }
   /** Durable session events stamp their own wall time; a fold from the log
    * must not date a historical child at resume time. */
@@ -658,6 +842,9 @@ function createSessionSubagentProjection(
         store.linkSession(info.id, child.session)
         const model = child.options?.model ?? child.options?.provider
         if (model) store.patch(info.id, { model, provider: child.options?.provider ?? info.provider })
+        // The bind baseline: a resumed running child changes no projection
+        // value, so the feed alone would leave its card without totals.
+        syncTokenBaseline(info.id)
       }
     } catch { /* child enrichment is optional; the spawn remains visible */ }
     syncNow()
@@ -748,8 +935,13 @@ function createSessionSubagentProjection(
         return true
       } catch { return false }
     },
+    requestTokens,
   }
   const dropRows = (): void => { streamDirty = false; rowsByAgentId.clear() }
-  const reset = (): void => { dropRows(); cardedIds.clear(); workflowMembers.clear(); pendingTaskDescriptions.length = 0; evictedDescriptionCount = 0; agentMessages.length = 0; store.reset(); getState().subagents = []; getState().subagentCost = [] }
-  return { store, control, pendingTaskDescriptions, agentMessages, onSessionEvent, onStreamFrame, onParentEvent, bootstrapFromLog, onStart, onEnd, syncNow, flush, dropRows, reset, submitPrompt }
+  const reset = (): void => {
+    live = false
+    tokenBackfill.clear()
+    dropRows(); cardedIds.clear(); workflowMembers.clear(); pendingTaskDescriptions.length = 0; evictedDescriptionCount = 0; agentMessages.length = 0; store.reset(); getState().subagents = []; getState().subagentCost = []
+  }
+  return { store, control, pendingTaskDescriptions, agentMessages, onSessionEvent, onStreamFrame, onParentEvent, bootstrapFromLog, onStart, onEnd, syncNow, flush, dropRows, reset, submitPrompt, applyTokenTotals, syncTokenBaseline }
 }

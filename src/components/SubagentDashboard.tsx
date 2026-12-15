@@ -27,6 +27,9 @@ export interface SubagentDashboardProps {
   /** 打开主屏只读 Agent View：行点击/Enter 仍进 Detail，这是另一个专用
    *  动作（'v' 键或行内 ⤢）。 */
   onOpenView?: (agentId: string) => void
+  /** Historical cumulative backfill for a mounted card
+   *  (`subagentControl.requestTokens`, cumulative scope). */
+  onRequestTokens?: (agentId: string) => void
   /** 代理↔代理消息流：每张卡下显示最后一条 from → to 摘要。 */
   messages?: readonly AgentMessageView[]
   /** Agent Teams: present → team mode (members joined with their subagent
@@ -142,6 +145,7 @@ export function SubagentDashboard({
   onClose,
   onSelect,
   onOpenView,
+  onRequestTokens,
   messages,
   variant = 'default',
   focused = true,
@@ -390,6 +394,7 @@ export function SubagentDashboard({
                     subagent={subagent}
                     variant={panelMode ? 'panel' : 'default'}
                     focused={index === focusIndex}
+                    {...onRequestTokens === undefined ? {} : { onRequestTokens }}
                     onClick={onSelect !== undefined
                       // Click = view detail, same as Enter on the focused card.
                       ? () => onSelect(subagent.agentId)

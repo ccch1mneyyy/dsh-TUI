@@ -14,6 +14,7 @@ import { ExitButton } from '../components/SubagentDashboard.js'
 import { t } from '../i18n.js'
 import type { AgentComposeTarget, AgentMessageControl, AgentMessageView, AgentViewSource } from '../components/messages/agentTeam.js'
 import { agentNeighbourhood, type AgentParentFact } from '../components/messages/agentTeam.js'
+import { formatCumulativeTokens } from '../components/subagentTokens.js'
 
 /** The workbench rail only appears on wide terminals; below this the view
  *  is the single transcript column. */
@@ -94,6 +95,10 @@ export interface AgentTranscriptSceneProps {
    *  source stack is preserved — Esc still returns to the original entry
    *  point. Absent = the panel renders read-only rows without switching. */
   onSwitchAgent?: (agentId: string) => void
+  /** Historical cumulative backfill (`subagentControl.requestTokens`,
+   *  cumulative scope only): absent = the binding serves no persistence; the
+   *  rail keeps its `—`. */
+  onRequestTokens?(agentId: string): void
 }
 
 /**
@@ -104,10 +109,20 @@ export interface AgentTranscriptSceneProps {
  * The body uses the same transcript pager as the Detail page, with the
  * live SubagentState tail merged in.
  */
-export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, loadTranscript, messages = [], compose, roster, onSwitchAgent }: AgentTranscriptSceneProps): React.ReactNode {
+export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, loadTranscript, messages = [], compose, roster, onSwitchAgent, onRequestTokens }: AgentTranscriptSceneProps): React.ReactNode {
   React.useEffect(() => {
     if (subagent.status === 'failed') onFailureRead?.(subagent)
   }, [subagent, onFailureRead])
+  // 恢复行（进程已不在）的累计只能按需回填：读数缺失时请求一次，与卡片同
+  // 口径——只请求累计，不读详情才需要的最近一次请求。projection 内部按
+  // agent+scope 去重，miss 是终态，所以一个 agent 只问一次。
+  const tokenRequestedFor = React.useRef<string | undefined>(undefined)
+  React.useEffect(() => {
+    if (subagent.cumulativeTokens !== undefined) return
+    if (tokenRequestedFor.current === subagent.agentId) return
+    tokenRequestedFor.current = subagent.agentId
+    onRequestTokens?.(subagent.agentId)
+  }, [subagent.agentId, subagent.cumulativeTokens, onRequestTokens])
   const scrollRef = React.useRef<ScrollBoxHandle | null>(null)
   const followRef = React.useRef(true)
   React.useEffect(() => {
@@ -468,6 +483,8 @@ function WorkbenchPanel({ subagent, parent, parentRow, rosterIds, siblings, swit
   // the roster, then the siblings); the rows below render in that same
   // order, so the marker lands on what Enter will switch to.
   const cursorOf = (agentId: string): boolean => focused && switchTargets[cursor]?.agentId === agentId
+  // 与卡片/面板同口径：整段子会话的累计（通用后端回退 tokens.total）。
+  const tokenReading = formatCumulativeTokens(subagent)
   return (
     <Box
       flexDirection="column"
@@ -485,7 +502,8 @@ function WorkbenchPanel({ subagent, parent, parentRow, rosterIds, siblings, swit
       <PanelMetaRow label={t('agent-view-field-status')} value={subagent.status} />
       <PanelMetaRow label={t('agent-view-field-mode')} value={subagent.mode} />
       <PanelMetaRow label={t('agent-view-field-model')} value={subagent.model ?? subagent.provider} />
-      <PanelMetaRow label={t('agent-view-field-tokens')} value={subagent.tokens === undefined ? undefined : String(subagent.tokens.total ?? ((subagent.tokens.input ?? 0) + (subagent.tokens.output ?? 0)))} />
+      {/* 与卡片/详情同口径：缺读数显示 — tok，不隐藏也不伪造 0。 */}
+      <PanelMetaRow label={t('agent-view-field-tokens')} value={tokenReading === undefined ? '— tok' : `${tokenReading} tok`} />
       <PanelMetaRow label={t('agent-view-field-duration')} value={shownDuration === undefined ? undefined : panelFormatDuration(shownDuration)} />
       <PanelMetaRow label={t('agent-view-field-run')} value={subagent.runId === undefined ? undefined : subagent.runId.slice(0, 8)} />
       <PanelMetaRow label={t('agent-view-field-session')} value={subagent.sessionId === undefined ? undefined : subagent.sessionId.slice(0, 8)} />

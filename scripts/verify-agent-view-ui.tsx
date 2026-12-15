@@ -712,6 +712,8 @@ console.log('--- Chat: source stack + parent state preservation ---')
     // card ⤢ click → Agent View (source transcript-card)
     check('C1 转录卡主屏查看动作（⤢ 字形）可定位', await click({ screen, lines, rerender: () => {}, stdin, term } as unknown as Frame, '⤢'))
     check('C1 进入 Agent View（顶栏出现）', await settled(() => screen().includes('read-only') && screen().includes('from transcript card')), lines().slice(0, 3).join('|'))
+    // 夹具子代理没有 token 读数：侧栏 token 行必须显示 — tok（行首锚定在分隔符后，避免与正文撞词）。
+    check('C1 Agent View 缺读数显示 — tok 行', await settled(() => lines().some(line => /│\s*tokens\s+— tok/.test(line))), lines().find(line => line.includes('tok')) ?? '')
     check('C1 场景读同一 history（子答案可见）', await settled(() => screen().includes('child answer in history')))
     check('C1 场景内消息流叶子', screen().includes('parent → child'))
     // composer submit through the channel-provided capability

@@ -94,11 +94,17 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
         if (key === 'subagentControl') {
           const control = channel.subagentControl
           const projected = methods(control, { interrupt: 'mutate' } as Readonly<Record<keyof typeof control, HostEffectClass>>)
+          // Optional read capabilities (transcript history, historical token
+          // backfill) are forwarded only when the bound backend serves them:
+          // their absence is the signal the views read.
           const history = control.history
-          // The transcript read is an optional capability (Claude only): the
-          // method's absence is the signal the detail scene reads.
-          if (history === undefined) return projected
-          return Object.freeze({ ...projected, history: (id: string, window?: import('../../agent/capabilities.js').SubagentTranscriptWindow) => { check('read-only'); return history.call(control, id, window) } })
+          const requestTokens = control.requestTokens
+          if (history === undefined && requestTokens === undefined) return projected
+          return Object.freeze({
+            ...projected,
+            ...(history === undefined ? {} : { history: (id: string, window?: import('../../agent/capabilities.js').SubagentTranscriptWindow) => { check('read-only'); return history.call(control, id, window) } }),
+            ...(requestTokens === undefined ? {} : { requestTokens: (id: string, scope?: Parameters<NonNullable<typeof requestTokens>>[1]) => { check('read-only'); return requestTokens.call(control, id, scope) } }),
+          })
         }
         if (key === 'jobControl') {
           const control = channel.jobControl as ChannelUi['jobControl'] | undefined

@@ -8,6 +8,7 @@ import { toolNameColor } from '../messages/AssistantToolUseMessage.js'
 import { stringWidth } from '../../ink/stringWidth.js'
 import { isMinimalUiMode } from '../../minimalUiMode.js'
 import type { ClickEvent } from '../../ink/events/click-event.js'
+import { formatCumulativeTokens } from '../subagentTokens.js'
 
 /** The waterfall window is a Kimi Code style constant-height region. */
 const WATERFALL_ROWS = 3
@@ -19,8 +20,9 @@ function duration(ms = 0): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`
 }
 function tokens(row: SubagentRow): string {
-  const total = row.tokens?.total ?? ((row.tokens?.input ?? 0) + (row.tokens?.output ?? 0) || 0)
-  return total > 0 ? `${total} tok` : '- tok'
+  // 整段会话的累计（宿主计量缺失不回退；通用后端才有 tokens.total）；无数据 → —。
+  const reading = formatCumulativeTokens(row)
+  return reading === undefined ? '— tok' : `${reading} tok`
 }
 function status(row: SubagentRow): { glyph: string; label: string; color: keyof Theme | undefined } {
   const minimalUi = isMinimalUiMode()
