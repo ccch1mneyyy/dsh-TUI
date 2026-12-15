@@ -114,6 +114,15 @@ assert.deepEqual(latestPolicyFacts([
   { type: 'sandbox/mode', data: { mode: 'read-only' } },
   { type: 'plan/mode', data: { active: false } },
 ])
+assert.deepEqual(latestPolicyFacts([
+  { type: 'team/mode', data: { enabled: true } },
+  { type: 'agent-preset/selected', data: { agentPreset: 'standard' } },
+  { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'scripted', model: 'scripted' }] } },
+]), [
+  { type: 'team/mode', data: { enabled: true } },
+  { type: 'agent-preset/selected', data: { agentPreset: 'standard' } },
+  { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'scripted', model: 'scripted' }] } },
+])
 
 class ScriptedAdapter extends LlmAdapter {
   async resolveModel(provider: string, model: string) { return { provider, id: model, name: model } }
@@ -126,6 +135,7 @@ class ScriptedAdapter extends LlmAdapter {
 }
 
 const policyTypes = ['permission/preset', 'sandbox/mode', 'approval/policy']
+const vocabularyTypes = ['subagent/model-selection-policy', 'model/selection', 'team/mode', 'agent-preset/selected'] as const
 const title = (session: Session, text: string): void => {
   session.append('session/title', { title: text, messageSeqs: [], source: { kind: 'user' } })
 }
@@ -168,6 +178,7 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
     const createFlushes = new Set<string>()
     const writers = new Map<string, { writer: { append(events: readonly SessionEvent[]): Promise<void> }; flush: () => Promise<void> }>()
     let preFixId = ''
+    let initializeVocabulary = false
     ctx.on('agent/created', ({ agent }) => {
       const session = agent.session
       if (session.seq !== 0) return
@@ -176,6 +187,12 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
       session.append('sandbox/mode', { mode: 'workspace-write' })
       session.append('approval/policy', { policy: 'ask' })
       const id = String(session.id)
+      if (initializeVocabulary) {
+        append.call(session, 'subagent/model-selection-policy', { allowedModels: [{ provider: 'scripted', model: 'scripted' }] })
+        append.call(session, 'model/selection', { provider: 'scripted', model: 'scripted' })
+        append.call(session, 'team/mode', { enabled: true })
+        append.call(session, 'agent-preset/selected', { agentPreset: 'standard' })
+      }
       if (!createFlushes.has(id)) return
       const captured = writers.get(id)
       if (negativeControls && id === preFixId && captured !== undefined) {
@@ -385,6 +402,97 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
       }
     }
     await verifyPolicyPlaneStaysDeferred()
+
+    const verifyInitializationVocabulary = async (): Promise<void> => {
+      for (const type of vocabularyTypes) {
+        assert.equal(INITIAL_POLICY_EVENTS.has(type), true, `${type} belongs to the initialization vocabulary`)
+      }
+      const expectedInitial = [...policyTypes, ...vocabularyTypes]
+
+      initializeVocabulary = true
+      let startup: AgentHandle
+      try { startup = await fresh('init-vocabulary-startup') } finally { initializeVocabulary = false }
+      assert.deepEqual(startup.agent.session.snapshotEvents().map(event => event.type), expectedInitial, 'the full startup initialization stays live in memory')
+      assert.equal(isUnstoredFreshSession(startup.agent.session), true, 'the full startup vocabulary does not hand the session off')
+      await ctx.sessions.flush(startup.agent.session)
+      await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+      assert.equal(existsSync(artifact(startup.agent.session)), false, 'startup initialization alone leaves no JSONL artifact')
+      startup.agent.session.append('agent/inbox/spliced', {
+        target: 'next-step',
+        start: 0,
+        inserted: [{
+          content: [{ type: 'text', text: 'first real prompt' }],
+          source: { kind: 'user' },
+          role: 'user',
+          id: 'fixture-init-human',
+        }],
+      })
+      assert.equal(isUnstoredFreshSession(startup.agent.session), false, 'the first human message still publishes the full initialization')
+      await ctx.sessions.flush(startup.agent.session)
+      await assertComplete(startup.agent.session)
+      const published = await stored(startup.agent.session)
+      assert.deepEqual(published.map(event => event.type), [...expectedInitial, 'agent/inbox/spliced'], 'the published log keeps every initialization event from seq 0')
+      assert.deepEqual(published.map(event => event.seq), published.map((_, index) => index), 'the published log is contiguous from seq 0')
+
+      const newStart = await fresh('init-vocabulary-new-start')
+      const vocabChannel = createChannel(ctx, newStart.agent, { handle: newStart, cwd: root, provider: 'scripted', model: 'scripted', activity: false })
+      try {
+        initializeVocabulary = true
+        try { assert.equal(await vocabChannel.newSession(), true, '/new opens a fresh session') } finally { initializeVocabulary = false }
+        const next = ctx.agents.get(SessionId(vocabChannel.agentId))!
+        assert.deepEqual(next.session.snapshotEvents().map(event => event.type), expectedInitial, '/new keeps the full initialization in memory')
+        await ctx.sessions.flush(next.session)
+        await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+        assert.equal(existsSync(artifact(next.session)), false, '/new does not publish the full initialization')
+        vocabChannel.submit('first prompt after /new')
+        assert.ok(await settled(() => vocabChannel.rows.some(row => row.text === 'saved reply') && !vocabChannel.working))
+        await ctx.sessions.flush(next.session)
+        await assertComplete(next.session)
+        const publishedNew = await stored(next.session)
+        assert.deepEqual(publishedNew.slice(0, expectedInitial.length).map(event => event.type), expectedInitial, '/new keeps the initialization prefix when the first prompt publishes')
+        assert.deepEqual(publishedNew.map(event => event.seq), publishedNew.map((_, index) => index), '/new publishes contiguously from seq 0')
+      } finally { vocabChannel.releaseContributions() }
+
+      const factEvents = [
+        { type: 'team/mode', data: { enabled: true } },
+        { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'scripted', model: 'scripted' }] } },
+        { type: 'agent-preset/selected', data: { agentPreset: 'standard' } },
+      ] as const
+      const appendFact = (session: Session, fact: typeof factEvents[number]): void => {
+        (session as unknown as { append(type: string, data: unknown): unknown }).append(fact.type, fact.data)
+      }
+      for (const [index, fact] of factEvents.entries()) {
+        const switched = await fresh(`policy-fact-${index}`)
+        appendFact(switched.agent.session, fact)
+        await ctx.sessions.flush(switched.agent.session)
+        await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+        assert.equal(existsSync(artifact(switched.agent.session)), false, `${fact.type} alone publishes nothing`)
+        assert.equal(isUnstoredFreshSession(switched.agent.session), true, `${fact.type} alone does not hand the session off`)
+      }
+
+      const combined = await fresh('policy-fact-combined')
+      for (const fact of factEvents) appendFact(combined.agent.session, fact)
+      await ctx.sessions.flush(combined.agent.session)
+      await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+      assert.equal(existsSync(artifact(combined.agent.session)), false, 'policy facts combined publish nothing')
+      combined.agent.session.append('agent/inbox/spliced', {
+        target: 'next-step',
+        start: 0,
+        inserted: [{
+          content: [{ type: 'text', text: 'after policy facts' }],
+          source: { kind: 'user' },
+          role: 'user',
+          id: 'fixture-facts-human',
+        }],
+      })
+      assert.equal(isUnstoredFreshSession(combined.agent.session), false, 'a human message after policy facts hands the session off')
+      await ctx.sessions.flush(combined.agent.session)
+      await assertComplete(combined.agent.session)
+      const publishedCombined = await stored(combined.agent.session)
+      assert.deepEqual(publishedCombined.map(event => event.type), [...policyTypes, ...factEvents.map(fact => fact.type), 'agent/inbox/spliced'], 'combined policy facts keep their order and seq 0 origin')
+      console.log('PASS initialization/policy vocabulary stays deferred on startup, /new and idle switches until human input')
+    }
+    await verifyInitializationVocabulary()
 
     const verifyGateInstalledShape = async (): Promise<void> => {
       const shaped = await createFreshAgent(ctx, ctx.agents, {
@@ -975,6 +1083,19 @@ async function verifyCutPolicyReplay(): Promise<void> {
     assert.equal(existsSync(artifact(shellChild.agent.session)), false, '(B) and it leaves no log on disk')
     console.log('PASS CR-1 /fork: an unseeded child keeps the shell policy and stays unpublished')
 
+    const factShell = await fresh('cut-fact-shell')
+    factShell.agent.session.append('team/mode', { enabled: true })
+    factShell.agent.session.append('agent-preset/selected', { agentPreset: 'standard' })
+    factShell.agent.session.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'scripted', model: 'scripted' }] })
+    const factChild = await driveFork(factShell.agent.session)
+    assert.equal(isUnstoredFreshSession(factChild.agent.session), true, '(B) new policy facts still fork unpublished')
+    assert.deepEqual(
+      factChild.agent.session.snapshotEvents().map(event => event.type),
+      [...policyTypes, ...policyTypes, 'team/mode', 'agent-preset/selected', 'subagent/model-selection-policy'],
+      '(B) new policy facts replay into the unseeded fork child in cut order',
+    )
+    console.log('PASS CR-1 /fork: team mode, preset and legacy subagent policy replay into an unseeded child')
+
     checkOwnership(shellChild.agent.session, false)
     const seededChild = await driveFork(talker.agent.session)
     checkOwnership(seededChild.agent.session, true)
@@ -1036,6 +1157,8 @@ async function verifyCutPolicyReplay(): Promise<void> {
 
     const rewound = await fresh('cut-rewind-source')
     restrictPolicy(ctx, rewound.agent)
+    rewound.agent.session.append('team/mode', { enabled: true })
+    rewound.agent.session.append('agent-preset/selected', { agentPreset: 'standard' })
     for (const [turn, text] of [[1, 'first prompt'], [2, 'second prompt']] as const) {
       rewound.agent.session.append('turn/start', { turn })
       rewound.agent.session.append('step/start', { turn, step: 1 })
@@ -1059,6 +1182,8 @@ async function verifyCutPolicyReplay(): Promise<void> {
       const child = ctx.agents.get(SessionId(rewindChannel.agentId))
       assert.ok(child !== undefined && child.session.id !== rewound.agent.session.id, '(D) the rewind adopted a replacement session')
       assert.deepEqual(policyOf(ctx, child), RESTRICTED_POLICY, '(D) the unseeded /rewind child keeps the cut policy')
+      assert.ok(child.session.snapshotEvents().some(event => event.type === 'team/mode' && event.data.enabled === true), '(D) the unseeded /rewind child replays the cut team mode')
+      assert.ok(child.session.snapshotEvents().some(event => event.type === 'agent-preset/selected' && event.data.agentPreset === 'standard'), '(D) the unseeded /rewind child replays the cut preset')
       assert.equal(isUnstoredFreshSession(child.session), true, '(D) and it is still unpublished')
       await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
       assert.equal(existsSync(artifact(child.session)), false, '(D) and it leaves no log on disk')

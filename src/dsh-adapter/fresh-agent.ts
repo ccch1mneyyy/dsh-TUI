@@ -108,8 +108,22 @@ function captureSessionEntry(store: SessionEntryStore, id: string, receive: (ctx
   }
 }
 
-/** Policy and model-route facts held until the session has further activity. */
-export const INITIAL_POLICY_EVENTS: ReadonlySet<string> = new Set(['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode', 'model/selection'])
+/**
+ * Initialization and session-policy facts held until the session has further
+ * activity: permission/sandbox/approval/plan mode, model route, team mode,
+ * preset selection, and the legacy subagent model policy older DSH lines log
+ * at creation. The same vocabulary is replayed into an unseeded fork/rewind.
+ */
+export const INITIAL_POLICY_EVENTS: ReadonlySet<string> = new Set([
+  'permission/preset',
+  'sandbox/mode',
+  'approval/policy',
+  'plan/mode',
+  'model/selection',
+  'team/mode',
+  'agent-preset/selected',
+  'subagent/model-selection-policy',
+])
 
 /** The command envelope a session-policy switch runs through. */
 const POLICY_ACTIVITY_EVENTS: ReadonlySet<string> = new Set(['command/run', 'command/done'])
