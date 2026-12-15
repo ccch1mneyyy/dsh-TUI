@@ -333,11 +333,14 @@ export function createModelActions(
     modelNodeCache.lang = lang
     const generation = modelNodeCache.generation
     modelNodeCache.load = listModels().then(list => {
-      if (!owner.current() || generation !== modelNodeCache.generation || modelNodeCache.lang !== getLang()) return
+      if (!owner.current() || generation !== modelNodeCache.generation) return
+      if (modelNodeCache.lang !== getLang()) { dropModelNodeCache(); return }
       modelNodeCache.nodes = list.map(model => ({ name: `${model.provider}/${model.id}`, description: model.name, ...(state.provider === model.provider && state.model === model.id ? { tag: 'current' } : {}) }))
       state.emit()
     }).catch(() => {
-      if (owner.current() && generation === modelNodeCache.generation && modelNodeCache.lang === getLang()) modelNodeCache.nodes = []
+      if (!owner.current() || generation !== modelNodeCache.generation) return
+      if (modelNodeCache.lang !== getLang()) { dropModelNodeCache(); return }
+      modelNodeCache.nodes = []
     })
   }
   const warmPresetOptions = (): void => {

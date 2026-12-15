@@ -160,6 +160,25 @@ setLang('zh')
 check('switching back restores localized completion badge text', await settled(() => channel.commandCompletions('/model ')
   .some(node => node.name.endsWith('deepseek-account/localized') && node.description === 'Localized Model 中文标记')))
 
+// A load discarded by a language switch must not leave the cache wedged when
+// the language later returns to the one it was warmed in.
+let resolveInFlight
+const inFlight = new Promise(resolve => { resolveInFlight = resolve })
+llmStub.listModels = async provider => {
+  const list = await inFlight
+  return list.filter(model => model.provider === provider)
+}
+channel.invalidateModelCompletion()
+setLang('en')
+check('a pending language-scoped load starts empty', channel.commandCompletions('/model ').length === 0)
+setLang('zh')
+resolveInFlight(catalog)
+await new Promise(resolve => setImmediate(resolve))
+llmStub.listModels = async provider => catalog.filter(model => model.provider === provider)
+setLang('en')
+check('switching back reloads after an in-flight load was discarded', await settled(() => channel.commandCompletions('/model ')
+  .some(node => node.name.endsWith('deepseek-account/localized') && node.description === 'Localized Model EN-tag')))
+
 if (failed === 0) {
   console.log('verify-model-completion-invalidate: all checks passed')
 } else {
