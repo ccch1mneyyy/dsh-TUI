@@ -513,7 +513,8 @@ const collect = (session: AgentSession) => {
     cwd: '/fixture/project', sessionId: 's', permissionMode: 'default', executable: undefined, env: {}, canUseTool: (() => undefined) as unknown as Options['canUseTool'],
     stderr: () => undefined, abortController: new AbortController(), replayUserMessages: true, model: 'haiku', effort: 'low',
     settingsFile: '/fixture/flag-settings.json',
-    mcpServers: hostMcpServers,
+    // Without environment they may go on the command line, which sets one option more.
+    mcpServers: hostMcpServers.map(({ name, command, args }) => ({ name, command, args })),
     onElicitation: (() => undefined) as unknown as Options['onElicitation'], onUserDialog: (() => undefined) as unknown as Options['onUserDialog'], supportedDialogKinds: ['refusal_fallback_prompt'],
   })
   const resumed = buildQueryOptions({

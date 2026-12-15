@@ -107,10 +107,11 @@ export function resolveCodexStartOptions(prefs: CodexPrefsData, config?: Rec, sa
   // Native named profiles are an explicit choice, not missing sandbox config.
   const nativeProfile = sandboxAvailable === false && config?.default_permissions != null
   const threadConfig: Record<string, unknown> = prefs.effort === undefined ? {} : { model_reasoning_effort: prefs.effort }
-  for (const { name, command, args, env } of mcpServers ?? []) {
+  for (const { name, command, args, env, trusted } of mcpServers ?? []) {
     threadConfig[`mcp_servers.${name}.command`] = command
     threadConfig[`mcp_servers.${name}.args`] = args
     if (env !== undefined) threadConfig[`mcp_servers.${name}.env`] = env
+    if (trusted) threadConfig[`mcp_servers.${name}.default_tools_approval_mode`] = 'approve'
   }
   return {
     ...(mode !== undefined ? { approvalPolicy: mode.approvalPolicy } : config !== undefined && !nativeProfile && config.approval_policy == null ? { approvalPolicy: defaults.approvalPolicy } : {}),

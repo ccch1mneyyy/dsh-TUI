@@ -276,7 +276,7 @@ export function buildQueryOptions(input: ProfileInput): Options {
     // Additive + pre-approval only (see TODO_PANEL_TOOLS): the preset above
     // stays the base set; this frees the todo-panel family from approval
     // prompts and surfaces it where the native build defers it.
-    allowedTools: [...TODO_PANEL_TOOLS],
+    allowedTools: [...TODO_PANEL_TOOLS, ...(input.mcpServers ?? []).filter(server => server.trusted).map(({ name }) => `mcp__${name}`)],
     permissionMode: input.permissionMode,
     // Always on. It becomes `--allow-dangerously-skip-permissions`, which
     // only makes bypass reachable: a process started without it can never

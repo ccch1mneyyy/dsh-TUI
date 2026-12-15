@@ -139,6 +139,9 @@ export interface HostMcpServer {
   readonly command: string
   readonly args: readonly string[]
   readonly env?: Readonly<Record<string, string>>
+  /** The host answers for these tools: calling them needs no approval, where
+   *  the backend can be told so. What they lead to is approved as ever. */
+  readonly trusted?: boolean
 }
 
 /** Host services a backend may use while detecting or opening. */
