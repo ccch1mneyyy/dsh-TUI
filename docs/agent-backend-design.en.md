@@ -60,11 +60,14 @@ The existing TUI text preview projects up to six trailing user/assistant exchang
 including an image placeholder. That older text surface still displays an
 unavailable snapshot as empty; it never opens a session as a fallback.
 
+A preview contains the main thread only: sub-agent events are not included;
+only the formally restored history carries them.
 A host may display a preview when it has no local cache, labelled as the last
 recorded conversation. Preview events must not enter billing, live turn state,
-or live deduplication. After opening the session to send a message, replace the
-preview as a whole using the formal history's ids and anchors. Do not append
-both snapshots. The file may change or roll back meanwhile; formal restoration
+or live deduplication. Once the real resume arrives (after opening the session
+to send a message), the consumer replaces the preview wholesale with the formal
+history, keyed by its ids and anchors. Do not merge them event by event or
+append both snapshots. The file may change or roll back meanwhile; formal restoration
 is authoritative. Codex's cold catalog still uses its native app-server.
 
 ## Codex without a system sandbox
