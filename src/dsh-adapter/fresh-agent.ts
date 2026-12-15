@@ -108,8 +108,36 @@ function captureSessionEntry(store: SessionEntryStore, id: string, receive: (ctx
   }
 }
 
-/** Policy and model-route facts held until the session has further activity. */
-export const INITIAL_POLICY_EVENTS: ReadonlySet<string> = new Set(['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode', 'model/selection'])
+/**
+ * Per-session policy facts that are pure event-folded state: held out of JSONL
+ * until further activity and safe to replay verbatim into an unseeded
+ * fork/rewind child after creation.
+ */
+export const REPLAYABLE_POLICY_EVENTS: ReadonlySet<string> = new Set([
+  'permission/preset',
+  'sandbox/mode',
+  'approval/policy',
+  'plan/mode',
+  'model/selection',
+  'team/mode',
+])
+
+/**
+ * Initialization and session-policy facts held until the session has further
+ * activity. Includes deferral-only events that `latestPolicyFacts` does not
+ * blindly replay into unseeded fork/rewind children:
+ * - `agent-preset/selected`: branch preset inheritance already runs through
+ *   `composePreset()` + `meta.agentPreset`; raw replay without recomposing
+ *   `child.ctx` desyncs fallback or rosterless sessions and adds spurious
+ *   preset-switch notices on `/rewind`.
+ * - `subagent/model-selection-policy`: deployment-level snapshot logged at
+ *   creation on older DSH lines (retired in 0.3.0 in favor of live settings).
+ */
+export const INITIAL_POLICY_EVENTS: ReadonlySet<string> = new Set([
+  ...REPLAYABLE_POLICY_EVENTS,
+  'agent-preset/selected',
+  'subagent/model-selection-policy',
+])
 
 /** The command envelope a session-policy switch runs through. */
 const POLICY_ACTIVITY_EVENTS: ReadonlySet<string> = new Set(['command/run', 'command/done'])
