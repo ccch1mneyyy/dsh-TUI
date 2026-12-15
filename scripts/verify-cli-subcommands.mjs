@@ -15,7 +15,7 @@
  * 运行：node scripts/verify-cli-subcommands.mjs（不依赖 lib/ 构建产物）
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -178,6 +178,120 @@ for (const alias of ['version', '--version', '-v']) {
   ;(await import('node:fs')).chmodSync(join(bootStub, 'pnpm'), 0o755)
   const r = run(['update'], { PATH: bootStub, DSH_HOME: bootHome })
   check('空 profile 时 update 先自举再 import profile lib', r.status === 0 && r.stdout.includes('boot-cli-update profile=dsh-tui'), `status=${r.status}`)
+}
+
+// --- update --help / 未知参数：零副作用（issue #2201）---------------------------
+{
+  // help 必须在自举、dsh 预检与 cliUpdate 之前收束：无 dsh、无 profile 时也
+  // 退出 0，且不创建 DSH_HOME 下的任何东西。
+  for (const alias of ['--help', '-h', 'help']) {
+    const home = join(tmp, `update-help-empty-${alias.replace(/^-+/, '') || 'h'}`)
+    const r = run(['update', alias], { DSH_HOME: home })
+    check(
+      `update ${alias} 无 dsh/profile 时打印用法并退出 0`,
+      r.status === 0 && r.stdout.includes('用法') && r.stdout.includes('--help') && r.stderr === '',
+      `status=${r.status} stderr=${r.stderr}`,
+    )
+    check(`update ${alias} 不创建 DSH_HOME`, !existsSync(home))
+  }
+  const enHelp = run(['update', '--help'], { DSH_TUI_LANG: 'en', DSH_HOME: join(tmp, 'update-help-en') })
+  check(
+    'update --help 英文输出（DSH_TUI_LANG=en）',
+    enHelp.status === 0
+      && enHelp.stdout.includes('Usage')
+      && enHelp.stdout.includes('--help')
+      && !/[\u4e00-\u9fff]/.test(enHelp.stdout),
+    enHelp.stdout,
+  )
+
+  // profile 已装且 cliUpdate / dsh 均可执行：help 与未知参数都不得碰它们。
+  const helpHome = join(tmp, 'update-help-home')
+  const helpPkg = join(helpHome, 'profiles', 'dsh-tui', 'node_modules', '@deepseek-harness-tui', 'dsh-tui')
+  mkdirSync(join(helpPkg, 'lib', 'types'), { recursive: true })
+  writeFileSync(join(helpPkg, 'package.json'), '{"name":"@deepseek-harness-tui/dsh-tui","version":"9.9.9","type":"module"}')
+  const marker = join(tmp, 'update-help-called')
+  writeFileSync(
+    join(helpPkg, 'lib', 'types', 'update.js'),
+    `import { writeFileSync } from 'node:fs'\nexport async function cliUpdate() { writeFileSync(${JSON.stringify(marker)}, 'called'); return 42 }\n`,
+  )
+  const helpStub = join(tmp, 'update-help-stub')
+  mkdirSync(helpStub, { recursive: true })
+  writeFileSync(join(helpStub, 'dsh'), '#!/bin/sh\necho "$@" >> "$DSH_HELP_LOG"\nexit 0\n')
+  chmodSync(join(helpStub, 'dsh'), 0o755)
+  const dshLog = join(tmp, 'update-help-dsh.log')
+  const sideEffectEnv = { DSH_HOME: helpHome, PATH: helpStub, DSH_HELP_LOG: dshLog }
+  const withProfile = run(['update', '--help'], sideEffectEnv)
+  check(
+    'update --help 不触发 dsh 预检与 cliUpdate',
+    withProfile.status === 0 && withProfile.stdout.includes('用法') && !existsSync(marker) && !existsSync(dshLog),
+    `status=${withProfile.status} stderr=${withProfile.stderr}`,
+  )
+
+  // 未知参数不再静默开始升级；help 优先于同行的未知参数。
+  const helpWins = run(['update', '--bogus', '--help'], sideEffectEnv)
+  check(
+    'update --help 优先于未知参数',
+    helpWins.status === 0 && helpWins.stdout.includes('用法') && !existsSync(marker) && !existsSync(dshLog),
+    `status=${helpWins.status}`,
+  )
+  for (const bad of ['--bogus', '--dry-run']) {
+    const home = join(tmp, `update-unknown-${bad.slice(2)}`)
+    const r = run(['update', bad], { DSH_HOME: home })
+    check(
+      `update ${bad} 拒绝未知参数并退出 2（不自行启动升级）`,
+      r.status === 2 && r.stderr.includes('不接受参数') && r.stderr.includes(bad) && r.stdout === '' && !existsSync(home),
+      `status=${r.status} stderr=${r.stderr}`,
+    )
+  }
+  const withProfileUnknown = run(['update', '--bogus'], sideEffectEnv)
+  check(
+    'update 未知参数不触发 dsh 预检与 cliUpdate',
+    withProfileUnknown.status === 2 && !existsSync(marker) && !existsSync(dshLog),
+    `status=${withProfileUnknown.status}`,
+  )
+  const enUnknown = run(['update', '--bogus'], { DSH_TUI_LANG: 'en', DSH_HOME: join(tmp, 'update-unknown-en') })
+  check(
+    'update 未知参数英文消息（DSH_TUI_LANG=en）',
+    enUnknown.status === 2 && enUnknown.stderr.includes('does not accept') && !/[\u4e00-\u9fff]/.test(enUnknown.stderr),
+    enUnknown.stderr,
+  )
+
+  // help 与顶层 help/version 一样始终可读：不支持的 Node 也不应挡住 update help。
+  const unsupportedDir = join(tmp, 'update-help-unsupported-node')
+  mkdirSync(join(unsupportedDir, 'bin'), { recursive: true })
+  writeFileSync(join(unsupportedDir, 'bin', 'dsh-tui.js'), readFileSync(bin))
+  writeFileSync(
+    join(unsupportedDir, 'package.json'),
+    JSON.stringify({
+      name: '@deepseek-harness-tui/dsh-tui',
+      version: '0.0.0-stub',
+      engines: { node: '>=99' },
+      type: 'module',
+    }),
+  )
+  const runUnsupported = args =>
+    spawnSync(process.execPath, [join(unsupportedDir, 'bin', 'dsh-tui.js'), ...args], {
+      encoding: 'utf8',
+      env: {
+        PATH: noBin,
+        DSH_HOME: join(tmp, 'update-help-unsupported-home'),
+        HOME: fakeUserHome,
+        USERPROFILE: fakeUserHome,
+        DSH_TUI_LANG: 'zh',
+      },
+    })
+  const unsupportedHelp = runUnsupported(['update', '--help'])
+  check(
+    'update --help 在不支持的 Node 上仍打印用法并退出 0',
+    unsupportedHelp.status === 0 && unsupportedHelp.stdout.includes('用法') && unsupportedHelp.stderr === '',
+    `status=${unsupportedHelp.status} stderr=${unsupportedHelp.stderr}`,
+  )
+  const unsupportedUpdate = runUnsupported(['update'])
+  check(
+    '不支持的 Node 上普通 update 仍报 Node 不兼容并退出 1',
+    unsupportedUpdate.status === 1 && unsupportedUpdate.stderr.includes('不受支持'),
+    `status=${unsupportedUpdate.status} stderr=${unsupportedUpdate.stderr}`,
+  )
 }
 
 // --- doctor -------------------------------------------------------------------

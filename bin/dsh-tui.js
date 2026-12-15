@@ -588,6 +588,32 @@ const MSG = {
     en: reason => `[dsh-tui] \`migrate\` could not run: ${reason}`,
     zh: reason => `[dsh-tui] \`migrate\` 无法运行：${reason}`,
   },
+  updateHelpText: {
+    en:
+      `Usage: dsh-tui|dst update [help|--help|-h]
+
+` +
+      `Align the TUI profile, dsh engine, and global launcher as one set.
+
+` +
+      `Options:
+` +
+      `  -h, --help             Show this help without modifying the installation`,
+    zh:
+      `用法：dsh-tui|dst update [help|--help|-h]
+
+` +
+      `一次对齐 TUI profile、dsh 引擎与全局启动器。
+
+` +
+      `选项：
+` +
+      `  -h, --help             显示本帮助（不修改当前安装）`,
+  },
+  updateUnknownArg: {
+    en: arg => `[dsh-tui] \`update\` does not accept \`${arg}\`. Run \`dsh-tui update --help\` for usage.`,
+    zh: arg => `[dsh-tui] \`update\` 不接受参数 \`${arg}\`。运行 \`dsh-tui update --help\` 查看用法。`,
+  },
   helpText: {
     en:
       `Usage: dsh-tui|dst [command] [options] [path|url]\n\n` +
@@ -702,6 +728,19 @@ if (subcommand === 'version' || subcommand === '--version' || subcommand === '-v
 if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
   console.log(msg('helpText'))
   process.exit(0)
+}
+// update 的参数判定先于自举、dsh 预检与 cliUpdate：求助与非法参数都不能
+// 触发安装变更或开始升级（issue #2201）。
+if (subcommand === 'update') {
+  const updateArgs = process.argv.slice(3)
+  if (updateArgs.some(arg => arg === 'help' || arg === '--help' || arg === '-h')) {
+    console.log(msg('updateHelpText'))
+    process.exit(0)
+  }
+  if (updateArgs.length > 0) {
+    console.error(msg('updateUnknownArg')(updateArgs[0]))
+    process.exit(2)
+  }
 }
 // Help/version stay readable. Unknown engines in migrated/profile manifests
 // are allowed; doctor exposes the uncertainty without breaking delegation.
