@@ -5,7 +5,7 @@
 ## Windows first use
 
 1. Open [Releases](https://github.com/ccch1mneyyy/dsh-TUI/releases) and use assets from the same release. Prefer `dsh-tui-setup-win-x64.exe`: run it and launch from the completion page. Node, pnpm and DSH do not need to be installed beforehand.
-2. If that release has no EXE yet, download `dsh-tui-setup.zip`, choose **Extract All**, and double-click `install.bat` inside the extracted folder. This installation uses the internet. If Node.js is missing, the script tries to install it through `winget`; without `winget`, install [Node.js](https://nodejs.org/en) manually first. The current official DSH CLI requires Node.js `>=24.9.0`; upgrade an older installed Node.js before rerunning the installer. Do not run it from the ZIP preview.
+2. If that release has no EXE yet, download `dsh-tui-setup.zip`, choose **Extract All**, and double-click `install.bat` inside the extracted folder. This installation uses the internet. If Node.js is missing, the script tries to install it through `winget`; without `winget`, install [Node.js](https://nodejs.org/en) manually first. The current official DSH CLI (npm `latest`) requires Node.js `^24.22.3 || >=26.13.1`; upgrade an incompatible Node.js before rerunning the installer. Do not run it from the ZIP preview.
 3. The script can save a DeepSeek API key with hidden input and make it available to this launch immediately. Press Enter to skip the key. When installation completes, press Enter to launch, or enter N to launch later.
 4. In the TUI, use `/provider` to add a model provider or `/login` to sign in to a supported account, then choose an available model with `/model`. Send “Hello, briefly introduce what you can help me with.” Receiving a reply completes first use. Authentication and model requests require a network connection and an appropriate account.
 5. Use the shortcuts created by the EXE installer. For the script bundle, keep the extracted folder and double-click `启动 dsh-tui.bat` to use the version installed by this bundle. To work in a particular project, open PowerShell in that project folder and run this launcher's full path, for example `& 'C:\Tools\dsh-tui-setup\启动 dsh-tui.bat'` (replace it with your extracted path).
@@ -16,7 +16,7 @@ The prerequisites below apply to command-line installation. The EXE includes its
 
 ## Prerequisites
 
-- Node.js `>=24.9.0` for the official DSH `0.2.2` CLI on npm `latest`; the primary validated DSH `0.3.0-rc.1` (npm `next` tag) needs Node.js `^24.22.3 || >=26.13.1`, and `/update` never moves the engine to a release the current Node cannot run. CI uses Node 24. The TUI package itself retains `^22.19 || >=24` for older supported hosts.
+- The primary validated DSH `0.3.0-rc.2` (npm `latest` / `next` tags) needs Node.js `^24.22.3 || >=26.13.1`; the still-supported `0.2.2` line needs Node.js `>=24.9.0`, and `/update` never moves the engine to a release the current Node cannot run. CI uses Node 24. The TUI package itself retains `^22.19 || >=24` for older supported hosts.
 - The official DeepSeek Harness CLI: `@deepseek-ai/dsh`.
 - `pnpm` **10 or newer** (CI uses 11). `dsh plugin` delegates profile
   installation to pnpm; pnpm 9 hoists transitive dependencies differently,
@@ -329,10 +329,10 @@ downgrade; for an unpublished release it only asks you to wait):
 # TUI only
 dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest
 # engine (on a Node outside ^24.22.3 || >=26.13.1, install the still-supported 0.2.2-rc.5)
-npm install -g @deepseek-ai/dsh@0.3.0-rc.1
+npm install -g @deepseek-ai/dsh@0.3.0-rc.2
 # or, for a pnpm global layout (first confirm the global group holds dsh
 # alone; a one-package install replaces the whole group and its other commands):
-pnpm add -g @deepseek-ai/dsh@0.3.0-rc.1
+pnpm add -g @deepseek-ai/dsh@0.3.0-rc.2
 # global launcher
 npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@latest
 # or, only after confirming the pnpm global group contains this package alone:

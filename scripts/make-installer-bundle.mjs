@@ -110,7 +110,7 @@ Write-Host '   官网：https://tui.chimneys.ai' -ForegroundColor Cyan
 Write-Host '============================================' -ForegroundColor Cyan
 
 # 1. Node.js
-Step '检查 Node.js（当前 DSH 需要 >=24.9.0）'
+Step '检查 Node.js（当前 DSH 需要 ^24.22.3 || >=26.13.1）'
 $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) {
   Warn '未检测到 Node.js，尝试用 winget 自动安装 LTS 版…'
@@ -128,9 +128,13 @@ if (-not $node) {
 }
 $nv = Get-NodeVersion
 $nvText = if ($null -ne $nv) { $nv.ToString() } else { '未知' }
-# The installed official DSH 0.2.2 CLI requires Node >=24.9.0 (rc.1 and rc.2).
-if (-not $nv -or $nv -lt [version]'24.9.0') {
-  Fail "Node.js 版本不兼容（当前 $nvText），当前 DSH 需要 >=24.9.0；请升级后重跑"
+# The official DSH CLI on npm latest (0.3.0) requires Node ^24.22.3 || >=26.13.1.
+$nodeSupported = $false
+if ($null -ne $nv) {
+  $nodeSupported = ($nv -ge [version]'24.22.3' -and $nv -lt [version]'25.0.0') -or ($nv -ge [version]'26.13.1')
+}
+if (-not $nodeSupported) {
+  Fail "Node.js 版本不兼容（当前 $nvText），当前 DSH 需要 ^24.22.3 || >=26.13.1；请升级后重跑"
 }
 OK "Node.js $($nv.ToString())"
 
@@ -270,16 +274,26 @@ need_node() {
     warn '未检测到 Node.js。请先安装（macOS: brew install node；Debian/Ubuntu: sudo apt install nodejs npm；或用 nvm），然后重跑：sh install.sh'
     exit 1
   }
-  local v major minor
-  v=$(node --version | tr -d 'v' | cut -d- -f1)
-  major=$(echo "$v" | cut -d. -f1)
-  minor=$(echo "$v" | cut -d. -f2)
-  if [ "$major" -ge 24 ]; then
-    ok "Node.js $v"
-  elif [ "$major" -eq 22 ] && [ "$minor" -ge 19 ]; then
+  local raw v major minor patch rest
+  raw=$(node --version 2>/dev/null) || raw=''
+  raw=\${raw#v}
+  v=\${raw%%+*}
+  case "$v" in
+    *-*) fail "Node.js 版本不兼容（$raw），当前 DSH 需要 ^24.22.3 || >=26.13.1。请升级后重跑：sh install.sh" ;;
+  esac
+  major=\${v%%.*}
+  rest=\${v#*.}
+  minor=\${rest%%.*}
+  patch=\${rest#*.}
+  case "$major:$minor:$patch" in
+    *[!0-9:]*|:*|*:*:|*::*) fail "Node.js 版本不兼容（$raw），当前 DSH 需要 ^24.22.3 || >=26.13.1。请升级后重跑：sh install.sh" ;;
+  esac
+  [ "$v" = "$major.$minor.$patch" ] || fail "Node.js 版本不兼容（$raw），当前 DSH 需要 ^24.22.3 || >=26.13.1。请升级后重跑：sh install.sh"
+  if { [ "$major" -eq 24 ] && { [ "$minor" -gt 22 ] || { [ "$minor" -eq 22 ] && [ "$patch" -ge 3 ]; }; }; } ||
+     { [ "$major" -ge 26 ] && { [ "$major" -gt 26 ] || [ "$minor" -gt 13 ] || { [ "$minor" -eq 13 ] && [ "$patch" -ge 1 ]; }; }; }; then
     ok "Node.js $v"
   else
-    fail "Node.js 版本过低（$v），需要 ^22.19 或 >=24。请升级后重跑：sh install.sh"
+    fail "Node.js 版本不兼容（$v），当前 DSH 需要 ^24.22.3 || >=26.13.1。请升级后重跑：sh install.sh"
   fi
 }
 
@@ -349,11 +363,11 @@ const README_TXT = `dsh-TUI 一键安装整合包（dsh-tui-setup）
 这是什么？
   dsh-TUI 是 DeepSeek Harness 的交互式终端界面应用，支持全屏会话。
   本整合包检查 Node、准备 pnpm、安装 dsh CLI 和 dsh-TUI，并引导配置 API Key。
-  Windows 缺少 Node 时会尝试 winget 安装；无法自动安装或版本过旧时会提示手动处理。
+  Windows 缺少 Node 时会尝试 winget 安装；无法自动安装或版本不兼容时会提示手动处理。
 
 系统要求
   - Windows 10/11（推荐 Windows Terminal）或 macOS / Linux
-  - 当前 DSH 0.2.2 CLI 需要 Node.js >=24.9.0；Windows 脚本在安装前校验
+  - 当前 DSH CLI 需要 Node.js ^24.22.3 || >=26.13.1；安装脚本在安装前校验
   - 能联网（安装过程需要下载组件；国内网络会自动切换 npmmirror 镜像）
 
 安装（三选一）
@@ -368,7 +382,7 @@ const README_TXT = `dsh-TUI 一键安装整合包（dsh-tui-setup）
       npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui
 
 安装过程中会做什么
-  1. Windows 检查 Node.js >=24.9.0；缺少时尝试 winget，过旧时提示升级；
+  1. 检查 Node.js ^24.22.3 || >=26.13.1（Windows 缺少时尝试 winget），不兼容时提示升级；
   2. 安装 pnpm（Windows 会检查 10+，缺失或过旧时安装兼容版本）；
   3. 全局安装 @deepseek-ai/dsh 与 @deepseek-harness-tui/dsh-tui；
   4. 校验 dsh-tui 命令可用；
@@ -397,8 +411,8 @@ English summary:
   Windows: double-click install.bat. macOS/Linux: sh install.sh.
   It checks Node, prepares pnpm, installs @deepseek-ai/dsh + @deepseek-harness-tui/dsh-tui,
   verifies the dsh-tui command, and guides DEEPSEEK_API_KEY setup.
-  Windows requires Node.js >=24.9.0 for the current official DSH CLI. Missing Node is
-  installed through winget when available; upgrade older Node before rerunning.
+  The installers require Node.js ^24.22.3 || >=26.13.1 for the current official DSH CLI.
+  Missing Node is installed through winget on Windows when available; upgrade incompatible Node before rerunning.
   On Windows, key input is hidden and takes effect immediately; press Enter to launch.
   You can skip the key and configure an account inside the TUI.
   Windows: keep the extracted folder and double-click 启动 dsh-tui.bat to use this install.
