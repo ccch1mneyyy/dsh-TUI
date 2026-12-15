@@ -17,6 +17,6 @@
     "node-addon-require-builtin-darwin-x64": "0.1.5",
     "node-addon-require-builtin-win32-x64-msvc": "0.1.5",
     "react-dom": "19.2.0",
-    "tar": "7.5.22"
+    "tar": "8.1.8"
   }
 }
