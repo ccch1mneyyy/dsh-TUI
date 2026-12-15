@@ -51,9 +51,10 @@
 
 # The TUI creates (or resumes) its agent at runtime through the agent
 # factory; no declarative agents are started at boot. Up to 0.2.3-alpha.3
-# the row keeps the base's empty `agents` list; from 0.2.3-alpha.4 (0.3.0)
-# agent-loop rejects any `agents` key, even an empty one, so the row keeps
-# the loop's own defaults (`maxParallelToolCalls`) there.
+# the row keeps the base's empty `agents` list; from 0.2.3-alpha.4 through
+# 0.3.0-rc.1 agent-loop rejects any `agents` key, even an empty one, and
+# rc.2+ ignores empty lists while warning on non-empty ones, so the row
+# keeps the loop's own defaults (`maxParallelToolCalls`) there.
 - id: agent-loop
   config: !!js >-
     (() => {
