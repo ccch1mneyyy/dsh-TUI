@@ -71,9 +71,10 @@ this override back to the per-route choice. Only a lower composition layer
 
 The TUI uses DSH's tools, authentication, cancellation and persisted results;
 it does not make an additional model request. Older hosts and compositions
-without the API plugin omit these new settings. The official `deepseek-official`
-and `deepseek-account` routes show a `1017` marker for `DeepSeek-V4.1-Flash` in
-the model list, retaining the original route IDs.
+without the API plugin omit these new settings. The model list appends the
+host-reported `badge` text to a model's display name (currently `1214` for
+`DeepSeek-V4.1-Flash`); models without a host badge keep their plain name.
+Route IDs stay unchanged.
 
 ## Official request metadata and feedback reporting
 
