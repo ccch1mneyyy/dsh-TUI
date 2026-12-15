@@ -38,8 +38,9 @@ interface Entry {
   /** Sent with `now`: it runs before anything else waiting, steers the
    *  interrupt dropped included. */
   readonly urgent?: true
-  /** A user echo can precede the reply to an outstanding steer request. */
-  echoed?: true
+  /** How a steer left `steered` before its `turn/steer` answer arrived:
+   *  its user echo, the turn's end recording it, or an interrupt queuing it. */
+  settled?: 'echoed' | 'recorded' | 'requeued'
 }
 
 export interface InputQueueDeps {
@@ -198,12 +199,12 @@ export function createInputQueue(deps: InputQueueDeps) {
       return { accepted: true }
     } catch (error) {
       const tracked = steered.delete(entry.id)
-      if (entry.echoed) return { accepted: true }
+      if (entry.settled === 'echoed' || entry.settled === 'requeued') return { accepted: true }
       if (deps.closed()) throw error
       // A lost reply is not a rejection: resending could run the same input
-      // twice. Connection loss or completion may already have settled it.
+      // twice. A definite rejection also overrides the turn end recording it.
       const code = rpcCode(error)
-      if (tracked && (code === RPC_ERROR.invalidRequest || code === RPC_ERROR.invalidParams)) {
+      if ((tracked || entry.settled === 'recorded') && (code === RPC_ERROR.invalidRequest || code === RPC_ERROR.invalidParams)) {
         deps.debug(`codex: turn/steer refused (${errorText(error)}); queued as a follow-up`)
         queue.push(entry)
         if (!steerFallbackSaid) {
@@ -278,6 +279,7 @@ export function createInputQueue(deps: InputQueueDeps) {
       steered.clear()
       if (!interrupted) {
         // A completed turn records the input it had not taken yet.
+        for (const entry of leftover) entry.settled = 'recorded'
         events.push(pendingEvent({ claimed: leftover.map(entry => entry.id) }))
       } else if (cause === 'interrupt' || cause === 'switch' || cause === 'dispose') {
         events.push(pendingEvent({ discarded: leftover.map(entry => entry.id) }))
@@ -287,6 +289,7 @@ export function createInputQueue(deps: InputQueueDeps) {
         const urgent = queue.filter(entry => entry.urgent === true)
         const rest = queue.filter(entry => entry.urgent !== true)
         queue = [...urgent, ...leftover.map(entry => ({ ...entry, placement: 'followup' as const })), ...rest]
+        for (const entry of leftover) entry.settled = 'requeued'
       }
     }
     if (events.length > 0) deps.emit(events)
@@ -365,7 +368,7 @@ export function createInputQueue(deps: InputQueueDeps) {
       userMessageSeen = true
       if (clientId === undefined) return undefined
       const entry = steered.get(clientId)
-      if (entry !== undefined) entry.echoed = true
+      if (entry !== undefined) entry.settled = 'echoed'
       if (!started.delete(clientId) && !steered.delete(clientId)) return undefined
       return pendingEvent({ claimed: [clientId] })
     },

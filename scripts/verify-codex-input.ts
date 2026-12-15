@@ -539,6 +539,37 @@ for (const forced of [false, true]) {
   }
 }
 
+// A steer whose rejection arrives after its turn ended: the turn's end
+// settled it first, and the late rejection must not lose or repeat it.
+for (const ending of ['completed', 'interrupted'] as const) {
+  const h = await openHarness()
+  try {
+    await h.session.submit(input('a', 'first'), 'followup')
+    await h.startTurn('turn-1', 'a', 'first')
+    h.fake.on('turn/steer', () => NO_REPLY)
+    const steering = h.session.submit(input('late', 'late steer'), 'steer')
+    const request = await h.fake.waitForRequest('turn/steer')
+    if (ending === 'interrupted') {
+      await h.session.submit(input('now', 'right now'), 'now')
+      await tick()
+    }
+    await h.completeTurn('turn-1', ending)
+    h.fake.replyError(request.id, -32600, 'no active turn to steer')
+    const result = await steering
+    await tick()
+    if (ending === 'interrupted') {
+      await h.startTurn('turn-2', 'now', 'right now')
+      await h.completeTurn('turn-2')
+      await tick()
+    }
+    check(`steer rejected after the turn ${ending}: accepted and sent once as a follow-up`, result.accepted
+      && h.sent('turn/start').filter(start => start.clientUserMessageId === 'late').length === 1, { result, starts: h.sent('turn/start') })
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
+}
+
 // ── resume: the replay seed and continued numbering ────────────────────
 {
   const turns = [

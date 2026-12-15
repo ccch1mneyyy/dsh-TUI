@@ -432,14 +432,15 @@ interface CodexSessionState {
 | placement | 空闲 | 回合进行中 |
 | --- | --- | --- |
 | `turn` | `turn/start` | 当作 `followup` |
-| `steer` | `turn/start` | `turn/steer{expectedTurnId: activeTurnId}`；仍在本会话跟踪的输入收到 JSON-RPC `-32600` / `-32602` 明确拒绝 → 降级为 `followup` 并 `notice` 一次 |
+| `steer` | `turn/start` | `turn/steer{expectedTurnId: activeTurnId}`；收到 JSON-RPC `-32600` / `-32602` 明确拒绝（输入仍在跟踪，或已被回合结束记为认领）→ 降级为 `followup` 并 `notice` 一次 |
 | `followup` | `turn/start` | 入客户端队列，`pending.changed` 显示；`turn/completed` 后按 FIFO 逐个 `turn/start`（一次只发一个，等它的 `turn/started` 再发下一个前不再发） |
 | `now` | `turn/start` | `turn/interrupt`，等 `turn/completed` 后 `turn/start`（等待上限见下方"强制收尾"） |
 
 `turn/steer` 的拒绝分类依据固定公开 Codex 0.177.4 路径：`-32600` / `-32602` 在接纳前拒绝；
 不从 `codexErrorInfo` 或错误文字猜测。超时、断线、internal 与其它错误均保留结果不确定，
 不自动排队或标为 `dropped`。仍跟踪的 pending 只移除一次；断线已移除的项不重复结算。
-若同一 client ID 的用户回显已认领输入，迟到的错误不撤销该事实。此规则不改普通
+若同一 client ID 的用户回显已认领输入，或中断已把它重新排队，迟到的错误不撤销该事实，回执仍为接受；
+回合正常结束时的认领只是推定，迟到的明确拒绝仍按上表降级。此规则不改普通
 `turn/start` 或用户主动取消后的既有队列语义。
 
 **队列顺序**（**评审修订**）：`now` 项 → 被这次中断丢弃、按 `user` 取消语义重新排队的 steer →
