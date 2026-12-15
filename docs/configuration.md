@@ -61,8 +61,9 @@ Profile 启动按顺序叠加：
 ```
 
 TUI 沿用 DSH 的工具、鉴权、取消和结果持久化，不额外发起模型请求；旧宿主或未加载
-API 插件的组合不显示这些新增设置。官方 `deepseek-official` / `deepseek-account`
-路由的 `DeepSeek-V4.1-Flash` 在模型列表中显示 `1017` 标记，路由 ID 不变。
+API 插件的组合不显示这些新增设置。模型列表按宿主报告的模型 `badge` 文本追加展示
+标记（例如 `DeepSeek-V4.1-Flash` 当前显示 `1214`）；宿主未提供 `badge` 时不加后缀，
+路由 ID 不变。
 
 ## 官方请求元数据与反馈上报
 

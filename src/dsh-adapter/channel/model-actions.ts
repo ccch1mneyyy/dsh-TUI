@@ -9,7 +9,6 @@ import { getLang, t, tOr, type I18nKey, type Lang } from '../../i18n.js'
 import { migratePresetPref, writePresetPref } from '../../presetPrefs.js'
 import { noticePresetDeprecationNow, presetDeprecation, presetDeprecationMessage } from '../../preset-deprecation.js'
 import { presetDisplayId, resolveCompatiblePreset, rosterOf, type AgentPresetInfo } from '../preset-resolution.js'
-import { installedMeetsVersion } from '../contract.js'
 import type { DshChannelBinding } from './binding.js'
 import type { ChannelOwner } from './owner.js'
 import type { ChannelState, EffortOption, PresetOption } from './types.js'
@@ -296,14 +295,20 @@ export function createModelActions(
       }
     }).catch(() => undefined)
   }
+  /** Display text of a host model badge, localized for the active UI language
+   * (English fallback). Empty or absent badges render no suffix. */
+  const modelBadgeText = (model: LlmModelInfo): string | undefined => {
+    const raw = model.badge?.text
+    if (raw === undefined) return undefined
+    const text = (typeof raw === 'string' ? raw : raw[getLang()] ?? raw.en).trim()
+    return text === '' ? undefined : text
+  }
   const listModels = (): Promise<readonly LlmModelInfo[]> => {
     if (llmRuntime === undefined) return Promise.resolve([])
     return Promise.all(llmRuntime.listProviders().map(provider => llmRuntime.listModels(provider.id).catch(() => []))).then(lists => lists.flat().map(model => {
-      // rc.2's official model-label plugin is display-only; keep route IDs intact.
-      const official = model.provider === 'deepseek-account' || model.provider === 'deepseek-official'
-      return official && model.id === 'deepseek-flash' && model.name === 'DeepSeek-V4.1-Flash' &&
-        installedMeetsVersion('@deepseek-ai/dsh-web-app', '0.2.1-rc.2')
-        ? { ...model, name: `${model.name} 1017` } : model
+      // Host badges are display-only; keep route IDs and the shared catalog intact.
+      const badge = modelBadgeText(model)
+      return badge === undefined ? model : { ...model, name: `${model.name} ${badge}` }
     }))
   }
   const listProviders = () => Promise.resolve(llmRuntime === undefined ? [] : llmRuntime.listProviders().map(info => ({ ...info })))
