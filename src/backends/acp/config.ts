@@ -9,10 +9,55 @@ export const SYNTHETIC_BYPASS_ID = 'bypassPermissions'
 export const SYNTHETIC_DEFAULT_ID = 'default'
 
 const BYPASS_EXCLUDED_KINDS = new Set(['plan', 'question', 'switch_mode'])
-const BYPASS_EXCLUDED_NORMALIZED = /(?:exitplanmode|enterplanmode|askuserquestion|askuser)/u
+const BYPASS_EXCLUDED_WORD_SEQUENCES: readonly (readonly string[])[] = [
+  ['exit', 'plan', 'mode'],
+  ['enter', 'plan', 'mode'],
+  ['ask', 'user', 'question'],
+  ['ask', 'user'],
+]
+const BYPASS_EXCLUDED_SINGLE_WORDS = new Set([
+  'exitplanmode',
+  'enterplanmode',
+  'askuserquestion',
+  'askuser',
+])
 
-function normalizeBypassToken(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/gu, '')
+function tokenizeBypassWords(value: string): string[] {
+  return value
+    .replace(/([a-z0-9])([A-Z])/gu, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u)
+    .filter(Boolean)
+}
+
+function matchesBypassExcludedName(value: string): boolean {
+  const words = tokenizeBypassWords(value)
+  if (words.length === 0) return false
+  for (const word of words) {
+    if (
+      BYPASS_EXCLUDED_SINGLE_WORDS.has(word)
+      || word.includes('exitplanmode')
+      || word.includes('enterplanmode')
+      || word.includes('askuserquestion')
+    ) {
+      return true
+    }
+  }
+  for (const seq of BYPASS_EXCLUDED_WORD_SEQUENCES) {
+    if (words.length < seq.length) continue
+    for (let i = 0; i <= words.length - seq.length; i += 1) {
+      let matched = true
+      for (let j = 0; j < seq.length; j += 1) {
+        if (words[i + j] !== seq[j]) {
+          matched = false
+          break
+        }
+      }
+      if (matched) return true
+    }
+  }
+  return false
 }
 
 function collectMetaToolNames(meta: unknown, out: string[], depth = 0): void {
@@ -53,7 +98,7 @@ export function isAcpBypassExcluded(
   collectMetaToolNames(call._meta, candidates)
   collectMetaToolNames(openCall?._meta, candidates)
   for (const value of candidates) {
-    if (BYPASS_EXCLUDED_NORMALIZED.test(normalizeBypassToken(value))) return true
+    if (matchesBypassExcludedName(value)) return true
   }
   return false
 }

@@ -141,6 +141,10 @@ rl.on('line', line => {
           { id: 11, toolCall: { toolCallId: 'c-ask-user', kind: 'other', title: 'ask_user' } },
           { id: 12, toolCall: { toolCallId: 'c-enter-plan', kind: 'other', title: 'Enter Plan Mode' } },
           { id: 13, toolCall: { toolCallId: 'c-meta-tool', kind: 'other', title: 'Approve step', _meta: { claudeCode: { toolName: 'ExitPlanMode' } } } },
+          { id: 15, toolCall: { toolCallId: 'c-task-user', kind: 'edit', title: 'Edit src/task_user.ts' } },
+          { id: 16, toolCall: { toolCallId: 'c-mask-user', kind: 'edit', name: 'mask_user_id', title: 'Update mask_user_id helper' } },
+          { id: 17, toolCall: { toolCallId: 'c-concat-exit', kind: 'other', name: 'exitplanmode', title: 'Done' } },
+          { id: 18, toolCall: { toolCallId: 'c-concat-ask', kind: 'other', name: 'askuserquestion', title: 'Done' } },
         ]
         // Also emit an open tool_call whose permission request omits name/kind.
         update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'c-open-plan', name: 'ExitPlanMode', kind: 'other', title: 'Approve', status: 'pending' })
@@ -308,11 +312,16 @@ export async function verifyAcpUpgrades(): Promise<number> {
         [
           'c-plan', 'c-question', 'c-exit-plan', 'c-ask-title',
           'c-switch-mode', 'c-mcp-exit', 'c-ask-tool', 'c-kebab-plan',
-          'c-ask-user', 'c-enter-plan', 'c-meta-tool', 'c-open-plan',
+          'c-ask-user', 'c-enter-plan', 'c-meta-tool',
+          'c-concat-exit', 'c-concat-ask', 'c-open-plan',
         ],
-        `${label}: bypass auto-approves edit/execute and ALWAYS parks plan/question/switch_mode/variant/meta exclusions`,
+        `${label}: bypass auto-approves edit/execute/task_user/mask_user_id and ALWAYS parks plan/question/switch_mode/variant/meta exclusions`,
       )
       checks += 1
+      ok(
+        !askedCallIds.includes('c-task-user') && !askedCallIds.includes('c-mask-user'),
+        `${label}: word-boundary matching does not falsely block task_user or mask_user_id under bypass`,
+      )
       await modes!.set(mode === 'native-modes' ? 'ask' : 'default')
       ok(modes!.current() === (mode === 'native-modes' ? 'ask' : 'default'), `${label}: leaving bypass restores default/native mode`)
       await f.session.dispose()
@@ -555,6 +564,20 @@ export async function verifyAcpUpgrades(): Promise<number> {
           && labeledCleaned.includes('input_tokens=42')
           && labeledCleaned.includes('max_tokens=4096'),
         'cleanAgentDiagnostic redacts underscore-prefixed *_API_KEY, password=, and token= without redacting token counters',
+      )
+
+      // P1-B: linear-time + capped input guards against quadratic backtracking on 200KB adversarial lines
+      const adversarialInputs = [
+        'a'.repeat(200_000),
+        'a_'.repeat(100_000),
+        'a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_p_q_r_s_t_u_v_w_x_y_z_0_1_2_3_4_5_ '.repeat(3_200),
+      ]
+      const t0 = performance.now()
+      const adversarialOutputs = adversarialInputs.map(input => cleanAgentDiagnostic(input))
+      const elapsedMs = performance.now() - t0
+      ok(
+        elapsedMs < 50 && adversarialOutputs.every(out => out.length > 0 && out.length <= 4096),
+        `cleanAgentDiagnostic stays linear (<50ms) and <=4096 chars on 200KB adversarial lines (took ${elapsedMs.toFixed(1)}ms)`,
       )
 
       const ring = createStderrRingBuffer(3, 20)

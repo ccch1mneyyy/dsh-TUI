@@ -5,13 +5,17 @@
  */
 import { homedir } from 'node:os'
 
+// Hard upper bound before running sanitization regexes so multi-megabyte stderr
+// lines can never stall the main thread (ring buffers truncate to <=16 KiB anyway).
+const MAX_DIAGNOSTIC_LINE_CHARS = 4096
+
 // OSC (`ESC ] ... BEL/ST`), CSI (`ESC [ ... final`), DCS/APC/PM/SOS, and 2-byte ESC sequences.
 const ANSI_ESCAPE = /(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[PX^_][\s\S]*?\x1b\\|\x1b[@-Z\\-_])/gu
 const CONTROL_CHARS = /[\x00-\x08\x0b-\x1f\x7f]/gu
 
 const BEARER_TOKEN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/giu
 const KNOWN_SECRET_TOKEN = /\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/gu
-const LABELED_SECRET = /((?:(?:[A-Za-z0-9_-]*[_-])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret)|(?:^|(?<=[\s{,(\["']))(?:token|x-api-key))\s*[:=]\s*["']?)([^\s"',;}\]]+)/giu
+const LABELED_SECRET = /((?<![A-Za-z0-9_-])(?:(?:[A-Za-z0-9_-]{0,64}[_-])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|password|passwd|secret)|(?:^|(?<=[\s{,(\["']))(?:token|x-api-key))\s*[:=]\s*["']?)([^\s"',;}\]]+)/giu
 
 export interface DiagnosticSanitizeOptions {
   /** Override home directory path (defaults to `os.homedir()`). */
@@ -43,9 +47,17 @@ function redactHome(text: string, home: string | undefined): string {
   return out
 }
 
+function capDiagnosticInput(line: string): string {
+  if (line.length <= MAX_DIAGNOSTIC_LINE_CHARS) return line
+  let end = MAX_DIAGNOSTIC_LINE_CHARS
+  const code = line.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  return line.slice(0, end)
+}
+
 /** Strip ANSI/OSC escapes and redact tokens, API keys, and local home paths. */
 export function cleanAgentDiagnostic(line: string, options: DiagnosticSanitizeOptions = {}): string {
-  let out = line.replace(ANSI_ESCAPE, '').replace(CONTROL_CHARS, '').trim()
+  let out = capDiagnosticInput(line).replace(ANSI_ESCAPE, '').replace(CONTROL_CHARS, '').trim()
   if (out === '') return ''
   for (const secret of options.secrets ?? []) {
     if (secret !== '') out = out.split(secret).join('[redacted]')

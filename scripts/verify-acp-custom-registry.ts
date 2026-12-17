@@ -505,6 +505,83 @@ console.log('fake-acp 2.4.6')
   })
   check('createBackendHost.runTerminalCommand executes command and returns exit code 0',
     hostTermRes.code === 0 && (hostTermRes.signal ?? null) === null, hostTermRes)
+
+  // P1-A: real installEntrySignals SIGINT listener is suppressed during runTerminalCommand and restored in finally
+  const {
+    installEntrySignals,
+    suppressEntrySignal,
+    TERMINATION_SIGNALS,
+  } = await import('../src/dsh-adapter/process-exit.js')
+  const baselineListeners = new Map<NodeJS.Signals, Set<(...args: unknown[]) => void>>()
+  for (const sig of TERMINATION_SIGNALS) {
+    baselineListeners.set(sig, new Set(process.listeners(sig) as ((...args: unknown[]) => void)[]))
+  }
+  const exitRequests: Array<{ readonly kind: string; readonly signal?: string }> = []
+  const sigStream = {} as NodeJS.WriteStream
+  let sigEnterThrow = false
+  const sigInk = {
+    enterAlternateScreen() {
+      process.emit('SIGINT')
+      if (sigEnterThrow) throw new Error('simulated enter failure during entry-signal test')
+    },
+    exitAlternateScreen() {},
+  } as unknown as Ink
+  instances.set(sigStream, sigInk)
+  try {
+    installEntrySignals({
+      seam: {
+        request: req => {
+          exitRequests.push(req)
+          // Return 'supervising' so no backstop timer is armed after the test finishes.
+          return 'supervising'
+        },
+      },
+      disposeRoot: async () => undefined,
+    })
+
+    // 1) Ref-counted + idempotent suppressEntrySignal('SIGINT')
+    const rel1 = suppressEntrySignal('SIGINT')
+    const rel2 = suppressEntrySignal('SIGINT')
+    process.emit('SIGINT')
+    rel1()
+    rel1() // idempotent second release must not decrement rel2
+    process.emit('SIGINT')
+    check('suppressEntrySignal ref-counts overlaps and ignores duplicate release calls',
+      exitRequests.length === 0, { exitRequests })
+    rel2()
+
+    // 2) Normal runTerminalCommand suppresses installed entry SIGINT listener
+    const sigRes = await backendHost.runTerminalCommand!({
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    })
+    check('createBackendHost.runTerminalCommand suppresses installed entry SIGINT listener during handoff',
+      sigRes.code === 0 && exitRequests.length === 0, { sigRes, exitRequests })
+
+    // 3) Failing enterAlternateScreen still suppresses during handoff AND releases suppression in finally
+    sigEnterThrow = true
+    const sigFailRes = await backendHost.runTerminalCommand!({
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    })
+    sigEnterThrow = false
+    check('createBackendHost.runTerminalCommand suppresses SIGINT even on enterAlternateScreen failure',
+      sigFailRes.code === null && exitRequests.length === 0, { sigFailRes, exitRequests })
+
+    // 4) After handoff finishes and finally releases suppression, SIGINT reaches exitSeam.request again
+    process.emit('SIGINT')
+    check('installed entry SIGINT listener resumes reaching exitSeam.request after handoff finally',
+      exitRequests.length === 1 && exitRequests[0]?.kind === 'signal' && exitRequests[0]?.signal === 'SIGINT',
+      { exitRequests })
+  } finally {
+    instances.delete(sigStream)
+    for (const sig of TERMINATION_SIGNALS) {
+      const before = baselineListeners.get(sig)!
+      for (const listener of process.listeners(sig) as ((...args: unknown[]) => void)[]) {
+        if (!before.has(listener)) process.removeListener(sig, listener)
+      }
+    }
+  }
 }
 
 // ── 5. terminalHandoff (exit codes, errors, Windows .cmd, Ink suspend & mutex) ─

@@ -15,6 +15,7 @@ import { logForDebugging } from '../utils/debug.js'
 import { backendDataDir } from '../utils/paths.js'
 import { runTerminalHandoff } from '../utils/terminalHandoff.js'
 import { installExecutor } from './install/executors.js'
+import { suppressEntrySignal } from './process-exit.js'
 import { fileChannelTokens } from '../backends/shared/channel-tokens.js'
 
 /**
@@ -77,7 +78,14 @@ export async function createBackendHost(ctx: Context, backendId: string, cwd: st
       }
       return source
     },
-    runTerminalCommand: request => runTerminalHandoff(request.cwd === undefined ? { ...request, cwd } : request),
+    runTerminalCommand: async request => {
+      const release = suppressEntrySignal('SIGINT')
+      try {
+        return await runTerminalHandoff(request.cwd === undefined ? { ...request, cwd } : request)
+      } finally {
+        release()
+      }
+    },
   }
 }
 
