@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { locateDsh } from '../adapters/dsh/locate.mjs'
 
 const bin = process.env.DST_TEST_DSH_BIN
-if (!bin) throw new Error('Set DST_TEST_DSH_BIN to an installed DSH 0.2.0-rc.2, 0.2.1-rc.2 to 0.2.1-rc.5 or 0.2.2-rc.1 to 0.2.2-rc.5 built JS bin')
+if (!bin) throw new Error('Set DST_TEST_DSH_BIN to an installed DSH 0.2.0-rc.2, 0.2.1-rc.2 to 0.2.1-rc.5, 0.2.2-rc.1 to 0.2.2-rc.5 or 0.3.0-rc.1 to 0.3.0-rc.2 built JS bin')
 const temporary = mkdtempSync(join(tmpdir(), 'dst-real-'))
 const workspace = join(temporary, 'workspace')
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -43,9 +43,9 @@ try {
   assert(Array.isArray(run(['models', 'list']).data))
   assert(Array.isArray(run(['skills', 'list']).data))
   assert.equal(run(['mcp', 'status']).data.connectionHealth, 'unavailable')
-  // DSH 0.2.1 and 0.2.2 headless intentionally omit the interactive credential store.
-  if (/^0\.2\.[12]-/u.test(runtime.version)) assert.equal(run(['auth', 'status'], 3).error.code, 'CAPABILITY_UNAVAILABLE')
-  else assert.equal(typeof run(['auth', 'status']).data.configured, 'boolean')
+  // Only 0.2.0-rc.2 among the validated headless profiles mounts credentials by default.
+  if (runtime.version === '0.2.0-rc.2') assert.equal(typeof run(['auth', 'status']).data.configured, 'boolean')
+  else assert.equal(run(['auth', 'status'], 3).error.code, 'CAPABILITY_UNAVAILABLE')
   const credentialsOverlay = join(temporary, 'credentials.json')
   writeFileSync(credentialsOverlay, JSON.stringify([{ id: 'credentials', disabled: false }]))
   assert.equal(typeof run(['auth', 'status', '--patch', credentialsOverlay]).data.configured, 'boolean')

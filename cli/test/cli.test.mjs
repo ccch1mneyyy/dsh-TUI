@@ -122,19 +122,27 @@ test('session list/read/export delegate to public services', async () => {
   await assert.rejects(manage(ctx, { kind: 'session', action: 'continue', cwd: 'here' }), /No compatible/u)
 })
 
-test('read commands whitelist credential output and label MCP observation honestly', async () => {
+test('MCP status groups only visible MCP tool names on both DSH registry APIs', async () => {
+  const entries = [{ name: 'mcp__server__read' }, { name: 'bash' }, { name: 'mcp__server__write' }]
+  for (const tools of [{ schemas: () => entries }, { getAll: () => entries }]) {
+    assert.deepEqual(await manage(context({ tools }), { kind: 'mcp' }), {
+      observation: 'registered-tools', connectionHealth: 'unavailable',
+      servers: [{ name: 'server', tools: ['mcp__server__read', 'mcp__server__write'] }],
+    })
+  }
+  await assert.rejects(manage(context({}), { kind: 'mcp' }), /Missing service/u)
+})
+
+test('read commands whitelist credential and model output', async () => {
   const ctx = context({
     credentials: { describe: async () => ({ configured: true, writable: false, source: 'env', value: 'DO_NOT_EMIT' }) },
-    tools: { schemas: () => [{ name: 'mcp__server__read' }, { name: 'bash' }] },
     llm: { listProviders: () => [{ id: 'p' }], listModels: async () => [{ id: 'm', name: 'Model', private: 'secret' }] },
     skills: { list: async () => [{ name: 'skill', description: 'd', provider: 'filesystem' }] },
   })
   const auth = await manage(ctx, { kind: 'auth' })
   assert(!JSON.stringify(auth).includes('DO_NOT_EMIT'))
-  assert.equal((await manage(ctx, { kind: 'mcp' })).connectionHealth, 'unavailable')
   assert.deepEqual(await manage(ctx, { kind: 'models' }), [{ provider: 'p', models: [{ id: 'm', name: 'Model' }] }])
   assert.equal((await manage(ctx, { kind: 'skills' }))[0].name, 'skill')
-  await assert.rejects(manage(context({}), { kind: 'mcp' }), /Missing service/u)
 })
 
 test('replacement adapter runs once and preserves the same result contract', async () => {

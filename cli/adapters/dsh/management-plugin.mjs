@@ -75,7 +75,9 @@ export async function manage(ctx, request) {
     }))
   }
   if (request.kind === 'mcp') {
-    const names = service(ctx, 'tools').schemas().map(tool => tool.name).filter(name => name.startsWith('mcp__'))
+    const registry = service(ctx, 'tools')
+    const entries = typeof registry.getAll === 'function' ? registry.getAll() : registry.schemas()
+    const names = entries.map(tool => tool.name).filter(name => name.startsWith('mcp__'))
     const servers = new Map()
     for (const name of names) {
       const server = name.split('__')[1]
