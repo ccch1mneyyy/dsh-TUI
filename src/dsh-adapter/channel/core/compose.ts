@@ -44,7 +44,7 @@ import { createContextBookkeeping } from '../context-bookkeeping.js'
 import { createChannelEmitter } from '../emitter.js'
 import { createSelectionAttachments } from '../ide-selection.js'
 import { createInputActions, type InputConvergence } from '../input-actions.js'
-import { createInputDelivery } from '../input-delivery.js'
+import { createInputDelivery, type UserTextOrigin } from '../input-delivery.js'
 import { createChannelNotifications } from '../notifications.js'
 import { registerChannelOwner, type ChannelOwner } from '../owner.js'
 import { unavailablePermissionPresetSnapshot } from '../permissions.js'
@@ -54,6 +54,7 @@ import { StartupOpenError, createInitialChannelView, type ChannelLaunchOptions, 
 import type { ChannelState, SubagentTranscriptView } from '../types.js'
 import { createCapabilityDelegates, installChannelActions } from './actions.js'
 import { createBindingFeed, type BindingFeedHooks } from './binding-feed.js'
+import { createSerialFollowupQueue } from './followup-queue.js'
 import { createCoreFiles, NO_COMPLETION_CATALOG, type CompletionCatalog } from './files.js'
 import { createGitBranchRefresher, resolveCoreHost, startHostSubscriptions, type CoreHost } from './host.js'
 import { createCoreLocalActions } from './local-actions.js'
@@ -326,10 +327,59 @@ export function createCoreChannel(
     // Read late: the session controls are built after the files.
     mcpServers: () => controls.mcpServers(),
   })
+  const serialQueue = createSerialFollowupQueue<UserTextOrigin>()
+  owner.own(() => { serialQueue.clear() })
+  let serialDrainPending = false
+  const drainSerialQueue = (): void => {
+    const capture = binding.capture()
+    const session = capture.session
+    if (session.inputConcurrency !== 'serial') return
+    if (!owner.current() || !binding.isCurrent(capture)) return
+    if (inputConvergence.cancelInFlight || state.cancelPending) return
+    if (session.status !== 'idle' || serialQueue.size === 0) return
+    if (serialQueue.draining) {
+      serialDrainPending = true
+      return
+    }
+    void serialQueue.drainNext(session, {
+      isCurrent: entry => owner.current()
+        && binding.session === entry.origin.session
+        && state.agentBindingGeneration === entry.origin.generation,
+    }).then(outcome => {
+      if (outcome.kind === 'stale') {
+        inputDelivery.retireAttachment(outcome.entry.id)
+        untrackPending(outcome.entry.id)
+      } else if (outcome.kind === 'submitted') {
+        if (!outcome.result.accepted) {
+          inputDelivery.retireAttachment(outcome.entry.id)
+          const hold = session.status === 'disposed' || (outcome.result.dropped === true && outcome.result.command !== true)
+          untrackPending(outcome.entry.id, hold)
+          const reason = outcome.result.reason !== undefined && outcome.result.reason !== ''
+            ? outcome.result.reason
+            : t('input-not-accepted')
+          if (owner.current()) {
+            if (hold) notify(t('input-refused-held', { reason }), { color: 'warning', timeoutMs: 6000 })
+            else notify(reason, { color: 'warning', timeoutMs: 4000 })
+          }
+        }
+      } else if (outcome.kind === 'error') {
+        inputDelivery.retireAttachment(outcome.entry.id)
+        untrackPending(outcome.entry.id)
+        const message = outcome.error instanceof Error ? outcome.error.message : String(outcome.error)
+        logForDebugging(`submit: serial followup delivery failed (${message})`)
+        if (owner.current()) notify(t('send-failed', { err: message }), { color: 'error' })
+      }
+      if (serialDrainPending) {
+        serialDrainPending = false
+        drainSerialQueue()
+      }
+    })
+  }
   const inputDelivery = createInputDelivery(ctx, owner, binding, () => state,
     (...args) => notify(...args), trackPending, untrackPending, composer,
     () => currentSelection, (messageId, info) => selectionAttachments.remember(messageId, info),
-    files.fallbackFs, localImages, () => contextRegistry.consume())
+    files.fallbackFs, localImages, () => contextRegistry.consume(),
+    serialQueue, () => drainSerialQueue())
   const { dispatchUserText, withDecisionPending, clearStagedImages } = inputDelivery
   /** Monotonic token: only the latest `interruptAndDeliver` re-queues, so a
    *  second interrupt while the abort settles cannot double-deliver. */
@@ -357,6 +407,7 @@ export function createCoreChannel(
     dsh: false,
     resume: options.openSession !== undefined && options.sessionCatalog !== undefined,
     deleteAction: options.sessionCatalog?.deleteAction,
+    ...(session.inputConcurrency === undefined ? {} : { inputConcurrency: session.inputConcurrency }),
   })
   const initialCapabilities = snapshotOf(initialSession)
   /**
@@ -452,7 +503,9 @@ export function createCoreChannel(
       (text, placement, images, attach, contexts) => dispatchUserText(text, placement, images, attach, contexts),
       (command, includeInContext) => getReadyActions().runLocalCommand(command, includeInContext),
       sessionId => { extension.touchSession?.(sessionId) },
-      session => feed.watchCancellation(session)),
+      session => feed.watchCancellation(session),
+      serialQueue,
+      inputDelivery.retireAttachment),
     subscribe: emitter.subscribe,
     emit: emitter.emit,
     emitStream: emitter.emitStream,
@@ -842,7 +895,14 @@ export function createCoreChannel(
     // The image store follows the swap now, while the held rows that keep
     // their images are still listed (#1651): delivering or editing one
     // later must not be what notices the swap.
-    rebound: () => { composer.stagedImageGeneration() },
+    rebound: () => {
+      composer.stagedImageGeneration()
+      for (const entry of serialQueue.takeAll()) inputDelivery.retireAttachment(entry.id)
+    },
+    onSerialIdle: () => drainSerialQueue(),
+    onSerialDisposed: () => {
+      for (const entry of serialQueue.takeAll()) inputDelivery.retireAttachment(entry.id)
+    },
     retireAttachment: inputDelivery.retireAttachment,
     controls,
     hooks: () => extension.bind ?? {},

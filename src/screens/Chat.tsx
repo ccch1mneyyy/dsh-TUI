@@ -28,7 +28,7 @@ import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-vie
 import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
-import { WORKING_GATE_NOTICES } from '../commands.js'
+import { isAcpKernelEntry, normalizeAcpBackendTarget, resolveBackendCommandLine, WORKING_GATE_NOTICES } from '../commands.js'
 import { presetDeprecationMessage, takePresetDeprecationNotices } from '../preset-deprecation.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import { sessionCwdMatches, type ChatRow, type ComposerImageRef, type EffortOption, type ExternalCommandOutcome, type PermissionPresetSnapshot, type PresetOption, type SkillInfo } from '../dsh-adapter/channel.js'
@@ -56,6 +56,7 @@ import { useModelPicker } from './chat/useModelPicker.js'
 import { useBackendChannels } from './chat/useBackendChannels.js'
 import { backendModeStatus as modeStatus, backendPermissionCommand, parseMcpCommand } from './chat/backendCommands.js'
 import { PermissionStore, type PermissionPanelSource } from '../channel/permissions.js'
+import { runAcpBackendWizard } from '../channel/acp-backend-wizard.js'
 import { goalStatusLines, parseGoalCommand } from '../channel/goal-command.js'
 import { AskUserQuestionPanel } from '../components/questions/AskUserQuestionPanel.js'
 import { ApprovalPanel } from '../components/approvals/ApprovalPanel.js'
@@ -560,6 +561,7 @@ export function Chat({
   onRestartFreshSession,
   onProbeKernels,
   kernelEntries = EMPTY_KERNEL_ENTRIES,
+  customAcp,
   onResolveSdkInstall,
   onPluginInstall,
   onPluginManage,
@@ -1213,7 +1215,7 @@ export function Chat({
    * "点了没反应"，状态还滞留着、等界面关掉才突然弹出来。默认收，白名单只留给覆盖层。
    */
   const overlayCommandNames = React.useMemo(
-    () => new Set(['model', 'effort', 'plan', 'preset', 'permission', 'kernel', 'dsh', 'codex', 'claude']),
+    () => new Set(['model', 'effort', 'plan', 'preset', 'permission', 'kernel', 'dsh', 'codex', 'claude', 'acp', 'agy', 'pi']),
     [],
   )
   /**
@@ -1247,9 +1249,30 @@ export function Chat({
     return () => { cancelled = true }
   }, [launchpadShown, channel.ready])
   const canInstallSdk = onResolveSdkInstall !== undefined
-  const { currentId: kernelCurrentId, options: kernelOptions, open: openKernelPicker, pick: pickKernel, pickById: pickKernelById, reprobe: reprobeKernels } = useKernelPicker({
-    channel, kernelVersion, kernelEntries, launchpadShown, onProbeKernels, onSwitchBackend, canInstallSdk, dispatchOverlay,
+  const { currentId: kernelCurrentId, options: kernelOptions, open: openKernelPicker, pick: pickKernel, pickById: pickKernelById, reprobe: reprobeKernels, refresh: refreshKernels } = useKernelPicker({
+    channel, kernelVersion, kernelEntries, customAcp, launchpadShown, onProbeKernels, onSwitchBackend, canInstallSdk, dispatchOverlay,
   })
+  /** 自定义 ACP 后端管理向导：经 QuestionStore 无头交互增删改，完成后热刷新 /kernel 目录并重探。 */
+  const openCustomAcpWizard = (): void => {
+    if (customAcp === undefined) return
+    if (channel.working) {
+      channel.notify(t(WORKING_GATE_NOTICES.acp), { color: 'warning' })
+      return
+    }
+    dispatchOverlay({ type: 'close' })
+    void runAcpBackendWizard({
+      host: customAcp,
+      ask: (request, options) => questionStore.ask(request, options),
+      notify: (text, options) => channel.notify(text, options),
+      pushLocal: (title, lines) => channel.pushLocal(title, lines),
+    }).then(outcome => {
+      if (outcome.kind === 'saved' || outcome.kind === 'deleted') {
+        refreshKernels()
+      }
+    }).catch((error: unknown) => {
+      channel.notify(t('acp-wiz-save-failed', { err: cleanCommandError(error) }), { color: 'error', timeoutMs: 8000 })
+    })
+  }
   /** 当前内核那一行：短名给落地页入口、PromptInput 的不可用提示等消费（同源，
    *  不按 id 查表；目录里没有（宿主未接线/未知后端）就没有名字）。 */
   const kernelCurrentOption = kernelOptions.find(option => option.current)
@@ -3383,7 +3406,7 @@ export function Chat({
     // 没有草稿要交，一句"已放进输入框"的 toast 反而是假的。
     pauseInput()
     setLaunchpadOpen(false)
-    channel.submit(text, images)
+    channel.submit(resolveBackendCommandLine(text, channel.commandList), images)
   }
 
   /**
@@ -4752,17 +4775,42 @@ export function Chat({
         else openChannelPicker()
         return true
       }
-      case 'kernel':
-        // 内核选择器，每个内核下都可用。
-        // 确认后由组合根的 onSwitchBackend 记住选择并以新内核重启。与 /help、
-        // 参数行一致：选择器已开着就收起，没开才打开。
+      case 'kernel': {
+        // 内核选择器，每个内核下都可用。支持 `/kernel <id>` 直切；无参打开或收起选择器。
         setHelpOpen(false)
+        const target = rawInput.trim().toLowerCase()
+        if (target !== '') {
+          return pickKernelById(target, onTransition).then(() => true)
+        }
         if (overlay.kind === 'kernel') dispatchOverlay({ type: 'close' })
         else {
           onTransition?.()
           openKernelPicker()
         }
         return true
+      }
+      case 'acp': {
+        // `/acp` 无参打开 `/kernel` 并聚焦首个 ACP 项；带参支持简写归一化
+        // (`agy|opencode|gemini|qwen|pi` → `acp-<key>`) 与完整 id 直切。
+        setHelpOpen(false)
+        const target = normalizeAcpBackendTarget(rawInput)
+        if (target !== '') {
+          return pickKernelById(target, onTransition).then(() => true)
+        }
+        if (overlay.kind === 'kernel') dispatchOverlay({ type: 'close' })
+        else {
+          onTransition?.()
+          const firstAcp = kernelOptions.findIndex(isAcpKernelEntry)
+          openKernelPicker(firstAcp >= 0 ? firstAcp : undefined)
+        }
+        return true
+      }
+      case 'agy':
+        setHelpOpen(false)
+        return pickKernelById('acp-agy', onTransition).then(() => true)
+      case 'pi':
+        setHelpOpen(false)
+        return pickKernelById('acp-pi', onTransition).then(() => true)
       case 'dsh':
       case 'codex':
       case 'claude':
@@ -5976,10 +6024,15 @@ export function Chat({
     if (overlay.kind === 'kernel') {
       // 名册不冻在 overlay 里（kernelOptions 是渲染期派生值）：探测落地后
       // 选择器自己就刷新成完整目录，不需要重开。
+      const manageIndex = customAcp === undefined ? -1 : kernelOptions.length
+      const totalRows = kernelOptions.length + (customAcp === undefined ? 0 : 1)
       if (key.upArrow || key.downArrow) {
-        dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: kernelOptions.length })
+        dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: totalRows })
+      } else if (customAcp !== undefined && input === 'm' && !key.ctrl && !key.meta) {
+        openCustomAcpWizard()
       } else if (plainReturn) {
-        pickKernel(overlay.index)
+        if (manageIndex >= 0 && overlay.index === manageIndex) openCustomAcpWizard()
+        else pickKernel(overlay.index)
       } else if (key.escape) {
         dispatchOverlay({ type: 'close' })
       }
@@ -6867,6 +6920,10 @@ export function Chat({
                 onPick={(index) => {
                   if (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null) return
                   pickKernel(index)
+                }}
+                onManageCustomAcp={customAcp === undefined ? undefined : () => {
+                  if (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null) return
+                  openCustomAcpWizard()
                 }}
               />
             </Box>

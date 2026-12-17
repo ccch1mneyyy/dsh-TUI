@@ -51,7 +51,7 @@ const isLocal = (name: string): boolean =>
 const gated = Object.keys(WORKING_GATE_NOTICES)
 assert.deepEqual(gated, [
   'new', 'compact', 'fork', 'model', 'preset', 'workspace', 'update',
-  'resume', 'rewind', 'kernel', 'dsh', 'codex', 'claude', 'channel', 'timeline',
+  'resume', 'rewind', 'kernel', 'dsh', 'codex', 'claude', 'acp', 'agy', 'pi', 'channel', 'timeline',
 ])
 for (const name of gated) {
   assert.ok(isLocal(name), `gated command ${name} must exist in LOCAL_COMMANDS`)
