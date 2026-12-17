@@ -23,6 +23,7 @@ import { errorText, rec, str, type Rec } from './narrow.js'
 import { CLIENT } from './protocol/index.js'
 import { fileCodexPrefs, memoryCodexPrefs, type CodexPrefs } from './prefs.js'
 import { buildCodexEnv, resolveCodexExecutable, type CodexExecutable } from './rpc/binary.js'
+import { normalizeEnv } from '../shared/cli-discovery.js'
 import { acquireCodexHub, type CodexHub, type CodexHubDeps, type HubSettings } from './rpc/hub.js'
 import { rpcCode, RPC_ERROR, type RpcClock } from './rpc/client.js'
 import { openCodexSession } from './session/session.js'
@@ -60,11 +61,19 @@ export interface CodexRuntimeOptions {
  * only the process, executable discovery and profile file, not the plumbing. */
 export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost, options: CodexRuntimeOptions = {}): Promise<CodexRuntime> {
   // Keep this launch's environment and profile across executable discovery.
-  const env = { ...(options.env ?? process.env) }
+  const env = options.env !== undefined
+    ? normalizeEnv(options.env)
+    : host.env !== undefined
+      ? normalizeEnv(process.env, host.env)
+      : normalizeEnv(process.env)
   const channels = createCodexChannelsRuntime({ store: options.channels ?? (host.dataDir === undefined ? memoryCodexChannels() : fileCodexChannels(host.dataDir, host.debug)), tokens: host.tokenStore, env })
   const profile = channels.active()
-  const executable = options.executable ?? await resolveCodexExecutable(env)
+  const executable = options.executable ?? await resolveCodexExecutable(env, {
+    ...(host.executableOverride === undefined ? {} : { executableOverride: host.executableOverride }),
+    cwd: host.cwd,
+  })
   if (executable === undefined) throw new Error(codexText('codex-not-installed'))
+  if (executable.broken === true) throw new Error(executable.diagnostic ?? codexText('codex-not-installed'))
   if (!codexVersionSupported(executable.version)) throw new Error(codexText('codex-too-old', { version: executable.version ?? '', min: MIN_CODEX_VERSION }))
   const launch = codexChannelLaunch(profile, host.tokenStore)
   const channelModels = { ...profile?.models }

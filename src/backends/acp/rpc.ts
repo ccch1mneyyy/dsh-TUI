@@ -4,6 +4,7 @@
  * (the agent asks for permissions), notifications for `session/update`.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
+import { normalizeEnv } from '../shared/cli-discovery.js'
 import { spawnCommand } from '../shared/spawn-command.js'
 
 /** An error the agent answered a request with. */
@@ -79,7 +80,7 @@ export class AcpConnection {
     try {
       this.child = spawn(file, args, {
         cwd: launch.cwd,
-        env: { ...process.env, ...launch.env },
+        env: normalizeEnv(process.env, launch.env),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         windowsVerbatimArguments: verbatim,

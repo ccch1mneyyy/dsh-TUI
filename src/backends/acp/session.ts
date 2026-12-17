@@ -9,6 +9,7 @@
  */
 import { homedir } from 'node:os'
 import type { BackendHost, OpenTarget } from '../../agent/backend.js'
+import { normalizeEnv } from '../shared/cli-discovery.js'
 import type { AgentInventory, PermissionDecision, SessionCapabilities } from '../../agent/capabilities.js'
 import type { AgentEvent, AgentEventMeta, CommandInfo, ContentBlockView, PermissionRequestView } from '../../agent/events.js'
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, CancelReceipt, SubmitPlacement } from '../../agent/session.js'
@@ -64,7 +65,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   const agy = agentKey === 'agy'
   const savedMethod = agy ? selectedAgyAuth(host, launch) : undefined
   const selectedLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
-  const initialLaunch = { ...selectedLaunch, env: { ...process.env, ...selectedLaunch.env } }
+  const initialLaunch = { ...selectedLaunch, env: normalizeEnv(process.env, selectedLaunch.env) }
   const candidates = new Set<AcpConnection>()
 
   const publish = createAcpEventEmitter(listeners)
@@ -245,7 +246,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     locale: () => host.locale(), idle: () => status === 'idle',
     authenticate: (methodId, ask) => agy
       ? authenticateAgy(methodId, launch, host, ask, async (next, id, signal, confirmed) => {
-        const env = { ...process.env, ...next.env }
+        const env = normalizeEnv(process.env, next.env)
         const candidate = startConnection({ ...next, env })
         candidates.add(candidate)
         const abort = (): void => { void candidate.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
