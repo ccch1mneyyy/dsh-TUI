@@ -93,7 +93,8 @@ async function mountChat(rows: any[]) {
   const t = makeTerminal()
   await render(
     <AlternateScreen>
-      <Chat channel={channel} questionStore={new QuestionStore()} />
+      {/* 与实际全屏入口一致，避免在备用屏上分批补画 inline 回滚历史。 */}
+      <Chat fullscreen channel={channel} questionStore={new QuestionStore()} />
     </AlternateScreen>,
     { stdout: t.stdout, stdin: t.stdin, stderr: t.stderr, exitOnCtrlC: false, patchConsole: false },
   )

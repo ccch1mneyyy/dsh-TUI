@@ -203,6 +203,9 @@ const GROUPS = {
 // shrunk 帧冻结的旧 scrollTop 与失准的 clamp 边界越过内容底，整屏裁剪
 // 成"只剩输入框"（Orca pane 宽度抖动的现场取证复现）。
     ["repro-resize-blank", ['node', '--import', 'tsx/esm', 'scripts/repro-resize-blank.tsx']],
+// resize 时间稳定性（借鉴 Codex 的 resize 漂移维度）：落定后不得
+// 继续漂、20 次宽度循环无累计漂移、流中 resize 终态 == 冷渲染。
+    ["verify-resize-temporal", ['node', '--import', 'tsx/esm', 'scripts/verify-resize-temporal.tsx']],
 // Windows Terminal 最大化后的同尺寸 resize 必须修复丢失的静态格（#891），
 // 不提前擦屏、不打断外部编辑器；inline 与非 ConPTY 路径继续保持安静。
     ['verify-conpty-surface-resize', ['node', '--import', 'tsx/esm', 'scripts/verify-conpty-surface-resize.tsx']],
@@ -1671,9 +1674,6 @@ const GROUPS = {
     ["verify-btw-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-btw-panel.tsx']],
   ],
   'flaky-observation': [
-// resize 时间稳定性（借鉴 Codex 的 resize 漂移维度）：落定后不得
-// 继续漂、20 次宽度循环无累计漂移、流中 resize 终态 == 冷渲染。
-    ["verify-resize-temporal", ['node', '--import', 'tsx/esm', 'scripts/verify-resize-temporal.tsx']],
 // 轨迹场景回归（issue #80 演进，取代 repro-trace）：xterm headless 驱动
 // 真实场景——账本行/耗时/光标、窗口滚动、检视窗跟随光标且高度恒定、
 // 查询过滤、时序⇄热点切换，以及备用屏进出后主屏逐字节还原、
