@@ -23,15 +23,19 @@
  *    but unregistered id must behave exactly like an unknown value everywhere
  *    (dsh + a warning, never a crashed boot). See {@link parseBackendChoice}.
  */
-import type { AgentBackend } from '../agent/backend.js'
+import { isAbsolute, resolve } from 'node:path'
+import type { AgentBackend, BackendHost, OpenTarget } from '../agent/backend.js'
 import { isBackendIdSyntax, type BackendEntry, type BackendManifest } from '../agent/backend-manifest.js'
+import { ACP_BUILTIN_PRESET_IDS, type CustomAcpBackendEntry } from '../adapter/ports/acp-backends.js'
 import { BACKEND_CAPABILITY_NAMES } from '../adapter/spec/backend-capabilities.js'
 import { EXPECTED_PERMISSIONS } from '../adapter/spec/protocol-constants.js'
 import { assertBackendHandler, validateBackendSpec } from '../adapter/spec/tui-contributions.js'
+import { readCustomAcpBackends, validateCustomAcpBackend } from '../acpBackendsStore.js'
 import { cleanRenderText } from '../channel/sanitize.js'
 import { setBackendMembershipCheck } from '../hostEntryRoute.js'
 import { BUILTIN_BACKEND_IDS, type KernelBackendId } from '../kernelPrefs.js'
 import { logForDebugging } from '../utils/debug.js'
+import { expandHomePrefix } from '../utils/paths.js'
 import { backendAdmission, type BackendAdmission } from './backend-admission.js'
 import { backendContributionOf } from './backend-contribution.js'
 import { GENERATED_BACKENDS } from './backends.generated.js'
@@ -105,6 +109,10 @@ export interface RegisteredBackend {
    * (registration throws on them). Every in-tree backend is `compatible` today.
    */
   readonly admission: BackendAdmission
+  /** User-configured custom backend (e.g. `~/.dsh-tui/acp-backends.json`). */
+  readonly custom?: boolean
+  /** ACP protocol backend (built-in preset or user-configured custom entry). */
+  readonly acp?: boolean
   readonly load?: () => Promise<Record<string, unknown>>
 }
 
@@ -121,6 +129,79 @@ const LABEL_MAX_CELLS = 48
 
 /** Close hooks of the entries whose module was actually imported (D4). */
 const loadedUnloads = new Map<string, () => Promise<void>>()
+
+/** Cached lazy instances of custom ACP backends; cleared on upsert/unregister/sync. */
+const loadedCustomBackends = new Map<string, AgentBackend>()
+
+const ACP_BUILTIN_PRESET_SET: ReadonlySet<string> = new Set<string>(ACP_BUILTIN_PRESET_IDS)
+
+const CUSTOM_ACP_CAPABILITIES: readonly string[] = [
+  'permissions',
+  'questions',
+  'commands',
+  'images',
+  'models',
+  'modes',
+  'effort',
+  'auth',
+  'inventory',
+  'fork',
+  'diagnostics',
+]
+
+function clearCustomBackendCache(id: string): void {
+  loadedCustomBackends.delete(id)
+  loadedUnloads.delete(id)
+}
+
+function resolveConfiguredCwd(defaultCwd: string, fallbackCwd: string): string {
+  const expanded = expandHomePrefix(defaultCwd)
+  return isAbsolute(expanded) ? expanded : resolve(fallbackCwd, expanded)
+}
+
+function wrapBackendWithDefaultCwd(rawBackend: AgentBackend, defaultCwd: string): AgentBackend {
+  return {
+    id: rawBackend.id,
+    descriptor: rawBackend.descriptor,
+    get catalog() { return rawBackend.catalog },
+    ...(rawBackend.launch === undefined ? {} : { launch: rawBackend.launch }),
+    detect: host => rawBackend.detect({ ...host, cwd: resolveConfiguredCwd(defaultCwd, host.cwd) }),
+    open: (target, host) => {
+      const effectiveHostCwd = resolveConfiguredCwd(defaultCwd, host.cwd)
+      const wrappedHost: BackendHost = { ...host, cwd: effectiveHostCwd }
+      const wrappedTarget: OpenTarget = target.kind === 'create'
+        ? { ...target, cwd: resolveConfiguredCwd(defaultCwd, target.cwd) }
+        : target.cwd === undefined
+          ? { ...target, cwd: effectiveHostCwd }
+          : target
+      return rawBackend.open(wrappedTarget, wrappedHost)
+    },
+  }
+}
+
+function createCustomAcpLoader(entry: CustomAcpBackendEntry): () => Promise<Record<string, unknown>> {
+  const load = async (): Promise<Record<string, unknown>> => {
+    const cached = loadedCustomBackends.get(entry.id)
+    if (cached !== undefined) return { backend: cached }
+    const { createAcpBackend } = await import('../backends/acp/backend.js')
+    const spec = {
+      key: entry.id,
+      label: entry.label,
+      command: entry.command,
+      args: [...entry.args],
+      ...(entry.env === undefined ? {} : { env: { ...entry.env } }),
+      ...(entry.versionArgs === undefined ? {} : { versionArgs: [...entry.versionArgs] }),
+      ...(entry.hint === undefined ? {} : { hint: entry.hint }),
+    }
+    const rawBackend = createAcpBackend(spec, entry.id)
+    const backend = entry.cwd === undefined ? rawBackend : wrapBackendWithDefaultCwd(rawBackend, entry.cwd)
+    if (entries.get(entry.id)?.load === load) {
+      loadedCustomBackends.set(entry.id, backend)
+    }
+    return { backend }
+  }
+  return load
+}
 
 /**
  * What this host knows when admitting a backend declaration (B-2). The
@@ -154,7 +235,10 @@ const admissionFactsFor = (manifest: BackendManifest): typeof HOST_ADMISSION_FAC
  * are loud rather than lenient: a bad manifest must fail at registration, not
  * paint a wrong row.
  */
-export function registerBackend(entry: BackendEntry): void {
+function createRegisteredBackend(
+  entry: BackendEntry,
+  options: { readonly allowReplaceCustom?: boolean; readonly custom?: boolean; readonly acp?: boolean } = {},
+): RegisteredBackend {
   const { manifest } = entry
   const where = `dsh-tui: backend "${manifest.id}"`
   if (!isBackendIdSyntax(manifest.id)) {
@@ -171,7 +255,10 @@ export function registerBackend(entry: BackendEntry): void {
     // wearing that id would collide with first-party references.
     throw new Error(`${where} is a reserved built-in id`)
   }
-  if (entries.has(manifest.id)) throw new Error(`${where} is already registered`)
+  const existing = entries.get(manifest.id)
+  if (existing !== undefined && !(options.allowReplaceCustom === true && existing.custom === true)) {
+    throw new Error(`${where} is already registered`)
+  }
   if (!manifest.inTree && manifest.label.kind === 'key') {
     // Otherwise a plugin could claim a first-party name: `t()` returns the text
     // of an existing key (`src/i18n.ts`), so the row would read "DeepSeek Harness".
@@ -206,11 +293,14 @@ export function registerBackend(entry: BackendEntry): void {
     throw new Error(`${where} was refused at admission: ${verdict.reasonCode}`)
   }
   const admission: BackendAdmission = verdict
+  const isBuiltinAcpPreset = manifest.inTree && (ACP_BUILTIN_PRESET_SET.has(manifest.id) || manifest.id.startsWith('acp-'))
+  const acp = options.acp === true || isBuiltinAcpPreset
+  const custom = options.custom === true
   // Plugin-declared names are external input: flatten control/escape sequences
   // and cap the width here, once, so the picker, the launchpad plate and the
   // handoff notices all render the same sanitized text (in-tree names are this
   // package's own strings and stay verbatim; `label.key` must stay a raw key).
-  const registered: RegisteredBackend = {
+  return {
     // The one place that may mint a KernelBackendId: the syntax gate above has
     // already run, and membership is this very map.
     id: manifest.id as KernelBackendId,
@@ -221,15 +311,107 @@ export function registerBackend(entry: BackendEntry): void {
     },
     installable: installableOf(manifest),
     admission,
+    ...(custom ? { custom: true as const } : {}),
+    ...(acp ? { acp: true as const } : {}),
     ...(entry.load === undefined ? {} : { load: entry.load }),
   }
-  entries.set(manifest.id, registered)
+}
+
+export function registerBackend(entry: BackendEntry): void {
+  const registered = createRegisteredBackend(entry)
+  entries.set(registered.id, registered)
+}
+
+/**
+ * Register or update one user-configured custom ACP backend dynamically,
+ * clearing any cached backend instance / unload hook so edits take effect on
+ * the next probe or session open. Refuses to overwrite non-custom backends.
+ */
+export function upsertCustomAcpBackend(entry: CustomAcpBackendEntry): RegisteredBackend {
+  const checked = validateCustomAcpBackend(entry)
+  if (!checked.ok) {
+    throw new Error(`dsh-tui: invalid custom ACP backend: ${checked.error}`)
+  }
+  const valid = checked.entry
+  const existing = entries.get(valid.id)
+  if (existing !== undefined && existing.custom !== true) {
+    throw new Error(`dsh-tui: backend "${valid.id}" is already registered`)
+  }
+  clearCustomBackendCache(valid.id)
+  const manifest: BackendManifest = {
+    id: valid.id,
+    label: { kind: 'literal', text: valid.label },
+    shortLabel: valid.shortLabel ?? valid.label,
+    inTree: false,
+    capabilities: [...CUSTOM_ACP_CAPABILITIES],
+    grants: [],
+  }
+  const registered = createRegisteredBackend(
+    { manifest, load: createCustomAcpLoader(valid) },
+    { allowReplaceCustom: true, custom: true, acp: true },
+  )
+  entries.set(registered.id, registered)
+  return registered
+}
+
+/**
+ * Unregister one custom ACP backend and clear its cached instance / unload
+ * hook. Never removes built-in or non-custom plugin backends.
+ */
+export function unregisterCustomAcpBackend(id: string): boolean {
+  const existing = entries.get(id)
+  if (existing === undefined || existing.custom !== true) return false
+  entries.delete(id)
+  clearCustomBackendCache(id)
+  return true
+}
+
+/**
+ * Replace all registered custom ACP backends with `customEntries` while leaving
+ * built-in and non-custom plugin entries untouched. Validates the full list
+ * before mutating the registry and clears all custom caches.
+ */
+export function syncCustomAcpBackends(customEntries: readonly CustomAcpBackendEntry[]): void {
+  const validated: CustomAcpBackendEntry[] = []
+  const seen = new Set<string>()
+  for (const raw of customEntries) {
+    const checked = validateCustomAcpBackend(raw)
+    if (!checked.ok) {
+      throw new Error(`dsh-tui: invalid custom ACP backend: ${checked.error}`)
+    }
+    if (seen.has(checked.entry.id)) {
+      throw new Error(`dsh-tui: duplicate custom ACP backend id "${checked.entry.id}"`)
+    }
+    const existing = entries.get(checked.entry.id)
+    if (existing !== undefined && existing.custom !== true) {
+      throw new Error(`dsh-tui: backend "${checked.entry.id}" is already registered`)
+    }
+    seen.add(checked.entry.id)
+    validated.push(checked.entry)
+  }
+
+  for (const [id, entry] of [...entries.entries()]) {
+    if (entry.custom === true) {
+      entries.delete(id)
+      clearCustomBackendCache(id)
+    }
+  }
+  for (const entry of validated) {
+    upsertCustomAcpBackend(entry)
+  }
 }
 
 // The built-in seed: dsh first, then the generated index in directory-name
-// order (claude, codex, …).
+// order (claude, codex, …), then user-configured custom ACP entries.
 registerBackend({ manifest: DSH_MANIFEST })
 for (const entry of GENERATED_BACKENDS) registerBackend(entry)
+for (const customEntry of readCustomAcpBackends()) {
+  try {
+    upsertCustomAcpBackend(customEntry)
+  } catch (error) {
+    logForDebugging(`dsh-tui: skipped custom ACP backend "${customEntry.id}" (${error instanceof Error ? error.message : String(error)})`)
+  }
+}
 setBackendMembershipCheck(isRegisteredBackend)
 
 /** Every registered backend, in declaration order (= picker order). */

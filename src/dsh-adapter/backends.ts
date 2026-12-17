@@ -13,6 +13,7 @@ import { getLang } from '../i18n.js'
 import { installedTuiVersion } from '../update.js'
 import { logForDebugging } from '../utils/debug.js'
 import { backendDataDir } from '../utils/paths.js'
+import { runTerminalHandoff } from '../utils/terminalHandoff.js'
 import { installExecutor } from './install/executors.js'
 import { fileChannelTokens } from '../backends/shared/channel-tokens.js'
 
@@ -76,6 +77,7 @@ export async function createBackendHost(ctx: Context, backendId: string, cwd: st
       }
       return source
     },
+    runTerminalCommand: request => runTerminalHandoff(request.cwd === undefined ? { ...request, cwd } : request),
   }
 }
 

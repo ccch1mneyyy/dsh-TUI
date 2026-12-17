@@ -92,8 +92,15 @@ for (const name of manifestFiles) {
   const manifests: readonly BackendManifest[] = Array.isArray(source) ? source : [source as BackendManifest]
   declarations.push(...manifests.map(manifest => ({ name, manifest, multiple: Array.isArray(source) })))
 }
+const builtinBackends = backends.filter(entry => !entry.custom)
 check('one registered entry per backend declaration (including protocol instances)',
-  JSON.stringify(backends.slice(1).map(entry => entry.id)) === JSON.stringify(declarations.map(({ manifest }) => manifest.id)))
+  JSON.stringify(builtinBackends.slice(1).map(entry => entry.id)) === JSON.stringify(declarations.map(({ manifest }) => manifest.id)))
+check('built-in ACP presets carry acp: true (and not custom); other built-ins leave both unset',
+  builtinBackends.every(entry =>
+    entry.id.startsWith('acp-')
+      ? entry.acp === true && entry.custom === undefined
+      : entry.acp === undefined && entry.custom === undefined,
+  ))
 
 for (const { name, manifest, multiple } of declarations) {
   // The implementation module too: a declared export name that the barrel does not
@@ -430,6 +437,10 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
 
   const fixture = join(tmp, 'fixture')
   const out = join(tmp, 'out', 'backends.generated.ts')
+  mkdirSync(fixture, { recursive: true })
+  // Match the repo's module type: Node 22 + tsx otherwise hits require(esm)
+  // cycle errors when importing temp `.ts` manifests outside a `type: module` pkg.
+  writeFileSync(join(fixture, 'package.json'), JSON.stringify({ name: 'fixture-probe', type: 'module' }))
   mkdirSync(dirname(out), { recursive: true })
   const writeBackend = (name: string, manifest: string, extra: { readonly index?: string; readonly noManifest?: boolean } = {}): void => {
     mkdirSync(join(fixture, name), { recursive: true })

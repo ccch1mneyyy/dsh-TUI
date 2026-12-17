@@ -21,8 +21,10 @@ import { createDshSession } from './backend/session.js'
 import { createTuiSettingsService, type DelegateSettings } from './tui-settings.js'
 import { EDITABLE_CONFIG_KEYS } from '../settings/definitions.js'
 import { kernelEntriesOf } from '../components/kernelCatalog.js'
+import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
+import { readCustomAcpBackends, removeCustomAcpBackend, saveCustomAcpBackend, validateCustomAcpBackend } from '../acpBackendsStore.js'
 import { openBackendStartup, prepareBackendStartup, probeKernels, installSurfaceFor } from './backends.js'
-import { backendLabel, isBackendIdSyntax, isRegisteredBackend, listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends } from './backend-registry.js'
+import { backendLabel, getBackend, isBackendIdSyntax, isRegisteredBackend, listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends, unregisterCustomAcpBackend, upsertCustomAcpBackend } from './backend-registry.js'
 import { installedKernelVersion } from './contract.js'
 import type { PluginInstallFlow, PluginInstallSink, PluginInstallStep } from './plugin-install.js'
 import type { PluginManageFlow, PluginManageSink, PluginManageStep } from './plugin-manage.js'
@@ -186,6 +188,43 @@ export { initialPromptFromCmdlineArgs }
  * @param input.initialPrompt - 命令行里带的首句提示词（无则空串）。
  * @returns true 表示这次是「普通启动」。
  */
+/**
+ * Build the host seam handed to `<Chat customAcp={...} />`: persists custom
+ * ACP backend definitions to `~/.dsh-tui/acp-backends.json` and keeps the
+ * runtime backend registry synchronized on every save/remove.
+ */
+export function createCustomAcpManagerHost(options: {
+  readonly file?: string
+  readonly warn?: (message: string) => void
+} = {}): CustomAcpManagerHost {
+  const { file, warn } = options
+  return {
+    list: () => readCustomAcpBackends(file, warn),
+    save: input => {
+      const checked = validateCustomAcpBackend(input)
+      if (!checked.ok) return checked
+      const existing = getBackend(checked.entry.id)
+      if (existing !== undefined && existing.custom !== true) {
+        return { ok: false, error: `Backend id "${checked.entry.id}" is already registered` }
+      }
+      const saved = saveCustomAcpBackend(input, file, warn)
+      if (!saved.ok) return saved
+      try {
+        upsertCustomAcpBackend(saved.entry)
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+      return saved
+    },
+    remove: id => {
+      const removed = removeCustomAcpBackend(id, file, warn)
+      if (removed) unregisterCustomAcpBackend(id.trim())
+      return removed
+    },
+    listKernelEntries: () => kernelEntriesOf(listOfferedBackends()),
+  }
+}
+
 export function isLandingLaunch(input: { launchSessionId?: string; initialPrompt: string }): boolean {
   return input.launchSessionId === undefined && input.initialPrompt === ''
 }
@@ -3502,6 +3541,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // 蓝再变橙。Chat 里的 effect 会在品牌解析变化时跟进更新这个镜像。
   setActiveBrand(resolveBrand(config.brand, backendChoice))
   const liveThemeHost = (): TuiThemeHost | undefined => getHostThemes(ctx.get('tuiThemes') as TuiThemeRuntime | undefined)
+  const customAcp: CustomAcpManagerHost = createCustomAcpManagerHost({
+    warn: message => ctx.logger.warn(message),
+  })
   const buildChat = (): React.ReactElement => React.createElement(Chat, {
     channel,
     renderScene: createChannelSceneOutlet(() => rawChannel.pluginScene),
@@ -3548,6 +3590,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // registry (P0). dsh first, then the manifest order — picker order. Entries
     // that registered without an admission are not offered (B-2).
     kernelEntries: kernelEntriesOf(listOfferedBackends()),
+    customAcp,
     onProbeKernels: () => probeKernels(ctx, sessionCwd),
     // The kernel picker's SDK install wizard (a dim row's Enter): the surface of
     // whichever row the user picked, looked up by id — the manifest says what to
