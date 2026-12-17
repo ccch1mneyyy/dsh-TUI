@@ -107,6 +107,22 @@ export function CommandSuggestions({
         const commandIndex = startIndex + offset
         const isSelected = command.name === commands[selectedIndex]?.name
         const isHeld = commandIndex >= holdStart
+        // 名字比名字列还宽时（长 spec、长 bundle 名、acp:* 消歧别名）至少留一格分隔；
+        // 把实际占用的名字列宽算进 rowBudget，保证 argumentHint / tag / description
+        // 总宽绝不超过 `usable`（避免负空间引起幽灵空行）。
+        const padAfter = Math.max(1, nameWidth - stringWidth(command.name))
+        const actualNameCols = stringWidth(command.name) + padAfter
+        // 行预算：内容宽 − 前导空格 1 − 指针列 2 − 实际名字列。
+        const rowBudget = Math.max(0, usable - 3 - actualNameCols)
+        const cleanHint = command.argumentHint?.replace(/[\r\n]+/gu, ' ').trim() ?? ''
+        const rawHintText = cleanHint !== '' ? `${cleanHint} ` : ''
+        const hintText = rawHintText === '' || rowBudget === 0
+          ? ''
+          : stringWidth(rawHintText) <= rowBudget
+            ? rawHintText
+            : rowBudget >= 1 ? truncateToWidth(rawHintText, rowBudget - 1) + '…' : ''
+        const hintWidth = stringWidth(hintText)
+        const budgetAfterHint = Math.max(0, rowBudget - hintWidth)
         // tag = 宿主命令/技能的 `input.hint`（如 `/goal` 的
         // `[<objective>|clear|edit <objective>|pause|resume]`，52 列），可能比整行
         // 预算还长。它必须先吃预算并**截断**：行内容一旦超过 `usable`，flex 行就
@@ -114,15 +130,15 @@ export function CommandSuggestions({
         // `ceil(1 / 0.98) = 2` 会把整行量成两行，屏幕上就是该行后面多出一条幽灵
         // 空行（启动页 72 列的卡片里 `/goal` 实测如此）。
         const rawTagText = command.tag ? `[${command.tag}] ` : ''
-        // 行预算：内容宽 − 前导空格 1 − 指针列 2 − 名字列。
-        const rowBudget = Math.max(0, usable - 3 - nameWidth)
-        const tagText = stringWidth(rawTagText) <= rowBudget
-          ? rawTagText
-          : rowBudget >= 1 ? truncateToWidth(rawTagText, rowBudget - 1) + '…' : ''
+        const tagText = rawTagText === '' || budgetAfterHint === 0
+          ? ''
+          : stringWidth(rawTagText) <= budgetAfterHint
+            ? rawTagText
+            : budgetAfterHint >= 1 ? truncateToWidth(rawTagText, budgetAfterHint - 1) + '…' : ''
         const tagWidth = stringWidth(tagText)
-        // 预算被 tag 吃光时**不画**省略号：`truncateToWidth(raw, -1) + '…'` 会白送
+        // 预算被 hint + tag 吃光时**不画**省略号：`truncateToWidth(raw, -1) + '…'` 会白送
         // 1 列，同样把行顶出 `usable`。
-        const descriptionWidth = Math.max(0, rowBudget - tagWidth)
+        const descriptionWidth = Math.max(0, budgetAfterHint - tagWidth)
         const rawDescription = localizedDescription(command)
         const description =
           descriptionWidth === 0
@@ -130,16 +146,12 @@ export function CommandSuggestions({
             : stringWidth(rawDescription) > descriptionWidth
               ? truncateToWidth(rawDescription, descriptionWidth - 1) + '…'
               : rawDescription
-        // 名字比名字列还宽时（长 spec、长 bundle 名）差值为 0，描述会贴着名字
-        // 渲染成 `…ple.gitInstall from a git URL`——至少留一格分隔；超出的这一格
-        // 由行尾的 truncate 裁掉，行内容不会因此多出一行。
-        const padAfter = Math.max(1, nameWidth - stringWidth(command.name))
         // 灰区整行一个 `subtle`，且刻意不做查询命中提亮（灰区不该看起来像
         // 「可用」）。选中行仍走下方通用样式，保证光标始终可见。
         if (isHeld && !isSelected) {
           return (
             <Text key={command.name} color="subtle" wrap="truncate">
-              {`  ${command.name}${' '.repeat(padAfter)}${tagText}${description}`}
+              {`  ${command.name}${' '.repeat(padAfter)}${hintText}${tagText}${description}`}
             </Text>
           )
         }
@@ -160,6 +172,7 @@ export function CommandSuggestions({
             ) : (
               <Text dimColor>{`  ${command.name}${' '.repeat(padAfter)}`}</Text>
             )}
+            {hintText ? <Text dimColor>{hintText}</Text> : null}
             {tagText ? <Text dimColor>{tagText}</Text> : null}
             <Text color={isSelected ? 'suggestion' : undefined} dimColor={!isSelected}>
               {description}

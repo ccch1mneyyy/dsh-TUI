@@ -79,6 +79,10 @@ export function createSessionBatchRouter(deps: {
   /** Tell the user about inputs held for them; absent = held silently. */
   notify?: ChannelProjectionDeps['notify']
   taskCompletion?: ReturnType<typeof createTaskCompletion>
+  /** Drain the next channel-queued follow-up when a serial session settles to idle. */
+  onSerialIdle?(): void
+  /** Discard channel-queued follow-ups when a serial session is disposed. */
+  onSerialDisposed?(): void
 }) {
   const reconcileRetiredProjection = (status: 'idle' | 'disposed'): void => {
     if (!deps.state.working && !deps.state.cancelPending && !deps.inputConvergence.cancelInFlight) return
@@ -112,21 +116,29 @@ export function createSessionBatchRouter(deps: {
   }
 
   /** `session.status` as the backend reports it. */
-  const applyStatus = (status: 'idle' | 'running' | 'requires-action' | 'disposed'): void => {
+  const applyStatus = (
+    status: 'idle' | 'running' | 'requires-action' | 'disposed',
+    options?: { readonly deferIdle?: boolean; readonly replay?: boolean },
+  ): boolean => {
     if (status === 'disposed') {
       deps.state.status = 'disposed'
       reconcileRetiredProjection('disposed')
       // An automatic compaction's `compaction.end` will not come any more
       // (#1651). A manual one is the transaction's: it retires its own row.
       if (deps.state.compaction !== undefined && deps.ownsCompactionProgress?.() !== true) deps.state.compaction = undefined
+      deps.onSerialDisposed?.()
       holdOrphans('all')
       deps.state.emit()
-      return
+      return false
     }
+    const wasCancelling = deps.inputConvergence.cancelInFlight || deps.state.cancelPending
     // The channel's status is idle/running only; a parked prompt is mid-turn.
     deps.state.status = status === 'idle' ? 'idle' : 'running'
     if (status === 'idle') reconcileRetiredProjection('idle')
     deps.state.emit()
+    const shouldDrainSerial = status === 'idle' && !wasCancelling && options?.replay !== true
+    if (shouldDrainSerial && options?.deferIdle !== true) deps.onSerialIdle?.()
+    return shouldDrainSerial
   }
   /**
    * The backend queue lost inputs. A claim and a discard both retire the
@@ -164,6 +176,7 @@ export function createSessionBatchRouter(deps: {
     if (!current()) return
     let admitted: AgentEvent[] | undefined
     let progressOnly = batch.length > 0
+    let triggerSerialIdle = false
     for (const [index, event] of batch.entries()) {
       switch (event.type) {
         case 'turn.start':
@@ -173,7 +186,7 @@ export function createSessionBatchRouter(deps: {
           if (!meta.replay) turnEnds += 1
           break
         case 'session.status':
-          applyStatus(event.status)
+          triggerSerialIdle = applyStatus(event.status, { deferIdle: true, replay: meta.replay })
           break
         case 'pending.changed':
           applyPending(event)
@@ -218,9 +231,18 @@ export function createSessionBatchRouter(deps: {
     if (meta.wake === 'frame') deps.state.emitStream()
     else if (meta.wake !== 'none') deps.state.emit()
     deps.taskCompletion?.(events, meta, current)
+    if (
+      triggerSerialIdle
+      && current()
+      && deps.state.status === 'idle'
+      && !deps.inputConvergence.cancelInFlight
+      && !deps.state.cancelPending
+    ) {
+      deps.onSerialIdle?.()
+    }
   }
 
-  return { route, reconcileRetiredProjection, observeStatus: applyStatus, turnStarts: (): number => turnStarts, turnEnds: (): number => turnEnds }
+  return { route, reconcileRetiredProjection, observeStatus: (status: 'idle' | 'running' | 'requires-action' | 'disposed') => { applyStatus(status) }, turnStarts: (): number => turnStarts, turnEnds: (): number => turnEnds }
 }
 
 /**
@@ -329,6 +351,10 @@ export function createBindingFeed(ctx: { readonly logger: ChannelHostLogger }, d
   resetTrajectory?(): void
   /** Passed to the binder: the binding generation just changed. */
   rebound?(): void
+  /** Drain the next channel-queued follow-up when a serial session settles to idle. */
+  onSerialIdle?(): void
+  /** Discard channel-queued follow-ups when a serial session is disposed. */
+  onSerialDisposed?(): void
 }) {
   const { owner, binding, state, inputConvergence, controls } = deps
   // The projector reads its deps per use, so an extension can install its
@@ -346,6 +372,8 @@ export function createBindingFeed(ctx: { readonly logger: ChannelHostLogger }, d
     notify: deps.projection.notify,
     ownsCompactionProgress: () => deps.hooks().ownsCompactionProgress?.() ?? false,
     ...(deps.onReset === undefined ? {} : { onReset: deps.onReset }),
+    ...(deps.onSerialIdle === undefined ? {} : { onSerialIdle: deps.onSerialIdle }),
+    ...(deps.onSerialDisposed === undefined ? {} : { onSerialDisposed: deps.onSerialDisposed }),
     warn: message => ctx.logger.warn(message),
     taskCompletion: deps.options.onTaskComplete === undefined ? undefined : createTaskCompletion(state, owner, deps.options.onTaskComplete),
   })

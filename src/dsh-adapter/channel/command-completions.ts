@@ -1,4 +1,6 @@
-import { completeCommands, isCommandCompletionToken, type CommandCompletionNode } from '../../commands.js'
+import { completeCommands, isAcpKernelEntry, isCommandCompletionToken, type CommandCompletionNode } from '../../commands.js'
+import { ACP_BUILTIN_PRESET_IDS } from '../../adapter/ports/acp-backends.js'
+import { listOfferedBackends, type RegisteredBackend } from '../backend-registry.js'
 import { getHiddenTemporarySidePanels, getSidePanelPanels, resolveSidePanelIds } from '../../tuiDisplayPrefs.js'
 import { panelStore } from '../../components/sidePanel/PanelStore.js'
 import { SESSION_COLOR_NAMES } from '../../terminal-utils/sessionColors.js'
@@ -175,6 +177,33 @@ export function createCommandCompletions(deps: {
           getHiddenTemporarySidePanels(),
         ).map(id => ({ name: id, description: `Open the ${id} panel`, descriptionKey: 'sugg-panel-id-desc' as const })),
       ]
+      if (path.length === 1 && path[0] === 'kernel') {
+        const labelOf = (entry: RegisteredBackend): string =>
+          entry.manifest.label.kind === 'key' ? t(entry.manifest.label.key as never) : entry.manifest.label.text
+        return listOfferedBackends()
+          .filter(entry => isCommandCompletionToken(entry.id))
+          .map(entry => ({
+            name: entry.id,
+            description: labelOf(entry),
+            ...(entry.id === state.backendCapabilities.backendId ? { tag: 'current' } : {}),
+          }))
+      }
+      if (path.length === 1 && path[0] === 'acp') {
+        const labelOf = (entry: RegisteredBackend): string =>
+          entry.manifest.label.kind === 'key' ? t(entry.manifest.label.key as never) : entry.manifest.label.text
+        const presetIds: ReadonlySet<string> = new Set(ACP_BUILTIN_PRESET_IDS)
+        return listOfferedBackends()
+          .filter(entry => isCommandCompletionToken(entry.id) && isAcpKernelEntry(entry as RegisteredBackend & { readonly acp?: boolean; readonly custom?: boolean }))
+          .map(entry => {
+            const shortKey = presetIds.has(entry.id) ? entry.id.replace(/^acp-/u, '') : undefined
+            return {
+              name: entry.id,
+              ...(shortKey !== undefined && shortKey !== entry.id ? { aliases: [shortKey] } : {}),
+              description: labelOf(entry),
+              ...(entry.id === state.backendCapabilities.backendId ? { tag: 'current' } : {}),
+            }
+          })
+      }
       if (path.length === 1 && path[0] === 'plan') return [
         { name: 'on', description: 'Enter plan mode: read-only, plan before acting', descriptionKey: 'plan-mode-on-desc' },
         { name: 'off', description: 'Exit plan mode, back to normal execution', descriptionKey: 'plan-mode-off-desc' },

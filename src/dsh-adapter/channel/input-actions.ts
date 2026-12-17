@@ -44,6 +44,13 @@ export function createInputActions(
    *  history); a backend whose sessions that list cannot open passes a no-op. */
   touch: (sessionId: string) => void = touchSession,
   onCancelPending?: (session: AgentSession) => void,
+  /** Channel-side FIFO follow-up queue for `inputConcurrency === 'serial'` sessions. */
+  serialQueue?: {
+    readonly size: number
+    remove(id: string): { readonly id: string } | undefined
+    takeAll(only?: ReadonlySet<string>): readonly { readonly id: string }[]
+  },
+  retireSerialAttachment?: (id: string) => void,
 ): InputActions {
   const actions = {
     submit(text, images = []) {
@@ -116,6 +123,14 @@ export function createInputActions(
         state.emit()
         return true
       }
+      // Serial follow-up queue entries live on the channel side until the
+      // session goes idle, so they can always be retracted synchronously.
+      if (serialQueue?.remove(id) !== undefined) {
+        retireSerialAttachment?.(id)
+        state.pending = state.pending.filter(item => item.id !== id)
+        state.emit()
+        return true
+      }
       const retraction = session.capabilities.pendingRetraction
       if (retraction === undefined) return false
       const removed = retraction.remove(id)
@@ -129,6 +144,17 @@ export function createInputActions(
       owner.assertActive()
       const state = getState()
       const session = getSession()
+      // On a serial-concurrency session, aborting clears channel-queued
+      // follow-ups synchronously so a subsequent `idle` never auto-sends them.
+      if (serialQueue !== undefined && serialQueue.size > 0) {
+        const dropped = serialQueue.takeAll()
+        if (dropped.length > 0) {
+          const droppedIds = new Set(dropped.map(entry => entry.id))
+          for (const id of droppedIds) retireSerialAttachment?.(id)
+          state.pending = state.pending.filter(item => !droppedIds.has(item.id))
+          if (input.cancelInFlight) state.emit()
+        }
+      }
       // Keep the staged queue: an interrupt aborts the running turn but the
       // queued/steered messages are delivered as the next turn (web parity).
       // Cancellation converges asynchronously; ignore a repeated Esc/Ctrl+C
@@ -172,6 +198,36 @@ export function createInputActions(
         // queue drop produces must not delete the previews (binding-feed
         // keeps `docked` rows alive on discard; the dock owns them now).
         state.pending = state.pending.map(item => shouldDock(item) ? { ...item, docked: true } : item)
+      }
+      const serialWithdrawnIds = new Set<string>()
+      if (serialQueue !== undefined && dockedNow.length > 0) {
+        const withdrawn = serialQueue.takeAll(new Set(dockedNow))
+        for (const entry of withdrawn) {
+          serialWithdrawnIds.add(entry.id)
+          retireSerialAttachment?.(entry.id)
+        }
+      }
+      if (
+        session.inputConcurrency === 'serial'
+        && serialWithdrawnIds.size > 0
+        && serialWithdrawnIds.size === dockedNow.length
+      ) {
+        // Every docked row came from the channel-side serial queue and never
+        // reached the backend: they are immediately confirmed docked while the
+        // running turn is aborted cleanly.
+        state.cancelPending = true
+        state.emit()
+        if (abortTurn || input.cancelCause === 'user') {
+          input.cancelInFlight = true
+          input.cancelCause = 'interrupt'
+          void session.cancel('interrupt').catch(() => {
+            if (getSession() === session && session.status !== 'disposed') {
+              state.notify(t('interrupt-failed'), { color: 'warning', timeoutMs: 6000 })
+            }
+          })
+          onCancelPending?.(session)
+        }
+        return dockable.length
       }
       state.cancelPending = true
       if (!targeted && input.cancelInFlight && input.cancelCause === 'interrupt' && input.interruptReceiptPending === true) {
@@ -413,6 +469,15 @@ export function createInputActions(
       // The cancellation observer captures this sequence. Publish the new
       // owner before docking, observation, or any synchronous inbox callback.
       const token = ++input.interruptSeq
+      if (serialQueue !== undefined && serialQueue.size > 0) {
+        const removed = serialQueue.takeAll()
+        if (removed.length > 0) {
+          const removedIds = new Set(removed.map(entry => entry.id))
+          for (const id of removedIds) retireSerialAttachment?.(id)
+          state.pending = state.pending.filter(item => !removedIds.has(item.id))
+          state.emit()
+        }
+      }
       const scoped = session.capabilities.pendingRetraction?.interrupt !== undefined
       const needsCancel = !input.cancelInFlight || input.cancelCause === 'user'
       if (scoped) {

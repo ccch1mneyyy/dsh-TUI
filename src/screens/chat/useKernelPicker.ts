@@ -1,4 +1,5 @@
 import React from 'react'
+import type { CustomAcpManagerHost } from '../../adapter/ports/acp-backends.js'
 import type { ChannelUi } from '../../adapter/ports/channel-ui.js'
 import { buildKernelCatalog, type KernelEntry, type KernelOption, type KernelStatus } from '../../components/kernelCatalog.js'
 import { WORKING_GATE_NOTICES } from '../../commands.js'
@@ -6,12 +7,14 @@ import { t } from '../../i18n.js'
 import type { KernelBackendId } from '../../kernelPrefs.js'
 import type { ChatOverlayAction } from '../chatOverlay.js'
 
-export function useKernelPicker({ channel, kernelVersion, kernelEntries, launchpadShown, onProbeKernels, onSwitchBackend, canInstallSdk, dispatchOverlay }: {
+export function useKernelPicker({ channel, kernelVersion, kernelEntries, customAcp, launchpadShown, onProbeKernels, onSwitchBackend, canInstallSdk, dispatchOverlay }: {
   channel: ChannelUi
   kernelVersion: string | undefined
   /** The host's registry projection, in picker order (P0: the UI renders the
    *  entry list it is handed and never imports the registry). */
   kernelEntries: readonly KernelEntry[]
+  /** Optional custom ACP backend manager seam (`~/.dsh-tui/acp-backends.json`). */
+  customAcp?: CustomAcpManagerHost
   launchpadShown: boolean
   onProbeKernels: (() => Promise<Record<string, KernelStatus>>) | undefined
   onSwitchBackend: ((id: KernelBackendId) => void) | undefined
@@ -21,6 +24,12 @@ export function useKernelPicker({ channel, kernelVersion, kernelEntries, launchp
   dispatchOverlay: React.Dispatch<ChatOverlayAction>
 }) {
   const currentId = channel.backendCapabilities?.backendId ?? 'dsh'
+  const [entries, setEntries] = React.useState<readonly KernelEntry[]>(kernelEntries)
+  const entriesRef = React.useRef<readonly KernelEntry[]>(entries)
+  entriesRef.current = entries
+  React.useEffect(() => {
+    setEntries(kernelEntries)
+  }, [kernelEntries])
   const [probe, setProbe] = React.useState<Record<string, KernelStatus> | undefined>(undefined)
   const probeRequest = React.useRef<Promise<Record<string, KernelStatus>> | undefined>(undefined)
   const pendingPick = React.useRef(0)
@@ -30,25 +39,34 @@ export function useKernelPicker({ channel, kernelVersion, kernelEntries, launchp
     probeRequest.current = onProbeKernels().catch(() => {
       // A failed probe leaves every optional backend "not installed" rather than
       // "checking" forever; dsh needs no status (it is always available).
-      return Object.fromEntries(kernelEntries.map(entry => [entry.id, { installed: false }]))
+      return Object.fromEntries(entriesRef.current.map(entry => [entry.id, { installed: false }]))
     })
     void probeRequest.current.then(setProbe)
     return probeRequest.current
-  }, [onProbeKernels, kernelEntries])
+  }, [onProbeKernels])
   /** Force a fresh probe (the once-guard stays for the automatic paths): the
-   *  SDK install wizard calls this after a successful install so the dim
-   *  row lights up without a process restart. */
+   *  SDK install wizard and custom ACP manager call this after changes so the
+   *  picker updates without a process restart. */
   const reprobe = React.useCallback((): void => {
     probeRequest.current = undefined
     void requestProbe()
   }, [requestProbe])
+  /** Reload the kernel entry list from `customAcp` and trigger a fresh probe. */
+  const refresh = React.useCallback((next?: readonly KernelEntry[]): void => {
+    const fresh = next ?? customAcp?.listKernelEntries()
+    if (fresh !== undefined) {
+      entriesRef.current = fresh
+      setEntries(fresh)
+    }
+    reprobe()
+  }, [customAcp, reprobe])
   const options = React.useMemo(() => buildKernelCatalog({
     current: currentId,
-    entries: kernelEntries,
+    entries,
     ...(kernelVersion === undefined ? {} : { dshVersion: kernelVersion }),
     ...(probe === undefined ? {} : { statuses: probe }),
     canInstallSdk,
-  }), [currentId, kernelEntries, kernelVersion, probe, canInstallSdk])
+  }), [currentId, entries, kernelVersion, probe, canInstallSdk])
   React.useEffect(() => {
     if (launchpadShown) void requestProbe()
   }, [launchpadShown, requestProbe])
@@ -58,9 +76,14 @@ export function useKernelPicker({ channel, kernelVersion, kernelEntries, launchp
     void requestProbe()
     dispatchOverlay({ type: 'open', overlay: { kind: 'kernel', index: index ?? currentIndex } })
   }, [currentIndex, requestProbe, dispatchOverlay])
-  const pickOption = (option: KernelOption | undefined, wasWorking = channel.working, onTransition?: () => void): void => {
+  const pickOption = (option: KernelOption | undefined, wasWorking = channel.working, onTransition?: () => void, requestedId?: string): void => {
     if (option === undefined) {
-      channel.notify(t('kernel-switch-unavailable'), { color: 'warning' })
+      channel.notify(
+        requestedId !== undefined && requestedId !== ''
+          ? t('kernel-unknown', { id: requestedId })
+          : t('kernel-switch-unavailable'),
+        { color: 'warning' },
+      )
       return
     }
     if (!option.selectable) {
@@ -115,13 +138,13 @@ export function useKernelPicker({ channel, kernelVersion, kernelEntries, launchp
       if (generation !== pendingPick.current) return
       option = buildKernelCatalog({
         current: channel.backendCapabilities?.backendId ?? 'dsh',
-        entries: kernelEntries,
+        entries: entriesRef.current,
         dshVersion: kernelVersion,
         statuses,
         canInstallSdk,
       }).find(option => option.id === id)
     }
-    pickOption(option, wasWorking, onTransition)
+    pickOption(option, wasWorking, onTransition, id)
   }
-  return { currentId, options, open, pick, pickById, reprobe }
+  return { currentId, entries, options, open, pick, pickById, reprobe, refresh }
 }
