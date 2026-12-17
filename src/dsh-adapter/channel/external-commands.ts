@@ -17,7 +17,7 @@ type ImagesExecute = (agent: Agent, line: string, images: readonly RegistryImage
  *  never resolve rc.8-only types. */
 type RegistryCommandImageBatch =
   | { readonly kind: 'legacy' }
-  | { readonly kind: 'ready'; readonly images: readonly RegistryImage[]; readonly tokens: readonly string[] }
+  | { readonly kind: 'ready'; readonly images: readonly RegistryImage[]; readonly refs: readonly ComposerImageRef[] }
   | { readonly kind: 'error'; readonly reason: 'runtime' | 'missing' | 'limits'; readonly tokens: readonly string[] }
 
 /** Plugin-command invocation has one owner: this module owns gates, image
@@ -83,7 +83,8 @@ export function createExternalCommandInvoker(
     signal: AbortSignal,
     warnStale: boolean,
   ): Promise<RegistryCommandImageBatch> => {
-    const ordered = orderedComposerImages(line, imageRefs, staged)
+    const refs: ComposerImageRef[] = []
+    const ordered = orderedComposerImages(line, imageRefs, staged, refs)
     // A `[Image #N]` with no live staging is plain text here, exactly as on
     // the submit path: warn once, keep the line unchanged. Only referenced,
     // staged images take part in the batch below.
@@ -98,7 +99,7 @@ export function createExternalCommandInvoker(
         ? { kind: 'error', reason: 'runtime', tokens: [...ordered.keys()] }
         : { kind: 'legacy' }
     }
-    if (ordered.size === 0) return { kind: 'ready', images: [], tokens: [] }
+    if (ordered.size === 0) return { kind: 'ready', images: [], refs }
     const store = deps.attachments() as
       | (MentionAttachments & { readImage?(ref: unknown, signal?: AbortSignal): Promise<{ data: Uint8Array }> })
       | undefined
@@ -125,7 +126,6 @@ export function createExternalCommandInvoker(
       return { kind: 'error', reason: 'limits', tokens: [...ordered.keys()] }
     }
     const loaded: Array<{
-      readonly token: string
       readonly attachment: ChannelImageBlock['attachment']
       readonly data: Uint8Array
     }> = []
@@ -143,7 +143,7 @@ export function createExternalCommandInvoker(
         ) {
           return { kind: 'error', reason: 'limits', tokens: [...ordered.keys()] }
         }
-        loaded.push({ token, attachment, data: stored.data })
+        loaded.push({ attachment, data: stored.data })
       } catch {
         return { kind: 'error', reason: 'missing', tokens: [token] }
       }
@@ -158,7 +158,7 @@ export function createExternalCommandInvoker(
         data: Buffer.from(data).toString('base64'),
         name: attachment.name,
       })),
-      tokens: loaded.map(({ token }) => token),
+      refs,
     }
   }
 
@@ -177,6 +177,7 @@ export function createExternalCommandInvoker(
     // Same names may exist in distinct agent scopes, so a name-only lookup can
     // apply another scope's owner policy.
     const definition = service.find(commandAgent, name)
+    let capture: unknown
     try {
       // The channel-lifetime capture and the shadow/capability policy check
       // live INSIDE the try: both can throw (a lease that ended between
@@ -184,7 +185,7 @@ export function createExternalCommandInvoker(
       // whose callers treat a rejection as unhandled — the same refusal must
       // degrade to the settled `{ kind: 'error' }` outcome every other
       // failure below uses.
-      const capture = deps.capture()
+      capture = deps.capture()
       assertCapabilityShadowPolicy('host.commands.invoke', deps.runtime.mode as never, deps.runtime.slices)
       const signal = new AbortController().signal
       const line = `/${name}${rawInput}`
@@ -196,6 +197,10 @@ export function createExternalCommandInvoker(
         signal,
         definition?.input?.attachments !== true,
       )
+      if (!deps.bindingCurrent(capture)) {
+        deps.notify(t('ext-stale-dropped'), { color: 'warning', timeoutMs: 4000 })
+        return { kind: 'error', text: '', consumeDraft: false }
+      }
       if (batch.kind === 'error') {
         const text = batch.reason === 'runtime'
           ? t('command-images-runtime-unsupported', { name })
@@ -210,10 +215,6 @@ export function createExternalCommandInvoker(
       if (service.find(commandAgent, name) !== definition) {
         return { kind: 'error', text: t('command-changed', { name }), consumeDraft: false }
       }
-      if (!deps.bindingCurrent(capture)) {
-        deps.notify(t('ext-stale-dropped'), { color: 'warning', timeoutMs: 4000 })
-        return { kind: 'error', text: '', consumeDraft: false }
-      }
       // Grants are a live per-operation decision. Image reads above may
       // park, so take the single authoritative snapshot only now — after
       // preparation/identity guards and immediately before execute.
@@ -221,8 +222,8 @@ export function createExternalCommandInvoker(
       if (denied !== undefined) return { kind: 'error', text: denied, consumeDraft: false }
       // rc.8 moved the signal to the 4th parameter and added composer
       // images; older lines (rc.7/rc.6) take (agent, line, signal).
-      const releaseTokens = batch.kind === 'ready' && batch.tokens.length > 0
-        ? deps.composer.noteAdmittedImageTokens(line, batch.tokens)
+      const releaseTokens = batch.kind === 'ready' && batch.refs.length > 0
+        ? deps.composer.noteAdmittedImageTokens(signal, batch.refs)
         : undefined
       // The handler runs inside this execute, before the release runs.
       const release = releaseTokens ?? ((): void => undefined)
@@ -245,6 +246,7 @@ export function createExternalCommandInvoker(
             consumeDraft: batch.kind === 'ready' ? batch.images.length === 0 : true,
           }
     } catch (error) {
+      if (capture !== undefined && !deps.bindingCurrent(capture)) return { kind: 'error', text: '', consumeDraft: false }
       return {
         kind: 'error',
         text: error instanceof Error ? error.message : String(error),

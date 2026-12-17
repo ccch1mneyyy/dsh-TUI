@@ -11,8 +11,8 @@ import { hasCommandErrorCode, mapCommandError } from '../command-errors.js'
 import { concreteService, outsideActivation } from '../host-access.js'
 import type { ChannelOwner } from './owner.js'
 import type { SkillRegistry } from './loaded-context.js'
-import type { AdmittedImageBinding } from './composer-images.js'
-import type { ChannelImageBlock, ComposerImageRef } from './types.js'
+import type { AdmittedImages } from './composer-images.js'
+import type { ChannelImageBlock } from './types.js'
 
 const SKILL_COMMAND_RETRY_MS = 800
 const MAX_SKILL_RETRY_ATTEMPTS = 3
@@ -22,6 +22,7 @@ export function createSkillCatalog(
   ctx: Context,
   deps: {
     owner: Pick<ChannelOwner, 'current' | 'own'>
+    generation(): number
     commandService: CommandRuntime | undefined
     agent(): Agent
     cwd(): string
@@ -36,15 +37,17 @@ export function createSkillCatalog(
      *  rendered body, so the line stays a plain user message (fence, pending
      *  preview and `@` expansion included) and the body is appended to that
      *  message's step batch — never a turn of its own.
-     *  `images` are the draft capabilities bound to the line's own
+     *  `images` are the admitted attachments bound to the line's own
      *  `[Image #N]` placeholders, so the model receives them as blocks of
      *  that message. */
-    deliverUserText(text: string, placement: 'steer' | 'followup', attach?: UserMessage, images?: readonly ComposerImageRef[]): void
-    /** Bind the registry's admitted blocks to the tokens this invocation
-     *  actually submitted; `unbound` reports blocks the line cannot carry. */
-    bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][]): AdmittedImageBinding
+    deliverUserText(text: string, placement: 'steer' | 'followup', attach: UserMessage | undefined, images: AdmittedImages, signal: AbortSignal): void
+    /** Reject a batch the submitted placeholders cannot carry. */
+    bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][], signal: AbortSignal): AdmittedImages | undefined
   },
 ) {
+  // The registry emits command/run before awaiting attachment storage. Even
+  // calls that bypass the composer must still belong to that binding.
+  const admissions = new Map<string, number>()
   let commandListSeq = 0
   let skillCommandSeq = 0
   let lastGoodSkills: { agent: Agent; commands: LocalCommand[] } | undefined
@@ -252,7 +255,11 @@ export function createSkillCatalog(
           // and is suppressed from the palette (the skill's description is the
           // row text).
           input: { hint: t('skill-command-input-hint'), attachments: true },
-          handler: async ({ agent: invoker, rawInput, attachments = [], signal }) => {
+          handler: async ({ commandId, agent: invoker, rawInput, attachments = [], signal }) => {
+            const generation = admissions.get(commandId) ?? deps.generation()
+            admissions.delete(commandId)
+            const stale = () => released || signal?.aborted || !deps.owner.current()
+              || generation !== deps.generation() || invoker !== deps.agent()
             // They arrive admitted (durable references); the channel rebinds
             // them to the tokens THIS invocation submitted, so nothing is
             // stored twice and a stale `[Image #99]` cannot steal `#1`'s
@@ -264,24 +271,24 @@ export function createSkillCatalog(
               // model-visible use here: report an error so the dispatching
               // composer keeps the draft instead of silently dropping it.
               if (imageAttachments.length !== attachments.length) return false
-              const binding = deps.bindAdmittedImages(gestureText, imageAttachments)
-              if (binding.unbound.length > 0) return false
-              deps.deliverUserText(gestureText, deps.working() ? 'steer' : 'followup', attach, binding.images)
+              const images = deps.bindAdmittedImages(gestureText, imageAttachments, signal)
+              if (images === undefined) return false
+              deps.deliverUserText(gestureText, deps.working() ? 'steer' : 'followup', attach, images, signal)
               return true
             }
             // This registration is bound to this Channel; retained handlers
             // must never redirect another agent into its current session.
-            if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
+            if (stale()) return { kind: 'error', text: t('skill-unavailable', { name }) }
             // The `skill` tool's package also owns the `/name` gesture boundary;
             // under a 0.2.3+ program root it counts only while its programs bind it.
             if (toolOffered(ctx.get('tools'), 'skill', invoker)) {
-              if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
+              if (stale()) return { kind: 'error', text: t('skill-unavailable', { name }) }
               if (!deliver()) return { kind: 'error', text: t('skill-command-attachment-unsupported', { name }) }
               return { kind: 'success' }
             }
             const skill = await registryFor(invoker)?.get(name, { ...viewOptions(invoker), signal })
             if (skill === undefined || !isUserInvocable(skill as SkillSummary)) return { kind: 'error', text: t('skill-unavailable', { name }) }
-            if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
+            if (stale()) return { kind: 'error', text: t('skill-unavailable', { name }) }
             // No `skill` tool: deliver the gesture as the user's own line and
             // attach the rendered body. The channel's resident pre-step
             // listener appends the body AFTER the admitted batch — the same
@@ -312,6 +319,7 @@ export function createSkillCatalog(
     resetRetry()
     for (const entry of registrations.values()) entry.dispose()
     registrations.clear()
+    admissions.clear()
   }
   const start = (): void => {
     if (!deps.owner.current()) return
@@ -320,6 +328,14 @@ export function createSkillCatalog(
     const owned: Array<() => void> = [deps.owner.own(release)]
     try {
       owned.push(deps.owner.own(ctx.on('commands/change', refreshCommands)))
+      owned.push(deps.owner.own(ctx.on('session/event', (_session, event) => {
+        if (event.type === 'command/run' && registrations.has(event.data.name)) {
+          admissions.set(event.data.commandId, deps.generation())
+        } else if (event.type === 'command/done') {
+          // Admission can fail or be cancelled before the handler starts.
+          admissions.delete(event.data.commandId)
+        }
+      })))
       owned.push(deps.owner.own(ctx.on('skills/change', () => {
         inflightSnapshot = undefined
         lastCompleteSnapshot = undefined

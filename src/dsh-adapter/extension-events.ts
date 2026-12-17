@@ -65,18 +65,24 @@ type BoundedResult =
   | { kind: 'error'; error: unknown }
   | { kind: 'timeout' }
 
-async function runBounded(task: () => unknown, timeoutMs: number): Promise<BoundedResult> {
+async function runBounded(task: () => unknown, timeoutMs: number, signal?: AbortSignal): Promise<BoundedResult> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const work: Promise<BoundedResult> = Promise.resolve()
-    .then(task)
+    .then(() => signal?.aborted ? undefined : task())
     .then(value => ({ kind: 'value' as const, value }), error => ({ kind: 'error' as const, error }))
+  let abort: (() => void) | undefined
   const timeout = new Promise<BoundedResult>(resolve => {
     timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs)
+    if (signal !== undefined) {
+      abort = () => resolve({ kind: 'value', value: undefined })
+      signal.addEventListener('abort', abort, { once: true })
+    }
   })
   try {
     return await Promise.race([work, timeout])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    if (abort !== undefined) signal?.removeEventListener('abort', abort)
     // `work` has rejection handlers attached above, so a promise that settles
     // after a timeout cannot become an unhandled rejection.
   }
@@ -110,6 +116,7 @@ export async function dispatchTuiDecision<T>(
   name: string,
   payload: Record<string, unknown>,
   normalize: (result: unknown, warn: (what: string) => void) => T | undefined,
+  signal?: AbortSignal,
 ): Promise<T | undefined> {
   const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined
   const scope = sessionId === undefined ? undefined : `session:${sessionId}`
@@ -124,6 +131,7 @@ export async function dispatchTuiDecision<T>(
   }
   const started = Date.now()
   for (const handler of listeners) {
+    if (signal?.aborted) return undefined
     // The handler's declared scope and its live grant, checked at the concrete
     // payload scope. GrantStore applies parent-scope grants and narrow deny
     // precedence, so an event-wide grant cannot bypass a revoked session; the
@@ -141,7 +149,9 @@ export async function dispatchTuiDecision<T>(
     const bounded = await runBounded(
       () => handler.listener(freezeClone(payload)),
       Math.min(DECISION_HANDLER_TIMEOUT_MS, remaining),
+      signal,
     )
+    if (signal?.aborted) return undefined
     if (bounded.kind === 'timeout') {
       log(`dsh-tui: ${name} handler from Component "${handler.componentId}" exceeded ${DECISION_HANDLER_TIMEOUT_MS}ms; continuing`)
       continue

@@ -35,6 +35,7 @@ export function orderedComposerImages<T>(
   text: string,
   refs: readonly ComposerImageRef[],
   staged: ReadonlyMap<string, T>,
+  orderedRefs?: ComposerImageRef[],
 ): Map<string, T> {
   const byToken = new Map<string, string>()
   for (const ref of refs) {
@@ -47,7 +48,9 @@ export function orderedComposerImages<T>(
     const stageId = byToken.get(token)
     if (stageId === undefined) continue
     const image = staged.get(stageId)
-    if (image !== undefined) ordered.set(token, image)
+    if (image === undefined) continue
+    ordered.set(token, image)
+    orderedRefs?.push({ token, stageId })
   }
   return ordered
 }
@@ -80,12 +83,8 @@ export interface ComposerImageLimits {
   readonly maxImagePixels: number
 }
 
-/** Capabilities adopted from one registry admission, plus the blocks the
- *  line's placeholders could not claim. */
-export interface AdmittedImageBinding {
-  readonly images: readonly ComposerImageRef[]
-  readonly unbound: readonly ChannelImageBlock['attachment'][]
-}
+/** Durable attachments keyed by this invocation's live placeholders. */
+export type AdmittedImages = ReadonlyMap<string, ChannelImageBlock['attachment']>
 
 /** The composer's staged-image capability store plus its draft-binding rules. */
 export interface ComposerImages {
@@ -99,24 +98,15 @@ export interface ComposerImages {
    *  and return an opaque capability whose visible label belongs to Prompt. */
   stageComposerImage(input: StagedImageInput, generation: number): Promise<StagedImageHandle>
   hasStagedImage(stageId: string): boolean
-  /** Adopt durable references the command registry already stored as
-   *  capabilities of THIS draft, bound to the `[Image #N]` placeholders the
-   *  submitting invocation resolved. A skill gesture uses it: forwarding the
-   *  registry's admitted images must not save the same bytes twice. Without
-   *  `tokens` (a direct caller) first-occurrence text order is the only
-   *  grammar available. Attachments with no placeholder are returned as
-   *  `unbound` so the caller can refuse them instead of dropping them. */
+  /** Resolve the whole batch without staging a pending preview. */
   bindAdmittedImages(
     text: string,
     attachments: readonly ChannelImageBlock['attachment'][],
-    tokens?: readonly string[],
-  ): AdmittedImageBinding
-  /** Record the exact ordered tokens one registry invocation submitted for
-   *  `line`. The handler runs inside that invocation's `execute`, before the
-   *  returned release is called, and binds the admitted blocks back to these
-   *  tokens. Re-parsing every token-shaped string would bind a stale
-   *  `[Image #99]` to `[Image #1]`'s bytes. */
-  noteAdmittedImageTokens(line: string, tokens: readonly string[]): () => void
+    signal: AbortSignal,
+  ): AdmittedImages | undefined
+  adoptAdmittedImages(images: AdmittedImages): ComposerImageRef[]
+  /** Keep this invocation's live placeholders until its execute() settles. */
+  noteAdmittedImageTokens(signal: AbortSignal, refs: readonly ComposerImageRef[]): () => void
   discardStagedImage(stageId: string): void
   stagedImage(stageId: string): TranscriptImage | undefined
   stagedImageLimits(): ComposerImageLimits | undefined
@@ -298,10 +288,9 @@ export function createComposerImages(
    * New Prompt drafts carry explicit opaque refs instead. */
   const legacyStagedImageRefs = new Map<string, string>()
   let legacyStagedImageSequence = 0
-  /** Ordered tokens of registry invocations currently inside `execute`. The
-   *  handler receives admitted blocks, not the placeholders they came from,
-   *  so the submitting call leaves the resolved token list here. */
-  const admittedImageTokens = new Map<string, readonly string[]>()
+  // execute() forwards the invocation's own signal to its handler. Identical
+  // command lines can be in flight with different live placeholders.
+  const submissions = new WeakMap<AbortSignal, { epoch: number; refs: readonly ComposerImageRef[] }>()
   /** UI facades for staged capabilities, one stable object per id so the
    *  component-side decode cache (keyed by object identity) can hit. Keys
    *  mirror `stagedImages` exactly — same insert, evict and clear. */
@@ -445,30 +434,29 @@ export function createComposerImages(
       syncSession()
       return stagedImages.has(stageId)
     },
-    noteAdmittedImageTokens(line: string, tokens: readonly string[]): () => void {
-      admittedImageTokens.set(line, tokens)
-      return () => {
-        if (admittedImageTokens.get(line) === tokens) admittedImageTokens.delete(line)
-      }
+    noteAdmittedImageTokens(signal, refs) {
+      submissions.set(signal, { epoch: stagedImageEpoch, refs })
+      return () => submissions.delete(signal)
     },
-    bindAdmittedImages(text, attachments, tokens): AdmittedImageBinding {
-      if (attachments.length === 0) return { images: [], unbound: [] }
+    bindAdmittedImages(text, attachments, signal) {
+      if (attachments.length === 0) return new Map()
       owner.assertActive()
       syncSession()
-      // The submitting invocation knows which placeholders survived its
-      // orderedComposerImages pass; a direct caller has only the text.
-      const resolved = tokens
-        ?? admittedImageTokens.get(text)
-        ?? Array.from(new Set(Array.from(text.matchAll(COMPOSER_IMAGE_TOKEN), match => match[0])))
-      const refs: ComposerImageRef[] = []
-      let index = 0
-      for (const token of resolved) {
-        const attachment = attachments[index]
-        if (attachment === undefined) break
-        refs.push({ token, stageId: adoptStagedImage(attachment) })
-        index += 1
+      const submitted = submissions.get(signal)
+      // Storage or skill lookup can park. Never recreate revoked capabilities
+      // from the durable blocks, even if the same agent is active again.
+      if (submitted !== undefined && (
+        submitted.epoch !== stagedImageEpoch || submitted.refs.some(ref => !stagedImages.has(ref.stageId))
+      )) {
+        return undefined
       }
-      return { images: refs, unbound: attachments.slice(index) }
+      const resolved = submitted?.refs.map(ref => ref.token)
+        ?? Array.from(new Set(Array.from(text.matchAll(COMPOSER_IMAGE_TOKEN), match => match[0])))
+      if (attachments.length > resolved.length) return undefined
+      return new Map(attachments.map((attachment, index) => [resolved[index]!, attachment]))
+    },
+    adoptAdmittedImages(images) {
+      return Array.from(images, ([token, attachment]) => ({ token, stageId: adoptStagedImage(attachment) }))
     },
     discardStagedImage(stageId: string): void {
       // Revocation stays callable after disposal: the composer's own cleanup

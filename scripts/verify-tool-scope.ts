@@ -64,11 +64,11 @@ async function skillGesture(root: Context, agent: object) {
     logger: { warn() {} },
   }
   createSkillCatalog(ctx as never, {
-    owner, agent: () => agent as never, cwd: () => '/tmp', working: () => false,
+    owner, generation: () => 0, agent: () => agent as never, cwd: () => '/tmp', working: () => false,
     setCommands: () => undefined, commandDescriptions: () => undefined,
     commandService: { list: () => [], find: () => undefined, register: (entry: { handler: SkillHandler }) => { handlers.push(entry.handler); return () => undefined } } as never,
     deliverUserText: (text, _placement, attach) => { delivered.push({ text, attach: attach as { source?: unknown } | undefined }) },
-    bindAdmittedImages: (_text, attachments) => ({ images: [], unbound: attachments }),
+    bindAdmittedImages: () => new Map(),
   }).start()
   await new Promise(resolve => setTimeout(resolve, 0))
   try {

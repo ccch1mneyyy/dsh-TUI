@@ -6,6 +6,7 @@ import {
   firstStaleComposerToken,
   formatMissingReference,
   orderedComposerImages,
+  type AdmittedImages,
   type ComposerImages,
 } from './composer-images.js'
 import { expandComposerMentions } from './composer-mentions.js'
@@ -32,6 +33,7 @@ import type {
 /** One submission's enqueue-time world: the session it was typed in, the
  *  services that resolve its references, and the capabilities live then. */
 export interface UserTextOrigin {
+  readonly skill?: { images: AdmittedImages; signal: AbortSignal }
   readonly session: AgentSession
   readonly agentId: string
   readonly generation: number
@@ -158,7 +160,7 @@ export function createInputDelivery(
    *  while the user /new's away — capturing the agent at run time would
    *  adopt the NEW session as this text's origin and deliver the old
    *  conversation's words into it. */
-  const captureOrigin = (): UserTextOrigin => {
+  const captureOrigin = (skill?: UserTextOrigin['skill']): UserTextOrigin => {
     const local = localImages?.()
     return {
     session: binding.session,
@@ -169,7 +171,8 @@ export function createInputDelivery(
     fs: mentionFs(ctx) ?? fallbackFs?.(),
     attachments: local ?? mentionAttachments(ctx),
     ...(local === undefined ? {} : { localImages: local }),
-    stagedImages: composer.snapshot(),
+    skill,
+    stagedImages: skill === undefined ? composer.snapshot() : new Map(),
     selection: selection(),
     // Consumed (not merely read): the snapshot and the clear are one step, so
     // the chips leave with the submission that owns them and a second,
@@ -215,7 +218,7 @@ export function createInputDelivery(
     origin: UserTextOrigin,
     attach?: UserMessage,
   ): Promise<boolean> => {
-    const orderedImages = orderedComposerImages(text, images, origin.stagedImages)
+    const orderedImages = origin.skill?.images ?? orderedComposerImages(text, images, origin.stagedImages)
     // A `[Image #N]` placeholder whose staging was evicted (FIFO cap) or
     // whose draft capability was lost (history/rewind/session switch) would
     // otherwise ship as plain text with no image attached — warn loudly,
@@ -235,6 +238,7 @@ export function createInputDelivery(
     // Mention reads can park for arbitrary I/O. A session switch during that
     // await invalidates the whole submission; neither the old nor the new
     // agent may receive a message assembled for a different conversation.
+    if (origin.skill?.signal?.aborted) return false
     if (!current(origin)) {
       notify(t('ext-stale-dropped'), { color: 'warning', timeoutMs: 4000 })
       return false
@@ -243,6 +247,7 @@ export function createInputDelivery(
     // attached-file block — direct construction, never text parsing, failures
     // silently skipped (an IDE-side extra must never block a send).
     const selectionAttached = await attachIdeSelection(expansion.blocks, origin.cwd, origin.selection, origin.fs)
+    if (origin.skill?.signal?.aborted || !current(origin)) return false
     // "Send to Chat": append every context staged for THIS submission as its
     // own `<attached-context …>` block, behind the typed text and the
     // mention/selection attachments. Unlike the selection there is nothing to
@@ -257,10 +262,15 @@ export function createInputDelivery(
     // the submit so the pre-step listener can find it. A throwing submit
     // rolls both the pending preview and this entry back.
     if (attach !== undefined) attachedByMessageId.set(message.id, attach)
-    // Track BEFORE the submit: a synchronous throw inside it rolls the
-    // preview back; otherwise the backend's pending changes retire it once
-    // the message is claimed or discarded.
-    trackPending({ id: message.id, text, images, contexts: origin.attachedContexts }, placement)
+    // Only a pending row needs new capabilities. Adopting before the input
+    // decision would let a cancelled skill evict an unrelated live draft.
+    const pendingImages = origin.skill === undefined ? images : composer.adoptAdmittedImages(origin.skill.images)
+    trackPending({ id: message.id, text, images: pendingImages, contexts: origin.attachedContexts }, placement)
+    if (origin.skill?.signal?.aborted || !current(origin)) {
+      if (attach !== undefined) attachedByMessageId.delete(message.id)
+      untrackPending(message.id)
+      return false
+    }
     try {
       // The message id IS the clientMessageId every ledger above keys on; the
       // DSH session delivers this exact message (steer/followup).
@@ -408,16 +418,16 @@ export function createInputDelivery(
     }
     // A follower can wait behind an older slow decision while /new replaces
     // the session. Do not even expose that stale text to plugins.
-    if (dropIfStale()) return false
+    if (origin.skill?.signal?.aborted || dropIfStale()) return false
     const decision = await withDecisionPending('tui/input', ctx.dispatchDecision('tui/input', {
       text,
       delivery: placement === 'steer' ? 'steer' : 'followup',
       sessionId: origin.agentId,
       cwd: origin.cwd,
-    }, normalizeInputDecision), origin)
+    }, normalizeInputDecision, origin.skill?.signal), origin)
     // Staleness wins over cancel/handled: an old plugin result must neither
     // toast into nor claim input from the replacement session.
-    if (dropIfStale()) return false
+    if (origin.skill?.signal?.aborted || dropIfStale()) return false
     if (decision !== undefined) {
       // Both intercepts toast — a bare {cancel}/{handled} must not make the
       // typed line vanish silently (the host-localized fallback mirrors the
@@ -450,8 +460,9 @@ export function createInputDelivery(
     images: readonly ComposerImageRef[] = [],
     attach?: UserMessage,
     contexts?: readonly AttachedContext[],
+    skill?: UserTextOrigin['skill'],
   ): void => {
-    const captured = captureOrigin()
+    const captured = captureOrigin(skill)
     // A dock re-send carries the contexts the row saved: the live chips were
     // consumed by the submission that was refused (#1651). `captureOrigin`
     // already took whatever the user staged since, so merge — never replace —
@@ -459,7 +470,9 @@ export function createInputDelivery(
     const origin = contexts === undefined || contexts.length === 0
       ? captured
       : { ...captured, attachedContexts: mergeAttachedContexts(contexts, captured.attachedContexts) }
-    const capturedImages = composer.captureDraftImages(text, images)
+    // The registry already resolved the skill's exact images. Re-scanning
+    // legacy tokens here could attach a different draft's image.
+    const capturedImages = skill === undefined ? composer.captureDraftImages(text, images) : []
     dispatched += 1
     inFlight.push(text)
     inputChain = inputChain.then(async () => { await runUserTextDecision(text, placement, capturedImages, origin, attach) }).catch((error: unknown) => {
@@ -500,9 +513,10 @@ export function createInputDelivery(
   const deliverUserTextNow = (
     text: string,
     placement: PendingMessage['placement'],
-    images: readonly ComposerImageRef[] = [],
-    attach?: UserMessage,
-  ): void => dispatchUserText(text, placement, images, attach)
+    attach: UserMessage | undefined,
+    images: AdmittedImages,
+    signal: AbortSignal,
+  ): void => dispatchUserText(text, placement, [], attach, undefined, { images, signal })
   /** Main's `clearStagedImages`: revoke capabilities AND release the FIFO so
    *  a task parked on the replaced session cannot wedge the new one, and drop
    *  every pending-decision indicator owned by the session being replaced. */

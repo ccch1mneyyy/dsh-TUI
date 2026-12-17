@@ -41,13 +41,13 @@ function fixture(t, initial = good) {
       : name === 'tools' ? { get: () => ({}) } : undefined,
     logger: { warn() { warnings += 1 } },
   }, {
-    owner, agent: () => agent, cwd: () => '/tmp', commandDescriptions: () => undefined,
+    owner, generation: () => 0, agent: () => agent, cwd: () => '/tmp', commandDescriptions: () => undefined,
     setCommands(value) {
       menu = value
       menuStates.push(value.map(entry => ({ name: entry.name, skill: entry.skill, tag: entry.tag })))
     },
     deliverUserText(_text, placement) { placements.push(placement) }, working: () => working,
-    bindAdmittedImages(_text, attachments) { return { images: [], unbound: attachments } },
+    bindAdmittedImages: () => new Map(),
     commandService: {
       list: target => commands.list(target).filter(entry => !hideSkillDescriptors || entry.name === 'plan'),
       find: (target, name) => commands.find(target, name),
@@ -108,11 +108,11 @@ await test('activation-triggered skill registration belongs to the channel owner
         : name === 'tools' ? { get: () => ({}) } : undefined,
       logger: { warn: (...args) => warnings.push(args) },
     }, {
-      owner, commandService: commands, agent: () => agent, cwd: () => '/tmp',
+      owner, generation: () => 0, commandService: commands, agent: () => agent, cwd: () => '/tmp',
       commandDescriptions: () => undefined, working: () => false,
       setCommands(value) { menu = value },
       deliverUserText(text, placement) { delivered.push({ text, placement }) },
-      bindAdmittedImages(_text, attachments) { return { images: [], unbound: attachments } },
+      bindAdmittedImages: () => new Map(),
     })
     catalog.start()
     await drain()
