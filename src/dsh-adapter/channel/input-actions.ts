@@ -91,7 +91,7 @@ export function createInputActions(
       // rejected step leaves it parked for the next wake, and the inbox
       // events retire the preview (claimed → turn boundary, discarded →
       // cancel).
-      dispatchUserText(trimmed, 'steer', images)
+      dispatchUserText(trimmed, 'steer', composer.includeLegacyImageRefs(trimmed, images))
     },
 
     /** Pull a pending message back out of the inbox (Alt+Up): it returns to
@@ -395,9 +395,11 @@ export function createInputActions(
       const state = getState()
       const session = getSession()
       const queued = inputs
-        .map(input => typeof input === 'string'
-          ? { text: input.trim(), images: [] as readonly ComposerImageRef[], contexts: undefined, pendingId: undefined }
-          : { text: input.text.trim(), images: [...(input.images ?? [])], contexts: input.contexts, pendingId: input.pendingId })
+        .map(input => {
+          const { text, images = [], contexts, pendingId }: ComposerSubmission = typeof input === 'string' ? { text: input } : input
+          const refs = pendingId === undefined ? composer.includeLegacyImageRefs(text, images) : images
+          return { text: text.trim(), images: [...refs], contexts, pendingId }
+        })
         .filter(input => input.text !== '')
       if (queued.length === 0) return 0
       // An `interrupt` cancel drops the parked copies (their discard events

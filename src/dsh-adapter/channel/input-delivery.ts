@@ -262,16 +262,16 @@ export function createInputDelivery(
     // the submit so the pre-step listener can find it. A throwing submit
     // rolls both the pending preview and this entry back.
     if (attach !== undefined) attachedByMessageId.set(message.id, attach)
-    // Only a pending row needs new capabilities. Adopting before the input
-    // decision would let a cancelled skill evict an unrelated live draft.
-    const pendingImages = origin.skill === undefined ? images : composer.adoptAdmittedImages(origin.skill.images)
-    trackPending({ id: message.id, text, images: pendingImages, contexts: origin.attachedContexts }, placement)
-    if (origin.skill?.signal?.aborted || !current(origin)) {
-      if (attach !== undefined) attachedByMessageId.delete(message.id)
-      untrackPending(message.id)
-      return false
-    }
+    const preview = origin.skill?.images.size ? composer.previewAdmittedImages(origin.skill.images) : undefined
+    const pendingImages = preview?.refs ?? images
+    let keepPreview = false
     try {
+      trackPending({ id: message.id, text, images: pendingImages, contexts: origin.attachedContexts }, placement)
+      if (origin.skill?.signal?.aborted || !current(origin)) {
+        if (attach !== undefined) attachedByMessageId.delete(message.id)
+        untrackPending(message.id)
+        return false
+      }
       // The message id IS the clientMessageId every ledger above keys on; the
       // DSH session delivers this exact message (steer/followup).
       // A session that takes images itself reads them through their
@@ -292,6 +292,7 @@ export function createInputDelivery(
         // A backend that is certain it never ran the input asks for it back
         // (`dropped`), like an ended session: keep the text as a dock row.
         const hold = result.dropped === true || origin.session.status === 'disposed'
+        keepPreview = hold
         untrackPending(message.id, hold)
         // A refusal with no reason is still a refusal: say so, or the send
         // looks successful while nothing was queued.
@@ -300,10 +301,13 @@ export function createInputDelivery(
         else notify(reason, { color: 'warning', timeoutMs: 4000 })
         return false
       }
+      keepPreview = true
     } catch (error) {
       if (attach !== undefined) attachedByMessageId.delete(message.id)
       untrackPending(message.id)
       throw error
+    } finally {
+      preview?.settle(keepPreview)
     }
     if (current(origin)) {
       for (const { path, adjustment } of expansion.imageAdjustments ?? []) {
@@ -470,9 +474,9 @@ export function createInputDelivery(
     const origin = contexts === undefined || contexts.length === 0
       ? captured
       : { ...captured, attachedContexts: mergeAttachedContexts(contexts, captured.attachedContexts) }
-    // The registry already resolved the skill's exact images. Re-scanning
-    // legacy tokens here could attach a different draft's image.
-    const capturedImages = skill === undefined ? composer.captureDraftImages(text, images) : []
+    // Only fresh input resolves legacy tokens. Replaying a pending row must
+    // not fill an unbound placeholder from a different draft.
+    const capturedImages = images.map(image => ({ ...image }))
     dispatched += 1
     inFlight.push(text)
     inputChain = inputChain.then(async () => { await runUserTextDecision(text, placement, capturedImages, origin, attach) }).catch((error: unknown) => {

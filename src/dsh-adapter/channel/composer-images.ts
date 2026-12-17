@@ -104,7 +104,8 @@ export interface ComposerImages {
     attachments: readonly ChannelImageBlock['attachment'][],
     signal: AbortSignal,
   ): AdmittedImages | undefined
-  adoptAdmittedImages(images: AdmittedImages): ComposerImageRef[]
+  /** A pending skill preview stays reversible until submit accepts or holds it. */
+  previewAdmittedImages(images: AdmittedImages): { refs: ComposerImageRef[]; settle(keep: boolean): void }
   /** Keep this invocation's live placeholders until its execute() settles. */
   noteAdmittedImageTokens(signal: AbortSignal, refs: readonly ComposerImageRef[]): () => void
   discardStagedImage(stageId: string): void
@@ -118,8 +119,6 @@ export interface ComposerImages {
   /** Add scene-era token bindings only when the caller did not supply an
    *  explicit draft capability for that visible token. */
   includeLegacyImageRefs(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[]
-  /** Enqueue-time capture: legacy bindings merged, one object per ref. */
-  captureDraftImages(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[]
 }
 
 /** Failure text for a refusal the ingress gate can state before the store:
@@ -295,8 +294,12 @@ export function createComposerImages(
    *  component-side decode cache (keyed by object identity) can hit. Keys
    *  mirror `stagedImages` exactly — same insert, evict and clear. */
   const stagedImageViews = new Map<string, TranscriptImage>()
+  // The input FIFO has at most one submitting batch per binding. Its preview
+  // is readable immediately, but only committed capabilities count for eviction.
+  const committed = new Set<string>()
 
   const deleteStagedImage = (stageId: string): void => {
+    committed.delete(stageId)
     stagedImages.delete(stageId)
     stagedImageViews.delete(stageId)
     for (const [token, candidate] of legacyStagedImageRefs) {
@@ -304,21 +307,19 @@ export function createComposerImages(
     }
   }
 
-  /** Register a durable reference the store already owns (the command
-   *  registry's admitted copy of a composer image) as a capability of this
-   *  draft — same maps, same facade shape, no second save. */
-  const adoptStagedImage = (attachment: ChannelImageBlock['attachment']): string => {
+  const stage = (attachment: ChannelImageBlock['attachment'], local: LocalImageStore | undefined): string => {
     const stageId = randomUUID()
-    stagedImages.set(stageId, attachment)
-    const local = deps.localImages?.()
     const view = local !== undefined ? local.facade(attachment) : transcriptImageFromAttachment(attachment, () => ctx.get('attachments'))
+    stagedImages.set(stageId, attachment)
     if (view !== undefined) stagedImageViews.set(stageId, view)
-    while (stagedImages.size > STAGED_IMAGE_LIMIT) {
-      const oldest = stagedImages.keys().next().value as string | undefined
-      if (oldest === undefined) break
-      deleteStagedImage(oldest)
-    }
     return stageId
+  }
+
+  const commit = (stageId: string): void => {
+    // A discard or session switch during submit must not revive the preview.
+    if (!stagedImages.has(stageId)) return
+    committed.add(stageId)
+    if (committed.size > STAGED_IMAGE_LIMIT) deleteStagedImage(committed.keys().next().value!)
   }
 
   const clearStagedImages = (): void => {
@@ -327,12 +328,11 @@ export function createComposerImages(
     // their images go with them. References are content-addressed and
     // durable, so only the drafts' capabilities are revoked.
     const retained = deps.retainedStageIds?.() ?? new Set<string>()
-    for (const stageId of [...stagedImages.keys()]) {
-      if (retained.has(stageId)) continue
-      stagedImages.delete(stageId)
-      stagedImageViews.delete(stageId)
-    }
     legacyStagedImageRefs.clear()
+    for (const stageId of stagedImages.keys()) {
+      if (retained.has(stageId)) continue
+      deleteStagedImage(stageId)
+    }
     legacyStagedImageSequence = 0
   }
 
@@ -397,16 +397,9 @@ export function createComposerImages(
     if (generation !== stagedImageEpoch) {
       throw new Error('the session changed while the image was being staged')
     }
-    const stageId = randomUUID()
-    stagedImages.set(stageId, attachment)
     if (path !== undefined) rememberImagePath(String(attachment.attachmentId), path)
-    const view = local !== undefined ? local.facade(attachment) : transcriptImageFromAttachment(attachment, () => ctx.get('attachments'))
-    if (view !== undefined) stagedImageViews.set(stageId, view)
-    while (stagedImages.size > STAGED_IMAGE_LIMIT) {
-      const oldest = stagedImages.keys().next().value as string | undefined
-      if (oldest === undefined) break
-      deleteStagedImage(oldest)
-    }
+    const stageId = stage(attachment, local)
+    commit(stageId)
     return adjustment === undefined ? { stageId } : { stageId, adjustment }
   }
 
@@ -455,8 +448,18 @@ export function createComposerImages(
       if (attachments.length > resolved.length) return undefined
       return new Map(attachments.map((attachment, index) => [resolved[index]!, attachment]))
     },
-    adoptAdmittedImages(images) {
-      return Array.from(images, ([token, attachment]) => ({ token, stageId: adoptStagedImage(attachment) }))
+    previewAdmittedImages(images) {
+      const local = deps.localImages?.()
+      const refs = Array.from(images, ([token, attachment]) => ({ token, stageId: stage(attachment, local) }))
+      return {
+        refs,
+        settle(keep) {
+          for (const { stageId } of refs) {
+            if (keep) commit(stageId)
+            else deleteStagedImage(stageId)
+          }
+        },
+      }
     },
     discardStagedImage(stageId: string): void {
       // Revocation stays callable after disposal: the composer's own cleanup
@@ -490,10 +493,6 @@ export function createComposerImages(
     includeLegacyImageRefs(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[] {
       syncSession()
       return includeLegacyImageRefs(text, images)
-    },
-    captureDraftImages(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[] {
-      syncSession()
-      return includeLegacyImageRefs(text, images).map(image => ({ ...image }))
     },
   }
 }

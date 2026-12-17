@@ -35,7 +35,9 @@ const composer = createComposerImages(new Context(), createChannelOwner(), { gen
     execute(_agent: unknown, _line: string, _images: unknown, _signal: AbortSignal) { executions += 1; return Promise.resolve({ result: { text: 'executed' } }) },
   }
   const ref = { attachmentId: 'photo', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } as const
-  const images = composer.adoptAdmittedImages(new Map([['[Image #1]', ref]]))
+  const preview = composer.previewAdmittedImages(new Map([['[Image #1]', ref]]))
+  preview.settle(true)
+  const images = preview.refs
   let read = image
   const store = {
     imageLimits: { mediaTypes: ['image/png'] as const, maxImageBytes: 10, maxImagesPerMessage: 1,
