@@ -19,8 +19,9 @@
  *
  * Backend-neutral: no vendor types, no DSH imports (`verify:boundary`).
  */
+import type { ToolFileDiff } from '../adapter/ports/channel-view.js'
 import type { PermissionDecision } from '../agent/capabilities.js'
-import type { PermissionOptionView, PermissionOutcome, PermissionRequestView } from '../agent/events.js'
+import type { PermissionLocationView, PermissionOptionView, PermissionOutcome, PermissionRequestView } from '../agent/events.js'
 
 /** What the approval panel renders for the active prompt. */
 export interface PermissionPanelSnapshot {
@@ -37,6 +38,10 @@ export interface PermissionPanelSnapshot {
   readonly title?: string
   /** One-line rendering of the gated action (command, file, URL). */
   readonly command?: string
+  /** Structured file diffs gated by this prompt, when supplied by the backend. */
+  readonly diffs?: readonly ToolFileDiff[]
+  /** File locations associated with this prompt, when supplied by the backend. */
+  readonly locations?: readonly PermissionLocationView[]
   /** Why the backend asks. */
   readonly reason?: string
   /** What granting would allow. */
@@ -171,8 +176,18 @@ export class PermissionStore implements PermissionPanelSource {
   pendingAgentDetail(sessionId: string): { readonly toolName: string; readonly reason?: string; readonly command?: string } | undefined {
     const parked = this.all().find(entry => entry.ask.sessionId === sessionId)
     if (parked === undefined) return undefined
-    const { toolName, reason, command } = parked.ask.request
-    return { toolName, ...(reason === undefined ? {} : { reason }), ...(command === undefined ? {} : { command }) }
+    const { toolName, reason, command, diffs, locations } = parked.ask.request
+    let detailCommand = command
+    if (detailCommand === undefined || detailCommand === '') {
+      const diff = diffs?.[0]
+      if (diff !== undefined) {
+        const verb = 'patch' in diff ? (diff.change === 'add' ? 'create' : 'edit') : (diff.oldText === null ? 'create' : 'edit')
+        detailCommand = `${verb} ${diff.path}`
+      } else if (locations?.[0] !== undefined) {
+        detailCommand = locations[0].path
+      }
+    }
+    return { toolName, ...(reason === undefined ? {} : { reason }), ...(detailCommand === undefined || detailCommand === '' ? {} : { command: detailCommand }) }
   }
 
   /**
@@ -316,6 +331,8 @@ export class PermissionStore implements PermissionPanelSource {
       options: request.options,
       ...(request.title === undefined ? {} : { title: request.title }),
       ...(request.command === undefined ? {} : { command: request.command }),
+      ...(request.diffs !== undefined && request.diffs.length > 0 ? { diffs: request.diffs } : {}),
+      ...(request.locations !== undefined && request.locations.length > 0 ? { locations: request.locations } : {}),
       ...(request.reason === undefined ? {} : { reason: request.reason }),
       ...(request.description === undefined ? {} : { description: request.description }),
       ...(request.blockedPath === undefined ? {} : { blockedPath: request.blockedPath }),

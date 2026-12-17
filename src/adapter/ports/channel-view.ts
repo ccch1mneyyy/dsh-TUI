@@ -1244,6 +1244,9 @@ export interface ChannelCapabilities {
   readonly commands: readonly string[]
   /** Queued inputs can be withdrawn synchronously (Alt+Up). */
   readonly retractPending: boolean
+  /** Whether the bound backend accepts mid-turn steer inputs. Absent or true
+   *  means concurrent steer; false means serial follow-up queueing only. */
+  readonly steer?: boolean
   readonly permissions: boolean
   readonly models: boolean
   readonly modelRoutes: 'backend' | 'providers'

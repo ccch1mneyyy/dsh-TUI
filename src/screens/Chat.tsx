@@ -25,6 +25,7 @@ import { displayWorkingDirectory } from '../sessions/format.js'
 import { sessionWorkingDirectory } from '../channel/working-directory.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
 import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-view.js'
+import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
@@ -635,6 +636,8 @@ export function Chat({
    * launchpad's action row. Absent (bare embeds, older hosts): no kernel rows.
    */
   kernelEntries?: readonly KernelEntry[]
+  /** Optional custom ACP backend manager seam (`~/.dsh-tui/acp-backends.json`). */
+  customAcp?: CustomAcpManagerHost
   /**
    * SDK 安装向导（组合根注入，同上不 import 具体后端）：**按后端 id 现查安装面**——
    * 清单声明"装什么、用哪个执行器"，宿主查表给出动作（resolveTarget 同步、只读

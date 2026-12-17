@@ -144,6 +144,20 @@ export interface HostMcpServer {
   readonly trusted?: boolean
 }
 
+/** An interactive command the backend asks the host to run on the real terminal. */
+export interface TerminalCommandRequest {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly cwd?: string
+  readonly env?: Readonly<Record<string, string | undefined>>
+}
+
+/** Exit outcome of a host-run interactive terminal command. */
+export interface TerminalCommandResult {
+  readonly code: number | null
+  readonly signal?: NodeJS.Signals | null
+}
+
 /** Host services a backend may use while detecting or opening. */
 export interface BackendHost {
   readonly cwd: string
@@ -183,6 +197,10 @@ export interface BackendHost {
   /** The host's stored OAuth login for a provider id (`anthropic`), when the
    *  host keeps one. */
   oauthCredential?(provider: string): OAuthCredentialSource | undefined
+  /** Suspend the interactive TUI (when supported) and run an interactive
+   *  terminal command such as an agent login flow. Absent on headless hosts:
+   *  backends feature-detect it and fall back to external terminal prompts. */
+  runTerminalCommand?(request: TerminalCommandRequest): Promise<TerminalCommandResult>
 }
 
 /** Where an offline listing looks. */

@@ -67,6 +67,10 @@ export interface AgentSession {
   readonly cwd: string
   readonly status: AgentSessionStatus
   readonly capabilities: SessionCapabilities
+  /** Whether the backend accepts prompts while a turn is already running.
+   *  Absent equals `'concurrent'`; `'serial'` marks sessions (such as ACP)
+   *  that handle one prompt at a time so the channel queues follow-ups. */
+  readonly inputConcurrency?: 'concurrent' | 'serial'
   /** The durable replay seed, in the same vocabulary as live events. */
   history(): Promise<readonly AgentEvent[]>
   /** Follow live events; returns the unsubscriber. */

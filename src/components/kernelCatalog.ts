@@ -27,6 +27,10 @@ export interface KernelEntry {
   readonly product?: string
   /** The backend declares an SDK this host can install (Enter opens the wizard). */
   readonly installable: boolean
+  /** User-configured custom backend (e.g. `~/.dsh-tui/acp-backends.json`). */
+  readonly custom?: boolean
+  /** ACP protocol backend (built-in preset or user-configured custom entry). */
+  readonly acp?: boolean
 }
 
 /**
@@ -41,6 +45,8 @@ export interface KernelEntrySource {
    *  registry (`RegisteredBackend.installable`), never declared by a manifest:
    *  "which executor values exist" is the host's fact, not the backend's. */
   readonly installable: boolean
+  readonly custom?: boolean
+  readonly acp?: boolean
 }
 
 /**
@@ -56,6 +62,8 @@ export function kernelEntriesOf(backends: readonly KernelEntrySource[]): readonl
     alwaysAvailable: entry.manifest.alwaysAvailable === true,
     ...(entry.manifest.product === undefined ? {} : { product: entry.manifest.product }),
     installable: entry.installable,
+    ...(entry.custom === undefined ? {} : { custom: entry.custom }),
+    ...(entry.acp === undefined ? {} : { acp: entry.acp }),
   }))
 }
 
