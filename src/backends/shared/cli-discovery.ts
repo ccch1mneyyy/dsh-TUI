@@ -68,6 +68,7 @@ export interface ProbeVersionOptions {
 export interface ProbeVersionResult {
   readonly version?: string
   readonly diagnostic?: string
+  readonly failed?: boolean
   readonly timedOut?: boolean
   readonly exitCode?: number | null
   readonly errorCode?: string
@@ -849,10 +850,10 @@ function computeIsGuiExecutable(filePath: string, platform: NodeJS.Platform): bo
 function expandShimPlaceholders(text: string, dir: string, sep: string): string {
   const withSep = dir.endsWith(sep) ? dir : dir + sep
   return text
-    .replace(/%~dp0%?/giu, withSep)
-    .replace(/%dp0%/giu, withSep)
-    .replace(/\$\{?basedir\}?/gu, dir)
-    .replace(/\$\{?PSScriptRoot\}?/giu, dir)
+    .replace(/%~dp0%?/giu, () => withSep)
+    .replace(/%dp0%/giu, () => withSep)
+    .replace(/\$\{?basedir\}?/gu, () => dir)
+    .replace(/\$\{?PSScriptRoot\}?/giu, () => dir)
 }
 
 /**
@@ -884,11 +885,17 @@ export function parseShimTarget(
     return normalized
   }
 
-  // Handle PowerShell Join-Path "<dir>" "<rel>" idioms (e.g. Scoop .ps1 shims).
+  // Handle PowerShell Join-Path idioms (both quoted and unquoted $PSScriptRoot, e.g. Scoop .ps1 shims).
   const joinPathCandidates: string[] = []
-  for (const match of expanded.matchAll(/Join-Path\s+["']([^"'\r\n]+)["']\s+["']([^"'\r\n]+)["']/giu)) {
-    const basePart = match[1]
-    const relPart = match[2]
+  for (const match of text.matchAll(/Join-Path\s+(?:"\$\{?PSScriptRoot\}?"|'\$\{?PSScriptRoot\}?'|\$\{?PSScriptRoot\}?)\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))/giu)) {
+    const relPart = match[1] ?? match[2] ?? match[3]
+    if (relPart !== undefined) {
+      joinPathCandidates.push(p.resolve(dir, relPart))
+    }
+  }
+  for (const match of expanded.matchAll(/Join-Path\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))/giu)) {
+    const basePart = match[1] ?? match[2] ?? match[3]
+    const relPart = match[4] ?? match[5] ?? match[6]
     if (basePart !== undefined && relPart !== undefined) {
       joinPathCandidates.push(p.resolve(basePart, relPart))
     }
@@ -940,9 +947,14 @@ export function parseShimTarget(
   return undefined
 }
 
-function readPackageJsonVersion(pkgJsonPath: string): string | undefined {
+function readPackageJsonVersion(pkgJsonPath: string, requireBin = false): string | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { version?: unknown }
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { version?: unknown; bin?: unknown }
+    if (requireBin) {
+      const hasBin = (typeof parsed?.bin === 'string' && parsed.bin.trim() !== '')
+        || (typeof parsed?.bin === 'object' && parsed.bin !== null && !Array.isArray(parsed.bin) && Object.keys(parsed.bin).length > 0)
+      if (!hasBin) return undefined
+    }
     if (typeof parsed?.version !== 'string') return undefined
     const trimmed = parsed.version.trim()
     return /^\d+\.\d+\.\d+(?:[-+][\w.]+)?$/u.test(trimmed) ? trimmed : undefined
@@ -954,14 +966,17 @@ function readPackageJsonVersion(pkgJsonPath: string): string | undefined {
 function findEnclosingPackageVersion(entryFile: string, platform: NodeJS.Platform, maxLevels = 4): string | undefined {
   const p = pathModuleFor(platform)
   const tmpNorm = normKey(tmpdir(), platform)
+  const homeNorm = platform === process.platform ? normKey(homedir(), platform) : undefined
+  const inManagedTree = /[\\/](?:node_modules|vendor)[\\/]/iu.test(entryFile)
+    || /[\\/]tools[\\/]image[\\/]packages[\\/]/iu.test(entryFile)
   let dir = p.dirname(entryFile)
   for (let level = 0; level < maxLevels; level++) {
     const dirKey = normKey(dir, platform)
-    if (dirKey === tmpNorm) break
+    if (dirKey === tmpNorm || (homeNorm !== undefined && dirKey === homeNorm)) break
     const base = p.basename(dir).toLowerCase()
     if (base === 'node_modules' || base === '') break
     const pkgPath = p.join(dir, 'package.json')
-    const version = readPackageJsonVersion(pkgPath)
+    const version = readPackageJsonVersion(pkgPath, !inManagedTree)
     if (version !== undefined) return version
     const parent = p.dirname(dir)
     if (parent === dir) break
@@ -1191,9 +1206,12 @@ function resolveExplicitCandidate(
   // Windows explicit path: check exact file, else complete with PATHEXT extensions.
   const hasKnownExt = /\.(?:exe|cmd|bat|com|ps1|js|mjs|cjs|ts|tsx|jsx)$/iu.test(resolved)
   if (isRegularFile(resolved)) {
-    if (!hasKnownExt && !allowExtensionlessVerbatim) {
-      // Never hand a raw extensionless sh-shim to CreateProcess on Windows; prefer sibling or shim target.
-      for (const ext of winExts) {
+    const isExtensionlessShebang = !hasKnownExt && (readShimText(resolved)?.startsWith('#!') ?? false)
+    if (!hasKnownExt && (!allowExtensionlessVerbatim || isExtensionlessShebang)) {
+      // Never hand a raw extensionless POSIX sh-shim to CreateProcess on Windows; prefer sibling or shim target.
+      const nonPs1 = winExts.filter(ext => ext !== '.ps1')
+      const ps1 = winExts.includes('.ps1') ? ['.ps1'] : []
+      for (const ext of [...nonPs1, ...ps1]) {
         const sibling = `${resolved}${ext}`
         if (isRegularFile(sibling) && (!skipGui || !isGuiExecutable(sibling, { platform }))) {
           return buildLocated(sibling, source, false, platform, resolveShims)
@@ -1203,7 +1221,7 @@ function resolveExplicitCandidate(
       if (target !== undefined && (!skipGui || !isGuiExecutable(target, { platform }))) {
         return buildLocated(target, source, false, platform, resolveShims, target)
       }
-      return undefined
+      if (!allowExtensionlessVerbatim) return undefined
     }
     if (skipGui && isGuiExecutable(resolved, { platform })) return undefined
     return buildLocated(resolved, source, false, platform, resolveShims)
@@ -1476,6 +1494,7 @@ export function probeExecutableVersion(
               : detail ?? `Probe failed (${String(err.code ?? err.signal ?? 'error')})`
           }
           resolve({
+            failed: true,
             diagnostic,
             ...(timedOut ? { timedOut: true } : {}),
             exitCode,
@@ -1493,6 +1512,7 @@ export function probeExecutableVersion(
     } catch (error) {
       const err = error as NodeJS.ErrnoException
       resolve({
+        failed: true,
         diagnostic: firstDiagnosticLine(err instanceof Error ? err.message : String(error)) ?? 'Failed to spawn process',
         ...(typeof err?.code === 'string' ? { errorCode: err.code } : {}),
       })

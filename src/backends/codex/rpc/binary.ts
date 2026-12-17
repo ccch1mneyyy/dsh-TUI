@@ -170,8 +170,12 @@ export function resolveNpmShim(shim: string, io: {
   const text = io.read(shim)
   if (text === undefined || !/@openai[\\/]codex[\\/]bin[\\/]codex\.js/iu.test(text)) return undefined
   const shimDir = paths.dirname(shim)
+  const sep = io.platform === 'win32' ? '\\' : '/'
+  const shimDirWithSep = shimDir.endsWith(sep) ? shimDir : shimDir + sep
   const match = /["']([^"'\r\n]*@openai[\\/]codex[\\/]bin[\\/]codex\.js)["']|(\S*@openai[\\/]codex[\\/]bin[\\/]codex\.js)/iu.exec(text)
-  const launcher = (match?.[1] ?? match?.[2])?.replace(/%~?dp0%?|\$\{?basedir\}?|\$\{?PSScriptRoot\}?/giu, shimDir)
+  const launcher = (match?.[1] ?? match?.[2])
+    ?.replace(/%~?dp0%?/giu, () => shimDirWithSep)
+    .replace(/\$\{?basedir\}?|\$\{?PSScriptRoot\}?/giu, () => shimDir)
   const roots = [
     ...(launcher === undefined ? [] : [paths.dirname(paths.dirname(paths.resolve(shimDir, launcher)))]),
     paths.join(shimDir, 'node_modules', '@openai', 'codex'),
@@ -363,17 +367,25 @@ export async function resolveCodexExecutable(
 
     // Fast path: read package.json / Volta metadata without spawning a subprocess
     // (avoids Windows Defender cold-start timeout false negatives).
-    const rawPkgVersion = located.packageVersion
-      ?? readPackageVersion(located.executablePath)
-      ?? readPackageVersion(candidate)
-    const pkgVersion = rawPkgVersion === undefined ? undefined : parseCodexVersion(rawPkgVersion)
-    if (pkgVersion !== undefined && isFile(candidate)) {
-      return {
-        path: candidate,
-        source: 'path',
-        installSource: located.source,
-        offPath: located.offPath,
-        version: pkgVersion,
+    // On Windows, only trust the fast path when `candidate` is a resolved native
+    // executable (not a fallback `.cmd`/`.bat`/`.ps1` wrapper whose optional
+    // platform package `codex.exe` is missing, and not an un-unwrapped Volta shim).
+    const canUsePackageFastPath = process.platform !== 'win32'
+      || (!/\.(?:cmd|bat|ps1)$/iu.test(candidate)
+        && (candidate !== located.executablePath || /vendor[\\/][^\\/]+[\\/](?:bin|codex)[\\/]/iu.test(candidate)))
+    if (canUsePackageFastPath) {
+      const rawPkgVersion = located.packageVersion
+        ?? readPackageVersion(located.executablePath)
+        ?? readPackageVersion(candidate)
+      const pkgVersion = rawPkgVersion === undefined ? undefined : parseCodexVersion(rawPkgVersion)
+      if (pkgVersion !== undefined && isFile(candidate)) {
+        return {
+          path: candidate,
+          source: 'path',
+          installSource: located.source,
+          offPath: located.offPath,
+          version: pkgVersion,
+        }
       }
     }
 

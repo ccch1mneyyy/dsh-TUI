@@ -48,6 +48,7 @@ import { claudeBackend } from '../src/backends/claude/backend.js'
 import { codexBackend } from '../src/backends/codex/backend.js'
 import { MIN_CODEX_VERSION } from '../src/backends/codex/contract.js'
 import { detectCodex } from '../src/backends/codex/detect.js'
+import { resolveNpmShim } from '../src/backends/codex/rpc/binary.js'
 import { createAcpBackend } from '../src/backends/acp/backend.js'
 
 let passed = 0
@@ -439,6 +440,59 @@ try {
     writeFileSync(vendorBin, makeSyntheticPe(0x020b, 3))
     check('readPackageVersion: reads version from native @openai/codex vendor package tree',
       readPackageVersion(vendorBin, { platform: 'win32' }) === '0.121.0')
+
+    // Ancestor package.json outside node_modules/vendor without `bin` must NOT be misread
+    const nonPkgApp = mkDir('user-app-no-bin')
+    writeFileSync(join(nonPkgApp, 'package.json'), JSON.stringify({ name: 'user-home-project', version: '9.9.9' }))
+    const nonPkgScript = join(nonPkgApp, 'scripts', 'mytool.js')
+    mkdirSync(dirname(nonPkgScript), { recursive: true })
+    writeFileSync(nonPkgScript, 'console.log("1.0.0")\n')
+    const nonPkgCmd = join(nonPkgApp, 'mytool.cmd')
+    writeFileSync(nonPkgCmd, '@echo off\r\n"%~dp0scripts\\mytool.js" %*\r\n')
+    check('readPackageVersion: ignores unrelated ancestor package.json lacking bin outside node_modules/vendor',
+      readPackageVersion(nonPkgCmd, { platform: 'win32' }) === undefined && readPackageVersion(nonPkgScript, { platform: 'win32' }) === undefined)
+
+    // Local CLI package with explicit `bin` field IS recognized
+    const localCliPkg = mkDir('local-cli-with-bin')
+    writeFileSync(join(localCliPkg, 'package.json'), JSON.stringify({ name: 'local-cli', version: '2.3.4', bin: { 'local-cli': './bin/cli.js' } }))
+    const localCliScript = join(localCliPkg, 'bin', 'cli.js')
+    mkdirSync(dirname(localCliScript), { recursive: true })
+    writeFileSync(localCliScript, 'console.log("2.3.4")\n')
+    check('readPackageVersion: accepts local CLI package.json declaring bin',
+      readPackageVersion(localCliScript, { platform: 'win32' }) === '2.3.4')
+
+    // Dollar-sign paths ($&, $$) + Scoop unquoted Join-Path $PSScriptRoot in spaced dirs
+    const dollarDir = mkDir('dir $& scoop', 'shims')
+    const scoopAppExe = join(root, 'dir $& scoop', 'apps', 'demo', 'current', 'demo.exe')
+    mkdirSync(dirname(scoopAppExe), { recursive: true })
+    writeFileSync(scoopAppExe, makeSyntheticPe(0x020b, 3))
+    const scoopPs1 = join(dollarDir, 'demo.ps1')
+    writeFileSync(scoopPs1, '$path = join-path $PSScriptRoot "..\\apps\\demo\\current\\demo.exe"\r\n& $path @args\r\n')
+    const dollarCmd = join(dollarDir, 'demo.cmd')
+    writeFileSync(dollarCmd, '@echo off\r\n"%~dp0..\\apps\\demo\\current\\demo.exe" %*\r\n')
+    check('parseShimTarget: preserves $& in dir paths and unwraps Scoop unquoted Join-Path $PSScriptRoot',
+      parseShimTarget(scoopPs1, { platform: 'win32' }) === win32.normalize(scoopAppExe)
+      && parseShimTarget(dollarCmd, { platform: 'win32' }) === win32.normalize(scoopAppExe),
+      { ps1: parseShimTarget(scoopPs1, { platform: 'win32' }), cmd: parseShimTarget(dollarCmd, { platform: 'win32' }) })
+
+    // Windows executableOverride pointing to an extensionless #! POSIX sh-shim upgrades to sibling .cmd or shim target
+    const ovShimDir = mkDir('override-sh-shim')
+    const ovSh = join(ovShimDir, 'myagent')
+    const ovSiblingCmd = join(ovShimDir, 'myagent.cmd')
+    writeFileSync(ovSh, '#!/bin/sh\nexec node "$0.js" "$@"\n')
+    writeFileSync(ovSiblingCmd, '@echo off\r\necho 1.0.0\r\n')
+    const upgradedSibling = locateExecutable('myagent', { platform: 'win32', executableOverride: ovSh })
+    check('locateExecutable(win32): upgrades extensionless #! executableOverride to same-directory .cmd sibling',
+      upgradedSibling?.executablePath === win32.normalize(ovSiblingCmd), upgradedSibling)
+
+    const ovTargetOnlyDir = mkDir('override-sh-target-only')
+    const ovRealExe = join(ovTargetOnlyDir, 'agent-real.exe')
+    const ovForwardSh = join(ovTargetOnlyDir, 'myagent')
+    writeFileSync(ovRealExe, makeSyntheticPe(0x020b, 3))
+    writeFileSync(ovForwardSh, '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/agent-real.exe" "$@"\n')
+    const upgradedTarget = locateExecutable('myagent', { platform: 'win32', executableOverride: ovForwardSh })
+    check('locateExecutable(win32): upgrades extensionless #! executableOverride to parseShimTarget .exe when no sibling exists',
+      upgradedTarget?.executablePath === win32.normalize(ovRealExe), upgradedTarget)
   }
 
   // ── 7. Claude backend: process.execPath without global node + override + needs-component ──
@@ -618,6 +672,50 @@ try {
       && codexOverrideMissing.source === 'override'
       && codexOverrideMissing.executablePath === missingCodex,
       codexOverrideMissing)
+
+    // resolveNpmShim: pnpm "%~dp0global\..." (no slash after %~dp0) + $& in shim dir
+    {
+      const pnpmDir = 'C:\\$pnpm&dir'
+      const expectedNative = win32.join(pnpmDir, 'global', 'node_modules', '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe')
+      const resolvedPnpm = resolveNpmShim(win32.join(pnpmDir, 'codex.cmd'), {
+        platform: 'win32',
+        arch: 'x64',
+        exists: p => p === expectedNative,
+        read: () => '@node "%~dp0global\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+      })
+      check('Codex resolveNpmShim(win32): handles %~dp0 without trailing slash and $& in dir path',
+        resolvedPnpm === expectedNative, { resolvedPnpm, expectedNative })
+    }
+
+    // Windows codex.cmd with package.json but MISSING native codex.exe must NOT false-positive ready
+    if (win) {
+      const brokenPkgHome = mkDir('codex-missing-native-home')
+      const brokenPkgAppData = mkDir('codex-missing-native-home', 'AppData', 'Roaming')
+      const brokenPkgNpm = mkDir('codex-missing-native-home', 'AppData', 'Roaming', 'npm')
+      const brokenCodexPkg = join(brokenPkgNpm, 'node_modules', '@openai', 'codex')
+      mkdirSync(join(brokenCodexPkg, 'bin'), { recursive: true })
+      writeFileSync(join(brokenCodexPkg, 'package.json'), JSON.stringify({ name: '@openai/codex', version: MIN_CODEX_VERSION }))
+      writeFileSync(join(brokenCodexPkg, 'bin', 'codex.js'), 'console.error("missing platform package"); process.exit(1)\n')
+      writeFileSync(join(brokenPkgNpm, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "%~dp0node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n`)
+      invalidateScanCache()
+      const missingNativeRes = await detectCodex({
+        ...hostBase,
+        env: {
+          HOME: brokenPkgHome,
+          USERPROFILE: brokenPkgHome,
+          APPDATA: brokenPkgAppData,
+          LOCALAPPDATA: join(brokenPkgHome, 'AppData', 'Local'),
+          PATH: '',
+          CODEX_EXECUTABLE: undefined,
+        },
+      }, {})
+      check('Codex detect(win32): missing native platform binary behind codex.cmd is probed and reported broken (not ready)',
+        missingNativeRes.installed === false
+        && missingNativeRes.status === 'broken'
+        && missingNativeRes.cliFound === true
+        && typeof missingNativeRes.diagnostic === 'string' && missingNativeRes.diagnostic.includes('missing platform package'),
+        missingNativeRes)
+    }
   }
 
   // ── 9. ACP backend: quoted path, ext completion, Path/PATH merge, broken & override ──
@@ -722,6 +820,36 @@ try {
       missingOvRes.installed === false && missingOvRes.status === 'broken' && missingOvRes.cliFound === false && missingOvRes.source === 'override'
       && validOvRes.installed === true && validOvRes.status === 'ready' && validOvRes.source === 'override' && validOvRes.version === '9.9.1',
       { missingOvRes, validOvRes })
+
+    // ACP spawn error (e.g. Windows UNKNOWN/EINVAL/ENOEXEC on invalid .exe) -> status='broken', cliFound=true
+    if (win) {
+      const invalidExe = join(acpDir, 'corrupt-acp.exe')
+      writeFileSync(invalidExe, 'not a valid PE executable\r\n')
+      const corruptAcp = createAcpBackend({ key: 'corrupt', label: 'Corrupt', command: invalidExe, args: [], versionArgs: ['--version'], hint: 'Reinstall corrupt agent' })
+      const corruptRes = await corruptAcp.detect(hostBase)
+      check('ACP detect(win32): spawn error (UNKNOWN/EINVAL/ENOEXEC) returns status=broken, cliFound=true, diagnostic, hint',
+        corruptRes.installed === false && corruptRes.status === 'broken' && corruptRes.cliFound === true
+        && corruptRes.executablePath === invalidExe && typeof corruptRes.diagnostic === 'string' && corruptRes.hint === 'Reinstall corrupt agent',
+        corruptRes)
+    }
+
+    // ACP timed-out --version probe -> installed=false, status=broken, cliFound=true, diagnostic=/timed out/, hint preserved
+    const hungScript = join(acpDir, 'hung-acp-version.cjs')
+    writeFileSync(hungScript, 'process.stdout.write("8.8.8\\n"); setInterval(() => {}, 1000)\n')
+    const hungAcp = createAcpBackend({
+      key: 'hungacp',
+      label: 'HungAcp',
+      command: process.execPath,
+      args: [],
+      versionArgs: [hungScript],
+      hint: 'Check hung agent installation',
+    })
+    const hungRes = await hungAcp.detect(hostBase)
+    check('ACP detect(): timed-out --version probe returns installed=false, status=broken, cliFound=true, version=undefined, diagnostic, hint',
+      hungRes.installed === false && hungRes.status === 'broken' && hungRes.cliFound === true
+      && hungRes.version === undefined && /timed out/iu.test(hungRes.diagnostic ?? '')
+      && hungRes.hint === 'Check hung agent installation',
+      hungRes)
   }
 
   // ── 10. inferExecutableSource heuristics ─────────────────────────────────

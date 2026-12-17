@@ -161,7 +161,6 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
 
       const resolved = located.executablePath
       let version: string | undefined
-      let timedOutDiagnostic: string | undefined
 
       if (spec.versionArgs !== undefined) {
         const fastVersion = fastPackageVersion(located, spec.versionArgs)
@@ -174,9 +173,8 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
             timeoutMs: 10_000,
             parse: stdout => /\d+\.\d+[\w.+-]*/u.exec(stdout)?.[0],
           })
-          const spawnError = probe.errorCode === 'ENOENT' || probe.errorCode === 'EACCES' || probe.errorCode === 'ENOEXEC'
-          const failedExit = probe.exitCode !== undefined && probe.exitCode !== null && probe.exitCode !== 0 && probe.timedOut !== true
-          if (spawnError || failedExit) {
+          const failedExit = probe.exitCode !== undefined && probe.exitCode !== null && probe.exitCode !== 0
+          if (probe.failed === true || probe.timedOut === true || probe.errorCode !== undefined || failedExit) {
             return {
               installed: false,
               cliFound: true,
@@ -189,9 +187,6 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
             }
           }
           version = probe.version
-          if (probe.timedOut === true && probe.diagnostic !== undefined) {
-            timedOutDiagnostic = probe.diagnostic
-          }
         }
       }
 
@@ -211,7 +206,6 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
         auth: 'unknown',
         loginInSession: true,
         ...(version === undefined ? {} : { version }),
-        ...(timedOutDiagnostic === undefined ? {} : { diagnostic: timedOutDiagnostic }),
       }
     },
     async open(target: OpenTarget, host: BackendHost): Promise<AgentSession> {
