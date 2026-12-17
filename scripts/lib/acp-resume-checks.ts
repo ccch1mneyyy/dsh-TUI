@@ -1,7 +1,8 @@
 /** ACP recovery checks, called by verify-acp-backend.ts; no real agent or credentials. */
 import assert from 'node:assert/strict'
-import { ChildProcess } from 'node:child_process'
+import childProcess, { ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
@@ -186,8 +187,23 @@ export async function verifyAcpResume(): Promise<number> {
     // this loader; the real process is killed and awaited in finally.
     const uncertain = scenario('unconfirmed-close')
     const originalKill = ChildProcess.prototype.kill
+    const originalExecFile = childProcess.execFile
     let blockedChild: ChildProcess | undefined
     const signals: string[] = []
+    let taskkillBlocked = false
+    const execFileMock = process.platform === 'win32'
+      ? mock.method(childProcess, 'execFile', function (this: unknown, file: string, args: readonly string[] | undefined, ...rest: unknown[]) {
+        const loader = uncertain.trace().find(row => row.method === 'session/load')
+        if (loader?.pid !== undefined && /taskkill\.exe$/iu.test(file) && Array.isArray(args) && args.includes(String(loader.pid))) {
+          taskkillBlocked = true
+          const callback = rest.find((arg): arg is (error: Error) => void => typeof arg === 'function')
+          if (callback !== undefined) queueMicrotask(() => callback(new Error('simulated taskkill failure')))
+          return undefined as never
+        }
+        return (originalExecFile as (...params: unknown[]) => unknown).call(this, file, args, ...rest) as never
+      })
+      : undefined
+    if (execFileMock !== undefined) syncBuiltinESMExports()
     const killMock = mock.method(ChildProcess.prototype, 'kill', function (this: ChildProcess, signal?: NodeJS.Signals | number): boolean {
       const loader = uncertain.trace().find(row => row.method === 'session/load')
       if (loader?.pid !== undefined && this.pid === loader.pid) {
@@ -206,9 +222,12 @@ export async function verifyAcpResume(): Promise<number> {
       ]), /agent process did not close after termination was requested/u)
       checks += 1
       ok(!uncertain.trace().some(row => row.method === 'session/resume'), 'an unconfirmed loader shutdown never sends live resume')
-      ok(signals.join() === 'SIGTERM,SIGKILL', 'shutdown failure includes the graceful and forced attempts')
+      ok(process.platform === 'win32' ? taskkillBlocked && signals.join() === 'SIGKILL' : signals.join() === 'SIGTERM,SIGKILL',
+        'shutdown failure includes the platform termination and fallback attempts')
     } finally {
       clearTimeout(closeGuard)
+      execFileMock?.mock.restore()
+      if (execFileMock !== undefined) syncBuiltinESMExports()
       killMock.mock.restore()
       if (blockedChild !== undefined) {
         const child = blockedChild

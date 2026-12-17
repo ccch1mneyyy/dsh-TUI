@@ -3,7 +3,8 @@
  * transport. One connection per agent process; requests in both directions
  * (the agent asks for permissions), notifications for `session/update`.
  */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { win32 } from 'node:path'
 import { spawnCommand } from '../shared/spawn-command.js'
 
 /** An error the agent answered a request with. */
@@ -157,19 +158,50 @@ export class AcpConnection {
     if (this.closing !== undefined) return this.closing
     const child = this.child
     this.closing = new Promise<void>((resolve, reject) => {
+      let terminate: ReturnType<typeof setTimeout> | undefined
       const onClose = (): void => {
         clearTimeout(terminate)
         clearTimeout(deadline)
         resolve()
       }
-      const terminate = setTimeout(() => { child.kill('SIGKILL') }, 2000)
       const deadline = setTimeout(() => {
+        clearTimeout(terminate)
         child.off('close', onClose)
         reject(new AcpClosedError('agent process did not close after termination was requested'))
       }, 4000)
       child.once('close', onClose)
-      child.stdin?.end()
-      child.kill()
+      if (process.platform === 'win32') {
+        const releasePipes = (): void => {
+          child.stdin?.end()
+          child.stdin?.destroy()
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+        }
+        // Even stdin EOF or killing cmd.exe lets a .cmd wrapper exit before
+        // taskkill can enumerate its descendants.
+        if (child.exitCode !== null || child.signalCode !== null) {
+          // The process already exited so taskkill cannot walk its tree; allow
+          // brief final stderr draining, then release pipes held by orphans.
+          child.stdin?.end()
+          terminate = setTimeout(releasePipes, 500)
+          return
+        }
+        const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+        const taskkill = win32.join(systemRoot, 'System32', 'taskkill.exe')
+        const env = process.env.SystemRoot ? process.env : { ...process.env, SystemRoot: systemRoot }
+        execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { env, windowsHide: true, timeout: 3000 }, error => {
+          if (this.processClosed) return
+          if (error && child.exitCode === null && child.signalCode === null) {
+            this.handlers.stderr(error.message)
+            child.kill('SIGKILL')
+          }
+          releasePipes()
+        })
+      } else {
+        terminate = setTimeout(() => { child.kill('SIGKILL') }, 2000)
+        child.stdin?.end()
+        child.kill()
+      }
     })
     return this.closing
   }
@@ -219,7 +251,8 @@ export class AcpConnection {
     )
   }
 
-  private finish(info: { readonly code: number | null; readonly signal: string | null; readonly error?: Error }): void {
+  /** Force-settle pending requests and notify exit when close() fails to reap the child. */
+  finish(info: { readonly code: number | null; readonly signal: string | null; readonly error?: Error }): void {
     if (this.closed) return
     this.closed = true
     const reason = new AcpClosedError(info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`)

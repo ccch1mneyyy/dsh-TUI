@@ -24,6 +24,8 @@ import { acpText } from './text.js'
 import { createAcpEventEmitter } from './events.js'
 
 const SETUP_TIMEOUT_MS = 60_000
+/** How long an unanswered `session/cancel` waits before terminating the agent. */
+const DEFAULT_FORCE_SETTLE_MS = 15_000
 
 const IMAGE_LIMITS = {
   mediaTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
@@ -53,6 +55,11 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   let status: AgentSessionStatus = 'starting'
   /** The submission whose prompt is being prepared and not yet sent. */
   let preparing: AbortController | undefined
+  let cancelTimer: ReturnType<typeof setTimeout> | undefined
+  const clearCancel = (): void => {
+    clearTimeout(cancelTimer)
+    cancelTimer = undefined
+  }
   // Buffer setup/replay until history is read or the first subscriber attaches.
   // Subscribing starts live delivery without replaying the earlier seed.
   let seeded = false
@@ -142,6 +149,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       exit(info) {
         discovery.connections?.delete(agent)
         if (connection !== agent) return
+        clearCancel()
         authentication?.dispose()
         if (status === 'disposed') return
         // Closed before the final events go out, so a listener reacting to them cannot submit.
@@ -269,6 +277,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
             previous = connection
             candidates.add(previous)
             discovery.connections?.delete(previous)
+            clearCancel()
             connection = candidate
             init = candidateInit
             discovery.init = init
@@ -390,6 +399,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
       // The session is idle again by the time a listener sees `turn.end`.
       let finished = false
       const finish = (events: readonly AgentEvent[]): void => {
+        clearCancel()
         finished = true
         const settled = settleAll()
         if (status === 'disposed') return emit([...settled, ...events])
@@ -418,11 +428,27 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
         if (status === 'running') status = 'idle'
       } else if (status === 'running' || status === 'requires-action') {
         connection.notify('session/cancel', { sessionId })
+        // A notification has no RPC reply; only the prompt's end releases the turn.
+        const agent = connection
+        if (cancelTimer === undefined) {
+          cancelTimer = setTimeout(() => {
+            cancelTimer = undefined
+            if (connection !== agent || status === 'disposed') return
+            host.warn(`${backendId}: session/cancel timed out; terminating agent`)
+            void agent.close().catch((error: unknown) => agent.finish({
+              code: null,
+              signal: null,
+              error: error instanceof Error ? error : new Error(String(error)),
+            }))
+          }, DEFAULT_FORCE_SETTLE_MS)
+          cancelTimer.unref?.()
+        }
         emit(settleAll())
       }
       return Promise.resolve({ stillQueued: [], outcome: 'confirmed' })
     },
     async dispose() {
+      clearCancel()
       discovery.connections?.delete(connection)
       // An exited process already disposed the session; candidates may remain.
       if (status !== 'disposed') {

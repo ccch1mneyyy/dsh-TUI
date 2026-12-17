@@ -1,8 +1,10 @@
 /** Prompt replies, the output an agent sends right after them, cancellation before sending, and exit, over a real child-process pipe. */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import type { BackendHost } from '../../src/agent/backend.js'
 import type { AgentEvent } from '../../src/agent/events.js'
 import { createAcpBackend } from '../../src/backends/acp/backend.js'
@@ -212,9 +214,120 @@ export async function verifyAcpTurnBoundaries(): Promise<number> {
       await reading
       await exiting.dispose()
     }
+
+    // An ignored session/cancel times out, warns, terminates the agent, and
+    // ends the turn once; normal prompt completion and dispose clear the timer.
+    const stuckAgent = join(dir, 'stuck-cancel.cjs')
+    writeFileSync(stuckAgent, String.raw`
+require('node:fs').writeFileSync(process.argv[2], String(process.pid))
+const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+let pendingPrompt
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line)
+  if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+  if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 'stuck' } })
+  if (m.method === 'session/prompt') {
+    pendingPrompt = m.id
+    if (m.params.prompt[0].text === 'responsive') return
+    return
+  }
+  if (m.method === 'session/cancel') {
+    if (process.env.ACP_CANCEL_MODE === 'responsive' && pendingPrompt !== undefined) {
+      send({ id: pendingPrompt, result: { stopReason: 'cancelled' } })
+      pendingPrompt = undefined
+    }
+    process.stderr.write('cancel-seen\n')
+  }
+})
+`)
+    const warnings: string[] = []
+    let cancelSeen = Promise.withResolvers<void>()
+    const cancelHost: BackendHost = {
+      cwd: dir,
+      locale: () => 'en',
+      debug() {},
+      warn: line => { warnings.push(line) },
+      stderr: line => { if (line === 'cancel-seen') cancelSeen.resolve() },
+    }
+    const responsivePid = join(dir, 'responsive.pid')
+    const responsive = await createAcpBackend({
+      key: 'turns', label: 'Turns', command: process.execPath, args: [stuckAgent, responsivePid],
+      env: { ACP_CANCEL_MODE: 'responsive' },
+    }).open({ kind: 'create', cwd: dir }, cancelHost)
+    try {
+      const ended = new Promise<void>(resolve => {
+        responsive.subscribe(batch => { if (batch.some(e => e.type === 'turn.end')) resolve() })
+      })
+      mock.timers.enable({ apis: ['setTimeout'] })
+      try {
+        await responsive.submit({ text: 'responsive', clientMessageId: 'rc1' }, 'turn')
+        await responsive.cancel('user')
+        await ended
+        mock.timers.tick(20_000)
+        ok(warnings.length === 0 && responsive.status === 'idle', 'a prompt that settles after session/cancel clears the cancel fallback timer')
+      } finally {
+        mock.timers.reset()
+      }
+    } finally {
+      await responsive.dispose()
+    }
+
+    cancelSeen = Promise.withResolvers<void>()
+    const disposedPid = join(dir, 'disposed-cancel.pid')
+    const disposedCancel = await createAcpBackend({
+      key: 'turns', label: 'Turns', command: process.execPath, args: [stuckAgent, disposedPid],
+    }).open({ kind: 'create', cwd: dir }, cancelHost)
+    mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      await disposedCancel.submit({ text: 'ignore', clientMessageId: 'dc1' }, 'turn')
+      await disposedCancel.cancel('user')
+      await cancelSeen.promise
+      await disposedCancel.dispose()
+      mock.timers.tick(20_000)
+      ok(warnings.length === 0, 'dispose clears a pending cancel fallback timer')
+    } finally {
+      mock.timers.reset()
+    }
+
+    cancelSeen = Promise.withResolvers<void>()
+    const stuckPidFile = join(dir, 'stuck.pid')
+    const stuck = await createAcpBackend({
+      key: 'turns', label: 'Turns', command: process.execPath, args: [stuckAgent, stuckPidFile],
+    }).open({ kind: 'create', cwd: dir }, cancelHost)
+    const stuckEvents: AgentEvent[] = []
+    const stuckDisposed = Promise.withResolvers<void>()
+    stuck.subscribe(batch => {
+      stuckEvents.push(...batch)
+      if (batch.some(e => e.type === 'session.status' && e.status === 'disposed')) stuckDisposed.resolve()
+    })
+    try {
+      const stuckPid = Number(readFileSync(stuckPidFile, 'utf8'))
+      mock.timers.enable({ apis: ['setTimeout'] })
+      try {
+        ok((await stuck.submit({ text: 'ignore', clientMessageId: 'sc1' }, 'turn')).accepted, 'stuck cancel prompt accepted')
+        await stuck.cancel('user')
+        await cancelSeen.promise
+        // A second cancel while waiting keeps the original timer without duplicating warnings.
+        await stuck.cancel('user')
+        mock.timers.tick(15_000)
+      } finally {
+        mock.timers.reset()
+      }
+      await stuckDisposed.promise
+      await stuck.dispose()
+      const turnEnds = stuckEvents.filter(e => e.type === 'turn.end')
+      ok(warnings.length === 1 && /session\/cancel timed out/u.test(warnings[0]!), 'an ignored session/cancel emits a single timeout warning')
+      ok(turnEnds.length === 1 && turnEnds[0]!.type === 'turn.end' && turnEnds[0]!.reason.kind === 'error', 'an ignored session/cancel ends the turn once with error')
+      ok(stuck.status === 'disposed', 'an ignored session/cancel disposes the session')
+      let exited = false
+      try { process.kill(stuckPid, 0) } catch (error) { exited = (error as NodeJS.ErrnoException).code === 'ESRCH' }
+      ok(exited, 'an ignored session/cancel terminates the stuck agent process')
+    } finally {
+      await stuck.dispose()
+    }
     return checks
   } finally {
     await session.dispose()
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }

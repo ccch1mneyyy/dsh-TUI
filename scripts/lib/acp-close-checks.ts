@@ -1,6 +1,7 @@
 /** ACP close lifecycle regression; every successful spawn is a local Node fake. */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AcpClosedError, AcpConnection, type AcpLaunch } from '../../src/backends/acp/rpc.js'
@@ -136,9 +137,88 @@ export async function verifyAcpClose(): Promise<number> {
       assert.equal(failed.connection.alive, false)
       checks += 1
     }
+
+    if (process.platform === 'win32') {
+      // A .cmd wrapper spawning a real ACP agent and worker child must be torn
+      // down as a tree via taskkill, even when SystemRoot is absent from env.
+      const sentinel = join(dir, 'tree.sentinel')
+      const pidFile = join(dir, 'tree.pids')
+      const treeAgent = join(dir, 'tree-agent.cjs')
+      const treeCmd = join(dir, 'tree-agent.cmd')
+      writeFileSync(sentinel, 'run')
+      writeFileSync(treeAgent, String.raw`
+const fs = require('node:fs')
+const sentinel = process.argv[2]
+const pidFile = process.argv[3]
+const hold = 'setInterval(() => { if (!require("node:fs").existsSync(process.argv[1])) process.exit() }, 50)'
+const worker = require('node:child_process').spawn(process.execPath, ['-e', hold, sentinel], { stdio: 'ignore', windowsHide: true })
+fs.writeFileSync(pidFile, JSON.stringify([process.pid, worker.pid]))
+setInterval(() => { if (!fs.existsSync(sentinel)) process.exit() }, 50)
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line)
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { ok: true } }) + '\n')
+})
+`)
+      writeFileSync(treeCmd, '@echo off\r\n"%ACP_TREE_NODE%" "%~dp0tree-agent.cjs" "%~dp0tree.sentinel" "%~dp0tree.pids"\r\n')
+      const savedSystemRoot = process.env.SystemRoot
+      try {
+        const tree = connect({ command: treeCmd, args: [], cwd: dir, env: { ACP_TREE_NODE: process.execPath } })
+        await tree.connection.request('ready', {})
+        const pids = JSON.parse(readFileSync(pidFile, 'utf8')) as number[]
+        assert.equal(pids.length, 2, 'tree fixture recorded agent and worker pids')
+        assert.ok(pids.every(pid => !gone(pid)), 'agent and worker are both running before close')
+        delete process.env.SystemRoot
+        try {
+          await tree.connection.close()
+        } finally {
+          if (savedSystemRoot !== undefined) process.env.SystemRoot = savedSystemRoot
+        }
+        const deadline = Date.now() + 3000
+        while (pids.some(pid => !gone(pid)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+        assert.ok(pids.every(gone), 'closing a Windows .cmd connection terminates both the agent and its worker without SystemRoot')
+        checks += 1
+      } finally {
+        if (savedSystemRoot !== undefined) process.env.SystemRoot = savedSystemRoot
+        rmSync(sentinel, { force: true })
+      }
+
+      // If the child has already exited while an orphaned descendant keeps
+      // stdout/stderr open, close() settles cleanly instead of hanging 4s.
+      const orphanSentinel = join(dir, 'orphan.sentinel')
+      const orphanPidFile = join(dir, 'orphan.pid')
+      const orphanAgent = join(dir, 'orphan-agent.cjs')
+      const orphanHolder = join(dir, 'orphan-holder.cjs')
+      writeFileSync(orphanSentinel, 'hold')
+      writeFileSync(orphanHolder, String.raw`
+const fs = require('node:fs')
+fs.writeFileSync(process.argv[3], String(process.pid))
+process.send('ready')
+setInterval(() => { if (!fs.existsSync(process.argv[2])) process.exit(0) }, 50)
+`)
+      writeFileSync(orphanAgent, String.raw`
+const child = require('node:child_process').spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', process.stdout, process.stderr, 'ipc'], detached: true, windowsHide: true })
+child.once('message', () => process.exit(0))
+`)
+      try {
+        const orphan = connect({ command: process.execPath, args: [orphanAgent, orphanHolder, orphanSentinel, orphanPidFile], cwd: dir })
+        await orphan.exited
+        const startedAt = Date.now()
+        await orphan.connection.close()
+        assert.ok(Date.now() - startedAt < 3000, 'close after child exit with open pipes settles before the 4s deadline')
+        checks += 1
+      } finally {
+        rmSync(orphanSentinel, { force: true })
+        if (existsSync(orphanPidFile)) {
+          const orphanPid = Number(readFileSync(orphanPidFile, 'utf8'))
+          try { process.kill(orphanPid) } catch {}
+          const deadline = Date.now() + 3000
+          while (!gone(orphanPid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+        }
+      }
+    }
     return checks
   } finally {
     await Promise.all(connections.map(connection => connection.close()))
-    rmSync(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
