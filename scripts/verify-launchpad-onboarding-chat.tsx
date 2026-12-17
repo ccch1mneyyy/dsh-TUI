@@ -527,6 +527,40 @@ const heroIdentical = (before: readonly string[], after: readonly string[]): boo
   await chat.unmount()
 }
 {
+  for (const ending of ['\r', '\r\n']) {
+    const chat = await mountChat({ launchpadOnBoot: true })
+    try {
+      await settled(() => chat.screen().includes(LAUNCHPAD_MARK))
+      await chat.send('\x1b[200~前后\r\n\x1b[201~')
+      check('#2110 bracketed CRLF paste only edits the draft',
+        await settled(() => chat.screen().includes('前后')) && chat.calls.length === 0,
+        JSON.stringify(chat.calls))
+      await chat.send('\x1b[H\x1b[C')
+      await chat.send(`中${ending}`)
+      check(`#2110 one raw text + ${JSON.stringify(ending)} submits once at the caret`,
+        await settled(() => chat.calls.includes('submit:前中后') && !chat.screen().includes('前中后'))
+          && chat.calls.filter(call => call.startsWith('submit:')).length === 1,
+        JSON.stringify(chat.calls))
+    } finally { await chat.unmount() }
+  }
+}
+{
+  const chat = await mountChat({ launchpadOnBoot: true })
+  try {
+    await settled(() => chat.screen().includes(LAUNCHPAD_MARK))
+    await chat.send('left\nright\r')
+    await chat.send('\n')
+    check('#2110 unbracketed multiline input and bare LF do not send',
+      await settled(() => chat.screen().includes('leftright')) && chat.calls.length === 0,
+      JSON.stringify(chat.calls))
+    await chat.send('\x15')
+    await chat.send('/he\r')
+    check('#2110 a batched Return still selects a command completion',
+      await settled(() => chat.screen().includes(HELP_MARK)) && chat.calls.length === 0,
+      chat.screen())
+  } finally { await chat.unmount() }
+}
+{
   // 行首 / 的本地命令仍走命令表（不触发模型提交）。
   const chat = await mountChat({ launchpadOnBoot: true })
   await settled(() => chat.screen().includes('说点什么'))
