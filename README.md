@@ -20,7 +20,7 @@
 ## Quick Start
 
 - **Windows one-click installer (x64)**: download `dsh-tui-setup-win-x64.exe` from [Releases](https://github.com/ccch1mneyyy/dsh-TUI/releases) — per-user, no admin, fully offline, with Node and DSH bundled.
-- **CLI install** (Node `^22.19 || >=24`, pnpm ≥10):
+- **CLI install** (Node `^24.22.3 || >=26.13.1` for current DSH, pnpm ≥10):
 
 ```sh
 npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui
@@ -35,7 +35,7 @@ Sign in via `/auth` or `/provider` (or set `DEEPSEEK_API_KEY`), and run `/update
 
 <h3 align="center">Split Workspace, Side-by-Side Diffs &amp; Agent Teams</h3>
 
-<p align="center">Streaming thinking, split diff cards, a resizable <code>Ctrl+B</code> side panel (9 built-in panels), clickable timeline rail, segmented context bar, and live TPS gauge — rendered natively in your terminal.</p>
+<p align="center">Streaming thinking, split diff cards, a resizable <code>Ctrl+B</code> side panel (9 built-in panels, plus a task timeline with the DSH timeline plugin), clickable timeline rail, segmented context bar, and live TPS gauge — rendered natively in your terminal.</p>
 
 <p align="center">
   <picture>
@@ -86,7 +86,7 @@ Sign in via `/auth` or `/provider` (or set `DEEPSEEK_API_KEY`), and run `/update
 | `/model` `/kernel` `/resume` `/team` `/settings` | Model & effort · switch kernel · session manager · Agent Teams · settings |
 | `Ctrl+B` · `Ctrl+O` · `Ctrl+R` · `Esc×2` · `?` | Side panel · toggle details · project history search · rewind · all shortcuts |
 
-Full commands, Mermaid / LaTeX / Kitty images, notifications, and mouse controls: [Interaction and commands](docs/interaction.en.md) · [User guide](docs/user-guide.en.md).
+Full commands, Mermaid / LaTeX / Kitty & Sixel images (with colored half-block transcript thumbnails when graphics are unavailable), notifications, and mouse controls: [Interaction and commands](docs/interaction.en.md) · [User guide](docs/user-guide.en.md).
 
 ## Plugin Ecosystem
 

@@ -9,7 +9,6 @@ import { getLang, t, tOr, type I18nKey, type Lang } from '../../i18n.js'
 import { migratePresetPref, writePresetPref } from '../../presetPrefs.js'
 import { noticePresetDeprecationNow, presetDeprecation, presetDeprecationMessage } from '../../preset-deprecation.js'
 import { presetDisplayId, resolveCompatiblePreset, rosterOf, type AgentPresetInfo } from '../preset-resolution.js'
-import { installedMeetsVersion } from '../contract.js'
 import type { DshChannelBinding } from './binding.js'
 import type { ChannelOwner } from './owner.js'
 import type { ChannelState, EffortOption, PresetOption } from './types.js'
@@ -60,7 +59,7 @@ export function createModelActions(
   let effortOperation = 0
   let presetOperation = 0
   const effortWarm = { tried: false }
-  const modelNodeCache = { nodes: undefined as readonly CommandCompletionNode[] | undefined, load: undefined as Promise<void> | undefined, generation: 0 }
+  const modelNodeCache = { nodes: undefined as readonly CommandCompletionNode[] | undefined, load: undefined as Promise<void> | undefined, generation: 0, lang: undefined as Lang | undefined }
   const presetOptionCache = { lang: undefined as Lang | undefined, list: undefined as readonly PresetOption[] | undefined, load: undefined as Promise<void> | undefined }
 
   type EffortResult = { efforts: ReadonlyArray<{ id: string; name: string; description?: string }>; defaultEffort: string | undefined }
@@ -296,26 +295,53 @@ export function createModelActions(
       }
     }).catch(() => undefined)
   }
+  /** Display text of a host model badge, localized for the active UI language
+   * (English fallback). Read structurally: older validated host lines have no
+   * `badge` field on LlmModelInfo; absent or malformed text adds no suffix. */
+  const modelBadgeText = (model: LlmModelInfo): string | undefined => {
+    const raw = (model as LlmModelInfo & { badge?: { text?: unknown } }).badge?.text
+    let selected: unknown
+    if (typeof raw === 'string') selected = raw
+    else if (raw !== null && typeof raw === 'object') {
+      const translations = raw as Record<string, unknown>
+      const localized = translations[getLang()]
+      selected = typeof localized === 'string' ? localized : translations.en
+    }
+    if (typeof selected !== 'string') return undefined
+    const text = selected.trim()
+    return text === '' ? undefined : text
+  }
   const listModels = (): Promise<readonly LlmModelInfo[]> => {
     if (llmRuntime === undefined) return Promise.resolve([])
     return Promise.all(llmRuntime.listProviders().map(provider => llmRuntime.listModels(provider.id).catch(() => []))).then(lists => lists.flat().map(model => {
-      // rc.2's official model-label plugin is display-only; keep route IDs intact.
-      const official = model.provider === 'deepseek-account' || model.provider === 'deepseek-official'
-      return official && model.id === 'deepseek-flash' && model.name === 'DeepSeek-V4.1-Flash' &&
-        installedMeetsVersion('@deepseek-ai/dsh-web-app', '0.2.1-rc.2')
-        ? { ...model, name: `${model.name} 1017` } : model
+      // Host badges are display-only; keep route IDs and the shared catalog intact.
+      const badge = modelBadgeText(model)
+      return badge === undefined ? model : { ...model, name: `${model.name} ${badge}` }
     }))
   }
   const listProviders = () => Promise.resolve(llmRuntime === undefined ? [] : llmRuntime.listProviders().map(info => ({ ...info })))
-  const dropModelNodeCache = (): void => { modelNodeCache.generation += 1; modelNodeCache.nodes = undefined; modelNodeCache.load = undefined }
+  const dropModelNodeCache = (): void => {
+    modelNodeCache.generation += 1
+    modelNodeCache.nodes = undefined
+    modelNodeCache.load = undefined
+    modelNodeCache.lang = undefined
+  }
   const warmModelNodes = (): void => {
+    const lang = getLang()
+    if (modelNodeCache.lang !== undefined && modelNodeCache.lang !== lang) dropModelNodeCache()
     if (modelNodeCache.load !== undefined) return
+    modelNodeCache.lang = lang
     const generation = modelNodeCache.generation
     modelNodeCache.load = listModels().then(list => {
       if (!owner.current() || generation !== modelNodeCache.generation) return
+      if (modelNodeCache.lang !== getLang()) { dropModelNodeCache(); return }
       modelNodeCache.nodes = list.map(model => ({ name: `${model.provider}/${model.id}`, description: model.name, ...(state.provider === model.provider && state.model === model.id ? { tag: 'current' } : {}) }))
       state.emit()
-    }).catch(() => { if (owner.current() && generation === modelNodeCache.generation) modelNodeCache.nodes = [] })
+    }).catch(() => {
+      if (!owner.current() || generation !== modelNodeCache.generation) return
+      if (modelNodeCache.lang !== getLang()) { dropModelNodeCache(); return }
+      modelNodeCache.nodes = []
+    })
   }
   const warmPresetOptions = (): void => {
     const lang = getLang()
@@ -408,5 +434,5 @@ export function createModelActions(
     if (!writePresetPref(target.id)) { notifyResult(t('preset-switched-pref-failed', { id: target.id }), { color: 'warning' }); return true }
     notifyResult(t('preset-switched-saved', { id: target.id }), { color: 'success' }); return true
   }
-  return { selection, applyPreferredEffort, refreshEffortLevels, listEfforts, setEffort, setDefaultEffort, warmEffortLevels, listModels, listProviders, dropModelNodeCache, warmModelNodes, modelNodes: () => modelNodeCache.nodes ?? [], warmPresetOptions, presetOptions: () => presetOptionCache.list ?? [], listPresets, switchPreset }
+  return { selection, applyPreferredEffort, refreshEffortLevels, listEfforts, setEffort, setDefaultEffort, warmEffortLevels, listModels, listProviders, dropModelNodeCache, warmModelNodes, modelNodes: () => modelNodeCache.lang === getLang() ? modelNodeCache.nodes ?? [] : [], warmPresetOptions, presetOptions: () => presetOptionCache.list ?? [], listPresets, switchPreset }
 }

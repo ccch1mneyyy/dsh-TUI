@@ -226,9 +226,13 @@ try {
       { name: 'reject Node 23', node: '23.10.0', code: 1, installs: 0, complete: false },
       { name: 'reject Node 22.19 for the current DSH CLI', node: '22.19.0', code: 1, installs: 0, complete: false },
       { name: 'reject Node 24.8 for the current DSH CLI', node: '24.8.0', code: 1, installs: 0, complete: false },
-      { name: 'reject a Node prerelease', node: '24.9.0-rc.1', code: 1, installs: 0, complete: false },
+      { name: 'reject Node 24.22.2 for the current DSH CLI', node: '24.22.2', code: 1, installs: 0, complete: false },
+      { name: 'reject Node 25.0.0 for the current DSH CLI', node: '25.0.0', code: 1, installs: 0, complete: false },
+      { name: 'reject Node 26.13.0 for the current DSH CLI', node: '26.13.0', code: 1, installs: 0, complete: false },
+      { name: 'reject a Node prerelease', node: '24.22.3-rc.1', code: 1, installs: 0, complete: false },
       { name: 'read the real npm global prefix inside a workspace member', npmWorkspace: true },
-      { name: 'accept Node 24.9 and keep compatible pnpm 10', node: '24.9.0', pnpm: '10.20.0' },
+      { name: 'accept Node 24.22.3 and keep compatible pnpm 10', node: '24.22.3', pnpm: '10.20.0' },
+      { name: 'accept Node 26.13.1 and keep compatible pnpm 10', node: '26.13.1', pnpm: '10.20.0' },
       { name: 'keep a supported prerelease with build metadata', pnpm: 'v10.0.0-rc.1+build.7' },
       { name: 'repair an unreadable version', pnpm: '11.0.0+', pnpmInstalls: 1 },
       { name: 'recheck pnpm after install', pnpm: '9.20.0', keepOldPnpm: true, code: 1, installs: 0, pnpmInstalls: 1, complete: false },
@@ -331,7 +335,7 @@ if (tool === 'npm') {
       const templates = join(flowDir, 'templates')
       for (const dir of [oldBin, lowerBin, prefix, templates]) mkdirSync(dir)
       const config = {
-        node: '24.9.0', pnpm: '11.21.0', pnpmSpec, versionCode: 0, launchCode: 0,
+        node: '24.22.3', pnpm: '11.21.0', pnpmSpec, versionCode: 0, launchCode: 0,
         oldPnpm: '10.20.0', launchAnswer: '', ...fixture,
         prefix, templates, pnpmState: join(flowDir, 'pnpm-version.txt'), eventsPath: join(flowDir, 'command-events.txt'),
       }
@@ -465,6 +469,68 @@ exit $code
     }
   }
   checkInstallerFlow()
+
+  // Run the unchanged generated install.sh against isolated POSIX command stubs
+  // so need_node's version range, build-metadata, and prerelease boundaries are
+  // verified on Linux/macOS CI instead of only checking line endings.
+  const checkInstallShFlow = () => {
+    if (isWin) return skip('生成 install.sh Node 版本校验流程', 'Windows：POSIX shell 流程在 Linux / macOS 上运行')
+    const shPath = stage('install.sh')
+    if (!existsSync(shPath)) return fail('install.sh: Node 版本校验流程', 'install.sh 缺失或不可读（生成器未产出）', 'N/A')
+    const fixtures = [
+      { name: 'reject Node 22.19', node: '22.19.0', ok: false },
+      { name: 'reject Node 24.8', node: '24.8.0', ok: false },
+      { name: 'reject Node 24.22.2', node: '24.22.2', ok: false },
+      { name: 'reject Node 25.0.0', node: '25.0.0', ok: false },
+      { name: 'reject Node 26.13.0', node: '26.13.0', ok: false },
+      { name: 'reject Node prerelease', node: '24.22.3-rc.1', ok: false, expectText: '24.22.3-rc.1' },
+      { name: 'keep letters in rejected prerelease', node: '24.22.3-dev.1', ok: false, expectText: '24.22.3-dev.1' },
+      { name: 'reject incomplete Node version cleanly', node: '24.22', ok: false },
+      { name: 'reject non-numeric Node version cleanly', node: 'invalid', ok: false },
+      { name: 'accept Node 24.22.3', node: '24.22.3', ok: true, expectNode: '24.22.3' },
+      { name: 'accept Node 26.13.1', node: '26.13.1', ok: true, expectNode: '26.13.1' },
+      { name: 'accept Node 24.22.3 with hyphenated build metadata', node: '24.22.3+dfsg-1', ok: true, expectNode: '24.22.3' },
+    ]
+    for (const [index, fixture] of fixtures.entries()) {
+      const flowDir = mkdtempSync(join(tmp, `sh-flow-${index}-`))
+      const fakeBin = join(flowDir, 'bin')
+      const fakeHome = join(flowDir, 'home')
+      const npmLog = join(flowDir, 'npm.log')
+      mkdirSync(fakeBin)
+      mkdirSync(fakeHome)
+      writeFileSync(npmLog, '')
+      writeFileSync(join(fakeBin, 'node'), `#!/bin/sh\necho ${JSON.stringify('v' + fixture.node)}\n`, { mode: 0o755 })
+      writeFileSync(join(fakeBin, 'pnpm'), '#!/bin/sh\necho 11.21.0\n', { mode: 0o755 })
+      writeFileSync(join(fakeBin, 'npm'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(npmLog)}\n`, { mode: 0o755 })
+      writeFileSync(join(fakeBin, 'dsh-tui'), '#!/bin/sh\necho 0.21.2\n', { mode: 0o755 })
+      const run = spawnSync('bash', [shPath], {
+        cwd: flowDir,
+        encoding: 'utf8',
+        timeout: 20_000,
+        env: {
+          PATH: `${fakeBin}:/usr/bin:/bin`,
+          HOME: fakeHome,
+          DEEPSEEK_API_KEY: 'fixture-sh-key',
+        },
+      })
+      const output = (run.stdout ?? '') + (run.stderr ?? '')
+      const npmCalls = readFileSync(npmLog, 'utf8').trim().split('\n').filter(Boolean)
+      const problems = [
+        run.error && String(run.error),
+        run.status !== (fixture.ok ? 0 : 1) && `exit ${run.status}, expected ${fixture.ok ? 0 : 1}`,
+        fixture.ok && npmCalls.length !== 1 && `expected 1 npm install call, got ${npmCalls.length}`,
+        fixture.ok && (!npmCalls[0]?.includes('@deepseek-ai/dsh') || !npmCalls[0]?.includes('@deepseek-harness-tui/dsh-tui')) && `unexpected npm args: ${npmCalls[0] ?? 'none'}`,
+        fixture.ok && !output.includes(`[OK] Node.js ${fixture.expectNode}`) && `missing OK version ${fixture.expectNode}`,
+        !fixture.ok && npmCalls.length !== 0 && `rejected Node still invoked npm (${npmCalls.length})`,
+        !fixture.ok && output.includes('安装完成') && 'false success message on rejected Node',
+        !fixture.ok && /integer|syntax error|unary operator/i.test(output) && 'shell parser error leaked to output',
+        fixture.expectText && !output.includes(fixture.expectText) && `missing expected text ${fixture.expectText}`,
+      ].filter(Boolean)
+      if (problems.length) fail(`install.sh: ${fixture.name}`, `${problems.join('; ')} (${clip(output, 400)})`, 'N/A')
+      else pass(`install.sh: ${fixture.name}`)
+    }
+  }
+  checkInstallShFlow()
 
   console.log(`\nPASS: ${passed} / FAIL: ${failed} / SKIPPED: ${skipped}`)
   exitCode = failed === 0 ? 0 : 1

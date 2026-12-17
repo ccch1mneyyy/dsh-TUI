@@ -30,7 +30,7 @@ dsh-tui
 - `dsh-tui safe`：安全模式——只读查看环境、列出 profile 插件并给出修复建议，还能创建干净的救援 profile（见 §5.5）。
 - `dsh --profile dsh-tui`：与 `dsh-tui` 等价的手工启动方式（`/update` 仅此方式可用）。
 - `deepseek-official` 路由需要 `DEEPSEEK_API_KEY`；DSH 0.2.0-rc.1+ 可用标准 profile 的 `deepseek-account` 浏览器授权路由。其他支持的订阅模型可用内置 OAuth 登录。环境自检用 `/doctor`。
-- 主验证 dsh 引擎版本 `0.2.2-rc.5`；兼容列表以 `ADAPTER.md` 为准，列表之外的版本在 logo 页提示版本漂移与对齐命令。
+- 主验证 dsh 引擎版本 `0.3.0-rc.2`（npm `latest` / `next` 标签，需要 Node.js `^24.22.3 || >=26.13.1`；`0.2.2-rc.5` 仍在支持线内）；兼容列表以 `ADAPTER.md` 为准，列表之外的版本在 logo 页提示版本漂移与对齐命令。
 - 如果 logo 页出现 ⚠ 版本漂移警告，按提示执行 `npm i -g @deepseek-ai/dsh@<版本>` 对齐 dsh 引擎。
 
 ### 1.2 首次启动你会看到
@@ -209,7 +209,7 @@ dsh-tui
 **大图预览**（点输入框里的 `[Image #N]` 或转录缩略图打开）
 
 - `←/→` 上/下一张；底部按钮缩放：`适应`/`100%`/`200%`/`400%`/`800%`；拖动、滚轮平移。
-- `Esc`/`Ctrl+C`/`Enter` 或点卡片外关闭；底部「打开原图」用系统看图程序打开。
+- `Esc`/`Ctrl+C`/`Enter` 或点卡片外关闭；按 `o` 或点底部「打开原图」用系统看图程序打开。无图形协议时浮层改为紧凑卡片，直接提示本地路径与快捷键。
 
 **IDE 选区**（VS Code companion 扩展 `dsh-tui-vscode`，需 ≥ 0.7.0）
 
@@ -276,6 +276,17 @@ dsh-tui
   Token / TPS / 消耗 / 工作目录 / 会话标题与 ID）、`trajectory`（会话轨迹：唤醒带 + 账本 + 检视器，
   ↑/↓ 选择、Enter 展开、Tab 切热点视图；←/→ 恒归侧栏切面板，Tab 才是切视图）、`workspace`
   （工作目录/工作区总览，Enter 打开整屏工作区主页）、`btw`（追问线程，可从 `/btw` 进入）。
+- **任务时间线**（`task-timeline`，仅 DSH）：会话里有实验插件 `@deepseek-ai/dsh-timeline` 的计划时出现
+  （在 `plugins` 面板或 `/plugin` 里启用），计划没了随之消失；`/timeline` 成功后自动打开。头部：计划选择
+  （◆ 为智能体正在用的计划，`t`/`T` 切换）、加权进度条（完成 / 进行中 / 阻塞 / 待开始）与叶任务完成数、
+  `任务树 · 报告 n` 页签（`Tab`）。任务树：`○` 待开始、`●` 进行中、`‖` 已暂停、`⊘` 受阻、`✓` 已完成，带自身
+  优先级与百分比；`Enter` 展开步骤、权重、剩余时间、继承优先级、最新进展、详情、最近一次暂停/继续请求与
+  讨论。动作（交给插件自己的服务，结果以通知呈现）：`p` 后按 `0`–`3`/`x` 设优先级，空格请智能体暂停或继续
+  该任务（在「整个计划」上作用于整个计划），`a` 留言（报告也可以；最多 4000 字，`Ctrl+V` 粘贴，保存成功前
+  输入框不关闭），连按两次 `d` 删除计划（仅智能体空闲时，与 `/timeline @文件` 导入相同）。`PgUp`/`PgDn` 先在
+  较长的焦点任务或报告内翻页，到头再移到下一项。报告按层分组，列出进展、待定事项与你可以做的事。面板不在
+  屏上时（窄终端、inline 模式、正显示别的面板）输入框上方显示一行进度。`sidePanel.panels` 为显式列表时，
+  勾选 `task-timeline` 才会显示。
 - **宠物（companion）细节**：宠物锚在面板**底部**，上方是状态区（心情 · 子代理/会话计数 · 当前动作）。
   互动：点它左半/右半会被戳（poke-left/right）、短窗口连点三次是挠痒（tickle）、**按住拖动它就跟着
   指针在整个面板里走（松手弹回底部）**、鼠标悬停它会看向指针；Enter 也算戳一戳。后台任务完成、已打断
@@ -295,7 +306,7 @@ dsh-tui
 | `/panel toggle` | 真开 / 真关（关闭时焦点回聊天） |
 | `/panel focus` | 打开并聚焦右栏 |
 | `/panel zoom` | 打开并缩放当前面板 |
-| `/panel <id>` | 打开指定面板：`todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion`（补全列出已启用的 id） |
+| `/panel <id>` | 打开指定面板：`todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion`，有任务时间线时还有 `task-timeline`（补全列出已启用的 id） |
 
 - 原本只能整屏的视图现在也能进侧栏：分屏开着且对应面板已启用时，`Ctrl+T` / `/trace` 打开轨迹面板、
   `/home` 打开工作区面板；面板栏右端的 `⤢` 再把它们放回整屏（`⤢` 是鼠标入口，键盘等价物就是各自的
@@ -329,6 +340,7 @@ dsh-tui
 | `/clear` | 无 | 清空当前会话视图（重置展开/选择状态） |
 | `/compact` | 无 | 压缩会话历史（无可压缩内容时会提示） |
 | `/export` | 无 | 导出会话为 Markdown 到会话启动时的项目目录（不跟随 Agent 的 `working_directory` cd） |
+| `/copy` | `[N]` | 复制最近一条助手回复（原始 Markdown）到剪贴板；`N` = 倒数第 N 条（1 = 最新，默认 1）；回复仍在生成时拒绝，已折叠且无法从会话记录恢复时提示改用 `/export` |
 | `/btw` | `<问题>` | 侧问：单轮、无工具、不打断主回合、不写历史 |
 | `/trace` | 无 | 打开轨迹场景（同 `Ctrl+T`） |
 | `/rewind` | 无 | 回退选择器（同空输入双击 Esc 的时间回溯）；**回合运行中会先取消当前回合**再回溯 |
@@ -591,6 +603,7 @@ dsh-tui 自身区块在 0.1.7 写入当前 profile 的 `cordis.patch.yml`，旧�
 | minimal | 极简界面 Minimal UI（默认关）：隐藏开屏头部、emoji 状态符与装饰性配色，底栏只留模型与目录；代码高亮与工具配色保留。**这是界面开关**，对模型能力没有任何影响——别和 `/preset` 的内核「极简模式」预设搞混 |
 | terminalImages | 终端图片预览（默认开，需终端支持）；保存后用 `/restart` 生效。关闭后只显示文字信息并跳过预览解码，不影响向模型发送图片 |
 | imageBacking | 图片底色（默认 `transparent`，与上一条同在**图表与图片**主题下）：聊天照片/插图背后垫什么。透明：只画图片自己的像素，抗锯齿边缘和透明圆角透出终端底色或壁纸；终端底色：先合成到终端背景色，柔和边缘更平滑。立即生效 |
+| imageTextFallback | 无图形协议缩略图（默认开，同在**图表与图片**主题下）：终端不支持图形协议时（tmux、内联模式或无 Kitty/Sixel），用彩色半块字符绘制对话流图片缩略图；关闭后只显示 `[Image · name]` 占位符且不解码像素。无色彩终端始终保持文字占位符；`DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。立即生效 |
 | codeFrameStyle | 代码框样式（默认 `light`）：`light` 左侧开放栏杆；`full` 带连续右边框和底边的封闭边框。终端太窄时显示纯代码围栏。立即生效 |
 | whale | 标题图形（默认开）。关闭后，聊天页的文字标题仍可播放开场动画。要隐藏整个标题区，可开启上面的 `minimal`。 |
 | whaleIdle | 鲸鱼娘欢迎期闲置动画（默认开）：定格后摆鱼鳍/拍尾巴/眨眼，空闲 10 秒入睡冒 Z；点击冒爱心。开始第一个任务后定格 |
@@ -642,10 +655,12 @@ provider / model / cwd / preset / workspace / sessionId / modes，
 - Terminal.app 用 Ctrl。
 - VS Code：装 companion 扩展 `dsh-tui-vscode`（拿到 **IDE 选区通道**，需 ≥ 0.7.0）。
 - 或直接在集成终端运行 `dsh-tui`。
-- **图片**：缩略图与大图预览需要 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
+- **图片**：缩略图与大图预览走 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` 覆盖协议。
-- `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭。
-  - tmux/screen、非 TTY、无障碍模式下只显示文字，不影响把图片发给模型。
+  - 在画不出图形的彩色终端下（默认 tmux、GNU screen、内联布局、不支持 Kitty/Sixel 或 `DSH_TUI_IMAGE_PROTOCOL=none`），对话流缩略图改用彩色半块字符（`▀`，一格两像素）绘制，图片名在下一行；无色彩支持（`FORCE_COLOR=0`、`TERM=dumb`）时直接回退到 `[Image · name]`。预览浮层不画半块马赛克，改为紧凑卡片提示本地路径并支持按 `o` 调用系统默认看图器。可在 `/settings` 关闭 `imageTextFallback` 或设 `DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。
+  - 如果 tmux 和外层终端都支持 Sixel，可设置 `DSH_TUI_IMAGE_PROTOCOL=sixel` 开启 Sixel 预览。
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭预览，字符格也不画。
+  - 非 TTY 输出与无障碍模式下只显示文字，不影响把图片发给模型。
 - **粘贴剪贴板图片（Ctrl+V / Alt+V）**：Linux 需要 `wl-paste`（wl-clipboard）、`xclip` 或 `xsel` 之一。
   - WSL：WSLg 把 Windows 位图暴露为 `image/bmp`，dsh-tui 会转成 PNG 再附加。
   - 上面的工具读不到时，回退到 `powershell.exe`（需要 Windows interop）读取 Windows 剪贴板，
@@ -689,7 +704,7 @@ dsh 意外退出时，安全模式给出**只读**的环境诊断、profile 插�
 **常用环境变量**：
 
 - `DSH_TUI_LANG`、`DSH_TUI_THEME`、`DSH_TUI_PRESET`、`DSH_TUI_PERSONA`
-- `DSH_TUI_DISABLE_MOUSE`、`DSH_TUI_DISABLE_TERMINAL_IMAGES`、`DSH_TUI_IMAGE_PROTOCOL`、
+- `DSH_TUI_DISABLE_MOUSE`、`DSH_TUI_DISABLE_TERMINAL_IMAGES`、`DSH_TUI_IMAGE_PROTOCOL`、`DSH_TUI_IMAGE_TEXT_FALLBACK`、
   `DSH_TUI_ACCESSIBILITY`（无障碍：关动画/图形预览）
 - `DSH_TUI_RESUME_SESSION`、`DSH_TUI_WORKSPACE_TARGET`、`DSH_TUI_SESSION_ROOT`、`DSH_TUI_DEBUG`、
   `DSH_TUI_RENDER_LOG`（帧取证）

@@ -969,6 +969,16 @@ const GROUPS = {
 // （门禁必须全部走表，提示与标注才不会漂移；新增门禁不得自带字面量 key）。
 // 浏览型命令（`/resume`）保留 key 但走 GRAY_ZONE_EXEMPT_COMMANDS 留在正常区。
     ["verify-command-hold", ['node', '--import', 'tsx/esm', 'scripts/verify-command-hold.ts']],
+// `/copy [N]` 回归：参数只收正整数；一条回复 = 一个回合的最后一段非空
+// assistant 文本（剥除屏幕不可见的 ⏵ 首行，工具调用分隔不另算一条）；运行中
+// 多步回合（思考/工具/空白流式 delta）拒绝 `/copy 1` 而 `/copy 2+` 仍命中
+// 历史回复；折叠回复经真实 ChannelUi 冻结快照恢复一次后重读新快照并剥除 ⏵，
+// 仍折叠则拒绝而不是复制 200 字预览；历史前插不改变「倒数第 N 条」。
+    ["verify-copy-command", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command.ts']],
+// `/copy` 端到端：真实 Chat + 冻结快照假 channel，输入 `/copy` 与 `/copy 2`
+// 不触发 submit、OSC 52 携带剥除 ⏵ 后的原始 Markdown、单次恢复折叠回复、
+// toast 报告字符数、租约释放后迟到 notify 不产生未捕获拒绝。
+    ["verify-copy-command-chat", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command-chat.tsx']],
     ['verify-shell-compat', ['node', 'scripts/verify-shell-compat.mjs']],
 // 底栏 git 分支跟随工作区 HEAD（真实 channel + 假 shell + 自造 .git）：HEAD 改写后
 // 不重建 channel 即跟随、detached 清空而非留旧值、HEAD 未变不重探不重绘、
@@ -1067,6 +1077,9 @@ const GROUPS = {
 // DSH 翻译器：同一批 fixture 的 live/replay 两路，每类 DSH 事件产出对应的
 // AgentEvent 与身份字段。
     ["verify-dsh-translate", ['node', '--import', 'tsx/esm', 'scripts/verify-dsh-translate.ts']],
+// `apply_patch` 卡头改写：上游标题是固定串、单文件 diff 正文不印路径——锁住
+// `Patch(<单文件>)` / 移动 / 多文件计数 / 删除不可点 / stopped 保留 / 上游漂移不误改。
+    ["verify-apply-patch-title", ['node', '--import', 'tsx/esm', 'scripts/verify-apply-patch-title.ts']],
 // 非 DSH 会话上的 channel：能力快照、只提供后端支持的命令、DSH 专属动作明确不可用、
 // /new 经后端 open、换会话后的代际栅栏；DSH channel 的命令表不变。
     ["verify-backend-channel", ['node', '--import', 'tsx/esm', 'scripts/verify-backend-channel.ts']],
@@ -1350,6 +1363,11 @@ const GROUPS = {
 // 信息栏回归：分组键值渲染（模型/思考深度/模式/权限/上下文/缓存/TPS/消耗/工作目录/
 // 会话标题与 ID）、无数据回落 ——、长值截断不溢出、窄列可读、visible=false 不订阅。
     ["verify-info-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-info-panel.tsx']],
+// 任务时间线（DSH 可选 timeline bundle）：真实 0.3.0-alpha.1 wire 收窄、加权进度与继承优先级、
+// 投影 store 隔离与插件开关重读、编辑接口（priority/control+delivery/annotate/remove）的
+// payload 与回落、timeline_tasks 回执卡、面板 46/30 列渲染与动作键、按投影注册/撤下、
+// `/timeline` 成功后的延迟打开、底栏一行进度、信息栏执行主机行。
+    ["verify-timeline-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-timeline-panel.tsx']],
 // 工作目录（工作区）面板回归：账本渲染与当前项高亮、缺失目录标记、长路径不溢出、
 // 失败分支、↑/↓ 选择、滚轮、鼠标点行与 hover、visible=false 不重复拉取。
     ["verify-workspace-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-panel.tsx']],

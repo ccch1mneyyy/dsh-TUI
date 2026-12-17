@@ -32,15 +32,18 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
-const { Session, SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } = await import('@deepseek-ai/dsh-session')
+const { SessionId, SessionLogOffset, SESSION_FORMAT_VERSION } = await import('@deepseek-ai/dsh-session')
+const { createSession, restoreSession } = await import('./lib/dsh-runtime.mjs')
 // Chat imports the migration adapter list before its first frame. Only an
 // actual import operation needs the JSONL writer.
 const persistenceUrl = import.meta.resolve('@deepseek-ai/dsh-session-persistence-jsonl')
 let persistenceLoaded = false
+// A resolve hook: a load hook must hand back each module's source, which Node
+// 22 reports as null for some CommonJS loads.
 const loadProbe = registerHooks({
-  load(url, context, nextLoad) {
-    const result = nextLoad(url, context)
-    if (url === persistenceUrl) persistenceLoaded = true
+  resolve(specifier, context, nextResolve) {
+    const result = nextResolve(specifier, context)
+    if (result.url === persistenceUrl) persistenceLoaded = true
     return result
   },
 })
@@ -117,7 +120,7 @@ const fakeAdapter = { id: 'fixture', label: 'Fixture', roots: () => [], discover
 {
   const [first] = fixtureSessions()
   const id = SessionId(migrationUuid(`fixture:${first.sourceId}`))
-  const { header, events } = sessionize(id, 'fixture', first)
+  const { header, events } = await sessionize(id, 'fixture', first)
   const types = events.map(event => event.type)
   check('1a. header 携带 cwd 与当前格式版本', header.cwd === first.cwd && header.version === SESSION_FORMAT_VERSION, `v${header.version}`)
   check('1b. turn 配对：2 轮 = 2×start + 2×end',
@@ -166,7 +169,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   const id = migrationSessionId(fakeAdapter, first)
   const handle = await persistence.open(id, 'read')
   const { events, eventState } = await handle.read()
-  const restored = Session.fromRestore(id, events, handle.header, SessionLogOffset(0), eventState)
+  const restored = restoreSession(id, events, handle.header, SessionLogOffset(0), eventState)
   const messages = restored.deriveMessages()
   const flat = messages.map(message =>
     `[${message.role}] ${message.content.map(block => block.text ?? '').join(' / ')}`).join(' | ')
@@ -178,7 +181,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
 
   // ── 3. 续聊：restore 作 seed 追加新一轮，写回再读 ──────────────────
   const turnCount = events.filter(event => event.type === 'turn/end').length
-  const continued = Session.create(id, events, handle.header)
+  const continued = createSession(id, events, handle.header)
   const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
   continued.append('turn/start', { turn: turnCount + 1 })
   continued.append('user/message', createUserMessage({
@@ -193,7 +196,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   await write.close()
   const reHandle = await persistence.open(id, 'read')
   const reRead = await reHandle.read()
-  const reRestored = Session.fromRestore(id, reRead.events, reHandle.header, SessionLogOffset(0), reRead.eventState)
+  const reRestored = restoreSession(id, reRead.events, reHandle.header, SessionLogOffset(0), reRead.eventState)
   const reFlat = reRestored.deriveMessages().map(m => m.content.map(b => b.text ?? '').join('')).join('|')
   check('3a. 续聊后新旧消息同在', reFlat.includes('你好，世界——第一轮 🎏') && reFlat.includes('续聊：迁移之后继续提问'))
   await reHandle.close()
@@ -203,7 +206,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   // 否则 pi-ai 这类只提取「首条 system」的适配器会把它当成一条 user 消息发出。
   {
     const { createSystemMessage } = await import('@deepseek-ai/dsh-llm')
-    const resumed = Session.create(id, reRead.events, reHandle.header)
+    const resumed = createSession(id, reRead.events, reHandle.header)
     const headSeq = reRead.events.find(event => event.type === 'system/message')?.seq
     const nextTurn = reRead.events.filter(event => event.type === 'turn/end').length + 1
     resumed.append('turn/start', { turn: nextTurn })
@@ -243,7 +246,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   // 「下一个 user 关闭上一轮 + 收尾关闭最后一轮」，三个 assistant 各占一步
   {
     const id = SessionId(migrationUuid(`fixture:${sessions[1].sourceId}`))
-    const { events } = sessionize(id, 'fixture', sessions[1])
+    const { events } = await sessionize(id, 'fixture', sessions[1])
     const types = events.map(e => e.type).join(' ')
     const expected = 'turn/start step/start system/message user/message assistant/message step/end step/start assistant/message step/end step/start assistant/message step/end turn/end turn/start user/message turn/end'
     check('4c1. 一 user 三 assistant + 尾 user 的事件全序', types === expected, types)
@@ -251,7 +254,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   // 夹具 3：孤立 assistant 开头（无 user 的首轮，一个 step 无 user/message）
   {
     const id = SessionId(migrationUuid(`fixture:${sessions[2].sourceId}`))
-    const { events } = sessionize(id, 'fixture', sessions[2])
+    const { events } = await sessionize(id, 'fixture', sessions[2])
     const types = events.map(e => e.type).join(' ')
     check('4c2. 孤立 assistant 开头的事件全序',
       types === 'turn/start step/start system/message assistant/message step/end turn/end', types)
@@ -260,7 +263,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   {
     const lone = { ...sessions[1], turns: fromRoleTurns([{ role: 'user', text: '只有提问', time: 0 }]) }
     const id = SessionId(migrationUuid('fixture:lone'))
-    const types = sessionize(id, 'fixture', lone).events.map(e => e.type).join(' ')
+    const types = (await sessionize(id, 'fixture', lone)).events.map(e => e.type).join(' ')
     check('4c2b. 无步首轮：head 与提问装在同一步',
       types === 'turn/start step/start system/message user/message step/end turn/end', types)
   }
@@ -283,7 +286,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
     const h = await ctx2.get('sessionPersistence').open(id, 'read')
     const r = await h.read()
     await h.close()
-    const restored = Session.fromRestore(id, r.events, h.header, SLO(0), r.eventState)
+    const restored = restoreSession(id, r.events, h.header, SLO(0), r.eventState)
     const msgs = restored.deriveMessages()
     check('4c3. 夹具 2 restore 得 5 条消息且末位 user',
       msgs.length === 5 && msgs[4].role === 'user', msgs.map(m => m.role).join(','))
@@ -309,7 +312,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
     turns: [{ prompt: '读 a 和 b', steps: [step1, step2] }],
   }
   const id = migrationSessionId(fakeAdapter, toolSession)
-  const { events } = sessionize(id, 'fixture', toolSession)
+  const { events } = await sessionize(id, 'fixture', toolSession)
   const types = events.map(e => e.type).join(' ')
   check("4c'1. 步内顺序：assistant → tool/call×n → tool/result×n；步内输入在 assistant 之前",
     types === 'turn/start step/start system/message user/message assistant/message tool/call tool/call tool/result tool/result step/end'
@@ -324,17 +327,17 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
     assistant.data.message.content.filter(b => b.type === 'tool-call').map(b => b.id).join(',') === 'call_a,call_b')
 
   const abortedSession = { ...toolSession, turns: [{ prompt: '做到一半', steps: [], aborted: true }, { prompt: '接着', steps: [] }] }
-  const ends = sessionize(id, 'fixture', abortedSession).events.filter(e => e.type === 'turn/end').map(e => e.data.reason)
+  const ends = (await sessionize(id, 'fixture', abortedSession)).events.filter(e => e.type === 'turn/end').map(e => e.data.reason)
   check("4c'5. 源标记中断的轮以 aborted(legacy) 收尾，其余 completed",
     ends[0]?.kind === 'aborted' && ends[0]?.reason?.kind === 'legacy' && ends[1]?.kind === 'completed', JSON.stringify(ends))
 
   const titled = { ...toolSession, sourceId: 'titled', title: '  源自带的\n标题  ', titleExplicit: true }
-  const titledEvents = sessionize(SessionId(migrationUuid('fixture:titled')), 'fixture', titled).events
+  const titledEvents = (await sessionize(SessionId(migrationUuid('fixture:titled')), 'fixture', titled)).events
   const last = titledEvents.at(-1)
   check("4c'6. 显式标题归一后作为末尾 session/title 写入",
     last?.type === 'session/title' && last.data.title === '源自带的 标题' && last.data.source?.kind === 'user', JSON.stringify(last?.data))
   check("4c'7. 首问兜底的标题不写 session/title（留给 DSH 自己回退）",
-    !sessionize(id, 'fixture', { ...toolSession, title: '兜底', titleExplicit: false }).events.some(e => e.type === 'session/title'))
+    !(await sessionize(id, 'fixture', { ...toolSession, title: '兜底', titleExplicit: false })).events.some(e => e.type === 'session/title'))
 
   const rootTools = mkdtempSync(join(tmpdir(), 'verify-migrate-tools-'))
   const run = await importSessions(fakeAdapter, rootTools, [toolSession, titled])
@@ -349,7 +352,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   const h = await ctxT.get('sessionPersistence').open(id, 'read')
   const r = await h.read()
   await h.close()
-  const msgs = Session.fromRestore(id, r.events, h.header, SessionLogOffset(0), r.eventState).deriveMessages()
+  const msgs = restoreSession(id, r.events, h.header, SessionLogOffset(0), r.eventState).deriveMessages()
   // wire 规则：带 tool_calls 的 assistant 之后，紧跟的消息恰好是覆盖全部 call id 的 tool 消息
   let legal = true
   for (let i = 0; i < msgs.length; i++) {
@@ -390,7 +393,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
     ],
   }
   const id = migrationSessionId(fakeAdapter, compacted)
-  const { events } = sessionize(id, 'fixture', compacted)
+  const { events } = await sessionize(id, 'fixture', compacted)
   const types = events.map(e => e.type)
   const starts = types.filter(t => t === 'compaction/start').length
   check("4c''1. 每个边界一次原生压缩事务（start→summary→检查点→end，位于 turn/start 之前）",
@@ -423,7 +426,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   const h = await ctxC.get('sessionPersistence').open(id, 'read')
   const r = await h.read()
   await h.close()
-  const texts = Session.fromRestore(id, r.events, h.header, SessionLogOffset(0), r.eventState).deriveMessages()
+  const texts = restoreSession(id, r.events, h.header, SessionLogOffset(0), r.eventState).deriveMessages()
     .map(m => `${m.role}:${m.content.map(b => b.text ?? '').join('')}`)
   const { CHECKPOINT_PREAMBLE, SUMMARY_OPEN_TAG, SUMMARY_CLOSE_TAG } = await import('../src/dsh-adapter/migrate/sessionize.js')
   check("4c''5. 落盘读回：模型只见最后一个检查点 + 其后的对话，原始事件仍在日志里",
@@ -435,7 +438,7 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
 
   // 边界之前没有可折叠的节点：摘要作为首轮开头的一条 user 消息，不发事务
   const early = { ...compacted, turns: [{ prompt: '第一问', compaction: { summary: '无处可折的摘要' }, steps: [answer('答')] }] }
-  const earlyEvents = sessionize(id, 'fixture', early).events
+  const earlyEvents = (await sessionize(id, 'fixture', early)).events
   const users = earlyEvents.filter(e => e.type === 'user/message').map(e => e.data.content[0].text)
   check("4c''6. 无可遮蔽节点时不发事务，摘要落为首条 user 消息",
     !earlyEvents.some(e => e.type === 'compaction/start') && users.join('|') === '无处可折的摘要|第一问', users.join('|'))

@@ -27,6 +27,11 @@ export const SESSION_SEARCH_BUNDLE = '@deepseek-ai/dsh-experimental-session-sear
  *  session then moves into; the TUI follows the move like any other cd). */
 export const WORKTREE_BUNDLE = '@deepseek-ai/dsh-experimental-tool-worktree'
 
+/** The bundle that mounts the task timeline (task trees, weighted progress and
+ *  timed reports in place of Todo); the TUI reads its `timeline` projection
+ *  into the task-timeline side panel and edits it through `ctx.timeline`. */
+export const TIMELINE_BUNDLE = '@deepseek-ai/dsh-timeline'
+
 /** One experimental feature the TUI knows how to switch on and use. */
 export interface TuiExperimentalBundle {
   readonly name: string
@@ -39,4 +44,5 @@ export const TUI_EXPERIMENTAL_BUNDLES: readonly TuiExperimentalBundle[] = [
   { name: AUTO_REVIEW_BUNDLE, hint: 'plugins-experimental-auto-review-hint' },
   { name: SESSION_SEARCH_BUNDLE, hint: 'plugins-experimental-session-search-hint' },
   { name: WORKTREE_BUNDLE, hint: 'plugins-experimental-worktree-hint' },
+  { name: TIMELINE_BUNDLE, hint: 'plugins-experimental-timeline-hint' },
 ]

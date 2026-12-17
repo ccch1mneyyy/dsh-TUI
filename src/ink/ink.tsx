@@ -1,8 +1,7 @@
 import autoBind from 'auto-bind';
 import { closeSync, constants as fsConstants, openSync, readSync, writeSync } from 'fs';
-import noop from 'lodash-es/noop.js';
-import throttle from 'lodash-es/throttle.js';
 import React, { type ReactNode } from 'react';
+import { createLeadingTrailingThrottle } from './throttle.js';
 import type { FiberRoot } from 'react-reconciler';
 import { ConcurrentRoot } from 'react-reconciler/constants.js';
 import { onExit } from 'signal-exit';
@@ -41,19 +40,21 @@ import reconciler, { dispatcher, getLastCommitMs, getLastYogaMs, isDebugRepaints
 import renderNodeToOutput, { consumeFollowScroll, consumeViewportResizes, didLayoutShift } from './render-node-to-output.js';
 import { applyPositionedHighlight, type MatchPosition, scanPositions } from './render-to-screen.js';
 import createRenderer, { type Renderer } from './renderer.js';
-import { CellWidth, CharPool, cellAt, createScreen, HyperlinkPool, isEmptyCellAt, migrateScreenPools, StylePool } from './screen.js';
+import { CellWidth, CharPool, cellAt, createScreen, HyperlinkPool, isEmptyCellAt, migrateScreenPools, STYLE_POOL_COMPACT_THRESHOLD, StylePool } from './screen.js';
 import { applySearchHighlight } from './transcript-highlight.js';
 import { applySelectionOverlay, captureScrolledRows, clearSelection, createSelectionState, extendSelection, type FocusMove, findPlainTextUrlAt, getSelectedText, getSelectionCursor, hasSelection, moveFocus, pickFollowForSelection, refreshSelectionFingerprint, refreshSelectionPane, type SelectionState, selectLineAt, selectWordAt, shiftSelection, shiftSelectionForViewportResize, shiftSelectionForViewportTranslation, startSelection, updateSelection } from './selection.js';
 import { isDecstbmSafe, isJetBrainsIdeTerminal, SYNC_OUTPUT_SUPPORTED, serializeDiff, supportsCursorStyleReset, supportsDecrqmProbe, supportsExtendedKeys, supportsWin32InputMode, type Terminal, writeDiffToTerminal } from './terminal.js';
 import { CURSOR_HOME, cursorMove, cursorPosition, cursorStyle, DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, DISABLE_WIN32_INPUT_MODE, ENABLE_KITTY_KEYBOARD, ENABLE_MODIFY_OTHER_KEYS, ENABLE_WIN32_INPUT_MODE, ERASE_SCREEN, ERASE_SCROLLBACK, SGR_RESET } from './termio/csi.js';
 import { DBP, DFE, DISABLE_MOUSE_TRACKING, ENABLE_MOUSE_TRACKING, ENTER_ALT_SCREEN, ESU, EXIT_ALT_SCREEN, HIDE_CURSOR, SHOW_CURSOR } from './termio/dec.js';
 import { CLEAR_ITERM2_PROGRESS, CLEAR_TAB_STATUS, setClipboard, supportsTabStatus, wrapForMultiplexer } from './termio/osc.js';
-import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels, xtversion } from './terminal-querier.js';
+import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels, xtversion, type TerminalQuerier, type TerminalQuery } from './terminal-querier.js';
 import { TerminalWriteProvider } from './useTerminalNotification.js';
-import { TerminalImagesContext } from './hooks/use-terminal-images.js';
+import { TerminalImagesContext, type TerminalImageStatus } from './hooks/use-terminal-images.js';
 import { DEFAULT_TERMINAL_CELL_SIZE, resolveTerminalCellSize, type TerminalImagePlacement } from './terminal-image.js';
 import { detachHandoffStdin } from './stdin-handoff.js';
 import { claimShutdownInput, type ShutdownInput } from './shutdown-input.js'
+
+const noop = (): void => {};
 
 // Alt-screen: renderer.ts sets cursor.visible = !isTTY || screen.height===0,
 // which is always false in alt-screen (TTY + content fills screen).
@@ -114,6 +115,10 @@ export default class Ink {
   private sixelGraphicsSupported = false;
   private kittyGraphicsSupported = false;
   private kittyGraphicsProbeStarted = false;
+  /** A completed probe found neither Kitty nor a usable Sixel mode. */
+  private terminalImageProbeFoundNone = false;
+  /** Set by the first painted frame: the session's screen mode is known. */
+  private firstFramePainted = false;
   private terminalImageRequests = 0;
   private measuredImageCellSize: ReturnType<typeof resolveTerminalCellSize>;
   private readonly terminalImageListeners = new Set<() => void>();
@@ -127,6 +132,34 @@ export default class Ink {
     getCellSize: () => this.measuredImageCellSize,
     getProtocol: (): 'kitty' | 'sixel' | undefined =>
       !this.terminalImages.getSnapshot() ? undefined : this.kittyGraphicsSupported ? 'kitty' : 'sixel',
+    getStatus: (): TerminalImageStatus => {
+      if (this.terminalImages.getSnapshot()) return 'ready';
+      if (
+        this.options.terminalImages === false ||
+        !this.options.stdout.isTTY ||
+        isEnvTruthy(process.env.DSH_TUI_ACCESSIBILITY) ||
+        isEnvTruthy(process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES)
+      ) {
+        return 'disabled';
+      }
+      // The remaining permanent gates maybeProbeKittyGraphics() refuses on.
+      const inTmux = process.env.TMUX !== undefined;
+      const override = process.env.DSH_TUI_IMAGE_PROTOCOL;
+      if (
+        (inTmux && override !== 'sixel') ||
+        process.env.STY !== undefined ||
+        override === 'none' ||
+        this.terminalImageProbeFoundNone
+      ) {
+        return 'unsupported';
+      }
+      // Graphics only paint on the alternate screen. Before the first frame
+      // a fullscreen session has not entered it yet (AlternateScreen flips
+      // it during the first commit), so the main screen is only final once
+      // a frame has been painted.
+      if (!this.altScreenActive && this.firstFramePainted) return 'unsupported';
+      return 'pending';
+    },
     request: (): (() => void) => {
       if (this.isUnmounted) return noop;
       this.terminalImageRequests += 1;
@@ -334,10 +367,7 @@ export default class Ink {
         this.onRender();
       });
     };
-    this.scheduleRender = throttle(deferredRender, FRAME_INTERVAL_MS, {
-      leading: true,
-      trailing: true
-    });
+    this.scheduleRender = createLeadingTrailingThrottle(deferredRender, FRAME_INTERVAL_MS);
 
     // Ignore last render after unmounting a tree to prevent empty output before exit
     this.isUnmounted = false;
@@ -578,7 +608,7 @@ export default class Ink {
     // Replies cannot be routed while the child owns stdin. Release every
     // query hold before cooked mode is restored; an interrupted first Kitty
     // probe may be attempted again after the handoff.
-    if (!this.kittyGraphicsSupported && !this.sixelGraphicsSupported) this.kittyGraphicsProbeStarted = false;
+    if (!this.kittyGraphicsSupported && !this.sixelGraphicsSupported && !this.terminalImageProbeFoundNone) this.kittyGraphicsProbeStarted = false;
     this.suspendStdin();
     // Kitty placements are independent of the terminal cell grid: clearing
     // the screen for an external editor does not remove them. Delete every
@@ -744,6 +774,12 @@ export default class Ink {
     if (this.isUnmounted || this.isPaused) {
       return;
     }
+    if (!this.firstFramePainted) {
+      // The first commit's insertion effects (AlternateScreen) have run by
+      // now; on the main screen that settles the image status.
+      this.firstFramePainted = true;
+      if (!this.altScreenActive) this.notifyTerminalImagesChange();
+    }
     if (this.needsSurfaceRepaint) {
       this.needsSurfaceRepaint = false;
       if (this.altScreenActive) {
@@ -785,6 +821,9 @@ export default class Ink {
       return;
     }
 
+    if (this.stylePool.size >= STYLE_POOL_COMPACT_THRESHOLD) {
+      this.compactStylePool();
+    }
     const renderStart = performance.now();
     const terminalWidth = this.terminalColumns;
     const terminalRows = this.terminalRows;
@@ -1967,6 +2006,13 @@ export default class Ink {
     }
   };
 
+  /** Settle the status for consumers that paint their own cell fallback. */
+  private markTerminalImageProbeFoundNone(): void {
+    if (this.terminalImageProbeFoundNone) return;
+    this.terminalImageProbeFoundNone = true;
+    this.notifyTerminalImagesChange();
+  }
+
   private notifyTerminalImagesChange(): void {
     // AlternateScreen changes modes in an insertion effect. Notify React
     // after that commit, when scheduling a subscriber update is safe.
@@ -1988,14 +2034,15 @@ export default class Ink {
       this.isPaused ||
       this.terminalQueriesSuspended ||
       !this.options.stdout.isTTY ||
-      process.env.TMUX !== undefined ||
       process.env.STY !== undefined ||
       isEnvTruthy(process.env.DSH_TUI_ACCESSIBILITY) ||
       isEnvTruthy(process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES)
-      || process.env.DSH_TUI_IMAGE_PROTOCOL === 'none'
     ) {
       return;
     }
+    const inTmux = process.env.TMUX !== undefined;
+    const override = process.env.DSH_TUI_IMAGE_PROTOCOL;
+    if ((inTmux && override !== 'sixel') || override === 'none') return;
     const querier = this.app?.querier;
     if (querier === undefined) return;
     this.kittyGraphicsProbeStarted = true;
@@ -2003,27 +2050,33 @@ export default class Ink {
     const columns = this.terminalColumns;
     const rows = this.terminalRows;
     void Promise.all([
-      querier.send(kittyGraphics(queryId)),
-      querier.send(terminalCellSizePixels()),
-      querier.send(terminalWindowSizePixels()),
-      querier.send(xtversion()),
-      querier.flush({ attributes: true }),
+      inTmux ? undefined : querier.send(kittyGraphics(queryId)),
+      this.sendImageQuery(querier, terminalCellSizePixels()),
+      this.sendImageQuery(querier, terminalWindowSizePixels()),
+      inTmux ? undefined : querier.send(xtversion()),
+      inTmux ? undefined : querier.flush({ attributes: true }),
     ])
       .then(async ([reply, cellPixels, windowPixels, identity, attributes]) => {
         if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) {
           return;
         }
-        const protocol = selectTerminalImageProtocol(reply?.status, attributes?.params, process.env.DSH_TUI_IMAGE_PROTOCOL);
-        if (protocol === 'none') return;
+        const protocol = selectTerminalImageProtocol(reply?.status, attributes?.params, override);
+        if (protocol === 'none') {
+          this.markTerminalImageProbeFoundNone();
+          return;
+        }
         if (protocol === 'sixel') {
-          const [mode] = await Promise.all([querier.send(decrqm(80)), querier.flush()]);
+          const [mode] = await Promise.all([this.sendImageQuery(querier, decrqm(80)), inTmux ? undefined : querier.flush()]);
           if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) return;
           // A permanently set display mode cannot place a preview at CUP.
-          if (mode?.status === 3) return;
+          if (mode?.status === 3) {
+            this.markTerminalImageProbeFoundNone();
+            return;
+          }
           this.sixelGraphicsManager.setDisplayMode(mode?.status === 1);
           // Restrict the expected cursor semantics to Windows Terminal/ConPTY,
           // with a confirmed controllable sixel display mode and measured cells.
-          this.sixelCursorCheckSupported = (!!process.env.WT_SESSION || /Windows ?Terminal|ConPTY/iu.test(identity?.name ?? '')) &&
+          this.sixelCursorCheckSupported = !inTmux && (!!process.env.WT_SESSION || /Windows ?Terminal|ConPTY/iu.test(identity?.name ?? '')) &&
             (mode?.status === 1 || mode?.status === 2)
         }
         // Ghostty 1.3.1 can segfault while inflating a valid RGBA upload.
@@ -2060,8 +2113,24 @@ export default class Ink {
         this.scheduleRender();
       })
       .catch(() => {
-        /* Capability detection is best-effort; fallback remains visible. */
+        /* Capability detection is best-effort; settle status so text fallback can paint. */
+        if (this.isUnmounted || this.isPaused || this.terminalQueriesSuspended) return;
+        this.markTerminalImageProbeFoundNone();
       });
+  }
+
+  private sendImageQuery<T extends TerminalResponse>(querier: TerminalQuerier, query: TerminalQuery<T>): Promise<T | undefined> {
+    if (process.env.TMUX === undefined) return querier.send(query);
+    // tmux may omit the DA1 reply that normally ends a batch. Collect any
+    // pane geometry or display-mode reply without waiting indefinitely.
+    const pending = querier.prepare(query, 500);
+    try {
+      this.options.stdout.write(pending.request);
+    } catch (error) {
+      pending.cancel();
+      return Promise.reject(error);
+    }
+    return pending.response;
   }
 
   /** Refresh image pixel geometry after a resize, coalescing resize bursts. */
@@ -2089,9 +2158,9 @@ export default class Ink {
     const columns = this.terminalColumns;
     const rows = this.terminalRows;
     void Promise.all([
-      querier.send(terminalCellSizePixels()),
-      querier.send(terminalWindowSizePixels()),
-      querier.flush(),
+      this.sendImageQuery(querier, terminalCellSizePixels()),
+      this.sendImageQuery(querier, terminalWindowSizePixels()),
+      process.env.TMUX === undefined ? querier.flush() : undefined,
     ])
       .then(([cellPixels, windowPixels]) => {
         if (this.isUnmounted) return;
@@ -3048,6 +3117,16 @@ export default class Ink {
     if (this.mainScreenFrameState) {
       migrateScreenPools(this.mainScreenFrameState.frontFrame.screen, this.charPool, this.hyperlinkPool);
     }
+    if (this.stylePool.size >= STYLE_POOL_COMPACT_THRESHOLD) {
+      this.compactStylePool();
+    }
+  }
+
+  private compactStylePool(): void {
+    this.stylePool.compact([
+      this.frontFrame.screen,
+      this.mainScreenFrameState?.frontFrame.screen,
+    ]);
   }
   patchConsole(): () => void {
     // biome-ignore lint/suspicious/noConsole: intentionally patching global console

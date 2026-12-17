@@ -6,6 +6,8 @@ import type { PermissionStore } from '../../channel/permissions.js'
 import type { QuestionStoreLike } from '../../channel/questions.js'
 import type { ContextPressureSource } from '../context-occupancy.js'
 import type { TeamSource } from '../team-roster.js'
+import type { TimelineSource } from '../timeline.js'
+import type { ExecutionHostSource } from '../execution-host.js'
 import type { ActivityView } from '../activity-store.js'
 import type { SessionModeSpec } from '../../sessionModes.js'
 import { normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeStatusBar, normalizeToolBackground, type JobGroupFoldMode, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../../tuiDisplayPrefs.js'
@@ -79,6 +81,13 @@ export interface ChannelLaunchOptions {
   team?: TeamSource
   /** Point that source at the bound session's team and read its baseline. */
   seedTeam?: (session: unknown) => void
+  /** Task-timeline source (see `dsh-adapter/timeline.ts`): the bound
+   *  session's `timeline` projection and the service edits. Absent → none.
+   *  Seeded on every bind through its own `seed`. */
+  timeline?: TimelineSource
+  /** Execution-host source (see `dsh-adapter/execution-host.ts`); absent →
+   *  the session always reads as local. Seeded on every bind. */
+  executionHost?: ExecutionHostSource
   activityFrames?: string
   /** Settings namespace this boot registered its section under: the Config
    *  owner's Loader id (`resolveSettingsNamespace`), which is NOT always the

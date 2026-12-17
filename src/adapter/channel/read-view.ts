@@ -91,44 +91,78 @@ export function createChannelReadView(check: (mutation: boolean) => void) {
     ) return prior.value as T
     if (prior !== undefined && !isTranscriptRow(value) && prior.version === version) return prior.value as T
     if (value instanceof Map) {
-      const entries = new Map([...value].map(([k, v]) => [copy(k), copy(v)]))
+      const entries = new Map<unknown, unknown>()
+      let executable = false
+      for (const [k, v] of value) {
+        const ck = copy(k)
+        const cv = copy(v)
+        entries.set(ck, cv)
+        if (!executable) {
+          if (ck !== null && (typeof ck === 'object' || typeof ck === 'function') && projectedValues.get(ck as object) === true) executable = true
+          else if (cv !== null && (typeof cv === 'object' || typeof cv === 'function') && projectedValues.get(cv as object) === true) executable = true
+        }
+      }
       const view: ReadonlyMap<unknown, unknown> = Object.freeze({
         get size() { return entries.size }, has: entries.has.bind(entries), get: entries.get.bind(entries),
         entries: entries.entries.bind(entries), keys: entries.keys.bind(entries), values: entries.values.bind(entries),
         [Symbol.iterator]: entries[Symbol.iterator].bind(entries),
         forEach(callback, thisArg) { entries.forEach((v, k) => callback.call(thisArg, v, k, view)) },
       })
-      const executable = [...entries].some(([key, entry]) => projectedValues.get(key) === true || projectedValues.get(entry) === true)
       projectedValues.set(view, executable)
       copies.set(value, { value: view, version, dirtyRevision })
       return view as T
     }
     if (value instanceof Set) {
-      const entries = new Set([...value].map(v => copy(v)))
+      const entries = new Set<unknown>()
+      let executable = false
+      for (const v of value) {
+        const cv = copy(v)
+        entries.add(cv)
+        if (!executable && cv !== null && (typeof cv === 'object' || typeof cv === 'function') && projectedValues.get(cv as object) === true) {
+          executable = true
+        }
+      }
       const view: ReadonlySet<unknown> = Object.freeze({
         get size() { return entries.size }, has: entries.has.bind(entries),
         entries: entries.entries.bind(entries), keys: entries.keys.bind(entries), values: entries.values.bind(entries),
         [Symbol.iterator]: entries[Symbol.iterator].bind(entries),
         forEach(callback, thisArg) { entries.forEach(v => callback.call(thisArg, v, v, view)) },
       })
-      const executable = [...entries].some(entry => projectedValues.get(entry) === true)
       projectedValues.set(view, executable)
       copies.set(value, { value: view, version, dirtyRevision })
       return view as T
     }
-    const result = Array.isArray(value) ? [] : Object.create(null)
-    copies.set(value, { value: result, version, dirtyRevision })
+    let executable = false
+    let result: unknown[] | Record<string, unknown>
     if (Array.isArray(value)) {
-      // Avoid Object.entries' whole-history tuple allocation. The new frozen
-      // container is required to preserve old array snapshots, while each
-      // unchanged row itself is structurally shared above.
-      for (let index = 0; index < value.length; index++) result.push(copy(value[index], String(index), value))
+      // Avoid Object.entries' tuple allocation, String(index) allocations,
+      // and trailing Object.values() copy. The new frozen container preserves
+      // old array snapshots while unchanged rows stay structurally shared.
+      const arr = new Array<unknown>(value.length)
+      result = arr
+      copies.set(value, { value: arr, version, dirtyRevision })
+      for (let index = 0; index < value.length; index++) {
+        const child = copy(value[index], '', value)
+        arr[index] = child
+        if (!executable && child !== null && (typeof child === 'object' || typeof child === 'function') && projectedValues.get(child as object) === true) {
+          executable = true
+        }
+      }
     } else {
-      for (const [name, child] of Object.entries(value)) result[name] = copy(child, name, value)
+      const record = Object.create(null) as Record<string, unknown>
+      result = record
+      copies.set(value, { value: record, version, dirtyRevision })
+      for (const name in value) {
+        if (!Object.prototype.hasOwnProperty.call(value, name)) continue
+        const child = copy((value as Record<string, unknown>)[name], name, value)
+        record[name] = child
+        if (!executable && child !== null && (typeof child === 'object' || typeof child === 'function') && projectedValues.get(child as object) === true) {
+          executable = true
+        }
+      }
     }
     const frozen = Object.freeze(result)
     if (isTranscriptRow(value)) rowIdentities.set(frozen, transcriptRowIdentity(value))
-    const executable = Object.values(result).some(child => child !== null && (typeof child === 'object' || typeof child === 'function') && projectedValues.get(child as object) === true)
     projectedValues.set(frozen, executable)
     copies.set(value, { value: frozen, version, dirtyRevision })
     return frozen as T

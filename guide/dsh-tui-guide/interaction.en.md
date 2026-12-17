@@ -269,6 +269,9 @@ On `Ctrl+V`, files copied from a file manager insert as paths.
 - If staging fails, the token falls back to an `@` reference.
 - Submitting the prompt sends a real image block.
 - The prompt never contains base64.
+- A skill gesture (`/skill …`) is a model message, so a pasted image ships with
+  that message; a local command that takes no attachments (e.g. `/model`) still
+  refuses and keeps the draft.
 
 - A terminal that forwards a drop as pasted text (Ghostty sends a shell-escaped path
   through the PTY) stages it only when it is exactly one existing local image path —
@@ -289,8 +292,8 @@ Click a staged `[Image #N]` token or a transcript thumbnail to open one shared, 
 
 - Esc or a click outside the card dismisses the preview until the caret leaves and returns; a click on the token always shows it.
 - The prompt, status rows and sticky header stay visible.
-- Open original opens the unchanged bytes in the system viewer and preserves colors and animation.
-- Without Kitty/Sixel graphics, the preview falls back to a metadata-only card; narrow terminals get the same.
+- Press `o` (when opened as a modal) or click Open original to open the unchanged bytes in the system viewer and preserve colors and animation.
+- Without Kitty/Sixel graphics, the preview card stays compact with the local path and `o` shortcut (no empty image box or disabled zoom controls); narrow terminals keep a metadata-only card. Transcript thumbnails in color terminals without graphics fall back to colored half-block cells (toggleable via `/settings` `imageTextFallback` or `DSH_TUI_IMAGE_TEXT_FALLBACK=0`), while colorless terminals, disabled previews, accessibility mode, and failed reads stay label-only.
 
 ### Zoom, pan, and switching
 
@@ -827,7 +830,7 @@ The command menu merges local commands with the DSH command registry. Type `/` t
   auto-summary on session open, on by default — a divider + `Recap:` line appears at the
   bottom of the transcript when resuming, and bows out once you send a new message.
 - `/workspace resume|rename|open`.
-- `/clear`, `/compact`, `/export`, `/btw`.
+- `/clear`, `/compact`, `/export`, `/copy [N]` (copy the Nth-latest assistant reply), `/btw`.
 - `/trace` — trajectory scene, also `Ctrl+T`.
 - `/rewind` — time travel, same as double-`Esc` on an empty input.
 - `/tree` — session family tree: every fork branch stitched together; hover previews a node,

@@ -26,6 +26,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { logForDebugging } from '../utils/debug.js'
+import { findPackageRoot } from '../utils/packageRoot.js'
 import { clipToWidthGraphemes } from './terminal-notification.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
 import type { ExecFileNoThrowOptions, ExecFileNoThrowResult } from '../utils/execFileNoThrow.js'
@@ -71,6 +72,11 @@ const TOAST_ICON_CANDIDATES = [
  * then registers no icon rather than a broken one.
  */
 function shippedToastIcon(): string | undefined {
+  const root = findPackageRoot(import.meta.url)
+  if (root !== undefined) {
+    const packaged = join(root, 'assets', 'whale-girl', 'whale-girl.png')
+    if (existsSync(packaged)) return packaged
+  }
   return TOAST_ICON_CANDIDATES
     .map(relative => fileURLToPath(new URL(relative, import.meta.url)))
     .find(candidate => existsSync(candidate))

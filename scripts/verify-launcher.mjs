@@ -25,7 +25,7 @@
  * 运行：pnpm build && node scripts/verify-launcher.mjs
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -469,6 +469,105 @@ resetStubLog()
 r = runBin([], { DSH_TUI_LANG: 'en' }, { delegating: true })
 check('shim: no bin fails loud with the reinstall hint', r.status === 1 && r.stderr.includes(`Reinstall the global launcher`))
 check('shim: reinstall hint names the npm command', r.stderr.includes(`npm install -g --legacy-peer-deps ${PACKAGE}`))
+
+// --- 4.5 #2218: same-version launcher bundle-patch drift ---------------------
+// An older npm `/update` copied only bin/dsh-tui.js + package.json, leaving an
+// old cordis.patch.yml behind. On startup:
+//   - when DSH_TUI_UPDATE_LAUNCHER=0 (or non-npm layout), warn without mutating;
+//   - on a proven npm global install, self-heal cordis.patch.yml from the
+//     updated profile before spawning `dsh --profile dsh-tui`.
+{
+  const patchHome = join(tmp, 'patch-sync-home')
+  const patchProfilePkg = join(patchHome, PKG_DIR)
+  const npmPrefix = join(tmp, 'patch-sync-npm-prefix')
+  const npmLauncherPkg = join(npmPrefix, ...(isWin ? [] : ['lib']), 'node_modules', ...PACKAGE.split('/'))
+  mkdirSync(join(patchProfilePkg, 'bin'), { recursive: true })
+  mkdirSync(join(npmLauncherPkg, 'bin'), { recursive: true })
+  const currentPatch = readFileSync(join(root, 'cordis.patch.yml'))
+  const stalePatch = Buffer.from('- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
+  const age = file => {
+    const old = new Date('2020-01-01T00:00:00Z')
+    utimesSync(file, old, old)
+  }
+  const manifest = JSON.stringify({
+    name: PACKAGE,
+    version: ownVersion,
+    type: 'module',
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  })
+  writeFileSync(join(patchProfilePkg, 'package.json'), manifest)
+  writeFileSync(join(patchProfilePkg, 'bin', 'dsh-tui.js'), readFileSync(bin))
+  writeFileSync(join(patchProfilePkg, 'cordis.patch.yml'), currentPatch)
+  cpSync(join(root, 'lib', 'types'), join(patchProfilePkg, 'lib', 'types'), { recursive: true, dereference: true })
+  // Allow profile update.js to resolve semver from the repo node_modules.
+  symlinkSync(join(root, 'node_modules'), join(patchProfilePkg, 'node_modules'), isWin ? 'junction' : 'dir')
+
+  writeFileSync(join(npmLauncherPkg, 'package.json'), manifest)
+  const npmLauncherBin = join(npmLauncherPkg, 'bin', 'dsh-tui.js')
+  writeFileSync(npmLauncherBin, readFileSync(bin))
+  chmodSync(npmLauncherBin, 0o755)
+  if (isWin) {
+    writeFileSync(join(npmPrefix, 'dsh-tui.cmd'), `@echo off\r\n"%~dp0\\node_modules\\${PACKAGE}\\bin\\dsh-tui.js" %*\r\n`)
+  } else {
+    mkdirSync(join(npmPrefix, 'bin'), { recursive: true })
+    symlinkSync(npmLauncherBin, join(npmPrefix, 'bin', 'dsh-tui'))
+  }
+  const runCopiedLauncher = (extraEnv = {}) =>
+    spawnSync(process.execPath, [isWin ? npmLauncherBin : join(npmPrefix, 'bin', 'dsh-tui')], {
+      encoding: 'utf8',
+      env: {
+        PATH: stubPath,
+        HOME: tmp,
+        USERPROFILE: tmp,
+        DSH_HOME: patchHome,
+        DSH_STUB_LOG: stubLog,
+        NODE_OPTIONS: '--no-deprecation',
+        DSH_TUI_HOST_ENTRY: '0',
+        ...extraEnv,
+      },
+    })
+
+  // 1. Aligned bundle patch stays silent.
+  writeFileSync(join(npmLauncherPkg, 'cordis.patch.yml'), currentPatch)
+  resetStubLog()
+  const alignedPatch = runCopiedLauncher()
+  check('patch sync (#2218): silent when launcher and profile cordis.patch.yml match',
+    alignedPatch.status === 0 && alignedPatch.stderr.trim() === '')
+
+  // 2. Drift with DSH_TUI_UPDATE_LAUNCHER=0 warns and does not mutate.
+  writeFileSync(join(npmLauncherPkg, 'cordis.patch.yml'), stalePatch)
+  age(join(npmLauncherPkg, 'cordis.patch.yml'))
+  resetStubLog()
+  const warnedOnly = runCopiedLauncher({ DSH_TUI_UPDATE_LAUNCHER: '0' })
+  check('patch sync (#2218): warns and leaves file untouched when DSH_TUI_UPDATE_LAUNCHER=0',
+    warnedOnly.status === 0
+      && warnedOnly.stderr.includes('cordis.patch.yml')
+      && warnedOnly.stderr.includes('dsh-tui update')
+      && warnedOnly.stderr.includes(`npm install -g --legacy-peer-deps ${PACKAGE}@${ownVersion}`)
+      && readFileSync(join(npmLauncherPkg, 'cordis.patch.yml')).equals(stalePatch))
+
+  // 3. Drift on a proven npm global install self-heals cordis.patch.yml before spawning dsh.
+  resetStubLog()
+  const selfHealed = runCopiedLauncher()
+  check('patch sync (#2218): proven npm global launcher self-heals stale cordis.patch.yml on startup',
+    selfHealed.status === 0
+      && selfHealed.stderr.trim() === ''
+      && readFileSync(join(npmLauncherPkg, 'cordis.patch.yml')).equals(currentPatch))
+
+  // 4. A newer launcher copy is not overwritten by a stale profile patch;
+  // the reverse of #2218 is reported as a profile-side problem instead.
+  writeFileSync(join(npmLauncherPkg, 'cordis.patch.yml'), currentPatch)
+  writeFileSync(join(patchProfilePkg, 'cordis.patch.yml'), stalePatch)
+  age(join(patchProfilePkg, 'cordis.patch.yml'))
+  resetStubLog()
+  const reverseDrift = runCopiedLauncher()
+  check('patch sync (#2218): newer launcher is not overwritten by a stale profile patch',
+    reverseDrift.status === 0
+      && reverseDrift.stderr.includes('older than the launcher copy')
+      && reverseDrift.stderr.includes(`dsh plugin --profile ${PROFILE} add ${PACKAGE}@${ownVersion}`)
+      && readFileSync(join(npmLauncherPkg, 'cordis.patch.yml')).equals(currentPatch))
+  writeFileSync(join(patchProfilePkg, 'cordis.patch.yml'), currentPatch)
+}
 
 
 // --- 5. 消息双语：显式语言 → 已存选择 → locale → 中文缺省 ------------------

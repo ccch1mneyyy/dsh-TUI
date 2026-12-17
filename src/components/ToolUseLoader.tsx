@@ -26,6 +26,7 @@ const CATEGORY_BY_TOOL: Record<string, ToolCategory> = {
   file_search: 'read',
   edit: 'write',
   write: 'write',
+  apply_patch: 'write',
   str_replace_editor: 'write',
   multiedit: 'write',
   web_search: 'web',

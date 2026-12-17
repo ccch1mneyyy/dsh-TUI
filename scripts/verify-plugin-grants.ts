@@ -1024,9 +1024,11 @@ check1('decision permission map is immutable',
   check1('cordis.yml mirrors the row BEFORE extensions',
     mirror.indexOf('dsh-tui-plugin-host') !== -1 && mirror.indexOf('dsh-tui-plugin-host') < mirror.indexOf('dsh-tui-extensions'))
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const pluginHostImport = manifest.exports?.['./plugin-host']?.import
   check1('exports exposes ./plugin-host',
-    manifest.exports?.['./plugin-host']?.import === './lib/types/plugin-host.js')
-  check1('compiled entry exists after build', existsSync(join(root, 'lib/types/plugin-host.js')))
+    pluginHostImport === './lib/bundle/plugin-host.js' || pluginHostImport === './lib/types/plugin-host.js')
+  check1('compiled entry exists after build',
+    typeof pluginHostImport === 'string' && existsSync(join(root, pluginHostImport)))
   const publicHostShim = readFileSync(join(root, 'src/plugin-host.ts'), 'utf8')
   check1('public plugin-host shim exports the narrowed capability type',
     publicHostShim.includes('TuiPluginHost') && !publicHostShim.includes('TuiPluginHostRuntime'))

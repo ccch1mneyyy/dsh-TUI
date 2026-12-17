@@ -127,6 +127,14 @@ export const SETTING_DEFINITIONS = {
       { value: 'terminal', label: 'Terminal colour', descriptions: { zh: '合成到终端底色' } },
     ],
   },
+  'imageTextFallback': {
+    label: 'Character-cell image thumbnails',
+    descriptions: { zh: '无图形协议缩略图' },
+    group: 'rendering',
+    hint: 'Render transcript image thumbnails as colored half-block characters when terminal graphics are unavailable (tmux, inline mode, or terminals without Kitty/Sixel). Off shows only [Image · name] without decoding pixels. Applies immediately.',
+    hintDescriptions: { zh: '终端不支持图形协议时（tmux、内联模式或无 Kitty/Sixel），用彩色半块字符绘制对话流图片缩略图。关闭后只显示 [Image · name] 占位符且不解码像素。立即生效。' },
+    kind: 'boolean',
+  },
   'jobGroupFold': {
     label: 'Job card groups',
     descriptions: { zh: '后台任务分组' },

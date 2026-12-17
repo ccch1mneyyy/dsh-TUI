@@ -3,6 +3,7 @@ import type { AgentHandle, AgentSetup, CreateAgentOptions } from '@deepseek-ai/d
 import type { Session, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
 import { concreteService, outsideActivation } from './host-access.js'
+import { isJsonlPersistence, JSONL_PERSISTENCE } from './sessions/jsonl-provider.js'
 
 interface SessionWriter {
   readonly id: string
@@ -12,10 +13,16 @@ interface SessionWriter {
 }
 
 interface JsonlPersistence {
-  readonly name: string
+  /** Up to 0.2.2 only; 0.2.3+ instances carry no name. */
+  readonly name?: string
   readonly ctx: Context
   create(header: SessionHeader, options?: unknown): Promise<SessionWriter>
   readonly open: unknown
+}
+
+/** Whether the mounted persistence is the official JSONL backend with its write handles. */
+function isJsonlWriter(service: JsonlPersistence | undefined): service is JsonlPersistence {
+  return service !== undefined && typeof service.open === 'function' && isJsonlPersistence(service)
 }
 
 type AgentCreator = { create(options: CreateAgentOptions): Promise<AgentHandle> }
@@ -101,8 +108,36 @@ function captureSessionEntry(store: SessionEntryStore, id: string, receive: (ctx
   }
 }
 
-/** Policy and model-route facts held until the session has further activity. */
-export const INITIAL_POLICY_EVENTS: ReadonlySet<string> = new Set(['permission/preset', 'sandbox/mode', 'approval/policy', 'plan/mode', 'model/selection'])
+/**
+ * Per-session policy facts that are pure event-folded state: held out of JSONL
+ * until further activity and safe to replay verbatim into an unseeded
+ * fork/rewind child after creation.
+ */
+export const REPLAYABLE_POLICY_EVENTS: ReadonlySet<string> = new Set([
+  'permission/preset',
+  'sandbox/mode',
+  'approval/policy',
+  'plan/mode',
+  'model/selection',
+  'team/mode',
+])
+
+/**
+ * Initialization and session-policy facts held until the session has further
+ * activity. Includes deferral-only events that `latestPolicyFacts` does not
+ * blindly replay into unseeded fork/rewind children:
+ * - `agent-preset/selected`: branch preset inheritance already runs through
+ *   `composePreset()` + `meta.agentPreset`; raw replay without recomposing
+ *   `child.ctx` desyncs fallback or rosterless sessions and adds spurious
+ *   preset-switch notices on `/rewind`.
+ * - `subagent/model-selection-policy`: deployment-level snapshot logged at
+ *   creation on older DSH lines (retired in 0.3.0 in favor of live settings).
+ */
+export const INITIAL_POLICY_EVENTS: ReadonlySet<string> = new Set([
+  ...REPLAYABLE_POLICY_EVENTS,
+  'agent-preset/selected',
+  'subagent/model-selection-policy',
+])
 
 /** The command envelope a session-policy switch runs through. */
 const POLICY_ACTIVITY_EVENTS: ReadonlySet<string> = new Set(['command/run', 'command/done'])
@@ -174,7 +209,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
   // routing so it can outlive consumer unloads. Older providers route on the
   // service fiber itself. Never suppress the root's unrelated observers.
   const parentFiber = concreteService(providerFiber.parent.fiber)
-  const routingFiber = parentFiber.name === source.name ? parentFiber : providerFiber
+  const routingFiber = parentFiber.name === JSONL_PERSISTENCE ? parentFiber : providerFiber
   const descriptor = Object.getOwnPropertyDescriptor(session, Context.filter)
   const originalFilter = session[Context.filter]
   const flush = writer.flush
@@ -310,7 +345,7 @@ function deferInitialPolicy(ctx: Context, session: FilteredSession, writer: Sess
 export async function createFreshAgent(ctx: Context, agents: AgentCreator, options: CreateAgentOptions): Promise<AgentHandle> {
   const service = ctx.get('sessionPersistence') as JsonlPersistence | undefined
   // Legacy id-addressed stores and custom providers retain their own routing.
-  if (service?.name !== 'session-persistence-jsonl' || typeof service.open !== 'function') {
+  if (!isJsonlWriter(service)) {
     return outsideActivation(() => agents.create(options))
   }
   const source = concreteService(service)

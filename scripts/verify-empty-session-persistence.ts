@@ -20,12 +20,12 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import PlanMode from '@deepseek-ai/dsh-plan-mode'
 import SandboxPolicy, { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
-import SessionStore, { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as JsonlSessionPersistenceModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import ToolRuntime, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { AGENT_LOOP_CONFIG, NativeTools, sessionLayer } from './lib/dsh-runtime.mjs'
 import Approval, { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { settled, sleep } from './lib/term-test.mjs'
 
@@ -50,9 +50,9 @@ if (handoffRole === 'child') {
   const expected = process.env.DSH_TUI_EMPTY_HANDOFF_SESSION ?? ''
   const ctx = new Context()
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) await ctx.plugin(plugin)
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) await ctx.plugin(plugin)
     await ctx.plugin(JsonlSessionPersistence, { root: process.env.DSH_TUI_EMPTY_HANDOFF_ROOT, compression: 'none' })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     const handle = target === undefined
       ? await createFreshAgent(ctx, ctx.agents, { sessionId: SessionId('handoff-fresh'), meta: { cwd: process.env.HOME } })
       : await ctx.agents.resume({ resumeSessionId: SessionId(target) })
@@ -80,7 +80,7 @@ process.env.HOME = root
 process.env.USERPROFILE = root
 process.env.DSH_HOME = join(root, 'home')
 process.env.DSH_TUI_LANG = 'en'
-const { createFreshAgent, isUnstoredFreshSession, INITIAL_POLICY_EVENTS } = await import('../src/dsh-adapter/fresh-agent.js')
+const { createFreshAgent, isUnstoredFreshSession, INITIAL_POLICY_EVENTS, REPLAYABLE_POLICY_EVENTS } = await import('../src/dsh-adapter/fresh-agent.js')
 const { attachForkToWorkspace } = await import('../src/dsh-adapter/workspace.js')
 const { createChannel } = await import('../src/dsh-adapter/channel.js')
 const { createForkSessionAction } = await import('../src/dsh-adapter/channel/session-fork.js')
@@ -92,6 +92,9 @@ const { concreteService } = await import('../src/dsh-adapter/host-access.js')
 const { liveSessionCreateOptions } = await import('../src/dsh-adapter/compat/index.js')
 const { holdsNoConversation, latestPolicyFacts } = await import('../src/dsh-adapter/session-seed.js')
 const { foldPermissionPreset } = await import('../src/dsh-adapter/channel/mode-permission.js')
+const { runningPresetOf } = await import('../src/dsh-adapter/presets.js')
+const { createToolScope, toolOffered } = await import('../src/dsh-adapter/tool-scope.js')
+const { resetPresetDeprecationNotices } = await import('../src/preset-deprecation.js')
 const { t } = await import('../src/i18n.js')
 
 const negativeControls = process.argv.includes('--negative-controls')
@@ -114,6 +117,16 @@ assert.deepEqual(latestPolicyFacts([
   { type: 'sandbox/mode', data: { mode: 'read-only' } },
   { type: 'plan/mode', data: { active: false } },
 ])
+for (const type of REPLAYABLE_POLICY_EVENTS) {
+  assert.equal(INITIAL_POLICY_EVENTS.has(type), true, `replayable policy "${type}" must also belong to INITIAL_POLICY_EVENTS`)
+}
+assert.deepEqual(latestPolicyFacts([
+  { type: 'team/mode', data: { enabled: true } },
+  { type: 'agent-preset/selected', data: { agentPreset: 'standard' } },
+  { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'scripted', model: 'scripted' }] } },
+]), [
+  { type: 'team/mode', data: { enabled: true } },
+])
 
 class ScriptedAdapter extends LlmAdapter {
   async resolveModel(provider: string, model: string) { return { provider, id: model, name: model } }
@@ -126,6 +139,7 @@ class ScriptedAdapter extends LlmAdapter {
 }
 
 const policyTypes = ['permission/preset', 'sandbox/mode', 'approval/policy']
+const vocabularyTypes = ['subagent/model-selection-policy', 'model/selection', 'team/mode', 'agent-preset/selected'] as const
 const title = (session: Session, text: string): void => {
   session.append('session/title', { title: text, messageSeqs: [], source: { kind: 'user' } })
 }
@@ -159,15 +173,16 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
   let savedId: SessionId | undefined
   let teardownSession: Session | undefined
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
       await ctx.plugin(plugin)
     }
     const backend = await ctx.plugin(JsonlSessionPersistence, { root: sessionsRoot, compression })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     ctx.llm.registerAdapter(['scripted'], new ScriptedAdapter())
     const createFlushes = new Set<string>()
     const writers = new Map<string, { writer: { append(events: readonly SessionEvent[]): Promise<void> }; flush: () => Promise<void> }>()
     let preFixId = ''
+    let initializeVocabulary = false
     ctx.on('agent/created', ({ agent }) => {
       const session = agent.session
       if (session.seq !== 0) return
@@ -176,6 +191,12 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
       session.append('sandbox/mode', { mode: 'workspace-write' })
       session.append('approval/policy', { policy: 'ask' })
       const id = String(session.id)
+      if (initializeVocabulary) {
+        append.call(session, 'subagent/model-selection-policy', { allowedModels: [{ provider: 'scripted', model: 'scripted' }] })
+        append.call(session, 'model/selection', { provider: 'scripted', model: 'scripted' })
+        append.call(session, 'team/mode', { enabled: true })
+        append.call(session, 'agent-preset/selected', { agentPreset: 'standard' })
+      }
       if (!createFlushes.has(id)) return
       const captured = writers.get(id)
       if (negativeControls && id === preFixId && captured !== undefined) {
@@ -385,6 +406,97 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
       }
     }
     await verifyPolicyPlaneStaysDeferred()
+
+    const verifyInitializationVocabulary = async (): Promise<void> => {
+      for (const type of vocabularyTypes) {
+        assert.equal(INITIAL_POLICY_EVENTS.has(type), true, `${type} belongs to the initialization vocabulary`)
+      }
+      const expectedInitial = [...policyTypes, ...vocabularyTypes]
+
+      initializeVocabulary = true
+      let startup: AgentHandle
+      try { startup = await fresh('init-vocabulary-startup') } finally { initializeVocabulary = false }
+      assert.deepEqual(startup.agent.session.snapshotEvents().map(event => event.type), expectedInitial, 'the full startup initialization stays live in memory')
+      assert.equal(isUnstoredFreshSession(startup.agent.session), true, 'the full startup vocabulary does not hand the session off')
+      await ctx.sessions.flush(startup.agent.session)
+      await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+      assert.equal(existsSync(artifact(startup.agent.session)), false, 'startup initialization alone leaves no JSONL artifact')
+      startup.agent.session.append('agent/inbox/spliced', {
+        target: 'next-step',
+        start: 0,
+        inserted: [{
+          content: [{ type: 'text', text: 'first real prompt' }],
+          source: { kind: 'user' },
+          role: 'user',
+          id: 'fixture-init-human',
+        }],
+      })
+      assert.equal(isUnstoredFreshSession(startup.agent.session), false, 'the first human message still publishes the full initialization')
+      await ctx.sessions.flush(startup.agent.session)
+      await assertComplete(startup.agent.session)
+      const published = await stored(startup.agent.session)
+      assert.deepEqual(published.map(event => event.type), [...expectedInitial, 'agent/inbox/spliced'], 'the published log keeps every initialization event from seq 0')
+      assert.deepEqual(published.map(event => event.seq), published.map((_, index) => index), 'the published log is contiguous from seq 0')
+
+      const newStart = await fresh('init-vocabulary-new-start')
+      const vocabChannel = createChannel(ctx, newStart.agent, { handle: newStart, cwd: root, provider: 'scripted', model: 'scripted', activity: false })
+      try {
+        initializeVocabulary = true
+        try { assert.equal(await vocabChannel.newSession(), true, '/new opens a fresh session') } finally { initializeVocabulary = false }
+        const next = ctx.agents.get(SessionId(vocabChannel.agentId))!
+        assert.deepEqual(next.session.snapshotEvents().map(event => event.type), expectedInitial, '/new keeps the full initialization in memory')
+        await ctx.sessions.flush(next.session)
+        await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+        assert.equal(existsSync(artifact(next.session)), false, '/new does not publish the full initialization')
+        vocabChannel.submit('first prompt after /new')
+        assert.ok(await settled(() => vocabChannel.rows.some(row => row.text === 'saved reply') && !vocabChannel.working))
+        await ctx.sessions.flush(next.session)
+        await assertComplete(next.session)
+        const publishedNew = await stored(next.session)
+        assert.deepEqual(publishedNew.slice(0, expectedInitial.length).map(event => event.type), expectedInitial, '/new keeps the initialization prefix when the first prompt publishes')
+        assert.deepEqual(publishedNew.map(event => event.seq), publishedNew.map((_, index) => index), '/new publishes contiguously from seq 0')
+      } finally { vocabChannel.releaseContributions() }
+
+      const factEvents = [
+        { type: 'team/mode', data: { enabled: true } },
+        { type: 'subagent/model-selection-policy', data: { allowedModels: [{ provider: 'scripted', model: 'scripted' }] } },
+        { type: 'agent-preset/selected', data: { agentPreset: 'standard' } },
+      ] as const
+      const appendFact = (session: Session, fact: typeof factEvents[number]): void => {
+        (session as unknown as { append(type: string, data: unknown): unknown }).append(fact.type, fact.data)
+      }
+      for (const [index, fact] of factEvents.entries()) {
+        const switched = await fresh(`policy-fact-${index}`)
+        appendFact(switched.agent.session, fact)
+        await ctx.sessions.flush(switched.agent.session)
+        await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+        assert.equal(existsSync(artifact(switched.agent.session)), false, `${fact.type} alone publishes nothing`)
+        assert.equal(isUnstoredFreshSession(switched.agent.session), true, `${fact.type} alone does not hand the session off`)
+      }
+
+      const combined = await fresh('policy-fact-combined')
+      for (const fact of factEvents) appendFact(combined.agent.session, fact)
+      await ctx.sessions.flush(combined.agent.session)
+      await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
+      assert.equal(existsSync(artifact(combined.agent.session)), false, 'policy facts combined publish nothing')
+      combined.agent.session.append('agent/inbox/spliced', {
+        target: 'next-step',
+        start: 0,
+        inserted: [{
+          content: [{ type: 'text', text: 'after policy facts' }],
+          source: { kind: 'user' },
+          role: 'user',
+          id: 'fixture-facts-human',
+        }],
+      })
+      assert.equal(isUnstoredFreshSession(combined.agent.session), false, 'a human message after policy facts hands the session off')
+      await ctx.sessions.flush(combined.agent.session)
+      await assertComplete(combined.agent.session)
+      const publishedCombined = await stored(combined.agent.session)
+      assert.deepEqual(publishedCombined.map(event => event.type), [...policyTypes, ...factEvents.map(fact => fact.type), 'agent/inbox/spliced'], 'combined policy facts keep their order and seq 0 origin')
+      console.log('PASS initialization/policy vocabulary stays deferred on startup, /new and idle switches until human input')
+    }
+    await verifyInitializationVocabulary()
 
     const verifyGateInstalledShape = async (): Promise<void> => {
       const shaped = await createFreshAgent(ctx, ctx.agents, {
@@ -794,7 +906,7 @@ async function verifyCutPolicyReplay(): Promise<void> {
   const ctx = new Context()
   const handles: AgentHandle[] = []
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
       await ctx.plugin(plugin)
     }
     await ctx.plugin(JsonlSessionPersistence, { root: policyRoot, compression: 'none' })
@@ -831,7 +943,7 @@ async function verifyCutPolicyReplay(): Promise<void> {
       assert.equal(onDisk(session), expected, 'durable workspace membership')
       assert.equal(attachmentCalls.get(session.id) ?? 0, expected ? 1 : 0, 'attach invocation count')
     }
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     await ctx.plugin(SandboxPolicy, { mode: 'workspace-write' })
     await ctx.plugin(Approval)
     await ctx.plugin(PlanMode, { section: 'plan mode is active' })
@@ -975,6 +1087,20 @@ async function verifyCutPolicyReplay(): Promise<void> {
     assert.equal(existsSync(artifact(shellChild.agent.session)), false, '(B) and it leaves no log on disk')
     console.log('PASS CR-1 /fork: an unseeded child keeps the shell policy and stays unpublished')
 
+    const factShell = await fresh('cut-fact-shell')
+    factShell.agent.session.append('team/mode', { enabled: true })
+    factShell.agent.session.append('agent-preset/selected', { agentPreset: 'standard' })
+    factShell.agent.session.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'scripted', model: 'scripted' }] })
+    const factChild = await driveFork(factShell.agent.session)
+    assert.equal(isUnstoredFreshSession(factChild.agent.session), true, '(B) new policy facts still fork unpublished')
+    assert.deepEqual(
+      factChild.agent.session.snapshotEvents().map(event => event.type),
+      [...policyTypes, ...policyTypes, 'team/mode'],
+      '(B) only replayable policy facts replay into the unseeded fork child — preset and retired subagent policy stay out',
+    )
+    assert.equal(runningPresetOf(factChild.agent.session), undefined, '(B) a rosterless unseeded child does not inherit a bogus preset event')
+    console.log('PASS CR-1 /fork: team mode replays while preset and legacy subagent policy stay out of unseeded replay')
+
     checkOwnership(shellChild.agent.session, false)
     const seededChild = await driveFork(talker.agent.session)
     checkOwnership(seededChild.agent.session, true)
@@ -1036,6 +1162,8 @@ async function verifyCutPolicyReplay(): Promise<void> {
 
     const rewound = await fresh('cut-rewind-source')
     restrictPolicy(ctx, rewound.agent)
+    rewound.agent.session.append('team/mode', { enabled: true })
+    rewound.agent.session.append('agent-preset/selected', { agentPreset: 'standard' })
     for (const [turn, text] of [[1, 'first prompt'], [2, 'second prompt']] as const) {
       rewound.agent.session.append('turn/start', { turn })
       rewound.agent.session.append('step/start', { turn, step: 1 })
@@ -1059,6 +1187,9 @@ async function verifyCutPolicyReplay(): Promise<void> {
       const child = ctx.agents.get(SessionId(rewindChannel.agentId))
       assert.ok(child !== undefined && child.session.id !== rewound.agent.session.id, '(D) the rewind adopted a replacement session')
       assert.deepEqual(policyOf(ctx, child), RESTRICTED_POLICY, '(D) the unseeded /rewind child keeps the cut policy')
+      assert.ok(child.session.snapshotEvents().some(event => event.type === 'team/mode' && event.data.enabled === true), '(D) the unseeded /rewind child replays the cut team mode')
+      assert.equal(child.session.snapshotEvents().some(event => event.type === 'agent-preset/selected'), false, '(D) the unseeded /rewind child does not replay raw agent-preset/selected')
+      assert.equal(rewindChannel.rows.some(row => row.kind === 'notice'), false, '(D) rewinding to turn 1 emits no spurious preset-switch notice')
       assert.equal(isUnstoredFreshSession(child.session), true, '(D) and it is still unpublished')
       await sleep(250) // 固定窗:探针 — beyond JSONL's 200ms live drain timer.
       assert.equal(existsSync(artifact(child.session)), false, '(D) and it leaves no log on disk')
@@ -1131,7 +1262,7 @@ async function verifyCutPolicyReplay(): Promise<void> {
       const { gate: exitGate, session: lastChild } = await cutDuringAppend()
       const lastLog = artifact(lastChild)
       try { checkOwnership(lastChild, false) } catch (error) { exitGate.resume(); throw error }
-      const disposed = ctx.root.fiber.dispose()
+      const disposed = ctx.fiber.dispose()
       try {
         await setImmediate()
         assert.equal(ctx.get('workspaceRegistry'), undefined, 'root disposal has made new registry lookups inactive')
@@ -1156,11 +1287,11 @@ async function verifyPermanentRegistryFailure(): Promise<void> {
   const cwd = join(root, 'permanent-registry-failure')
   const ctx = new Context()
   try {
-    for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
       await ctx.plugin(plugin)
     }
     await ctx.plugin(JsonlSessionPersistence, { root: join(cwd, 'sessions'), compression: 'none' })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
     await ctx.plugin(Storage)
     await ctx.plugin(StorageJson, { root: join(cwd, 'registry') })
     await ctx.plugin(StorageDomain, { backend: 'json' })
@@ -1185,7 +1316,7 @@ async function verifyPermanentRegistryFailure(): Promise<void> {
     const log = concreteService(ctx.sessionPersistence).locate(session.header).path
     const beforeExit = readFileSync(log, 'utf8')
     assert.equal(beforeExit.split('keep this event once').length, 2)
-    await ctx.root.fiber.dispose()
+    await ctx.fiber.dispose()
     assert.ok(failures > failuresBeforeExit, 'root shutdown attempted registration on the still-broken store')
     assert.equal(statSync(ledger).isDirectory(), true)
     assert.equal(readFileSync(log, 'utf8'), beforeExit)
@@ -1195,10 +1326,146 @@ async function verifyPermanentRegistryFailure(): Promise<void> {
   } finally { await ctx.fiber.dispose() }
 }
 
+async function verifyUnseededBranchPresetComposition(): Promise<void> {
+  const presetRoot = mkdtempSync(join(tmpdir(), 'dsh-tui-preset-replay-'))
+  const ctx = new Context()
+  const handles: AgentHandle[] = []
+  const cleanups: Array<() => void> = []
+  const definition = (name: string): ToolDefinition => ({
+    name,
+    description: name,
+    parameters: { type: 'object', properties: {} },
+    output: { schema: { type: 'object', properties: {} }, render: () => [] },
+    async execute() { return {} },
+  })
+  try {
+    for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
+      await ctx.plugin(plugin)
+    }
+    await ctx.plugin(JsonlSessionPersistence, { root: join(presetRoot, 'sessions'), compression: 'none' })
+    await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
+    ctx.llm.registerAdapter(['scripted'], new ScriptedAdapter())
+    ctx.tools.register(definition('ask_user_question'))
+    ctx.tools.register(definition('create_worktree'))
+
+    const mounted = new Map<object, string>()
+    const roster = {
+      defaultId: 'standard',
+      list: async () => [{ id: 'standard', trust: 'system' as const }],
+      resolve: async (id?: string) => {
+        if (id === undefined || id === 'standard') return { id: 'standard', trust: 'system' as const }
+        throw new Error(`Unknown preset: ${id}`)
+      },
+      mount: async (agentCtx: Context, id?: string) => {
+        const resolved = id ?? 'standard'
+        if (resolved !== 'standard') throw new Error(`Unknown preset: ${resolved}`)
+        mounted.set(agentCtx, resolved)
+        return { id: resolved, trust: 'system' as const }
+      },
+      recompose: async (agentCtx: Context, id: string) => {
+        mounted.set(agentCtx, id)
+        return { id, trust: 'system' as const }
+      },
+    }
+    ctx.provide('agentPresets' as never, roster as never)
+    createToolScope(ctx, dispose => cleanups.push(dispose), () => undefined)
+
+    const appendPreset = (session: Session, agentPreset: string): void => {
+      (session as unknown as { append(type: string, data: unknown): unknown }).append('agent-preset/selected', { agentPreset })
+    }
+    const forkOnce = async (source: Session): Promise<Agent> => {
+      const forked: AgentHandle[] = []
+      const fork = createForkSessionAction(
+        ctx,
+        { working: false, cwd: presetRoot, provider: 'scripted', model: 'scripted', sessionTitle: 'preset-source' },
+        {
+          owner: { current: () => true },
+          settleCompaction: async () => {},
+          notify: () => {},
+          source: () => source,
+          createDetachedHandle: async create => {
+            const handle = await create()
+            forked.push(handle)
+            handles.push(handle)
+            return { handle, release: async () => {} }
+          },
+        },
+      )
+      assert.equal(await fork(), true, 'preset-composition /fork completes')
+      assert.equal(forked.length, 1)
+      return forked[0]!.agent
+    }
+
+    const deprecatedSource = await createFreshAgent(ctx, ctx.agents, {
+      sessionId: SessionId('preset-deprecated-source'),
+      meta: { cwd: presetRoot, agentPreset: 'standard' },
+      agentOptions: { provider: 'scripted', model: 'scripted' },
+    })
+    handles.push(deprecatedSource)
+    appendPreset(deprecatedSource.agent.session, 'liangshen')
+    const migratedChild = await forkOnce(deprecatedSource.agent.session)
+    assert.equal(migratedChild.session.header.agentPreset, 'standard', 'deprecated liangshen falls back to standard in header')
+    assert.equal(mounted.get(migratedChild.ctx), 'standard', 'deprecated liangshen mounts standard')
+    assert.equal(runningPresetOf(migratedChild.session), 'standard', 'runningPresetOf agrees with the mounted fallback instead of the stale cut event')
+    assert.equal(migratedChild.session.snapshotEvents().some(event => event.type === 'agent-preset/selected'), false)
+    assert.equal(toolOffered(ctx.tools, 'create_worktree', migratedChild), true, 'standard child keeps create_worktree (not masked by unmounted liangshen)')
+
+    const unavailableSource = await createFreshAgent(ctx, ctx.agents, {
+      sessionId: SessionId('preset-unavailable-source'),
+      meta: { cwd: presetRoot },
+      agentOptions: { provider: 'scripted', model: 'scripted' },
+    })
+    handles.push(unavailableSource)
+    appendPreset(unavailableSource.agent.session, 'minimal')
+    const hostChild = await forkOnce(unavailableSource.agent.session)
+    assert.equal(hostChild.session.header.agentPreset, undefined, 'unavailable preset degrades to host composition')
+    assert.equal(mounted.get(hostChild.ctx), undefined)
+    assert.equal(runningPresetOf(hostChild.session), undefined, 'host-composed child does not claim unmounted minimal')
+    assert.equal(toolOffered(ctx.tools, 'ask_user_question', hostChild), true, 'host-composed child keeps ask_user_question')
+    assert.equal(toolOffered(ctx.tools, 'create_worktree', hostChild), true, 'host-composed child keeps create_worktree')
+
+    const rewindSource = await createFreshAgent(ctx, ctx.agents, {
+      sessionId: SessionId('preset-rewind-source'),
+      meta: { cwd: presetRoot, agentPreset: 'standard' },
+      agentOptions: { provider: 'scripted', model: 'scripted' },
+    })
+    handles.push(rewindSource)
+    appendPreset(rewindSource.agent.session, 'standard')
+    rewindSource.agent.session.append('turn/start', { turn: 1 })
+    rewindSource.agent.session.append('step/start', { turn: 1, step: 1 })
+    rewindSource.agent.session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'first prompt' }] }), { surfaceOp: 'append' })
+    rewindSource.agent.session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({ source: { provider: 'scripted', model: 'scripted' }, content: [{ type: 'text', text: 'saved reply' }] }),
+    }, { surfaceOp: 'append' })
+    rewindSource.agent.session.append('step/end', { turn: 1, step: 1 })
+    rewindSource.agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const presetChannel = createChannel(ctx, rewindSource.agent, { handle: rewindSource, cwd: presetRoot, provider: 'scripted', model: 'scripted', activity: false })
+    try {
+      const userRows = presetChannel.rows.filter(row => row.kind === 'user' && row.label === undefined)
+      assert.equal(await presetChannel.rewindTo(userRows[0]!), 'first prompt')
+      const rewoundChild = ctx.agents.get(SessionId(presetChannel.agentId))!
+      assert.equal(rewoundChild.session.header.agentPreset, 'standard')
+      assert.equal(mounted.get(rewoundChild.ctx), 'standard')
+      assert.equal(runningPresetOf(rewoundChild.session), 'standard')
+      assert.equal(rewoundChild.session.snapshotEvents().some(event => event.type === 'agent-preset/selected'), false)
+      assert.equal(presetChannel.rows.some(row => row.kind === 'notice'), false, 'rewound child emits no spurious preset-switch notice')
+    } finally { presetChannel.releaseContributions() }
+    console.log('PASS unseeded /fork and /rewind inherit presets through composePreset without replaying stale agent-preset/selected')
+  } finally {
+    for (const dispose of cleanups) dispose()
+    for (const handle of handles) await handle.dispose()
+    await ctx.fiber.dispose()
+    resetPresetDeprecationNotices()
+    rmSync(presetRoot, { recursive: true, force: true })
+  }
+}
+
 try {
   const savedId = await verify('none')
   await verify('zstd')
   await verifyCutPolicyReplay()
+  await verifyUnseededBranchPresetComposition()
   const deadline = Promise.withResolvers<never>()
   const timer = setTimeout(() => deadline.reject(new Error('root shutdown timed out with a failed workspace write')), 15_000)
   try { await Promise.race([verifyPermanentRegistryFailure(), deadline.promise]) }

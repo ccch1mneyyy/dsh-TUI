@@ -6,10 +6,13 @@ import { isUserInvocable, renderSkillContent, type SkillSummary } from '@deepsee
 import { HIDDEN_COMMAND_NAMES, isLocalCommandName, parseCommandName, LOCAL_COMMANDS, type LocalCommand, type LocalizedDescriptions } from '../../commands.js'
 import { t } from '../../i18n.js'
 import { serviceForAgent } from '../presets.js'
+import { toolOffered } from '../tool-scope.js'
 import { hasCommandErrorCode, mapCommandError } from '../command-errors.js'
-import { outsideActivation } from '../host-access.js'
+import { concreteService, outsideActivation } from '../host-access.js'
 import type { ChannelOwner } from './owner.js'
 import type { SkillRegistry } from './loaded-context.js'
+import type { AdmittedImageBinding } from './composer-images.js'
+import type { ChannelImageBlock, ComposerImageRef } from './types.js'
 
 const SKILL_COMMAND_RETRY_MS = 800
 const MAX_SKILL_RETRY_ATTEMPTS = 3
@@ -32,18 +35,33 @@ export function createSkillCatalog(
      *  fallback skill path rides this same entry point and attaches the
      *  rendered body, so the line stays a plain user message (fence, pending
      *  preview and `@` expansion included) and the body is appended to that
-     *  message's step batch — never a turn of its own. */
-    deliverUserText(text: string, placement: 'steer' | 'followup', attach?: UserMessage): void
+     *  message's step batch — never a turn of its own.
+     *  `images` are the draft capabilities bound to the line's own
+     *  `[Image #N]` placeholders, so the model receives them as blocks of
+     *  that message. */
+    deliverUserText(text: string, placement: 'steer' | 'followup', attach?: UserMessage, images?: readonly ComposerImageRef[]): void
+    /** Bind the registry's admitted blocks to the tokens this invocation
+     *  actually submitted; `unbound` reports blocks the line cannot carry. */
+    bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][]): AdmittedImageBinding
   },
 ) {
   let commandListSeq = 0
   let skillCommandSeq = 0
   let lastGoodSkills: { agent: Agent; commands: LocalCommand[] } | undefined
   const registrations = new Map<string, { dispose: () => void; description: string }>()
+  /** Names whose `commands.register` call is in flight: the registry fires
+   *  `commands/change` synchronously before that call returns, so the first
+   *  merge must recognize the skill before its disposer is recorded. */
+  const registering = new Set<string>()
   const refused = new Set<string>()
   let retry: ReturnType<typeof setTimeout> | undefined
   let retryAttempts = 0
   let released = false
+  type SnapshotResult = { skills: readonly SkillSummary[]; complete: boolean }
+  type SnapshotConsumer = 'commands' | 'skillCommands' | 'shared'
+  let snapshotSeq = 0
+  let inflightSnapshot: { registryKey: unknown; agent: Agent; cwd: string; consumers: Set<SnapshotConsumer>; promise: Promise<SnapshotResult> } | undefined
+  let lastCompleteSnapshot: { registryKey: unknown; agent: Agent; cwd: string; observation: SnapshotResult } | undefined
 
   const resetRetry = (): void => {
     if (retry !== undefined) clearTimeout(retry)
@@ -53,6 +71,75 @@ export function createSkillCatalog(
 
   const viewOptions = (agent: Agent): { scope: Agent; cwd: string } => ({ scope: agent, cwd: deps.cwd() })
   const registryFor = (agent: Agent): SkillRegistry | undefined => serviceForAgent<SkillRegistry>(ctx, agent, 'skills')
+  const keyOf = (registry: SkillRegistry): unknown =>
+    registry !== null && (typeof registry === 'object' || typeof registry === 'function')
+      ? concreteService(registry as object)
+      : registry
+
+  const readSnapshot = (target: Agent, consumer: SnapshotConsumer): Promise<SnapshotResult> | undefined => {
+    const registry = registryFor(target)
+    if (registry === undefined) return undefined
+    const options = viewOptions(target)
+    const registryKey = keyOf(registry)
+    if (
+      inflightSnapshot !== undefined
+      && inflightSnapshot.registryKey === registryKey
+      && inflightSnapshot.agent === target
+      && inflightSnapshot.cwd === options.cwd
+      && !inflightSnapshot.consumers.has(consumer)
+    ) {
+      inflightSnapshot.consumers.add(consumer)
+      return inflightSnapshot.promise
+    }
+    const seq = ++snapshotSeq
+    const promise = registry.snapshot(options).then(observation => {
+      if (observation.complete && !released && deps.owner.current() && seq === snapshotSeq) {
+        lastCompleteSnapshot = { registryKey, agent: target, cwd: options.cwd, observation }
+      }
+      return observation
+    })
+    const entry = { registryKey, agent: target, cwd: options.cwd, consumers: new Set<SnapshotConsumer>([consumer]), promise }
+    inflightSnapshot = entry
+    const clearInflight = (): void => {
+      if (inflightSnapshot === entry) inflightSnapshot = undefined
+    }
+    promise.then(clearInflight, clearInflight)
+    return promise
+  }
+
+  /** Skill registry view for read-only consumers (`/context`) that reuses the catalog's in-flight or latest complete snapshot. */
+  const sharedRegistryFor = (target: Agent): SkillRegistry | undefined => {
+    const registry = registryFor(target)
+    if (registry === undefined) return undefined
+    const registryKey = keyOf(registry)
+    return {
+      snapshot(options) {
+        const cwd = options?.cwd ?? deps.cwd()
+        const scope = (options?.scope as Agent | undefined) ?? target
+        if (
+          inflightSnapshot !== undefined
+          && inflightSnapshot.registryKey === registryKey
+          && inflightSnapshot.agent === scope
+          && inflightSnapshot.cwd === cwd
+        ) {
+          inflightSnapshot.consumers.add('shared')
+          return inflightSnapshot.promise
+        }
+        if (
+          lastCompleteSnapshot !== undefined
+          && lastCompleteSnapshot.registryKey === registryKey
+          && lastCompleteSnapshot.agent === scope
+          && lastCompleteSnapshot.cwd === cwd
+        ) {
+          return Promise.resolve(lastCompleteSnapshot.observation)
+        }
+        return scope === target && cwd === deps.cwd()
+          ? (readSnapshot(target, 'shared') ?? registry.snapshot(options))
+          : registry.snapshot(options)
+      },
+      get: (name, options) => registry.get(name, options),
+    }
+  }
 
   const refreshCommands = (): void => {
     if (!deps.owner.current()) return
@@ -67,21 +154,24 @@ export function createSkillCatalog(
         // `images` became `attachments` upstream (composer attachment
         // admission); read both so older cohorts keep their image commands.
         const input = descriptor.input as { hint?: string; attachments?: boolean; images?: boolean } | undefined
-        merged.push({ name: descriptor.name, description: descriptor.description, ...(descriptions === undefined ? {} : { descriptions }), tag: input?.hint, external: true, acceptsImages: input?.attachments ?? input?.images === true, ...(registrations.has(descriptor.name) ? { skill: true } : {}) })
+        // A skill's registration hint exists only because the descriptor shape
+        // requires one; the palette row is the skill's own description.
+        const skill = registrations.has(descriptor.name) || registering.has(descriptor.name)
+        merged.push({ name: descriptor.name, description: descriptor.description, ...(descriptions === undefined ? {} : { descriptions }), ...(skill || input?.hint === undefined ? {} : { tag: input.hint }), external: true, acceptsImages: input?.attachments ?? input?.images === true, ...(skill ? { skill: true } : {}) })
       }
     }
     if (!deps.owner.current() || target !== deps.agent()) return
     deps.setCommands(merged)
     if (!deps.owner.current() || target !== deps.agent()) return
-    const registry = registryFor(target)
-    if (registry === undefined) return
+    const snapshot = readSnapshot(target, 'commands')
+    if (snapshot === undefined) return
     const restore = (): void => {
       if (!deps.owner.current() || target !== deps.agent()) return
       const fallback = lastGoodSkills?.agent === target ? lastGoodSkills.commands : []
       const entries = fallback.filter(entry => !merged.some(command => command.name === entry.name))
       if (entries.length > 0) deps.setCommands([...merged, ...entries])
     }
-    void registry.snapshot(viewOptions(target)).then(observation => {
+    void snapshot.then(observation => {
       if (!deps.owner.current() || token !== commandListSeq || target !== deps.agent()) return
       if (!observation.complete) {
         ctx.logger.warn('skill command merge: incomplete catalog observation, keeping last-good skills')
@@ -114,10 +204,10 @@ export function createSkillCatalog(
     if (!fromRetry) resetRetry()
     const token = ++skillCommandSeq
     const target = deps.agent()
-    const registry = registryFor(target)
-    if (registry === undefined) return
+    const snapshot = readSnapshot(target, 'skillCommands')
+    if (snapshot === undefined) return
     let observation
-    try { observation = await registry.snapshot(viewOptions(target)) } catch (error) {
+    try { observation = await snapshot } catch (error) {
       if (deps.owner.current() && token === skillCommandSeq && target === deps.agent()) ctx.logger.warn('skill commands: catalog read failed: %o', error)
       return
     }
@@ -148,20 +238,45 @@ export function createSkillCatalog(
     }
     for (const [name, description] of wanted) {
       if (registrations.has(name) || refused.has(name) || commands.find(target, name) !== undefined) continue
+      registering.add(name)
       try {
         // The channel owns this registration; a row only triggers the refresh.
         // Keep its root effect outside that row's activation, while retaining
         // the disposer in the channel's existing lifetime ledger.
         const dispose = outsideActivation(() => commands.register({
           name, description, recordInput: false,
-          handler: async ({ agent: invoker, rawInput, signal }) => {
+          // A skill gesture is a model route, so composer images belong to it:
+          // declaring `attachments` is what makes the composer admit a pasted
+          // image and what makes the registry hand the admitted durable blocks
+          // to the handler below. The hint is required by the descriptor shape
+          // and is suppressed from the palette (the skill's description is the
+          // row text).
+          input: { hint: t('skill-command-input-hint'), attachments: true },
+          handler: async ({ agent: invoker, rawInput, attachments = [], signal }) => {
+            // They arrive admitted (durable references); the channel rebinds
+            // them to the tokens THIS invocation submitted, so nothing is
+            // stored twice and a stale `[Image #99]` cannot steal `#1`'s
+            // bytes. Older runtimes or direct callers pass none.
+            const imageAttachments = attachments.flatMap(entry => entry.type === 'image' ? [entry.attachment] : [])
+            const gestureText = `/${name}${rawInput}`
+            const deliver = (attach?: UserMessage): boolean => {
+              // A file block or an image the line cannot place has no
+              // model-visible use here: report an error so the dispatching
+              // composer keeps the draft instead of silently dropping it.
+              if (imageAttachments.length !== attachments.length) return false
+              const binding = deps.bindAdmittedImages(gestureText, imageAttachments)
+              if (binding.unbound.length > 0) return false
+              deps.deliverUserText(gestureText, deps.working() ? 'steer' : 'followup', attach, binding.images)
+              return true
+            }
             // This registration is bound to this Channel; retained handlers
             // must never redirect another agent into its current session.
             if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
-            const tools = ctx.get('tools') as { get(name: string, scope?: unknown): unknown } | undefined
-            if (tools?.get('skill', invoker) !== undefined) {
+            // The `skill` tool's package also owns the `/name` gesture boundary;
+            // under a 0.2.3+ program root it counts only while its programs bind it.
+            if (toolOffered(ctx.get('tools'), 'skill', invoker)) {
               if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
-              deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup')
+              if (!deliver()) return { kind: 'error', text: t('skill-command-attachment-unsupported', { name }) }
               return { kind: 'success' }
             }
             const skill = await registryFor(invoker)?.get(name, { ...viewOptions(invoker), signal })
@@ -172,7 +287,7 @@ export function createSkillCatalog(
             // listener appends the body AFTER the admitted batch — the same
             // shape/order as dsh-tool-skill's gesture boundary (#842).
             const bodyMessage = createUserMessage({ content: [{ type: 'text', text: renderSkillContent(skill as never) }], source: { kind: 'skill-invocation', name, form: 'instructions' } })
-            deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup', bodyMessage)
+            if (!deliver(bodyMessage)) return { kind: 'error', text: t('skill-command-attachment-unsupported', { name }) }
             return { kind: 'success' }
           },
         }))
@@ -183,6 +298,8 @@ export function createSkillCatalog(
         refused.add(name)
         ctx.logger.warn(`skill commands: "${name}" not registrable%s: %o`, hasCommandErrorCode(mapped, 'DUPLICATE_CONTRIBUTION_ID') ? ' (DUPLICATE_CONTRIBUTION_ID)' : '', mapped)
         ctx.get('tuiEffectLedger')?.record({ operation: 'create', resource: { kind: 'command', id: name }, result: 'failed', errorCode: hasCommandErrorCode(mapped, 'DUPLICATE_CONTRIBUTION_ID') ? 'DUPLICATE_CONTRIBUTION_ID' : 'COMMAND_FAILED' }, ctx)
+      } finally {
+        registering.delete(name)
       }
     }
   }
@@ -190,6 +307,8 @@ export function createSkillCatalog(
     if (released) return
     released = true
     skillCommandSeq += 1
+    inflightSnapshot = undefined
+    lastCompleteSnapshot = undefined
     resetRetry()
     for (const entry of registrations.values()) entry.dispose()
     registrations.clear()
@@ -201,7 +320,12 @@ export function createSkillCatalog(
     const owned: Array<() => void> = [deps.owner.own(release)]
     try {
       owned.push(deps.owner.own(ctx.on('commands/change', refreshCommands)))
-      owned.push(deps.owner.own(ctx.on('skills/change', () => { refreshCommands(); void refreshSkillCommands() })))
+      owned.push(deps.owner.own(ctx.on('skills/change', () => {
+        inflightSnapshot = undefined
+        lastCompleteSnapshot = undefined
+        refreshCommands()
+        void refreshSkillCommands()
+      })))
       if (!deps.owner.current()) {
         for (const dispose of owned.reverse()) dispose()
         return
@@ -213,5 +337,5 @@ export function createSkillCatalog(
       throw error
     }
   }
-  return { start, release, refreshCommands, refreshSkillCommands, registryFor, viewOptions }
+  return { start, release, refreshCommands, refreshSkillCommands, registryFor, sharedRegistryFor, viewOptions }
 }

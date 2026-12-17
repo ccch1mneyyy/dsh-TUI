@@ -98,10 +98,10 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
 
 ## 上游契约
 
-- 校验版本线:主 `0.2.2-rc.5`,兼容 `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
+- 校验版本线:主 `0.3.0-rc.2`,兼容 `0.3.0-rc.1` / `0.3.0-alpha.1` / `0.2.2-rc.5` / `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
   (`src/dsh-adapter/contract.ts` 的 `UPSTREAM_VALIDATED_VERSIONS`;特性门控用
   `installedMeetsVersion(pkg, 'x.y.z-<alpha|beta|rc>.n')` 跨家族、跨预发布通道比较,老安装上优雅降级)
-- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
+- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
 - 白名单包:blessed list(harness 包按完整版本号校验,框架包 cordis/schemastery 按 major 校验)
 - 启动时:检测到 drift 打 warning;CI 上 `pnpm run verify:contract` 直接失败
 
@@ -116,7 +116,7 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
   进 blessed 清单。宿主 CLI `@deepseek-ai/dsh` **不是**依赖(它的依赖树是整个 CLI):
   `host-dsh.ts` 本地声明入口读取的 `profile-boot` 三个导出。运行期**不**从本包解析
   它们:入口按宿主 realpath 加载宿主自己的副本(profile 由宿主 dsh 安装、cordis 必须单实例),
-  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`
+  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2`
   (`dsh-home-paths` 沿用家族宽范围)。`cordis-plugin-loader` 只当 `unknown` 用,不声明 peer。
 - **能力探测**:`HOST_MODULES` 列出 8 个宿主模块与入口读取的每个导出。`loadHostDsh` 逐项检查,
   缺模块 / 缺导出即抛出点名原因,入口回退(DSH 内核交给 `dsh --profile`,Claude 内核无宿主解析)
@@ -171,7 +171,7 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 
 ## 升级流程
 
-- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.2.2-rc.5`,
+- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.3.0-rc.2`,
   CI `alpha-compat` lane 还对同版上游 tag 的固定 SHA 做源码类型与 patch 合成校验。
   三个源码校验脚本的期望版本从 `contract.ts` 读;上游 tag 晚于 npm 发布时,可在该 job 临时设
   `DSH_HARNESS_EXPECTED_VERSION` 指向上一个已推送的 tag,新 tag 推送后改钉其 SHA 并删掉覆盖。
@@ -194,7 +194,7 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 - 上游移除了 `dsh-invariants`，本包不再依赖它；保留 `./invariant` 兼容入口，仅在旧宿主提供服务时注册。
 - 复核 rc.2 的入口复刻面：退出、ready、环境加载、profile 组合与启动报告的整文件指纹与 alpha.5 相同；运行时解析重组仍由宿主 `PluginPackages` 与插件管理服务拥有。
 - rc.2 的 `web` 提供者选择改为 volatile Config；DSH channel 按服务 fiber 与已加载的插件 runtime 找到 `web` / `web-deepseek-api` / `web-search-deepseek` 的 Config owner，使用其实际 Loader 行 ID 映射到 TUI 表单，经现有 `settings.mutate` 保存。单个 API key 控件跟随当前搜索 API，通过宿主创建的不透明授权写入 DSH 凭据库；不暴露凭据变量名输入，不把密钥写入配置或回显，第三方字段仍不能覆盖宿主保留凭据。不重实现搜索、抓取或鉴权，旧宿主没有 API 分区时不暴露新增表单。
-- rc.2 的 `1017` 模型标记仅映射到官方两个 provider 的 Flash 展示名称，不修改目录对象、模型 ID 或请求路由。Web Slot、DOM 布局和终端查询缓存仍属于 Web 客户端。
+- 模型展示名按宿主 `LlmModelInfo.badge` 的本地化文本追加后缀（当前官方 Flash 为 `1214`，取代此前写死的 `1017`），宿主未报告 badge 时不加后缀，不修改目录对象、模型 ID 或请求路由。旧验证线（如 `0.2.1-rc.5` 及更早）的 `LlmModelInfo` 没有该字段，适配层按形状读取以兼容旧宿主。Web Slot、DOM 布局和终端查询缓存仍属于 Web 客户端。
 - 复核 rc.3：与本包相关的上游包 `lib/` 与 rc.2 逐字节相同（入口复刻面指纹不变），差异只在 web 客户端——`dsh-web-app` 的 patch 新增 `entry-customization` 行（TUI 不插入、不覆盖该行，patch 合成仍由 include 语义负责），`dsh-tool-cordis` 的 API 目录新增 `AnalyticsPreset` 与发信事件的 `is_new_session` / `agent_preset` 字段，TUI 不消费这两项。
 - 复核 rc.4 / rc.5：`@deepseek-ai/dsh` 依赖闭包的全部 296 个包（含 dev 树锁定的 213 个），按发布 tarball 与 rc.3 逐文件比对，除下列几项外只改了版本号；在装好的 rc.5 宿主上能力探测通过，入口复刻面指纹不变，`dsh-web-app` patch 的对比结果也不变。rc.4 把 ACP 模式下的诊断移出 stdout（`dsh-mcp-client` 对未声明 resources 能力的服务器直接返回空列表，`dsh-llm-deepseek-account` 的日志改走 `console.error`），并修了 `dsh-client-ui-conversation` 的 tab tooltip；rc.5 只改 web 客户端的思考内容显示（`dsh-client-ui-chat` 显示前剥掉开头的 `<signature>…</signature>`，body Slot 新增 `rawText`，`dsh-experimental-client-ui-cot-translation` 随之调整）。这些都是宿主或 web 客户端的包，TUI 不加载。
 
@@ -289,6 +289,125 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `{name,status,description?}`，任务 owner 用名字；`subagent/catalog` payload 升到 version 3
   （每个 child 带路径名，root 为 `lead`）。TUI 按 catalog 形状同时解析新旧 payload 并显示名字/
   描述/状态；含 v3 catalog 的会话旧版 DSH 打不开，发布说明提示共享会话库的进程一起升级。
+
+## 0.3.0-rc.2
+
+0.3.0 的第二个候选版本（`dsh-v0.3.0-rc.2`），此时 npm `latest` 与 `next` 都指向它。
+宿主 CLI 的 `engines.node` 仍是 `^24.22.3 || >=26.13.1`，框架包（cordis `4.2.0`、
+schemastery `3.20.0` 等）与 pi-ai（`^1.9.0`）不变。相对 rc.1 的适配面：
+
+- **Computer use 内置化**：`@deepseek-ai/dsh-cua-bundle` 及它的 bundle 行被移除，
+  CUA 改为 Web/Desktop 内置插件配置 `ui-cua.enabled`（`dsh-web-app` 新增 `cua.patch.yml`）。
+  `dsh-app-boot` 的 `loadProfileDirectory` 在读取 profile 时调用 `migrateCuaBundle`：把已选旧
+  bundle 的 profile 转成 `cordis.patch.yml` 里的 `ui-cua` 行/启用配置并移除旧依赖。TUI 不引用
+  CUA 行，patch 合成面与 web-app 的对比结果不变；独立入口调用宿主自己的
+  `profileBoot.prepareProfile`，迁移由宿主执行。`dsh-official-bundles` 的可见/可选 bundle
+  清单随之调整（`cua-mcp` 成为独立 profile bundle，`experimental-auto-review` 归入扩展组），
+  TUI 只按包名透传，不硬编码这些列表。
+- **`agent-loop.agents` 兼容**：`dsh-agent-loop` 把已废弃的 `agents` 配置从拒绝改为忽略
+  （falsy / 空数组静默，非空打一次警告），不再让旧 `cordis.patch.yml` 的 `agents: []` 拦截
+  启动。TUI 的 agent-loop 行在 0.2.3-alpha.4 及之后本就输出 `{}`，行为不变，只更新了注释。
+- **宿主复刻面**：`dsh-app-boot` 的 `src/index.ts`（含 `boot`）与 rc.1 完全相同；`lib/index.js`
+  指纹变化来自 `yaml` 从内联打包改为外部 import，以及新增的 profile 迁移模块。复核后仅重写
+  `host-replica.snapshot.json`，`host-dsh.ts` 无需改动。
+- **其余依赖变化**：TUI 依赖的 `dsh-agent-instructions`、`dsh-cordis-host-runner`、
+  `dsh-llm-pi-ai`、`dsh-session-projection`、`dsh-session-projection-cache`、`dsh-tools`、
+  `dsh-web-deepseek-api`、`dsh-base` 只有归档注释/文档更新；`dsh-llm-deepseek` 的模型列表日志
+  只在上报内容变化时输出（TUI 不消费该日志）；`dsh-timeline` 只改了 Web 客户端 bundle，
+  宿主 `timeline` 投影与 `ctx.timeline` 服务不变。
+- **在线整合包前提**：rc.2 成为 npm `latest` 后，ZIP 在线安装脚本与安装文档的 Node 检查改为
+  `^24.22.3 || >=26.13.1`（此前按 `latest=0.2.2` 只查 `>=24.9.0`）。Windows 离线安装器仍按
+  契约选最新兼容 RC（现在是 rc.2），随附 Node `24.24.0` 满足要求。
+
+## 0.3.0-rc.1
+
+0.3.0 的首个候选版本（`dsh-v0.3.0-rc.1`，npm `next` 标签；`latest` 仍是 `0.2.2-rc.5`）。
+相对 alpha.1 只有 21 个提交，适配层读取的接缝都没动：宿主复刻指纹逐字节相同，timeline 投影、
+pi-ai（`^1.9.0`）与 patch 合成面也不变。框架包从 alpha 转正：cordis `4.2.0`、schemastery `3.20.0`、
+loader/include/group `1.2.0`、timer `1.3.0`、cosmokit `1.10.0`。实验性 `dsh-client-ui-rewind` 与它的
+`rewind` Remote 被移除（TUI 的回溯走自己的分叉路径，不依赖它）。宿主 CLI 的 `engines.node` 仍是
+`^24.22.3 || >=26.13.1`。
+
+rc.1 是 0.3.0 线第一个 RC，Windows 离线安装器只捆绑 RC，于是开始选它：安装器构建改用 Node
+`24.24.0`，并且只捆绑 `engines.node` 接受所捆绑 Node 的引擎（与 `/update` 同一规则）。
+
+## 0.3.0-alpha.1 适配接缝
+
+上游把 0.2.3 列车改号为 0.3.0（`dsh-v0.3.0-alpha.1`）。npm `latest` / `next` 仍是
+`0.2.2-rc.5`，`alpha` 标签指向 0.3.0-alpha.1；宿主 CLI 的 `engines.node` 收紧为
+`^24.22.3 || >=26.13.1`。框架同步到 cordis `4.2.0-alpha.4`、schemastery `3.20.0-alpha.4`、
+loader/include/group `1.2.0-alpha.4`。
+
+- **会话拆分**：`dsh-session` 只剩类型与库函数（无默认导出、无 `Session` 值）；`Session`
+  类与 `ctx.sessions` 移到 `dsh-session-store`，用 `Session.fromData(data, { mode })` 构造，
+  `Session.create` / `Session.fromRestore` 删除；`ctx.sessionData` 由
+  `dsh-session-data-persisted` 提供，`dsh-session-projection` 改为注入 `sessionData`，状态
+  经数据服务的注册表折叠。`migrate/sessionize.ts` 按形状探测：旧宿主用 `Session.create`，
+  新宿主在 `ArraySessionData` 上绑定一个只建不存的分离 `sessionData` 服务。进程内组合的
+  校验脚本统一经 `scripts/lib/dsh-runtime.mjs` 取会话层、原生工具根与 AgentLoop 配置。
+- **投影读取**：注册表不再有 `checkpoint` / `restore`，`snapshot` 降为 `getProjections`
+  的弃用别名。`activity-store.ts` 的 `readProjections` 先用 `getProjections`、旧宿主回落
+  `snapshot`，三个投影 store 共用。变更流改为每个驱动事件（批次只在末尾）发一帧；TUI 的
+  订阅者只保留最新值，无需改动。
+- **工具根**：`dsh-tool-executor-native` 改名 `dsh-tool-registry-native`；`definitions()` /
+  `schemas()` / `resolve()` 删除，`getAll(scope)` / `get(name, scope)` 只返回所选根的条目，
+  PTC 根只列 `run_code`，宿主工具成为其程序绑定。PTC 注册表与其 `bindings(scope)` 无法从
+  `ctx.tools` 取到（根存在私有映射里），而 `setRoot()` 交给每个根的正是作用域所见的注册集
+  （dsh-tools 的 TS 私有 `registrations`）；`tool-scope.ts` 按形状读它：`toolOffered` 在程序根下
+  只认注册集解析得到的名字，能力探测 `toolPresent` 与技能目录（`skill` 已绑定时由它拥有
+  `/name` 手势，否则本地注入技能正文）都经它判断；`/mcp` 经 `registeredTools()` 列出注册集，
+  读不到时回落 `getAll()`、程序根下技能手势走本地注入。
+- **AgentLoop 配置**：0.2.3-alpha.4 起 AgentLoop 拒绝 `agents` 键；`cordis.patch.yml` 的
+  agent-loop 行按版本门表达式只在 0.2.3-alpha.3 及更早给出 `{ agents: [] }`。
+- **cordis 4.2 根上下文**：`ctx.root` 属性删除，根改存在 `Symbol.for('cordis.root')`。
+  `cordis-root.ts` 的 `rootContext()` 先读符号、再回落 `.root`，供 root 释放、插件宿主与
+  DeepSeek OAuth 使用。
+- **JSONL 持久化**：服务实例不再带 `name`，由子插件 `session-persistence-jsonl-service`
+  发布、父插件 `session-persistence-jsonl` 持有事件路由。`fresh-agent.ts` 改按 provider fiber
+  的父插件名识别；否则仅授权的新会话会被落盘并出现在续聊列表里。
+- **profile 组合**：`readProfilePatches` 读 `context.overlayPaths`，`host-dsh.ts` 同时给出
+  `overlays` 与 `overlayPaths`；宿主导出 `reportBundlePluginWarnings` 时调用它、
+  `dsh-home-paths` 导出 `dshPath` 时提供该服务。复刻指纹因 chunk 内容变化全部重写，复核后
+  入口逻辑只多了这两处。
+- **DeepSeek 认证**：新增 `dsh-deepseek-auth`（`ctx.deepseekAuth`），web 搜索/抓取提供者注入
+  它，账号服务提供 `resolveRequestCredential(endpoint)`。TUI 的密钥与账号写入仍经 settings 与
+  凭据库，没有新接缝；设置校验脚本按 `inject` 挂载它。
+- **子代理模型选择**：设置服务改为 volatile 配置，每次委派读 `allowedRoutes()`，不再写
+  `subagent/model-selection-policy` 事件，也不再注入 `sessions` / `sessionProjections`。
+  TUI 只经组行挂载官方服务，没有代码改动；校验脚本两种形态都认。
+- **重试与错误码**：工具参数不是 JSON 对象时上游报 `INVALID_TOOL_ARGUMENTS`（原
+  `MALFORMED_RESPONSE`），并把它列进默认可重试集。TUI 写入路由的重试策略
+  （`UPSTREAM_RETRYABLE_CODES`）同步加入该码；schema 接受任意码字符串，旧宿主不受影响。
+- **pi-ai 1.9.0**：OpenAI 直连登录要求应用提供设备 ID，TUI 一直传入持久化的
+  `getDeviceId`；llm-pi-ai profile 需要 `requestImageBudgetCount`（取上游默认 20）。新 catalog
+  里的 GitHub Copilot、Kimi、OpenRouter 等 OAuth 路由暂未进 `/provider` 列表。
+- **timeline 插件**（实验 bundle `@deepseek-ai/dsh-timeline`，进 `TUI_EXPERIMENTAL_BUNDLES`）：
+  投影 `timeline` 的 wire 是 `state.view`（`trees / annotations / activeTreeId / reports / error`，每次
+  变更换新身份）。`src/dsh-adapter/timeline.ts` 用会话投影 store 读它，`asTimelineView` 按形状收窄
+  （丢 task `history`，`timeShare` 读作 `weight`，坏任务整棵树丢、坏报告/留言单条丢），绑定、
+  `plugin-manager/changed` 与 `timeline` 服务出现时重读。写入经 `ctx.get('timeline', false)` 形状探测
+  `edit`：`ChannelUi.editTimeline` 照 web 客户端流程调用 `priority`、`control`（之后把请求作为消息
+  steer 进运行中的回合或排队，再写 `delivery`）、`annotate`（同样发消息）与 `remove`（会话忙时直接回
+  `busy`）；服务缺席回 `unavailable`，服务拒绝回 `failed`，从不抛。消息走 `input-delivery.ts` 的
+  `deliverGeneratedText`：与键入的消息同一条 FIFO、会话围栏与 `tui/input` 判定，但不读也不消费输入框暂存
+  的图片、IDE 选区与「Send to Chat」上下文，也不解析 `@` 引用；它返回会话是否真的接收，只有接收才记
+  `delivery: accepted` / `posted`，插件取消、handled、后端拒收或换会话都记 `unknown`（请求本身仍已保存）。
+  删除计划的忙碌提示与 Chat 拒绝回合中 `/timeline @文件` 导入共用 `WORKING_GATE_NOTICES.timeline`。
+  `timeline_tasks` 结果的 `meta.timeline` 回执渲染成进度卡（一个文本块、每项一行；null 回执与坏回执回落
+  通用卡）。不导入生产者包，类型都是 `channel-view.ts` 的本地窄类型；
+  `scripts/fixtures/dsh/timeline-0.3.0-alpha.1.wire.json` 是用上游投影定义折出的真实 wire。`/timeline`
+  仍由上游注册表命令处理，TUI 只在成功后打开 `task-timeline` 面板。面板只在投影有内容时注册，它不是分栏
+  的活动面板时由输入框上方的一行进度代替。退役或缺失父任务下的存活任务与上游 `measureAll` 一致：不显示、
+  不计数、不计进度。
+- **执行主机**：`dsh-working-directory` 的 `workingDirectoryHost` 投影（`{ id, cwd } | null`）由
+  `src/dsh-adapter/execution-host.ts` 读，非空时信息栏「会话」组多一行「执行主机」；与时间线一样在
+  `plugin-manager/changed` 时重读，关掉 bundle 后这一行随之消失。
+- **其余**：loaded-context 的 `systemUpdates` 给空列表；`/update` 只在注册表里当前 Node 满足
+  `engines.node` 的版本中选引擎目标，Node 24.22.3 以下的用户停在 0.2.2-rc.5。exec-host 改名、
+  会话面板 activities、Office→Document 改名、`working-directory-context` 拆分与
+  `apply_patch` 默认开启都不涉及 TUI 代码。
+- **Windows 上的宿主契约**：`verify-host-contract.ts` 第 4 节依赖 POSIX 的 `dsh` 链接，Windows
+  上只能跳过该节运行；完整检查在 Linux CI 上跑。
 
 ## 0.2.2-rc.5 适配接缝
 

@@ -223,19 +223,45 @@ const YELLOW_FG_CODE: AnsiCode = {
 }
 
 /**
+ * Pack layout gives styleId 15 bits (`word1[31:17]`), and bit 0 encodes
+ * whether the style has a visible effect on space characters, leaving 14 bits
+ * for rawId (`0..16,383`).
+ */
+export const MAX_STYLE_POOL_SIZE = 1 << 14
+
+/**
+ * Compact `StylePool` between frames once its entry count reaches this
+ * high-water mark, preserving generous headroom below `MAX_STYLE_POOL_SIZE`.
+ */
+export const STYLE_POOL_COMPACT_THRESHOLD = 1 << 13
+
+/**
  * Pool of interned ANSI style stacks. Each style maps to an ID whose bit 0
  * encodes whether the style is visible on space characters; IDs are valid
- * across all screens sharing this pool.
+ * across all screens sharing this pool until {@link compact} advances
+ * {@link generation}.
  */
 export class StylePool {
   private ids = new Map<string, number>()
   private styles: AnsiCode[][] = []
+  private keys: string[] = []
   private transitionCache = new Map<number, string>()
+  private _generation = 0
   /** Style ID of the empty style stack, used as the empty-cell style. */
   readonly none: number
 
   constructor() {
     this.none = this.intern([])
+  }
+
+  /** Number of currently interned style entries (including `none`). */
+  get size(): number {
+    return this.styles.length
+  }
+
+  /** Monotonic counter bumped on every {@link compact} so caches invalidate. */
+  get generation(): number {
+    return this._generation
   }
 
   /**
@@ -255,14 +281,110 @@ export class StylePool {
   private internWithKey(styles: AnsiCode[], key: string): number {
     let id = this.ids.get(key)
     if (id === undefined) {
+      // Never emit rawId >= MAX_STYLE_POOL_SIZE: shifting left by STYLE_SHIFT
+      // would truncate the high bits and silently alias onto an unrelated
+      // style (e.g. 0). Inter-frame compact() reclaims unused entries well
+      // before this ceiling; this guard protects extreme single-frame bursts.
+      if (this.styles.length >= MAX_STYLE_POOL_SIZE) {
+        return this.none
+      }
       const rawId = this.styles.length
       this.styles.push(styles.length === 0 ? [] : styles)
+      this.keys.push(key)
       id =
         (rawId << 1) |
         (styles.length > 0 && hasVisibleSpaceEffect(styles) ? 1 : 0)
       this.ids.set(key, id)
     }
     return id
+  }
+
+  /**
+   * Reclaim styles not referenced by any cell in `screens`, rewriting those
+   * screens' packed `styleId` fields in place and bumping {@link generation}
+   * so external caches (such as Output's charCache / packedLines) invalidate.
+   * Preserves `shadedBaseIds` provenance so blitted shaded cells stay shaded
+   * once instead of double-shading on the next frame.
+   */
+  compact(screens: readonly (Screen | undefined)[]): void {
+    const oldStyles = this.styles
+    const oldKeys = this.keys
+    const oldShadedBaseIds = this.shadedBaseIds
+
+    const remap = new Map<number, number>()
+    remap.set(this.none, this.none)
+
+    const newIds = new Map<string, number>()
+    const newStyles: AnsiCode[][] = [[]]
+    const newKeys: string[] = ['']
+    const newShadedBaseIds = new Map<number, number>()
+    newIds.set('', this.none)
+
+    const internRebuilt = (codes: AnsiCode[], key: string): number => {
+      const existing = newIds.get(key)
+      if (existing !== undefined) return existing
+      if (newStyles.length >= MAX_STYLE_POOL_SIZE) return this.none
+      const rawId = newStyles.length
+      newStyles.push(codes)
+      newKeys.push(key)
+      const id =
+        (rawId << 1) |
+        (codes.length > 0 && hasVisibleSpaceEffect(codes) ? 1 : 0)
+      newIds.set(key, id)
+      return id
+    }
+
+    const keep = (oldId: number): number => {
+      const mapped = remap.get(oldId)
+      if (mapped !== undefined) return mapped
+      const rawId = oldId >>> 1
+      const codes = oldStyles[rawId]
+      if (codes === undefined || codes.length === 0) {
+        remap.set(oldId, this.none)
+        return this.none
+      }
+      const oldBase = oldShadedBaseIds.get(oldId)
+      if (oldBase !== undefined && oldBase !== oldId) {
+        const newBase = keep(oldBase)
+        const key = `shade:${newBase}:${codes.map(c => c.code).join('\0')}`
+        const newId = internRebuilt(codes, key)
+        if (newId !== this.none) newShadedBaseIds.set(newId, newBase)
+        remap.set(oldId, newId)
+        return newId
+      }
+      const key = oldKeys[rawId] ?? codes.map(c => c.code).join('\0')
+      const newId = internRebuilt(codes, key)
+      remap.set(oldId, newId)
+      return newId
+    }
+
+    for (const screen of screens) {
+      if (screen === undefined) continue
+      const size = screen.width * screen.height
+      const cells = screen.cells
+      for (let ci = 0; ci < size << 1; ci += 2) {
+        const word1 = cells[ci + 1]!
+        const oldStyleId = word1 >>> STYLE_SHIFT
+        if (oldStyleId === 0) continue
+        const newStyleId = keep(oldStyleId)
+        if (newStyleId !== oldStyleId) {
+          const hid = (word1 >>> HYPERLINK_SHIFT) & HYPERLINK_MASK
+          const width = word1 & WIDTH_MASK
+          cells[ci + 1] = packWord1(newStyleId, hid, width)
+        }
+      }
+    }
+
+    this.ids = newIds
+    this.styles = newStyles
+    this.keys = newKeys
+    this.shadedBaseIds = newShadedBaseIds
+    this.transitionCache.clear()
+    this.inverseCache.clear()
+    this.currentMatchCache.clear()
+    this.dimCache.clear()
+    this.selectionBgCache.clear()
+    this._generation += 1
   }
 
   /**
@@ -419,8 +541,13 @@ export class StylePool {
       // rgb(200,200,200) and independently painted rgb(100,100,100).
       // Including the source also preserves it when two shades coincide.
       id = this.internWithKey(codes, `shade:${baseId}:${codes.map(c => c.code).join('\0')}`)
-      this.shadedBaseIds.set(id, baseId)
-      this.dimCache.set(baseId, id)
+      // An overflowed intern returns `none` without registering a style.
+      // Recording that as 0's shade would rewrite every subsequent
+      // withDim(0) to the overflowing source and lose the cached faint.
+      if (id !== this.none) {
+        this.shadedBaseIds.set(id, baseId)
+        this.dimCache.set(baseId, id)
+      }
     }
     return id
   }

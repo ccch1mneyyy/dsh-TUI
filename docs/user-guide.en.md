@@ -30,7 +30,7 @@ dsh-tui
 - `dsh-tui safe`: safe mode — read-only environment view, lists profile plugins, suggests fixes, and can create a clean rescue profile (see §5.5).
 - `dsh --profile dsh-tui`: manual launch, equivalent to `dsh-tui` (`/update` only works this way).
 - The `deepseek-official` route needs `DEEPSEEK_API_KEY`; on DSH 0.2.0-rc.1+ the standard profile can use the separate `deepseek-account` browser-authorization route. Other supported subscriptions use built-in OAuth sign-in. Run `/doctor` to check the environment.
-- Primary verified dsh engine version: `0.2.2-rc.5`. See `ADAPTER.md` for compatibility lines; versions outside that list show a drift note and the command to align on the logo page.
+- Primary verified dsh engine version: `0.3.0-rc.2` (npm `latest` / `next` tags; needs Node.js `^24.22.3 || >=26.13.1`; `0.2.2-rc.5` stays supported). See `ADAPTER.md` for compatibility lines; versions outside that list show a drift note and the command to align on the logo page.
 - If the logo page shows a ⚠ version-drift warning, align the dsh engine:
   `npm i -g @deepseek-ai/dsh@<版本>`
 
@@ -230,7 +230,7 @@ A "History only" row offers edit and new here; rename and remove apply only to r
 - `←/→` previous / next; bottom-button zoom: `适应`/`100%`/`200%`/`400%`/`800%`;
   drag or wheel to pan.
 - `Esc`/`Ctrl+C`/`Enter` or click outside to close.
-- The bottom 「打开原图」opens the original file in the system viewer.
+- Press `o` or click the bottom "Open original" row to open the original file in the system viewer. When terminal graphics are unavailable, the preview stays compact with the local path and `o` shortcut.
 
 **IDE selection** (VS Code companion extension `dsh-tui-vscode`, needs ≥ 0.7.0)
 
@@ -309,6 +309,20 @@ one-column seam between the two surfaces.
   `trajectory` (the session's wake band + ledger + inspector: ↑/↓ select, Enter expands, Tab
   switches to the hotspot view — ←/→ always stay the host's panel-cycling keys), `workspace`
   (working-directory overview; Enter opens the full workspace home), `btw` (follow-up threads, also opened by `/btw`).
+- **Task timeline** (`task-timeline`, DSH only): appears while the session has a plan from the experimental
+  `@deepseek-ai/dsh-timeline` plugin (enable it in the `plugins` panel or `/plugin`) and goes away with it; a
+  successful `/timeline` opens it. Header: plan selector (◆ the plan the agent is using, `t`/`T` switch plans),
+  weighted progress bar (done / active / blocked / pending) with leaves done, `Tasks · Reports n` tabs (`Tab`).
+  Tasks: `○` pending, `●` active, `‖` paused, `⊘` blocked, `✓` done, with own priority and percent; `Enter` shows
+  steps, weight, time left, inherited priority, the latest note, details, the last pause/resume request and
+  discussions. Actions (sent to the plugin's own service, results as notifications): `p` then `0`–`3`/`x`
+  priority, `Space` asks the agent to pause or continue the task (on "Whole plan": the plan), `a` leaves a note
+  (also on a report; up to 4000 characters, `Ctrl+V` pastes; the editor stays open until the note is saved),
+  `d` twice removes the plan (only while the agent is idle, like importing one with `/timeline @file`).
+  `PgUp`/`PgDn` page through a long focused task or report before moving on. Reports group by level with
+  progress, open questions and things you can do. Without the panel on screen (narrow terminal, inline mode,
+  another panel active) a one-row progress strip sits above the input. With an explicit `sidePanel.panels`
+  list, tick `task-timeline` to show it.
 - **Pet (companion) details**: the pet sits at the BOTTOM of the panel with a status area above
   it (mood · subagent/session counts · current animation). Interactions: clicking its left/right
   half pokes it (poke-left/right), three rapid clicks tickle it, **holding and dragging walks it
@@ -333,7 +347,7 @@ one-column seam between the two surfaces.
 | `/panel toggle` | Really open / really close (closing returns focus to the chat) |
 | `/panel focus` | Open and focus the panel |
 | `/panel zoom` | Open and zoom the active panel |
-| `/panel <id>` | Open a panel by id: `todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion` (completion lists the enabled ids) |
+| `/panel <id>` | Open a panel by id: `todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion`, plus `task-timeline` while a timeline exists (completion lists the enabled ids) |
 
 - Views that used to be full-screen-only now also live in the sidebar: with the split up and the
   matching panel enabled, `Ctrl+T` / `/trace` open the trajectory panel and `/home` opens the
@@ -370,6 +384,7 @@ The command menu = built-in commands (aliases included) + DSH registry commands 
 | `/clear` | none | clear the current session view (reset expand/selection state) |
 | `/compact` | none | compact session history (prompts when nothing to compact) |
 | `/export` | none | export the session as Markdown to the project the session opened in (an Agent `working_directory` cd does not move it) |
+| `/copy` | `[N]` | copy the latest assistant reply (raw Markdown) to the clipboard; `N` = Nth-latest reply (1 = latest, default 1); refused while the reply is still streaming, and asks for `/export` when a folded reply cannot be restored |
 | `/btw` | `<问题>` | side question: single turn, no tools, doesn't interrupt the main turn, not written to history |
 | `/trace` | none | open the trace scene (same as `Ctrl+T`) |
 | `/rewind` | none | rewind selector (same as double-press Esc on empty input); **a running turn is cancelled first** |
@@ -655,6 +670,7 @@ Common items below, full list on the /settings screen. Most topics (**Appearance
 | minimal | Minimal UI (default off): hide the header splash, emoji glyphs and decorative colors, and trim the footer to model + cwd; code highlight and tool colors stay. **An interface switch** with no effect on model capability — do not confuse it with the kernel Minimal agent preset in `/preset` |
 | terminalImages | terminal image preview (default on, needs terminal support); takes effect after `/restart`. Off shows text only and skips preview decode, sending images to the model is unaffected |
 | imageBacking | image backing (default `transparent`, same **Rendering** topic as the row above): what sits behind chat photos and illustrations. Transparent paints only the pixels of the image itself — the terminal background or wallpaper shows at anti-aliased edges and transparent corners; Terminal colour composites onto the terminal background for smooth soft edges. Applies immediately |
+| imageTextFallback | character-cell image thumbnails (default on, same **Rendering** topic): render transcript thumbnails as colored half-block characters when terminal graphics are unavailable (default tmux, inline layout, or terminals without Kitty/Sixel). Off shows only `[Image · name]` without decoding pixels; colorless terminals stay label-only and `DSH_TUI_IMAGE_TEXT_FALLBACK=0` forces it off. Applies immediately |
 | codeFrameStyle | code-frame shape (default `light`): `light` uses an open left rail; `full` adds a continuous right wall and bottom edge. Very narrow terminals show a plain code fence. Applies immediately |
 | whale | Header artwork (default on). With the artwork off, the chat title can still animate. To hide the whole header, enable `minimal` above. |
 | whaleIdle | whale welcome idle animation (default on): fin/tail/blink, sleeps with Z after 10 s idle; click for a heart. Freezes after the first task |
@@ -706,10 +722,12 @@ plus the startup-level `effort` key.
 - Terminal.app: use Ctrl.
 - VS Code: install the companion extension `dsh-tui-vscode` (gets the **IDE selection channel**, needs ≥ 0.7.0).
 - Or run `dsh-tui` directly in the integrated terminal.
-- **Images**: thumbnails and full preview need Kitty graphics or Sixel (auto-detected, Kitty preferred).
+- **Images**: thumbnails and full preview use Kitty graphics or Sixel (auto-detected, Kitty preferred).
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` overrides the protocol.
-- `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces preview off.
-  - tmux/screen, non-TTY, and accessibility mode show text only; sending images to the model is unaffected.
+  - In color terminals where graphics cannot paint (default tmux, GNU screen, the inline layout, terminals without Kitty/Sixel, or `DSH_TUI_IMAGE_PROTOCOL=none`), transcript thumbnails render as colored half-block cells (`▀`, two pixels per cell) with the image name below; colorless terminals (`FORCE_COLOR=0`, `TERM=dumb`) keep the plain `[Image · name]` label without decoding pixels. The modal preview card stays compact with the path and an `o` shortcut to open in the system viewer. Turn off via `/settings` (`imageTextFallback`) or force off with `DSH_TUI_IMAGE_TEXT_FALLBACK=0`.
+  - If both tmux and the outer terminal support Sixel, set `DSH_TUI_IMAGE_PROTOCOL=sixel` to enable Sixel previews.
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces previews off, half-block cells included.
+  - Non-TTY sessions and accessibility mode show text only; sending images to the model is unaffected.
 - **Pasting clipboard images (Ctrl+V / Alt+V)**: on Linux one of `wl-paste` (wl-clipboard), `xclip` or `xsel` is required.
   - WSL: WSLg exposes a Windows bitmap as `image/bmp`; dsh-tui converts it to PNG before attaching.
   - When those tools find nothing, it falls back to `powershell.exe` (needs Windows interop) to read the
@@ -754,7 +772,7 @@ When dsh exits unexpectedly, safe mode gives a **read-only** environment diagnos
 **Common environment variables**:
 
 - `DSH_TUI_LANG`, `DSH_TUI_THEME`, `DSH_TUI_PRESET`, `DSH_TUI_PERSONA`
-- `DSH_TUI_DISABLE_MOUSE`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`, `DSH_TUI_IMAGE_PROTOCOL`,
+- `DSH_TUI_DISABLE_MOUSE`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`, `DSH_TUI_IMAGE_PROTOCOL`, `DSH_TUI_IMAGE_TEXT_FALLBACK`,
   `DSH_TUI_ACCESSIBILITY` (accessibility: no animation/graphics preview)
 - `DSH_TUI_RESUME_SESSION`, `DSH_TUI_WORKSPACE_TARGET`, `DSH_TUI_SESSION_ROOT`, `DSH_TUI_DEBUG`,
   `DSH_TUI_RENDER_LOG` (frame capture)

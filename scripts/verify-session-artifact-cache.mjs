@@ -53,7 +53,7 @@ fs.readSync = (fd, buffer, offset, length, position) => {
 syncBuiltinESMExports()
 
 const { Context } = await import('@deepseek-ai/cordis')
-const { default: SessionStore } = await import('@deepseek-ai/dsh-session')
+const { sessionLayer } = await import('./lib/dsh-runtime.mjs')
 const JsonlModule = await import('@deepseek-ai/dsh-session-persistence-jsonl')
 const Jsonl = 'default' in JsonlModule ? JsonlModule.default : JsonlModule
 const { listSummaries } = await import('../lib/types/dsh-adapter/sessions/list.js')
@@ -130,10 +130,10 @@ function rewriteIndex(mutate) {
 
 let rows = []
 let fork
-let storeFork
+let storeForks = []
 try {
   const ctx = new Context()
-  storeFork = ctx.plugin(SessionStore)
+  storeForks = sessionLayer().map(plugin => ctx.plugin(plugin))
   fork = ctx.plugin(Jsonl, { root, compression: 'zstd' })
   await (fork?.await ? fork.await() : fork)
   const source = ctx.get('sessionPersistence')
@@ -257,7 +257,7 @@ try {
   fs.openSync = realOpenSync
   fs.readSync = realReadSync
   syncBuiltinESMExports()
-  for (const plugin of [fork, storeFork]) {
+  for (const plugin of [fork, ...storeForks.reverse()]) {
     try { await plugin?.dispose?.() } catch { /* teardown is best effort */ }
   }
   fs.rmSync(root, { recursive: true, force: true })

@@ -15,13 +15,15 @@
  * - an engine failure is non-fatal when the current combination is still in
  *   range, and a blocked plan (new TUI + engine outside its line) never starts
  *   an installer nor restarts;
- * - the offline/idle and disabled paths degrade without inventing versions.
+ * - the offline/idle and disabled paths degrade without inventing versions;
+ *   engines.node never steers an older Node to an engine it cannot start
+ *   (offline repair command, "needs Node <range>" instead of "wait").
  *
  * Run after a build: node scripts/verify-update-host.mjs
  * No network, no real profile, no real global prefix.
  */
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -275,6 +277,13 @@ function installFakeRegistry(routes) {
     }
     return new Response('not found', { status: 404 })
   }
+}
+
+/** Run `fn` as if this process were Node `version` (engines.node checks). */
+function withNode(version, fn) {
+  const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'node')
+  Object.defineProperty(process.versions, 'node', { ...descriptor, value: version })
+  return Promise.resolve().then(fn).finally(() => Object.defineProperty(process.versions, 'node', descriptor))
 }
 
 function withEnv(overrides, fn) {
@@ -994,6 +1003,112 @@ try {
       !existsSync(fakeDsh.marker) && readCalls(npmOk.calls).length === callsBeforeLauncher)
     check('execute: the global launcher manifest now matches the profile',
       JSON.parse(readFileSync(join(launcherDir, 'package.json'), 'utf8')).version === repoVersion)
+    const repoPatchBytes = readFileSync(new URL('../cordis.patch.yml', import.meta.url))
+    check('execute: the global launcher cordis.patch.yml now matches the profile (#2218)',
+      readFileSync(join(launcherDir, 'cordis.patch.yml')).equals(repoPatchBytes))
+
+    // #2218: a half-updated npm global launcher (same version as profile, stale
+    // cordis.patch.yml) is planned for copy and self-healed by updateTui.
+    const stalePatchBytes = Buffer.from('- name: "@deepseek-ai/dsh-agent-loop"\n  config:\n    agents: []\n')
+    writeFileSync(join(launcherDir, 'cordis.patch.yml'), stalePatchBytes)
+    const oldTime = new Date('2020-01-01T00:00:00Z')
+    utimesSync(join(launcherDir, 'cordis.patch.yml'), oldTime, oldTime)
+    const staleLauncherEnv = { ...launcherEnv, DSH_TUI_LAUNCHER_VERSION: repoVersion }
+    const stalePlan = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: staleLauncherEnv,
+    })
+    check('plan (#2218): same-version npm launcher with stale cordis.patch.yml plans copy',
+      stalePlan.tui.kind === 'latest'
+        && stalePlan.launcher.kind === 'copy'
+        && stalePlan.launcher.from === repoVersion
+        && stalePlan.launcher.version === repoVersion
+        && update.updatePlanState(stalePlan) === 'ready'
+        && update.updatePlanLayers(stalePlan).includes(`launcher ${repoVersion}`),
+      JSON.stringify({ launcher: stalePlan.launcher, state: update.updatePlanState(stalePlan), layers: update.updatePlanLayers(stalePlan) }))
+    process.env.DSH_TUI_LAUNCHER_VERSION = repoVersion
+    const stalePatchOutcome = await update.updateTui('fixture-profile', stalePlan)
+    check('execute (#2218): same-version stale cordis.patch.yml is repaired without reinstalling TUI or host',
+      stalePatchOutcome.code === 0
+        && stalePatchOutcome.launcher?.kind === 'copied'
+        && readFileSync(join(launcherDir, 'cordis.patch.yml')).equals(repoPatchBytes),
+      JSON.stringify(stalePatchOutcome))
+    const settledAfterStale = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: staleLauncherEnv,
+    })
+    check('plan (#2218): once cordis.patch.yml is synced, launcher plan settles to aligned',
+      settledAfterStale.launcher.kind === 'none' && settledAfterStale.launcher.reason === 'aligned',
+      JSON.stringify(settledAfterStale.launcher))
+
+    // #2218: a same-version pnpm global launcher has the same stale-patch
+    // problem, but its store files must only be repaired by pnpm itself.
+    {
+      const tuiPackageName = '@deepseek-harness-tui/dsh-tui'
+      const pnpmHome = join(root, 'pnpm-launcher-home')
+      const pnpmGroup = join(pnpmHome, 'global', '5')
+      const pnpmLauncherPkg = join(pnpmGroup, 'node_modules', ...tuiPackageName.split('/'))
+      mkdirSync(join(pnpmLauncherPkg, 'bin'), { recursive: true })
+      writeFileSync(join(pnpmGroup, 'package.json'), JSON.stringify({
+        dependencies: { [tuiPackageName]: repoVersion },
+      }))
+      writeFileSync(join(pnpmLauncherPkg, 'package.json'), JSON.stringify({
+        name: tuiPackageName,
+        version: repoVersion,
+        type: 'module',
+        dsh: { bundle: { patch: './cordis.patch.yml' } },
+      }))
+      writeFileSync(join(pnpmLauncherPkg, 'bin', 'dsh-tui.js'), readFileSync(new URL('../bin/dsh-tui.js', import.meta.url)))
+      writeFileSync(join(pnpmLauncherPkg, 'cordis.patch.yml'), stalePatchBytes)
+      utimesSync(join(pnpmLauncherPkg, 'cordis.patch.yml'), oldTime, oldTime)
+      const noopBin = join(root, 'pnpm-launcher-noop')
+      mkdirSync(noopBin, { recursive: true })
+      const noopCalls = join(noopBin, 'calls.jsonl')
+      writeFileSync(join(noopBin, 'fake-pnpm.mjs'), `
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+appendFileSync(join(${JSON.stringify(noopBin)}, 'calls.jsonl'), JSON.stringify({
+  args: process.argv.slice(2),
+  pnpmHome: process.env.PNPM_HOME ?? null,
+}) + '\\n')
+`)
+      if (process.platform === 'win32') {
+        writeFileSync(join(noopBin, 'pnpm.cmd'), '@echo off\r\nnode "%~dp0fake-pnpm.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n')
+      } else {
+        writeFileSync(join(noopBin, 'pnpm'), `#!/bin/sh\nexec node ${JSON.stringify(join(noopBin, 'fake-pnpm.mjs'))} "$@"\n`)
+        chmodSync(join(noopBin, 'pnpm'), 0o755)
+      }
+      // Override only the pnpm resolution: the fake pnpm must be first in PATH
+      // and PNPM_HOME must name its home. Everything else stays inherited
+      // because the Windows installer supervisor starts PowerShell and
+      // compiles its C# helper on the way in; a hand-picked minimal env made
+      // that startup miss the 30s job-ownership deadline on windows-latest.
+      const pathKey = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
+      const pnpmLauncherEnv = {
+        ...process.env,
+        [pathKey]: `${noopBin}${delimiter}${PATH_BACKUP}`,
+        PNPM_HOME: pnpmHome,
+        DSH_TUI_LAUNCHER_PATH: join(pnpmLauncherPkg, 'bin', 'dsh-tui.js'),
+        DSH_TUI_LAUNCHER_VERSION: repoVersion,
+      }
+      const pnpmLauncherPlan = await update.resolveUpdatePlan({
+        hostPackageDir: host14b.packageDir, installedHost: '0.2.1-rc.5', env: pnpmLauncherEnv,
+      })
+      check('plan (#2218): same-version pnpm stale patch plans pnpm add -g, not aligned',
+        pnpmLauncherPlan.tui.kind === 'latest'
+          && pnpmLauncherPlan.launcher.kind === 'install'
+          && pnpmLauncherPlan.launcher.from === repoVersion
+          && pnpmLauncherPlan.launcher.command.file === 'pnpm'
+          && pnpmLauncherPlan.launcher.command.args.includes(`${tuiPackageName}@${repoVersion}`),
+        JSON.stringify(pnpmLauncherPlan.launcher))
+      const pnpmLauncherOutcome = await update.alignGlobalLauncher(repoVersion, { env: pnpmLauncherEnv })
+      const pnpmLauncherCalls = existsSync(noopCalls)
+        ? readFileSync(noopCalls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+        : []
+      check('execute (#2218): pnpm same-version drift runs pnpm add -g through the owning home',
+        pnpmLauncherOutcome.kind === 'installed'
+          && pnpmLauncherCalls.some(call => call.pnpmHome === pnpmHome
+            && call.args.includes(`${tuiPackageName}@${repoVersion}`)),
+        JSON.stringify({ outcome: pnpmLauncherOutcome, calls: pnpmLauncherCalls }))
+    }
     delete process.env.DSH_TUI_LAUNCHER_PATH
     delete process.env.DSH_TUI_LAUNCHER_VERSION
 
@@ -1095,9 +1210,13 @@ try {
       process.env.PATH = `${r5HostBin}${delimiter}${npmOk.bin}${delimiter}${dirname(process.execPath)}`
       rmSync(r5LauncherBin, { recursive: true })
       writeFileSync(r5LauncherBin, '// old launcher\n')
+      writeFileSync(join(r5LauncherDir, 'cordis.patch.yml'), stalePatchBytes)
+      utimesSync(join(r5LauncherDir, 'cordis.patch.yml'), oldTime, oldTime)
       const aligned = await update.updateTui('fixture-profile', r5Plan)
       check('R5: a successfully aligned launcher keeps an engine advance restartable',
         aligned.code === 0 && aligned.host?.verified === true && aligned.launcher?.kind === 'copied', JSON.stringify(aligned))
+      check('R5 (#2218): shared-prefix engine advance also syncs global cordis.patch.yml',
+        readFileSync(join(r5LauncherDir, 'cordis.patch.yml')).equals(repoPatchBytes))
     })
 
     // ---- 7. TUI update whose engine line cannot be installed is blocked ----
@@ -1176,6 +1295,110 @@ try {
     check('execute: the newer-engine refusal opens no installer and moves no TUI', aheadOutcome.code === 1
       && !existsSync(fakeDsh.marker), JSON.stringify({ code: aheadOutcome.code }))
 
+    // A release whose engines.node excludes the running Node is never the
+    // target, even inside the line (0.3.0-alpha.1 needs a newer Node 24 than
+    // 0.2.2): the plan settles on the newest version this Node can run.
+    installFakeRegistry({
+      '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },
+      '/@deepseek-harness-tui/dsh-tui/9.9.9': { version: '9.9.9', peerDependencies: { '@deepseek-ai/dsh-app-boot': '0.2.1-rc.5 || 0.2.1-rc.6 || 0.2.2-rc.2' } },
+      '/@deepseek-ai/dsh': { versions: {
+        '0.2.1-rc.5': {},
+        '0.2.1-rc.6': { engines: { node: '>=' + process.versions.node } },
+        '0.2.2-rc.2': { engines: { node: '>=999.0.0' } },
+      } },
+    })
+    const nodeBound = await update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir,
+      installedHost: '0.2.1-rc.5',
+      env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+    })
+    check('plan: an engine release this Node cannot run is never the install target',
+      nodeBound.host.kind === 'install' && nodeBound.host.to === '0.2.1-rc.6',
+      JSON.stringify(nodeBound.host))
+
+    // Every in-line release is published but only for a newer Node (0.3.0-alpha.1
+    // on Node 24.16): still blocked, but the refusal names the Node range —
+    // waiting for a release cannot help — and prints no install command.
+    const NODE_RANGE = '^24.22.3 || >=26.13.1'
+    const newerNodeOnly = {
+      '/@deepseek-ai/dsh': { versions: {
+        '0.2.2-rc.5': { engines: { node: '>=24.9.0' } },
+        '0.3.0-alpha.1': { engines: { node: NODE_RANGE } },
+      } },
+    }
+    installFakeRegistry({
+      '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },
+      '/@deepseek-harness-tui/dsh-tui/9.9.9': { version: '9.9.9', peerDependencies: { '@deepseek-ai/dsh-app-boot': '0.3.0-alpha.1' } },
+      ...newerNodeOnly,
+    })
+    await withNode('24.16.0', async () => {
+      const plan = await update.resolveUpdatePlan({
+        hostPackageDir: host14b.packageDir,
+        installedHost: '0.2.2-rc.5',
+        env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+      })
+      check('plan: a line published only for a newer Node is node-unsupported, not no-version',
+        plan.blocked === true && plan.host.kind === 'unavailable' && plan.host.reason === 'node-unsupported'
+          && plan.host.node === NODE_RANGE && plan.host.to === '0.3.0-alpha.1' && plan.host.manual.length === 0,
+        JSON.stringify(plan.host))
+      const report = update.blockedUpdateMessages(plan).report
+      check('plan: that refusal asks for a Node upgrade to the range, not a wait or an install',
+        report.includes(NODE_RANGE) && report.includes('24.16.0')
+          && (report.includes('Upgrade Node') || report.includes('升级到'))
+          && !report.includes('not published yet') && !report.includes('尚未发布')
+          && !report.includes('npm install'),
+        report)
+    })
+    // The same split on an idle plan (TUI current): reported, never "aligned".
+    installFakeRegistry({ '/@deepseek-harness-tui/dsh-tui/latest': { version: repoVersion }, ...newerNodeOnly })
+    await withNode('22.22.2', async () => {
+      const plan = await update.resolveUpdatePlan({
+        hostPackageDir: host14b.packageDir,
+        installedHost: '0.2.1-rc.5',
+        env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+      })
+      check('plan: TUI current + only newer-Node engines is idle and names the Node range',
+        update.updatePlanState(plan) === 'idle' && plan.host.kind === 'unavailable' && plan.host.reason === 'node-unsupported'
+          && update.describeHostStepReason(plan.host).includes(NODE_RANGE),
+        `${update.updatePlanState(plan)} :: ${JSON.stringify(plan.host)}`)
+    })
+
+    // Offline the registry cannot say which releases this Node runs; the
+    // contract's mirror of engines.node keeps the repair command on one that
+    // starts (0.2.2-rc.5 on Node 24.16), and with none in the line the step
+    // asks for a Node upgrade instead of printing an install.
+    const offlineEngine = range => installFakeRegistry({
+      '/@deepseek-harness-tui/dsh-tui/latest': { version: '9.9.9' },
+      '/@deepseek-harness-tui/dsh-tui/9.9.9': { version: '9.9.9', peerDependencies: { '@deepseek-ai/dsh-app-boot': range } },
+    })
+    const offlinePlan = () => update.resolveUpdatePlan({
+      hostPackageDir: host14b.packageDir,
+      installedHost: '0.2.1-rc.4',
+      env: { ...process.env, DSH_TUI_LAUNCHER_PATH: undefined },
+    })
+    offlineEngine('0.2.2-rc.5 || 0.3.0-alpha.1')
+    for (const [node, target] of [['24.16.0', '0.2.2-rc.5'], ['24.22.3', '0.3.0-alpha.1']]) {
+      await withNode(node, async () => {
+        const plan = await offlinePlan()
+        const report = update.blockedUpdateMessages(plan).report
+        check(`plan: offline repair on Node ${node} names the newest engine it starts (${target})`,
+          plan.blocked === true && plan.host.kind === 'unavailable' && plan.host.reason === 'offline'
+            && plan.host.node === undefined && update.hostStepManual(plan.host).includes(`@deepseek-ai/dsh@${target}`)
+            && report.includes(`@deepseek-ai/dsh@${target}`),
+          `${JSON.stringify(plan.host)} :: ${report}`)
+      })
+    }
+    offlineEngine('0.3.0-alpha.1')
+    await withNode('24.16.0', async () => {
+      const plan = await offlinePlan()
+      const report = update.blockedUpdateMessages(plan).report
+      check('plan: offline with no engine this Node starts asks for a Node upgrade, no install',
+        plan.blocked === true && plan.host.kind === 'unavailable' && plan.host.reason === 'offline'
+          && plan.host.node === NODE_RANGE && update.hostStepManual(plan.host) === ''
+          && report.includes(NODE_RANGE) && !report.includes('@deepseek-ai/dsh@'),
+        `${JSON.stringify(plan.host)} :: ${report}`)
+    })
+
     // Engine disabled by env: the step must still carry the target/command so
     // the refusal can explain what to run (never silently bless the pair).
     installFakeRegistry({
@@ -1208,10 +1431,10 @@ try {
 
     // The #1849 review case: the TUI is current, the registry has a newer
     // engine outside its declared line. This is a wait, not a refusal and not
-    // "everything aligned". Use a release beyond the newly supported 0.2.2 line.
+    // "everything aligned". Use a release beyond every supported line.
     installFakeRegistry({
       '/@deepseek-harness-tui/dsh-tui/latest': { version: repoVersion },
-      '/@deepseek-ai/dsh': { versions: { '0.2.1-rc.5': {}, '0.3.0-rc.1': {} } },
+      '/@deepseek-ai/dsh': { versions: { '0.2.1-rc.5': {}, '0.4.0-rc.1': {} } },
     })
     const waitingEngine = await update.resolveUpdatePlan({
       hostPackageDir: host14b.packageDir,
@@ -1220,11 +1443,11 @@ try {
     })
     check('plan: a newer engine outside the TUI line is idle, not already aligned',
       update.updatePlanState(waitingEngine) === 'idle'
-        && waitingEngine.host.kind === 'none' && waitingEngine.host.newerPublished === '0.3.0-rc.1',
+        && waitingEngine.host.kind === 'none' && waitingEngine.host.newerPublished === '0.4.0-rc.1',
       JSON.stringify(waitingEngine.host))
     const waitingNotice = update.idleReportMessages(waitingEngine)
     check('plan: the idle report says the newer engine waits for a TUI release',
-      waitingNotice !== undefined && waitingNotice.report.includes('0.3.0-rc.1')
+      waitingNotice !== undefined && waitingNotice.report.includes('0.4.0-rc.1')
         && (waitingNotice.report.includes('adds support') || waitingNotice.report.includes('适配')),
       waitingNotice?.report ?? 'undefined')
 

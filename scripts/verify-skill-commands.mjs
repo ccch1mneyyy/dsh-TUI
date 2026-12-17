@@ -12,7 +12,16 @@
 import { createChannel } from '../lib/types/dsh-adapter/channel.js'
 import { decisionRegistryOf } from '../lib/types/dsh-adapter/decision-guard.js'
 import { LOCAL_COMMANDS } from '../lib/types/commands.js'
+import { Context } from '@deepseek-ai/cordis'
+import { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { settled, sleep } from './lib/term-test.mjs'
+
+/** A real 1×1 PNG for the registry round-trip below. */
+const TINY_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de'
+  + '0000000970485973000003e8000003e801b57b526b0000000c49444154089963f8ffff3f0005fe02fe58f26b0e0000000049454e44ae426082',
+  'hex',
+)
 
 let failed = 0
 function check(name, ok, extra = '') {
@@ -38,7 +47,9 @@ const catalog = [
  *  commands land in. `plan` is pre-owned by another plugin. */
 const registered = new Map([['plan', { description: 'Toggle plan mode', owner: 'other-plugin' }]])
 const commandService = {
-  list: () => [...registered].map(([name, entry]) => ({ name, description: entry.description })),
+  // The real registry's descriptor carries `input` (hint + attachment
+  // admission); the merge reads it, so the fake must expose it too.
+  list: () => [...registered].map(([name, entry]) => ({ name, description: entry.description, ...(entry.input === undefined ? {} : { input: entry.input }) })),
   find: (_target, name) => registered.get(name),
   register(descriptor) {
     if (registered.has(descriptor.name)) throw new Error(`duplicate command: ${descriptor.name}`)
@@ -129,7 +140,7 @@ check(
 check(
   'review (removed from locals) stays single in the menu as the registered skill command',
   channel.commandList.filter(command => command.name === 'review').length === 1 &&
-    channel.commandList.find(command => command.name === 'review')?.skill !== true,
+    channel.commandList.find(command => command.name === 'review')?.skill === true,
 )
 check(
   'locals all kept',
@@ -304,6 +315,12 @@ fire('skills/change')
     registered.has('review') && typeof registered.get('review')?.handler === 'function',
   )
 
+  // Shared by the kernel, fallback and image cases below; keeping it in the
+  // enclosing scope also keeps every `ctx.get('skills')` lookup valid.
+  const skillsService = {
+    snapshot: async () => ({ skills: catalog, complete: true }),
+    get: async skillName => catalog.find(skill => skill.name === skillName),
+  }
   const descriptor = registered.get('i-h')
   if (descriptor?.handler === undefined) {
     check('invoking the command injects the skill body', false, 'no handler')
@@ -318,10 +335,6 @@ fire('skills/change')
     // dsh-tool-skill's pre-step boundary is mounted — the handler must
     // re-submit the gesture as a plain user message (args riding along),
     // not inject anything itself. submit() rides the async send chain.
-    const skillsService = {
-      snapshot: async () => ({ skills: catalog, complete: true }),
-      get: async skillName => catalog.find(skill => skill.name === skillName),
-    }
     ctx.get = name => {
       if (name === 'commands') return commandService
       if (name === 'skills') return skillsService
@@ -580,12 +593,281 @@ fire('skills/change')
   check('a vanished skill reports an error instead of throwing', missing?.kind === 'error', JSON.stringify(missing))
   catalog.splice(goneIndex, 0, gone)
 
+  // ---- composer images: a skill gesture is a model route, so images ride it
+  //
+  // The definition declares `input.attachments`. That declaration is what
+  // makes the composer ADMIT a pasted image for a skill command instead of
+  // refusing it ("/name 不接受图片"), and what makes the registry hand the
+  // admitted durable blocks to the handler. The handler must forward them
+  // into the SAME user message — dropping them silently was issue #2174.
+  {
+    const entry = channel.commandList.find(command => command.name === 'i-h')
+    check(
+      'a skill command advertises composer-image admission',
+      entry?.acceptsImages === true,
+      `acceptsImages=${entry?.acceptsImages}`,
+    )
+    check(
+      'the skill definition itself declares attachment admission',
+      registered.get('i-h')?.input?.attachments === true,
+      JSON.stringify(registered.get('i-h')?.input),
+    )
+    check(
+      'the descriptor hint never renders as a palette tag',
+      entry?.tag === undefined,
+      `tag=${entry?.tag}`,
+    )
+    check(
+      'a command that declares no attachments still refuses images',
+      channel.commandList.find(command => command.name === 'plan')?.acceptsImages !== true,
+    )
+
+    const savedImages = []
+    const attachmentStore = {
+      imageLimits: {
+        mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+        maxImageBytes: 5 * 1024 * 1024,
+        maxImagesPerMessage: 20,
+        maxMessageImageBytes: 20 * 1024 * 1024,
+        maxImageDimension: 2000,
+        maxImagePixels: 4_000_000,
+      },
+      async saveImage(input) { savedImages.push(input); throw new Error('must not re-store') },
+    }
+    const previousGet = ctx.get
+    ctx.get = name => {
+      if (name === 'commands') return commandService
+      if (name === 'skills') return skillsService
+      if (name === 'tools') return { get: toolName => (toolName === 'skill' ? {} : undefined) }
+      if (name === 'attachments') return attachmentStore
+      return undefined
+    }
+    const imageRef = { attachmentId: 'img-verify-1', mediaType: 'image/png', bytes: 68, width: 2, height: 2 }
+    agent.followups.length = 0
+    const imageOutcome = await registered.get('i-h').handler({
+      agent,
+      rawInput: ' 看这张图 [Image #1]',
+      attachments: [{ type: 'image', attachment: imageRef }],
+      signal: undefined,
+    })
+    check('an image-bearing gesture reports success', imageOutcome?.kind === 'success', JSON.stringify(imageOutcome))
+    check('an image-bearing gesture delivers exactly one message', await settled(() => agent.followups.length === 1))
+    const imageMessage = agent.followups[0]
+    check(
+      'the image rides the same user message as an image block',
+      (imageMessage?.content ?? []).filter(block => block?.type === 'image').length === 1
+        && (imageMessage?.content ?? []).find(block => block?.type === 'image')?.attachment?.attachmentId === 'img-verify-1',
+      JSON.stringify((imageMessage?.content ?? []).map(block => block?.type)),
+    )
+    check(
+      'the placeholder stays in the text and resolves to that image',
+      imageMessage?.content?.[0]?.text === '/i-h 看这张图 [Image #1]',
+      imageMessage?.content?.[0]?.text,
+    )
+    check('the delivery path does not store the adopted image again', savedImages.length === 0, `saveImage=${savedImages.length}`)
+
+    // The fallback path (no `skill` tool) takes the same delivery pipeline and
+    // must carry the admitted image too; the earlier tests only covered the
+    // kernel boundary.
+    ctx.get = name => {
+      if (name === 'commands') return commandService
+      if (name === 'skills') return skillsService
+      if (name === 'attachments') return attachmentStore
+      return undefined
+    }
+    agent.followups.length = 0
+    const fallbackImageOutcome = await registered.get('i-h').handler({
+      agent,
+      rawInput: ' 看这张图 [Image #1]',
+      attachments: [{ type: 'image', attachment: imageRef }],
+      signal: undefined,
+    })
+    check('fallback image gesture reports success', fallbackImageOutcome?.kind === 'success', JSON.stringify(fallbackImageOutcome))
+    check('fallback image gesture delivers exactly one message', await settled(() => agent.followups.length === 1))
+    check(
+      'fallback image rides the same user message',
+      (agent.followups[0]?.content ?? []).filter(block => block?.type === 'image').length === 1,
+      JSON.stringify((agent.followups[0]?.content ?? []).map(block => block?.type)),
+    )
+
+    // An attachment the line cannot place (no placeholder, or a file block)
+    // must report an error so the composer keeps the draft; it must not look
+    // successful while the bytes are dropped.
+    ctx.get = name => {
+      if (name === 'commands') return commandService
+      if (name === 'skills') return skillsService
+      if (name === 'tools') return { get: toolName => (toolName === 'skill' ? {} : undefined) }
+      if (name === 'attachments') return attachmentStore
+      return undefined
+    }
+    agent.followups.length = 0
+    const unboundOutcome = await registered.get('i-h').handler({
+      agent,
+      rawInput: ' 没有占位符',
+      attachments: [{ type: 'image', attachment: imageRef }],
+      signal: undefined,
+    })
+    check('an image with no placeholder is refused', unboundOutcome?.kind === 'error', JSON.stringify(unboundOutcome))
+    check('a refused unbound image delivers nothing', agent.followups.length === 0)
+    const fileOutcome = await registered.get('i-h').handler({
+      agent,
+      rawInput: ' 看文件',
+      attachments: [{ type: 'file', attachment: { attachmentId: 'file-verify-1' } }],
+      signal: undefined,
+    })
+    check('a file attachment is refused instead of silently dropped', fileOutcome?.kind === 'error', JSON.stringify(fileOutcome))
+    ctx.get = previousGet
+  }
+
   // releaseContributions hands the names back: the registry scopes a
   // registration to the HOST context, so without this a recompose would find
   // the names taken and the re-mounted channel would stop managing them.
   channel.releaseContributions()
   check('releaseContributions disposes the skill commands', !registered.has('i-h'))
   check('releaseContributions leaves other owners alone', registered.has('plan'))
+}
+
+// ---- real registry round-trip: admission, token binding and the direct
+// `commands.execute` contract, on a real CommandRuntime rather than the
+// per-handler fake above. This is the path a mixed profile or a programmatic
+// caller actually takes.
+{
+  const ctx = new Context()
+  const saves = []
+  const store = {
+    imageLimits: {
+      mediaTypes: ['image/png'],
+      maxImageBytes: 1_000_000,
+      maxImagesPerMessage: 20,
+      maxMessageImageBytes: 20_000_000,
+      maxImageDimension: 8192,
+      maxImagePixels: 64_000_000,
+    },
+    async saveImage(input) {
+      saves.push(input)
+      return {
+        attachmentId: `img-real-${saves.length}`,
+        mediaType: 'image/png',
+        bytes: input.data.byteLength,
+        width: 1,
+        height: 1,
+      }
+    },
+    async saveImages(images) {
+      const out = []
+      for (const image of images) out.push(await this.saveImage({ data: Buffer.from(image.data, 'base64') }))
+      return out
+    },
+    async readImage() { return { data: TINY_PNG } },
+  }
+  ctx.provide('attachments', store)
+  const liveSkill = catalog.find(skill => skill.name === 'i-h')
+  ctx.provide('skills', {
+    snapshot: async () => ({ skills: [liveSkill], complete: true }),
+    get: async name => (name === 'i-h' ? liveSkill : undefined),
+  })
+  ctx.provide('tools', { get: name => (name === 'skill' ? {} : undefined) })
+  ctx.plugin(CommandRuntime)
+  await settled(() => ctx.get('commands') !== undefined)
+  const commands = ctx.get('commands')
+  const realAgent = {
+    id: 'real-a',
+    status: 'idle',
+    options: {},
+    ctx: { on: () => () => {} },
+    session: { id: 'real-s', seq: 0, events: [], header: { cwd: '/tmp' }, append() {} },
+    followups: [],
+    followup(message) { this.followups.push(message) },
+    steer() {},
+    inbox: { remove: () => true },
+    cancel() {},
+    whenIdle: () => Promise.resolve(),
+  }
+  const realChannel = createChannel(ctx, realAgent, {
+    model: 'deepseek-chat',
+    cwd: '/tmp',
+    provider: 'deepseek',
+    activity: false,
+  })
+  const notices = []
+  const notify = realChannel.notify
+  realChannel.notify = (text, options) => {
+    notices.push(text)
+    return notify.call(realChannel, text, options)
+  }
+  check(
+    'real registry: skill command registers through the real runtime',
+    await settled(() => realChannel.commandList.some(command => command.name === 'i-h' && command.skill === true)),
+  )
+
+  const staged = await realChannel.stageComposerImage(
+    { data: TINY_PNG, mediaType: 'image/png' },
+    realChannel.stagedImageGeneration(),
+  )
+  realAgent.followups.length = 0
+  const mixed = await realChannel.runExternalCommandOutcome('i-h', ' 看 [Image #99] [Image #1]', [
+    { token: '[Image #1]', stageId: staged.stageId },
+  ])
+  check('real registry: mixed placeholder gesture succeeds', mixed?.kind === 'success', JSON.stringify(mixed))
+  check('real registry: mixed gesture delivers exactly one message', await settled(() => realAgent.followups.length === 1))
+  const mixedBlocks = realAgent.followups[0]?.content ?? []
+  check(
+    'real registry: the valid placeholder keeps its image',
+    mixedBlocks.filter(block => block?.type === 'image').length === 1,
+    JSON.stringify(mixedBlocks.map(block => block?.type)),
+  )
+  check(
+    'real registry: the valid token is never reported stale',
+    !notices.some(text => text.includes('[Image #1]')),
+    notices.join(' | '),
+  )
+  check(
+    'real registry: the stale token is reported once',
+    notices.filter(text => text.includes('[Image #99]')).length === 1,
+    notices.join(' | '),
+  )
+  const pending = realChannel.pending.find(row => row.text.includes('[Image #99]'))
+  check(
+    'real registry: the pending row binds the valid placeholder',
+    pending?.images?.[0]?.token === '[Image #1]',
+    JSON.stringify(pending?.images),
+  )
+  const deliveredImage = mixedBlocks.find(block => block?.type === 'image')
+  check(
+    'real registry: delivery adopts the admitted image without a third store',
+    deliveredImage?.attachment?.attachmentId === 'img-real-2' && saves.length === 2,
+    `id=${deliveredImage?.attachment?.attachmentId} saveImage=${saves.length}`,
+  )
+
+  // Legacy `stageImage()` keeps its own token binding; the adopted registry
+  // block must not be delivered a second time for the same visible token.
+  const legacyToken = await realChannel.stageImage({ data: TINY_PNG, mediaType: 'image/png' })
+  realAgent.followups.length = 0
+  notices.length = 0
+  const legacy = await realChannel.runExternalCommandOutcome('i-h', ` [Image #99] ${legacyToken}`)
+  check('real registry: legacy stageImage gesture succeeds', legacy?.kind === 'success', JSON.stringify(legacy))
+  check('real registry: legacy gesture delivers exactly one message', await settled(() => realAgent.followups.length === 1))
+  check(
+    'real registry: legacy token receives the image once',
+    (realAgent.followups[0]?.content ?? []).filter(block => block?.type === 'image').length === 1,
+    JSON.stringify((realAgent.followups[0]?.content ?? []).map(block => block?.type)),
+  )
+
+  // Direct `commands.execute` has no composer note. Without a placeholder the
+  // handler cannot place the image and must refuse, not return success.
+  realAgent.followups.length = 0
+  const direct = await commands.execute(realAgent, '/i-h describe this image', [
+    { type: 'image', mediaType: 'image/png', data: TINY_PNG.toString('base64') },
+  ], new AbortController().signal)
+  check('real registry: direct call without a placeholder is refused', direct?.result?.kind === 'error', JSON.stringify(direct?.result))
+  check('real registry: the refused direct call delivers nothing', realAgent.followups.length === 0)
+
+  const directWithToken = await commands.execute(realAgent, '/i-h describe [Image #1]', [
+    { type: 'image', mediaType: 'image/png', data: TINY_PNG.toString('base64') },
+  ], new AbortController().signal)
+  check('real registry: direct call with a placeholder succeeds', directWithToken?.result?.kind === 'success', JSON.stringify(directWithToken?.result))
+  check('real registry: direct placeholder call delivers the image', await settled(() =>
+    (realAgent.followups[0]?.content ?? []).filter(block => block?.type === 'image').length === 1))
 }
 
 // ---- /skills: an isolated channel must discard a snapshot from its old agent

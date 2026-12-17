@@ -45,6 +45,7 @@ const [
   { completeCommands },
   { settle, settled, sleep, viewportLines },
   instances,
+  { rootContext },
 ] = await Promise.all([
   import('@deepseek-ai/cordis'),
   import('node:stream'),
@@ -57,6 +58,7 @@ const [
   import('../src/commands.js'),
   import('./lib/term-test.mjs'),
   import('../src/ink/instances.js').then(module => module.default),
+  import('../src/dsh-adapter/cordis-root.js'),
 ])
 
 const { stringWidth } = await import('../src/ink/stringWidth.js')
@@ -117,7 +119,7 @@ check('refused registrations leave nothing behind', host.size() === 0, String(ho
 let rootRejected = false
 await activate(ctx => {
   try {
-    ctx.root.get('tuiMentions')?.register(provider('root-leak'))
+    rootContext(ctx).get('tuiMentions')?.register(provider('root-leak'))
   } catch {
     rootRejected = true
   }

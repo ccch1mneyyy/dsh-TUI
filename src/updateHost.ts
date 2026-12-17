@@ -66,6 +66,11 @@ export type HostNoneReason =
 export type HostUnavailableReason =
   | 'offline'
   | 'no-version'
+  /**
+   * Releases inside the line are published, but every one needs a Node range
+   * this Node is outside (`node`): no release is pending, Node must move.
+   */
+  | 'node-unsupported'
   | 'no-installer'
   | 'not-writable'
   /**
@@ -114,6 +119,12 @@ export type HostStep =
     readonly from?: string
     readonly to?: string
     readonly manual: readonly string[]
+    /**
+     * The Node range every candidate engine needs and this Node is outside
+     * (`node-unsupported`, or an offline lookup with no repair target):
+     * `manual` is empty then, since no install would start.
+     */
+    readonly node?: string
   }
 
 export type HostTargetSelection =
@@ -661,13 +672,19 @@ export function hostSatisfiesLine(input: {
  * Build the engine step of a plan.
  *
  * @param input - Current version, the target TUI's enumerated peer range, the
- *   registry's available versions (undefined = lookup failed), the detected
- *   install, the package name and the `DSH_TUI_UPDATE_ENGINE=0` switch.
+ *   registry's available versions this Node can run (undefined = lookup
+ *   failed), the versions known to need another Node with that range, the
+ *   detected install, the package name and the `DSH_TUI_UPDATE_ENGINE=0` switch.
  */
 export function planHostStep(input: {
   readonly current: string | undefined
   readonly range: string | undefined
   readonly available: readonly string[] | undefined
+  /**
+   * Versions whose `engines.node` excludes this Node, mapped to that range:
+   * the registry's when online, the contract's mirror when offline.
+   */
+  readonly nodeBound?: Readonly<Record<string, string>>
   readonly install: HostInstall | undefined
   readonly packageName: string
   readonly disabled?: boolean
@@ -676,15 +693,19 @@ export function planHostStep(input: {
   if (input.range === undefined) return { kind: 'none', reason: 'unknown-range' }
   const allowed = parseHostLineRange(input.range)
   if (allowed.length === 0) return { kind: 'none', reason: 'unknown-range' }
-  // A failed lookup still knows the range's highest target: the manual repair
-  // command names it, so a refusal is always actionable (§10 of the plan).
   const manualVersion = newestVersion(allowed) ?? 'latest'
   if (input.available === undefined) {
+    // A failed lookup still knows the range: the manual repair command names
+    // its highest version this Node can start, so a refusal is always
+    // actionable (§10 of the plan) and never an engine that refuses to boot.
+    // When none can, the step names the Node range instead of a command.
+    const repair = newestVersion(allowed.filter(version => input.nodeBound?.[version] === undefined))
     return {
       kind: 'unavailable',
       reason: 'offline',
       from: input.current,
-      manual: hostManualCommands(input.packageName, manualVersion, input.install),
+      manual: repair === undefined ? [] : hostManualCommands(input.packageName, repair, input.install),
+      ...(repair === undefined ? { node: input.nodeBound?.[manualVersion] } : {}),
     }
   }
   const selection = selectHostTarget({ current: input.current, allowed, available: input.available })
@@ -704,6 +725,19 @@ export function planHostStep(input: {
     }
   }
   if (selection.kind === 'unavailable') {
+    // Published inside the line but only for another Node: waiting for a
+    // release cannot help, so report the Node range and print no install.
+    const nodeBound = newestVersion(allowed.filter(version => input.nodeBound?.[version] !== undefined))
+    if (nodeBound !== undefined) {
+      return {
+        kind: 'unavailable',
+        reason: 'node-unsupported',
+        from: input.current,
+        to: nodeBound,
+        manual: [],
+        node: input.nodeBound![nodeBound],
+      }
+    }
     return {
       kind: 'unavailable',
       reason: 'no-version',

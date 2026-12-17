@@ -11,6 +11,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { parse } from 'yaml'
 import { settled } from './lib/term-test.mjs'
 import { registerBundledPresets } from '../lib/types/dsh-adapter/bundled-presets.js'
+import { SessionData } from './lib/dsh-runtime.mjs'
 
 function harness(declared = []) {
   const registrations = []
@@ -104,12 +105,15 @@ const runtime = new Context()
 let mounted = 0
 try {
   const modules = join(relocatedRoot, 'src', 'dsh-adapter')
+  const utils = join(relocatedRoot, 'src', 'utils')
   const assets = join(relocatedRoot, 'presets', 'liangshen')
   mkdirSync(modules, { recursive: true })
+  mkdirSync(utils, { recursive: true })
   mkdirSync(assets, { recursive: true })
   for (const name of ['bundled-presets.js', 'packaged-presets.js']) {
     copyFileSync(new URL(`../lib/types/dsh-adapter/${name}`, import.meta.url), join(modules, name))
   }
+  copyFileSync(new URL('../lib/types/utils/packageRoot.js', import.meta.url), join(utils, 'packageRoot.js'))
   copyFileSync(new URL('../lib/types/preset-patch.js', import.meta.url), join(relocatedRoot, 'src', 'preset-patch.js'))
   // Different metadata makes a hard-coded copy fail, including name and order.
   const relocatedMetadata = { name: 'Relocated 梁神', description: 'Metadata from preset.yml', order: 17 }
@@ -123,6 +127,8 @@ try {
 
   runtime.baseUrl = new URL('../cordis.patch.yml', import.meta.url).href
   await runtime.plugin(Loader)
+  // 0.2.3+ the projection registry waits on sessionData.
+  if (SessionData !== undefined) await runtime.plugin(SessionData)
   await runtime.plugin(SessionProjectionRegistry)
   await runtime.plugin(AgentRegistry)
   await runtime.plugin(AgentPresetRegistry, { default: 'liangshen' })

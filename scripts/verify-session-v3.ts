@@ -7,7 +7,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { createSession, freshHeader } from './lib/dsh-runtime.mjs'
 import { createAssistantMessage, createSystemMessage, createUserMessage, type Message } from '@deepseek-ai/dsh-llm'
 import * as JsonlSessionPersistenceModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -40,8 +41,8 @@ const { SubagentActivityStore } = await import('../src/dsh-adapter/subagents.js'
 
 function session(id: string, parent?: Session) {
   const seed = parent?.snapshotEvents() ?? []
-  return Session.create(SessionId(id), seed, {
-    ...Session.create(SessionId(id)).header, createdAt: 1, cwd, agentPreset: 'liangshen', isSeeded: parent !== undefined,
+  return createSession(SessionId(id), seed, {
+    ...freshHeader(SessionId(id)), createdAt: 1, cwd, agentPreset: 'liangshen', isSeeded: parent !== undefined,
     ...(parent === undefined ? {} : { parentSession: parent.id, isSeeded: true }),
   }, SessionLogOffset(seed.length))
 }
@@ -364,7 +365,11 @@ try {
     const invoker = createExternalCommandInvoker(ctx, {
       commandService: commands, runtime: { mode: 'legacy', slices: [] }, agent: () => agent as never,
       capture: () => 1, bindingCurrent: () => true, allows: () => true, notify: noop,
-      composer: { snapshot: () => new Map([['stage', ref]]), includeLegacyImageRefs: (_text: string, images: unknown) => images } as never,
+      composer: {
+        snapshot: () => new Map([['stage', ref]]),
+        includeLegacyImageRefs: (_text: string, images: unknown) => images,
+        noteAdmittedImageTokens: () => () => undefined,
+      } as never,
       attachments: () => store as never,
     })
     const result = await invoker.invoke('photo', ' [Image #1]', [{ token: '[Image #1]', stageId: 'stage' }])
