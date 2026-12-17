@@ -10,12 +10,79 @@
  * content; otherwise (a replay may send the status before the content) when
  * the agent moves on to other output, or at the prompt/replay boundary.
  */
-import type { AgentEvent, ContentBlockView, CostReport, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
+import type { AgentEvent, AgentEventType, ContentBlockView, CostReport, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
 import { acpImage } from './images.js'
 import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName, type AcpPresentationPaths } from './presentation.js'
 import { acpCost, acpPromptUsage, tokenCount } from './usage.js'
 import { agyTodoItems } from './agy.js'
+
+/**
+ * The ACP backend's decision for every Agent Domain event type (checked by
+ * `verify:agent-domain`): a new `AgentEvent` variant fails `tsc` here until
+ * this backend decides whether it emits it.
+ */
+export function acpEmits(type: AgentEventType): boolean {
+  switch (type) {
+    case 'session.ready':
+    case 'session.title':
+    case 'session.status':
+    case 'turn.start':
+    case 'turn.end':
+    case 'step.start':
+    case 'step.end':
+    case 'user.message':
+    case 'assistant.attempt.start':
+    case 'assistant.delta':
+    case 'assistant.attempt.end':
+    case 'assistant.message':
+    case 'usage':
+    case 'tool.call':
+    case 'tool.result':
+    case 'tool.output':
+    case 'permission.request':
+    case 'permission.settled':
+    case 'question.request':
+    case 'question.settled':
+    case 'context.usage':
+    case 'model.changed':
+    case 'effort.changed':
+    case 'mode.changed':
+    case 'commands.changed':
+    case 'todo.write':
+    case 'notice':
+      return true
+    case 'session.color':
+    case 'session.cwd':
+    case 'session.reset':
+    case 'pending.changed':
+    case 'tool.progress':
+    case 'subagent.start':
+    case 'subagent.progress':
+    case 'subagent.end':
+    case 'task.start':
+    case 'task.update':
+    case 'task.output':
+    case 'task.end':
+    case 'tasks.snapshot':
+    case 'compaction.start':
+    case 'compaction.progress':
+    case 'compaction.end':
+    case 'context.capacity':
+    case 'goal.change':
+    case 'preset.selected':
+    case 'system.prompt':
+    case 'request.header':
+    case 'agent.message':
+    case 'rate-limit':
+    case 'custom':
+      return false
+    default: {
+      const unhandled: never = type
+      return unhandled
+    }
+  }
+}
 
 const now = (): number => Date.now()
 

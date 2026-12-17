@@ -74,7 +74,7 @@ export async function verifyAcpClose(): Promise<number> {
     const stderr: string[] = []
     let onExit: () => void = () => undefined
     const exited = new Promise<void>(resolve => { onExit = resolve })
-    const draining = new AcpConnection({ command: process.execPath, args: [drainingFile, writerFile, gate, dir], cwd: dir }, {
+    const draining = new AcpConnection({ command: process.execPath, args: [drainingFile, writerFile, gate, dir], cwd: dir, env: { NODE_NO_WARNINGS: '1' } }, {
       notification: method => { frames.push(`notification:${method}`); if (method === 'before') draining.notify('exit', {}) },
       request: async method => { frames.push(`request:${method}`); return null },
       stderr: line => { stderr.push(line) },

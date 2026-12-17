@@ -51,7 +51,7 @@ export async function verifyAcpStartup(): Promise<number> {
   const host: BackendHost = { ...fallbackHost, stderr: line => { logs.push(line) } }
   const open = (mode: string, sessionHost = host) => createAcpBackend({
     key: 'startup', label: 'Startup', command: process.execPath, args: [script],
-    env: { ACP_STARTUP_MODE: mode, ACP_STARTUP_TRACE: traceFile },
+    env: { NODE_NO_WARNINGS: '1', ACP_STARTUP_MODE: mode, ACP_STARTUP_TRACE: traceFile },
   }).open({ kind: 'create', cwd: dir }, sessionHost)
   try {
     writeFileSync(traceFile, '')

@@ -46,7 +46,7 @@ export async function verifyAcpFraming(): Promise<number> {
   try {
     for (const prefix of [MAX_LINE, MAX_LINE + 1]) {
       const diagnostics: number[] = []
-      const connection = new AcpConnection({ command: process.execPath, args: [script, String(prefix)], cwd: directory }, {
+      const connection = new AcpConnection({ command: process.execPath, args: [script, String(prefix)], cwd: directory, env: { NODE_NO_WARNINGS: '1' } }, {
         notification() {}, request: async () => null, exit() {}, stderr(line) { diagnostics.push(line.length) },
       })
       let prefixSeen = 0

@@ -25,7 +25,7 @@ export async function verifyAcpRpcEnvelopes(): Promise<number> {
   const agent = join(dir, 'agent.cjs')
   writeFileSync(agent, FAKE_AGENT)
   const stderr: string[] = []
-  const connection = new AcpConnection({ command: process.execPath, args: [agent], cwd: dir }, {
+  const connection = new AcpConnection({ command: process.execPath, args: [agent], cwd: dir, env: { NODE_NO_WARNINGS: '1' } }, {
     notification() {},
     request() { throw new Error('malformed params') },
     stderr: line => { stderr.push(line) },
