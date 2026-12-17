@@ -131,12 +131,14 @@ export function createSessionBatchRouter(deps: {
       deps.state.emit()
       return false
     }
-    const wasCancelling = deps.inputConvergence.cancelInFlight || deps.state.cancelPending
     // The channel's status is idle/running only; a parked prompt is mid-turn.
     deps.state.status = status === 'idle' ? 'idle' : 'running'
     if (status === 'idle') reconcileRetiredProjection('idle')
     deps.state.emit()
-    const shouldDrainSerial = status === 'idle' && !wasCancelling && options?.replay !== true
+    const shouldDrainSerial = status === 'idle'
+      && options?.replay !== true
+      && !deps.inputConvergence.cancelInFlight
+      && !deps.state.cancelPending
     if (shouldDrainSerial && options?.deferIdle !== true) deps.onSerialIdle?.()
     return shouldDrainSerial
   }
@@ -177,16 +179,21 @@ export function createSessionBatchRouter(deps: {
     let admitted: AgentEvent[] | undefined
     let progressOnly = batch.length > 0
     let triggerSerialIdle = false
+    let sawIdleOrTurnEnd = false
     for (const [index, event] of batch.entries()) {
       switch (event.type) {
         case 'turn.start':
           if (!meta.replay) turnStarts += 1
           break
         case 'turn.end':
-          if (!meta.replay) turnEnds += 1
+          if (!meta.replay) {
+            turnEnds += 1
+            sawIdleOrTurnEnd = true
+          }
           break
         case 'session.status':
           triggerSerialIdle = applyStatus(event.status, { deferIdle: true, replay: meta.replay })
+          if (event.status === 'idle' && !meta.replay) sawIdleOrTurnEnd = true
           break
         case 'pending.changed':
           applyPending(event)
@@ -232,7 +239,8 @@ export function createSessionBatchRouter(deps: {
     else if (meta.wake !== 'none') deps.state.emit()
     deps.taskCompletion?.(events, meta, current)
     if (
-      triggerSerialIdle
+      (triggerSerialIdle || sawIdleOrTurnEnd)
+      && !meta.replay
       && current()
       && deps.state.status === 'idle'
       && !deps.inputConvergence.cancelInFlight

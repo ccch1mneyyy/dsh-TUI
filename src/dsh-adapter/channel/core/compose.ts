@@ -369,7 +369,11 @@ export function createCoreChannel(
         logForDebugging(`submit: serial followup delivery failed (${message})`)
         if (owner.current()) notify(t('send-failed', { err: message }), { color: 'error' })
       }
-      if (serialDrainPending) {
+      const continueAfterFailure =
+        (outcome.kind === 'stale' || outcome.kind === 'error' || (outcome.kind === 'submitted' && !outcome.result.accepted))
+        && serialQueue.size > 0
+        && session.status === 'idle'
+      if (serialDrainPending || continueAfterFailure) {
         serialDrainPending = false
         drainSerialQueue()
       }

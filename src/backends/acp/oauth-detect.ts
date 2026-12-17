@@ -138,8 +138,24 @@ function hasProviderAuthFile(filePath: string): boolean {
   return false
 }
 
+function isTruthyFlag(value: string | undefined): boolean {
+  return value !== undefined && /^(?:1|true|yes)$/iu.test(value.trim())
+}
+
 function detectGemini(env: Readonly<Record<string, string | undefined>>, home: string | undefined): AcpAuthDetection {
   if (hasAnyEnv(env, GEMINI_ENV_KEYS)) return 'ok'
+  if (isTruthyFlag(envValue(env, 'GOOGLE_GENAI_USE_VERTEXAI'))) {
+    if (envValue(env, 'GOOGLE_CLOUD_PROJECT') !== undefined || envValue(env, 'GCLOUD_PROJECT') !== undefined) return 'ok'
+    const xdgConfig = resolveXdgDir(env, 'XDG_CONFIG_HOME', home, ['.config'])
+    const appData = envValue(env, 'APPDATA')
+    const adcCandidates = new Set<string>()
+    if (xdgConfig !== undefined) adcCandidates.add(join(xdgConfig, 'gcloud', 'application_default_credentials.json'))
+    if (home !== undefined) adcCandidates.add(join(home, '.config', 'gcloud', 'application_default_credentials.json'))
+    if (appData !== undefined) adcCandidates.add(join(appData, 'gcloud', 'application_default_credentials.json'))
+    for (const file of adcCandidates) {
+      if (readJsonObject(file) !== undefined) return 'ok'
+    }
+  }
   const roots = new Set<string>()
   const cliHome = envValue(env, 'GEMINI_CLI_HOME')
   if (cliHome !== undefined) roots.add(cliHome)
@@ -197,7 +213,9 @@ function detectAgy(env: Readonly<Record<string, string | undefined>>, home: stri
   for (const file of candidates) {
     if (hasProviderAuthFile(file)) return 'ok'
   }
-  return 'missing'
+  // Native agy installations may store OAuth sessions in OS credential storage
+  // outside plaintext JSON files, so absence of these files is inconclusive.
+  return 'unknown'
 }
 
 /** Detect local auth readiness for built-in ACP presets without spawning any CLI. */

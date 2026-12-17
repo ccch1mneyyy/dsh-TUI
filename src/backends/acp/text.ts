@@ -32,6 +32,7 @@ export const acpTexts = {
   'agy-settings-restore-failed': { zh: '没能恢复之前选的会话设置：{{error}}', en: 'Could not restore the session settings picked earlier: {{error}}' },
   'agy-open-required': { zh: 'Antigravity 要求先登录。请在主机的 Agent 登录设置中认证，再重新打开会话。', en: 'Antigravity requires authentication. Sign in through the host Agent login settings, then open the session again.' },
   'auth-terminal-failed': { zh: '终端登录命令未成功退出（{{detail}}）；原有连接保持不变。', en: 'The terminal login command exited unsuccessfully ({{detail}}); the existing connection was kept.' },
+  'auth-terminal-new-session': { zh: '终端登录成功；当前 agent 不支持恢复原会话，已开启新会话。', en: 'Terminal sign-in succeeded; the agent does not support resuming the previous session, so a new session was opened.' },
   'auth-terminal-fallback-name': { zh: 'CLI 终端登录（{{command}}）', en: 'CLI terminal sign-in ({{command}})' },
   'doctor-unknown': { zh: '未知', en: 'unknown' },
   'doctor-agent': { zh: 'ACP 进程：{{command}}（版本 {{version}}）', en: 'ACP agent: {{command}} (version {{version}})' },

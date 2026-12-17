@@ -137,7 +137,6 @@ export async function openAcpSession(
       const rawId = payload.requestId ?? payload.id
       if (typeof rawId !== 'number' && typeof rawId !== 'string') return
       const wireKey = acpWireIdKey(rawId)
-      connection.cancelIncomingRequest(rawId)
       const permissionId = wireIdToPermissionId.get(wireKey)
       if (permissionId === undefined) return
       wireIdToPermissionId.delete(wireKey)
@@ -378,6 +377,7 @@ export async function openAcpSession(
           const nextId = typeof state.sessionId === 'string' && state.sessionId !== '' ? state.sessionId : sessionId
           adopt(state, nextId)
         }), SETUP_TIMEOUT_MS, 'session/new')
+        emit([{ type: 'notice', level: 'notice', text: acpText(host.locale(), 'auth-terminal-new-session') }])
       }
       if (agy) await restoreSettings()
     } finally {
@@ -572,7 +572,10 @@ export async function openAcpSession(
         if (disposed()) return { accepted: false, reason: 'disposed', dropped: true }
         if (preparing !== preparation) return { accepted: false, reason: 'cancelled', dropped: true }
         preparing = undefined
-        if (status === 'running') status = 'idle'
+        if (status === 'running') {
+          status = 'idle'
+          emit([{ type: 'session.status', status: 'idle' }])
+        }
         return { accepted: false, reason: errorText(error), dropped: true }
       }
       // The session may have ended, or the input been withdrawn, while the images were read.

@@ -426,8 +426,15 @@ console.log('fake-acp 2.4.6')
       && unregisterCustomAcpBackend(dynamicId) === false
       && !listOfferedBackends().some(e => e.id === dynamicId)
       && parseBackendChoice(dynamicId) === undefined)
-  await assert.rejects(async () => loadBackend(dynamicId as KernelBackendId), /is not registered/)
-  check('unregistered custom ACP id can no longer be loaded', true)
+  let unregisteredLoadError = ''
+  try {
+    await loadBackend(dynamicId as KernelBackendId)
+  } catch (error) {
+    unregisteredLoadError = error instanceof Error ? error.message : String(error)
+  }
+  check('unregistered custom ACP id can no longer be loaded',
+    /is not registered/.test(unregisteredLoadError),
+    unregisteredLoadError)
 
   // syncCustomAcpBackends replaces custom set cleanly and rejects invalid list atomically
   const builtinOrderBefore = listBackends().filter(e => !e.custom).map(e => e.id)
@@ -569,13 +576,15 @@ console.log('fake-acp 2.4.6')
       && winCmdSpec.args[3] === '"C:\\Tools\\My^ CLI\\login.cmd ^"--flag^" ^"value^ with^ spaces^""',
     winCmdSpec)
 
-  // Fake Ink instance: suspend/restore lifecycle, enter-throw recovery, and concurrency mutex
+  // Fake Ink instance: suspend/restore lifecycle, SIGINT guard, enter-throw recovery, and concurrency mutex
   const events: string[] = []
+  const sigintCountsDuringEnter: number[] = []
   const fakeStream = {} as NodeJS.WriteStream
   let throwOnEnter = false
   const fakeInk = {
     enterAlternateScreen() {
       events.push('enter')
+      sigintCountsDuringEnter.push(process.listenerCount('SIGINT'))
       if (throwOnEnter) throw new Error('simulated enter failure')
     },
     exitAlternateScreen() {
@@ -585,11 +594,16 @@ console.log('fake-acp 2.4.6')
 
   instances.set(fakeStream, fakeInk)
   try {
-    // 1) Normal enter -> child -> exit
+    // 1) Normal enter -> child -> exit + SIGINT listener mounted during handoff and removed after
+    const sigintBefore = process.listenerCount('SIGINT')
     const r = await runTerminalHandoff({ command: process.execPath, args: ['-e', 'process.exit(0)'] })
+    const sigintAfter = process.listenerCount('SIGINT')
     check('terminalHandoff with live Ink instance suspends before child and restores after',
       r.code === 0 && JSON.stringify(events) === JSON.stringify(['enter', 'exit']),
       { r, events })
+    check('terminalHandoff installs SIGINT guard during handoff and removes it in finally',
+      sigintCountsDuringEnter[0] === sigintBefore + 1 && sigintAfter === sigintBefore,
+      { sigintBefore, during: sigintCountsDuringEnter[0], sigintAfter })
 
     // 2) Concurrency mutex: two overlapping calls MUST serialize strictly (never enter, enter)
     events.length = 0
@@ -602,14 +616,16 @@ console.log('fake-acp 2.4.6')
         && JSON.stringify(events) === JSON.stringify(['enter', 'exit', 'enter', 'exit']),
       { c1, c2, events })
 
-    // 3) Partial failure in enterAlternateScreen still runs exitAlternateScreen and never throws
+    // 3) Partial failure in enterAlternateScreen still runs exitAlternateScreen, removes SIGINT guard, and never throws
     events.length = 0
     throwOnEnter = true
     const failedEnter = await runTerminalHandoff({ command: process.execPath, args: ['-e', 'process.exit(0)'] })
     throwOnEnter = false
-    check('terminalHandoff restores Ink even if enterAlternateScreen throws',
-      failedEnter.code === null && JSON.stringify(events) === JSON.stringify(['enter', 'exit']),
-      { failedEnter, events })
+    check('terminalHandoff restores Ink and removes SIGINT guard even if enterAlternateScreen throws',
+      failedEnter.code === null
+        && JSON.stringify(events) === JSON.stringify(['enter', 'exit'])
+        && process.listenerCount('SIGINT') === sigintBefore,
+      { failedEnter, events, sigintBefore, sigintAfter: process.listenerCount('SIGINT') })
   } finally {
     instances.delete(fakeStream)
   }

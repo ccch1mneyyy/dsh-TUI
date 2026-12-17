@@ -5,13 +5,31 @@ const MAX_SHIM_BYTES = 8192
 const NPM_SHIM_ENTRY = /(?:^|[&\s])(?:"%_prog%"|"%(?:~dp0|dp0%)\\?node\.exe"|node)\s+"(%(?:~dp0|dp0%)\\?[^"\r\n]+\.(?:[cm]?js))"\s+%\*\s*$/imu
 const SHIM_SET_VAR = /^\s*@?SET\s+"?([A-Za-z_][A-Za-z0-9_]*)=/gimu
 const STANDARD_NPM_SHIM_VARS = new Set(['dp0', '_prog', 'pathext'])
+const NODE_EXECUTABLE_NAME = /^node(?:\.exe)?$/iu
+
+/**
+ * On Windows, resolve the Node executable that a standard npm `.cmd` shim
+ * would invoke: prefer a sibling `%dp0%\node.exe` when present (matching npm's
+ * own shim logic), otherwise accept `process.execPath` only when it is itself
+ * Node (so non-Node embedders fall back safely to `cmd.exe`).
+ */
+export function resolveNpmShimNode(cmdPath: string, execPath = process.execPath): string | undefined {
+  if (process.platform !== 'win32') return undefined
+  try {
+    const siblingNode = win32.join(win32.dirname(win32.normalize(cmdPath)), 'node.exe')
+    if (statSync(siblingNode).isFile()) return siblingNode
+  } catch {
+    // No sibling node.exe; fall through to execPath check.
+  }
+  return NODE_EXECUTABLE_NAME.test(win32.basename(execPath)) ? execPath : undefined
+}
 
 /**
  * On Windows, resolve a standard npm `.cmd` shim directly to its underlying JS
- * entry script so callers can spawn `process.execPath` directly and bypass
- * `cmd.exe` argument mangling and stdin EOF issues. Returns `undefined` for
- * non-Windows, non-`.cmd` paths, custom shims that set extra env vars (such as
- * `NODE_PATH`), or missing targets so `spawnCommand` falls back cleanly.
+ * entry script so callers can spawn Node directly and bypass `cmd.exe`
+ * argument mangling and stdin EOF issues. Returns `undefined` for non-Windows,
+ * non-`.cmd` paths, custom shims that set extra env vars (such as `NODE_PATH`),
+ * or missing targets so `spawnCommand` falls back cleanly.
  */
 export function resolveNpmShimEntry(cmdPath: string): string | undefined {
   if (process.platform !== 'win32' || !/\.cmd$/iu.test(cmdPath)) return undefined
@@ -35,12 +53,13 @@ export function resolveNpmShimEntry(cmdPath: string): string | undefined {
 }
 
 /** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly),
- *  except standard npm `.cmd` shims whose JS entry resolves directly to `process.execPath`. */
+ *  except standard npm `.cmd` shims whose JS entry resolves directly to Node. */
 export function spawnCommand(file: string, args: readonly string[]): { file: string; args: string[]; verbatim: boolean } {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(file)) {
     const entry = resolveNpmShimEntry(file)
-    if (entry !== undefined) {
-      return { file: process.execPath, args: [entry, ...args], verbatim: false }
+    const nodeExec = entry === undefined ? undefined : resolveNpmShimNode(file)
+    if (entry !== undefined && nodeExec !== undefined) {
+      return { file: nodeExec, args: [entry, ...args], verbatim: false }
     }
     // cross-spawn@7's escaping (MIT, André Cruz and contributors): backslashes and quotes for the
     // agent's own argv parsing, then carets for cmd.exe, twice for an npm `.bin` shim that re-parses `%*`.

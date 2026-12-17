@@ -144,14 +144,17 @@ export function createInputActions(
       owner.assertActive()
       const state = getState()
       const session = getSession()
-      // On a serial-concurrency session, aborting clears channel-queued
-      // follow-ups synchronously so a subsequent `idle` never auto-sends them.
+      // On a serial-concurrency session, aborting withdraws channel-queued
+      // follow-ups into the dock so a subsequent `idle` never auto-sends them
+      // while preserving the user's text for editing or manual resend.
       if (serialQueue !== undefined && serialQueue.size > 0) {
-        const dropped = serialQueue.takeAll()
-        if (dropped.length > 0) {
-          const droppedIds = new Set(dropped.map(entry => entry.id))
-          for (const id of droppedIds) retireSerialAttachment?.(id)
-          state.pending = state.pending.filter(item => !droppedIds.has(item.id))
+        const withdrawn = serialQueue.takeAll()
+        if (withdrawn.length > 0) {
+          const withdrawnIds = new Set(withdrawn.map(entry => entry.id))
+          for (const id of withdrawnIds) retireSerialAttachment?.(id)
+          state.pending = state.pending.map(item =>
+            withdrawnIds.has(item.id) ? { ...item, docked: true } : item,
+          )
           if (input.cancelInFlight) state.emit()
         }
       }
@@ -469,8 +472,18 @@ export function createInputActions(
       // The cancellation observer captures this sequence. Publish the new
       // owner before docking, observation, or any synchronous inbox callback.
       const token = ++input.interruptSeq
+      const scoped = session.capabilities.pendingRetraction?.interrupt !== undefined
+      const needsCancel = !input.cancelInFlight || input.cancelCause === 'user'
       if (serialQueue !== undefined && serialQueue.size > 0) {
-        const removed = serialQueue.takeAll()
+        // On the initial interrupt (or upgrading a 'user' cancel), withdraw
+        // prior serial-queued items so they re-enter cleanly in FIFO order.
+        // On a repeated Ctrl+Enter during an in-flight 'interrupt' convergence,
+        // keep earlier re-delivered items intact and only withdraw explicitly
+        // named `pendingId` replacements so no queued input is silently lost.
+        const selectedIds = new Set(queued.flatMap(entry => entry.pendingId === undefined ? [] : [entry.pendingId]))
+        const removed = needsCancel
+          ? serialQueue.takeAll()
+          : selectedIds.size > 0 ? serialQueue.takeAll(selectedIds) : []
         if (removed.length > 0) {
           const removedIds = new Set(removed.map(entry => entry.id))
           for (const id of removedIds) retireSerialAttachment?.(id)
@@ -478,8 +491,6 @@ export function createInputActions(
           state.emit()
         }
       }
-      const scoped = session.capabilities.pendingRetraction?.interrupt !== undefined
-      const needsCancel = !input.cancelInFlight || input.cancelCause === 'user'
       if (scoped) {
         // Use the same confirmed dock as Esc. It holds the withdrawn rows
         // even if another Ctrl+Enter supersedes this draft before deliver().

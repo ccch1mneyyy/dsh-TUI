@@ -78,6 +78,9 @@ export function createSessionControls(deps: {
       state.commandList = served
       return
     }
+    const isAcpBackend = state.backendCapabilities.steer === false
+      || state.backendCapabilities.backendId.startsWith('acp-')
+      || state.backendCapabilities.backendId.startsWith('acp:')
     const merged: LocalCommand[] = [...served]
     const seen = new Set(served.map(command => command.name.toLowerCase()))
     for (const command of backendCommands) {
@@ -87,7 +90,7 @@ export function createSessionControls(deps: {
         merged.push(command)
         continue
       }
-      if (lower.startsWith('acp:')) continue
+      if (!isAcpBackend || lower.startsWith('acp:')) continue
       const alias = `acp:${command.name}`
       const aliasLower = alias.toLowerCase()
       if (seen.has(aliasLower)) continue

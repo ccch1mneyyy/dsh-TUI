@@ -144,6 +144,41 @@ const bareCtx = () => ({
       && channel.commandList.some(c => c.name === 'acp:help' && c.backendCommand === 'help'),
       channel.commandList.filter(c => c.origin === 'backend' || c.name === 'status'))
 
+    // Non-ACP control (P2-c): Claude/Codex shadowed commands must NOT emit `acp:*` aliases
+    {
+      const claudeBase = createStartingSession('claude', process.cwd())
+      const claudeSession: AgentSession = {
+        ...claudeBase,
+        ref: { backendId: 'claude', sessionId: 'sess-claude-cmd' },
+        status: 'idle',
+        capabilities: {
+          ...claudeBase.capabilities,
+          commands: {
+            list: async () => [
+              { name: 'status', description: 'Claude status' },
+              { name: 'custom-claude', description: 'Claude only', argumentHint: '<arg>' },
+            ],
+          },
+        },
+        subscribe: () => () => undefined,
+      }
+      const claudeChannel = createChannel(bareCtx(), claudeSession, {
+        model: 'claude',
+        provider: 'claude',
+        cwd: process.cwd(),
+        activity: false,
+        backendLabel: 'Claude',
+      })
+      try {
+        check('non-ACP control (P2-c): shadowed Claude command does NOT emit acp:* alias while non-shadowed passes through',
+          await settled(() => claudeChannel.commandList.some(c => c.name === 'custom-claude' && c.argumentHint === '<arg>'))
+          && !claudeChannel.commandList.some(c => c.name.startsWith('acp:')),
+          claudeChannel.commandList.filter(c => c.origin === 'backend' || c.name.startsWith('acp:')))
+      } finally {
+        claudeChannel.releaseContributions()
+      }
+    }
+
     // Live available_commands_update (`commands.changed`) refreshes list
     liveCommands = [
       ...liveCommands,

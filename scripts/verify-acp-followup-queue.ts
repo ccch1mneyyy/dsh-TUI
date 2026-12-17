@@ -264,18 +264,107 @@ const bareCtx = () => ({
     check('serial channel: deliverDocked sends remaining docked item (q3)',
       sentDocked === 1 && fake.submitted.map(s => s.input.text).join(',') === 'turn-1,q1,q3' && channel.working)
 
-    // Direct cancel() clears serial queue without auto-sending on subsequent idle
+    // Direct cancel() docks serial queue without auto-sending on subsequent idle (P2-b)
     channel.submit('q5-cancel')
     await flush()
     check('serial channel: q5-cancel queued while Turn 3 runs',
       channel.pending.map(item => item.text).join(',') === 'q5-cancel')
     channel.cancel()
-    check('serial channel: direct cancel() clears serial queue and pending immediately',
-      channel.pending.length === 0 && fake.cancels.at(-1) === 'user')
+    check('serial channel: direct cancel() docks serial queue instead of silently dropping it',
+      channel.pending.length === 1
+      && channel.pending[0]!.text === 'q5-cancel'
+      && channel.pending[0]!.docked === true
+      && fake.cancels.at(-1) === 'user',
+      channel.pending)
     fake.completeTurn('interrupted')
     await flush()
-    check('serial channel: idle after direct cancel() does NOT submit q5-cancel',
-      fake.submitted.map(s => s.input.text).join(',') === 'turn-1,q1,q3')
+    check('serial channel: idle after direct cancel() does NOT auto-submit docked q5-cancel',
+      fake.submitted.map(s => s.input.text).join(',') === 'turn-1,q1,q3'
+      && channel.pending.length === 1
+      && channel.pending[0]!.docked === true)
+    // Clear docked q5-cancel before Ctrl+Enter tests
+    channel.removePending(channel.pending[0]!.id)
+
+    // P1-2: Ctrl+Enter (interruptAndDeliver) auto-drains immediately once the aborted turn settles
+    channel.submit('turn-before-ctrl')
+    await flush()
+    check('serial channel: turn-before-ctrl started',
+      fake.submitted.at(-1)?.input.text === 'turn-before-ctrl' && channel.working)
+    channel.interruptAndDeliver(['ctrl-redeliver-1'])
+    await flush()
+    check('serial channel: Ctrl+Enter queues ctrl-redeliver-1 while abort converges',
+      channel.pending.map(item => item.text).join(',') === 'ctrl-redeliver-1'
+      && fake.cancels.at(-1) === 'interrupt')
+    fake.completeTurn('interrupted')
+    await flush()
+    check('serial channel: idle after Ctrl+Enter abort automatically drains ctrl-redeliver-1 (P1-2)',
+      fake.submitted.at(-1)?.input.text === 'ctrl-redeliver-1'
+      && channel.pending.length === 0
+      && channel.working,
+      { submitted: fake.submitted.map(s => s.input.text), pending: channel.pending })
+
+    // P1-3: Pressing Ctrl+Enter TWICE during convergence preserves first re-delivered item in FIFO order
+    channel.interruptAndDeliver(['double-ctrl-first'])
+    await flush()
+    channel.interruptAndDeliver(['double-ctrl-second'])
+    await flush()
+    check('serial channel: second Ctrl+Enter during convergence keeps first re-delivered item ahead of second (P1-3)',
+      channel.pending.map(item => item.text).join(',') === 'double-ctrl-first,double-ctrl-second',
+      channel.pending.map(item => item.text))
+    fake.completeTurn('interrupted')
+    await flush()
+    check('serial channel: abort settle drains double-ctrl-first first and keeps double-ctrl-second queued',
+      fake.submitted.at(-1)?.input.text === 'double-ctrl-first'
+      && channel.pending.map(item => item.text).join(',') === 'double-ctrl-second',
+      { submitted: fake.submitted.map(s => s.input.text), pending: channel.pending.map(item => item.text) })
+    fake.completeTurn('completed')
+    await flush()
+    check('serial channel: completing double-ctrl-first auto-drains double-ctrl-second',
+      fake.submitted.at(-1)?.input.text === 'double-ctrl-second' && channel.pending.length === 0)
+    fake.completeTurn('completed')
+    await flush()
+
+    // P2-a: If the drained head is rejected while session stays idle, remaining queued items still drain
+    {
+      let rejectNext = true
+      const origSubmit = fake.session.submit.bind(fake.session)
+      const resilientFake = makeFakeSession({ backendId: 'acp-agy', inputConcurrency: 'serial', rejectWhenBusy: true })
+      const baseSubmit = resilientFake.session.submit
+      const wrappedSession: AgentSession = {
+        ...resilientFake.session,
+        get status() { return resilientFake.session.status },
+        async submit(input, placement) {
+          if (input.text === 'bad-head' && rejectNext) {
+            rejectNext = false
+            return { accepted: false, reason: 'bad image', dropped: true }
+          }
+          return baseSubmit(input, placement)
+        },
+      }
+      const ch2 = createChannel(bareCtx(), wrappedSession, {
+        model: 'acp',
+        provider: 'acp-agy',
+        cwd: process.cwd(),
+        activity: false,
+        backendLabel: 'Antigravity (ACP)',
+      })
+      try {
+        ch2.submit('seed-turn')
+        await flush()
+        ch2.submit('bad-head')
+        ch2.submit('good-tail')
+        await flush()
+        resilientFake.completeTurn('completed')
+        await flush()
+        await flush()
+        check('serial channel: rejected head continues draining good-tail immediately (P2-a)',
+          resilientFake.submitted.map(s => s.input.text).join(',') === 'seed-turn,good-tail',
+          resilientFake.submitted.map(s => s.input.text))
+      } finally {
+        ch2.releaseContributions()
+      }
+      void origSubmit
+    }
 
     // Disposed while queued converts pending to orphaned dock and clears queue
     fake.setRunning()

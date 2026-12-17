@@ -178,6 +178,11 @@ export function runTerminalHandoff(request: TerminalCommandRequest): Promise<Ter
 
     let handedToInk = false
     let rawModeSuspended = false
+    // Ctrl+C during an interactive terminal handoff reaches the whole console
+    // process group while raw mode is suspended; absorb SIGINT in the parent
+    // TUI until the child finishes so only the child handles the interrupt.
+    const ignoreInterrupt = (): void => {}
+    process.on('SIGINT', ignoreInterrupt)
     try {
       if (ink !== undefined) {
         // Mark before calling enter so a partial failure still gets an exit pass.
@@ -203,6 +208,7 @@ export function runTerminalHandoff(request: TerminalCommandRequest): Promise<Ter
       logForDebugging(`dsh-tui: terminal handoff failed (${detail})`)
       return { code: null, signal: null }
     } finally {
+      process.off('SIGINT', ignoreInterrupt)
       if (handedToInk) {
         try {
           ink?.exitAlternateScreen()

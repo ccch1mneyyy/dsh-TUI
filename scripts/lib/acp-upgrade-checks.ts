@@ -20,7 +20,7 @@ import type { AgentSession } from '../../src/agent/session.js'
 import { createAcpBackend, openAgyAuthentication, type AcpAgentSpec } from '../../src/backends/acp/backend.js'
 import { detectAcpAuth } from '../../src/backends/acp/oauth-detect.js'
 import { cleanAgentDiagnostic, createStderrRingBuffer } from '../../src/backends/shared/diagnostics.js'
-import { resolveNpmShimEntry, spawnCommand } from '../../src/backends/shared/spawn-command.js'
+import { resolveNpmShimEntry, resolveNpmShimNode, spawnCommand } from '../../src/backends/shared/spawn-command.js'
 
 const UPGRADE_AGENT = String.raw`
 const fs = require('node:fs')
@@ -71,7 +71,7 @@ rl.on('line', line => {
   switch (m.method) {
     case 'initialize': {
       const forkCap = mode === 'fork' ? {} : mode === 'fork-null' ? null : mode === 'fork-bool' ? true : undefined
-      const authMethods = mode === 'term-meta'
+      const authMethods = mode === 'term-meta' || mode === 'term-new-only'
         ? [{ id: 'term-meta', name: 'Meta Login', _meta: { 'terminal-auth': { command: 'custom-auth-cli', args: ['login', '--device'], env: { AUTH_EXTRA: 'yes' } } } }]
         : mode === 'term-type'
           ? [{ id: 'term-type', name: 'CLI Login', type: 'terminal', args: ['--login'] }]
@@ -83,14 +83,16 @@ rl.on('line', line => {
       return reply({
         protocolVersion: 1,
         agentInfo: { name: 'upgrade-fake', version: '2.3.4' },
-        agentCapabilities: {
-          loadSession: true,
-          sessionCapabilities: {
-            list: {},
-            resume: {},
-            ...(forkCap !== undefined ? { fork: forkCap } : {}),
+        agentCapabilities: mode === 'term-new-only'
+          ? { loadSession: false, sessionCapabilities: { list: {} } }
+          : {
+            loadSession: true,
+            sessionCapabilities: {
+              list: {},
+              resume: {},
+              ...(forkCap !== undefined ? { fork: forkCap } : {}),
+            },
           },
-        },
         ...(authMethods !== undefined ? { authMethods } : {}),
       })
     }
@@ -132,10 +134,17 @@ rl.on('line', line => {
           { id: 4, toolCall: { toolCallId: 'c-question', kind: 'question', title: 'Clarify scope' } },
           { id: 5, toolCall: { toolCallId: 'c-exit-plan', kind: 'other', name: 'ExitPlanMode', title: 'Ready to execute' } },
           { id: 6, toolCall: { toolCallId: 'c-ask-title', kind: 'other', title: 'AskUserQuestion: confirm' } },
+          { id: 7, toolCall: { toolCallId: 'c-switch-mode', kind: 'switch_mode', title: 'Switch agent mode' } },
+          { id: 8, toolCall: { toolCallId: 'c-mcp-exit', kind: 'other', title: 'mcp__srv__ExitPlanMode' } },
+          { id: 9, toolCall: { toolCallId: 'c-ask-tool', kind: 'other', title: 'AskUserQuestionTool' } },
+          { id: 10, toolCall: { toolCallId: 'c-kebab-plan', kind: 'other', title: 'exit-plan-mode' } },
+          { id: 11, toolCall: { toolCallId: 'c-ask-user', kind: 'other', title: 'ask_user' } },
+          { id: 12, toolCall: { toolCallId: 'c-enter-plan', kind: 'other', title: 'Enter Plan Mode' } },
+          { id: 13, toolCall: { toolCallId: 'c-meta-tool', kind: 'other', title: 'Approve step', _meta: { claudeCode: { toolName: 'ExitPlanMode' } } } },
         ]
         // Also emit an open tool_call whose permission request omits name/kind.
         update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'c-open-plan', name: 'ExitPlanMode', kind: 'other', title: 'Approve', status: 'pending' })
-        cases.push({ id: 7, toolCall: { toolCallId: 'c-open-plan' } })
+        cases.push({ id: 14, toolCall: { toolCallId: 'c-open-plan' } })
         let idx = 0
         const next = () => {
           if (idx >= cases.length) return reply({ stopReason: 'end_turn' })
@@ -296,8 +305,12 @@ export async function verifyAcpUpgrades(): Promise<number> {
       unsub()
       assert.deepEqual(
         askedCallIds,
-        ['c-plan', 'c-question', 'c-exit-plan', 'c-ask-title', 'c-open-plan'],
-        `${label}: bypass auto-approves edit/execute and ALWAYS parks plan/question/ExitPlanMode/AskUserQuestion`,
+        [
+          'c-plan', 'c-question', 'c-exit-plan', 'c-ask-title',
+          'c-switch-mode', 'c-mcp-exit', 'c-ask-tool', 'c-kebab-plan',
+          'c-ask-user', 'c-enter-plan', 'c-meta-tool', 'c-open-plan',
+        ],
+        `${label}: bypass auto-approves edit/execute and ALWAYS parks plan/question/switch_mode/variant/meta exclusions`,
       )
       checks += 1
       await modes!.set(mode === 'native-modes' ? 'ask' : 'default')
@@ -318,7 +331,15 @@ export async function verifyAcpUpgrades(): Promise<number> {
       f.session.capabilities.permissions!.respond(remaining[0]!.requestId, { kind: 'allow-once' })
       await f.until(() => f.events.some(e => e.type === 'turn.end'), 'dual-cancel turn.end')
       const replies = f.trace().filter(row => row.replyId !== undefined)
-      ok(replies.length === 1 && replies[0]?.replyId === '501', `${promptText}: cancelled request 501 sends NO JSON-RPC reply on wire; only '501' replies`)
+      const cancelledReplies = replies.filter(row => row.replyId === 501)
+      const allowedReplies = replies.filter(row => row.replyId === '501')
+      ok(
+        cancelledReplies.length === 1
+          && (cancelledReplies[0]?.result?.outcome as { outcome?: string } | undefined)?.outcome === 'cancelled'
+          && allowedReplies.length === 1
+          && (allowedReplies[0]?.result?.outcome as { outcome?: string; optionId?: string } | undefined)?.outcome === 'selected',
+        `${promptText}: cancelled request 501 replies ONCE with cancelled outcome on wire, while '501' replies ONCE with selected`,
+      )
       await f.session.dispose()
     }
     {
@@ -332,7 +353,12 @@ export async function verifyAcpUpgrades(): Promise<number> {
       const settledIdx = f.events.findIndex(e => e.type === 'permission.settled' && e.outcome === 'cancelled')
       ok(settledIdx >= 0 && statuses.includes('requires-action') && statuses.lastIndexOf('running') > statuses.indexOf('requires-action'),
         'cancelling the last parked permission restores status from requires-action to running')
-      ok(f.trace().filter(row => row.replyId === 777).length === 0, 'cancelled single request writes no reply to wire')
+      const singleReplies = f.trace().filter(row => row.replyId === 777)
+      ok(
+        singleReplies.length === 1
+          && (singleReplies[0]?.result?.outcome as { outcome?: string } | undefined)?.outcome === 'cancelled',
+        'cancelled single request writes exactly one cancelled reply to wire',
+      )
       await f.session.dispose()
     }
 
@@ -406,6 +432,17 @@ export async function verifyAcpUpgrades(): Promise<number> {
       ok(piCalls.length === 1 && piCalls[0]?.command === 'pi' && piCalls[0]?.args.length === 0, 'pi preset fallback runs `pi` interactively')
       await piFallback.session.dispose()
 
+      // Terminal-auth reconnect falling back to session/new emits a notice
+      const termNewOnly = await openFake('term-new-agent', 'term-new-only', {
+        runTerminalCommand: async () => ({ code: 0 }),
+      })
+      await termNewOnly.session.capabilities.auth!.login!()
+      ok(
+        termNewOnly.events.some(e => e.type === 'notice' && /new session/iu.test(e.text)),
+        'terminal-auth reconnect falling back to session/new emits a clear notice to the user',
+      )
+      await termNewOnly.session.dispose()
+
       // Headless degradation (no runTerminalCommand)
       const headless = await openFake('headless-term', 'term-meta')
       const headlessCaps = (headless.trace().find(row => row.method === 'initialize')?.params as { clientCapabilities?: { auth?: unknown } } | undefined)?.clientCapabilities
@@ -421,12 +458,13 @@ export async function verifyAcpUpgrades(): Promise<number> {
       const fakeHome = join(dir, 'oauth-home')
       mkdirSync(fakeHome, { recursive: true })
       const emptyEnv = { HOME: fakeHome, USERPROFILE: fakeHome }
-      for (const key of ['gemini', 'qwen', 'opencode', 'pi', 'agy'] as const) {
+      for (const key of ['gemini', 'qwen', 'opencode', 'pi'] as const) {
         ok(detectAcpAuth(key, emptyEnv) === 'missing', `oauth-detect(${key}): empty temp HOME reports missing`)
       }
+      ok(detectAcpAuth('agy', emptyEnv) === 'unknown', 'oauth-detect(agy): empty temp HOME reports unknown (native OS credential store)')
       ok(detectAcpAuth('custom-unknown', emptyEnv) === 'unknown', 'oauth-detect: unknown custom agent reports unknown')
 
-      // Malformed JSON and empty objects must never crash and must report missing
+      // Malformed JSON and empty objects must never crash
       mkdirSync(join(fakeHome, '.gemini'), { recursive: true })
       writeFileSync(join(fakeHome, '.gemini', 'oauth_creds.json'), '{broken json')
       mkdirSync(join(fakeHome, '.qwen'), { recursive: true })
@@ -437,9 +475,16 @@ export async function verifyAcpUpgrades(): Promise<number> {
       writeFileSync(join(fakeHome, '.pi', 'agent', 'auth.json'), '{not-json')
       mkdirSync(join(fakeHome, '.agy'), { recursive: true })
       writeFileSync(join(fakeHome, '.agy', 'auth.json'), '{"empty":{}}')
-      for (const key of ['gemini', 'qwen', 'opencode', 'pi', 'agy'] as const) {
+      for (const key of ['gemini', 'qwen', 'opencode', 'pi'] as const) {
         ok(detectAcpAuth(key, emptyEnv) === 'missing', `oauth-detect(${key}): malformed/empty JSON degrades safely to missing`)
       }
+      ok(detectAcpAuth('agy', emptyEnv) === 'unknown', 'oauth-detect(agy): malformed/empty JSON degrades safely to unknown')
+
+      // Vertex auth recognition for gemini
+      ok(
+        detectAcpAuth('gemini', { ...emptyEnv, GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_CLOUD_PROJECT: 'demo-vertex-project' }) === 'ok',
+        'oauth-detect(gemini): recognizes Vertex AI auth via GOOGLE_GENAI_USE_VERTEXAI + GOOGLE_CLOUD_PROJECT',
+      )
 
       // Valid credential files for each preset (including XDG_DATA_HOME / PI_CODING_AGENT_DIR)
       writeFileSync(join(fakeHome, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'tok-gemini' }))
@@ -479,6 +524,16 @@ export async function verifyAcpUpgrades(): Promise<number> {
       const detOk = await okBackend.detect(makeHost())
       ok(detOk.installed === true && detOk.auth === 'ok' && detOk.loginInSession === undefined,
         'detect(): installed preset with valid credential reports auth="ok" without loginInSession')
+      const agyUnknownBackend = createAcpBackend({
+        key: 'agy',
+        label: 'Antigravity',
+        command: process.execPath,
+        args: [agentFile],
+        env: { HOME: freshHome, USERPROFILE: freshHome, GEMINI_API_KEY: undefined },
+      })
+      const detAgyUnknown = await agyUnknownBackend.detect(makeHost())
+      ok(detAgyUnknown.installed === true && detAgyUnknown.auth === 'unknown' && detAgyUnknown.loginInSession === true,
+        'detect(): agy without plaintext cred files reports auth="unknown" (not false "missing") while keeping loginInSession=true')
     }
 
     // ── 6. diagnostics sanitization, ring buffer bounds, /doctor lines, and exit pipe release ──
@@ -490,6 +545,17 @@ export async function verifyAcpUpgrades(): Promise<number> {
       ok(!cleaned.includes('\x1b') && !cleaned.includes('abcdef123456') && !cleaned.includes('sk-ant-') && !cleaned.includes('AIzaSyDummy') && !cleaned.includes('/home/demo'),
         'cleanAgentDiagnostic strips ANSI/OSC and redacts Bearer, sk-*, AIza*, and home paths')
       ok(cleaned.includes('~/project/secret') && cleaned.includes('[redacted]'), 'cleanAgentDiagnostic preserves readable context with ~ and [redacted]')
+      const labeledCleaned = cleanAgentDiagnostic(
+        'MY_SERVICE_API_KEY=svcSecret99 password=hunter2 token=tokVal77 input_tokens=42 max_tokens=4096',
+      )
+      ok(
+        !labeledCleaned.includes('svcSecret99')
+          && !labeledCleaned.includes('hunter2')
+          && !labeledCleaned.includes('tokVal77')
+          && labeledCleaned.includes('input_tokens=42')
+          && labeledCleaned.includes('max_tokens=4096'),
+        'cleanAgentDiagnostic redacts underscore-prefixed *_API_KEY, password=, and token= without redacting token counters',
+      )
 
       const ring = createStderrRingBuffer(3, 20)
       ring.push('12345678')
@@ -521,23 +587,37 @@ export async function verifyAcpUpgrades(): Promise<number> {
 
     // ── 7. gemini conflict env cleanup, --acp fallback, agy stale pin cleanup, pi npx hint, Windows npm shim ──
     {
+      const savedGeminiApiKey = process.env.GEMINI_API_KEY
       const savedGoogleKey = process.env.GOOGLE_API_KEY
       const savedVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI
       try {
+        // 1) GEMINI_API_KEY set + Vertex disabled -> strips ambient GOOGLE_API_KEY
+        process.env.GEMINI_API_KEY = 'gemini-primary-key'
         process.env.GOOGLE_API_KEY = 'ambient-google-conflict'
-        process.env.GOOGLE_GENAI_USE_VERTEXAI = 'true'
+        delete process.env.GOOGLE_GENAI_USE_VERTEXAI
         const g1 = await openFake('gemini', 'plain')
         const g1Env = g1.trace().find(row => row.method === 'initialize')?.env
-        ok(g1Env?.GOOGLE_API_KEY === undefined && g1Env?.GOOGLE_GENAI_USE_VERTEXAI === undefined,
-          'gemini strips ambient GOOGLE_API_KEY and GOOGLE_GENAI_USE_VERTEXAI when not explicitly provided in spec.env')
+        ok(g1Env?.GOOGLE_API_KEY === undefined,
+          'gemini strips ambient GOOGLE_API_KEY when GEMINI_API_KEY is set and Vertex is not enabled')
         await g1.session.dispose()
 
+        // 2) Explicit GOOGLE_API_KEY in spec.env is preserved even when GEMINI_API_KEY is set
         const g2 = await openFake('gemini', 'plain', {}, { env: { GOOGLE_API_KEY: 'explicit-gemini-key' } })
         const g2Env = g2.trace().find(row => row.method === 'initialize')?.env
-        ok(g2Env?.GOOGLE_API_KEY === 'explicit-gemini-key' && g2Env?.GOOGLE_GENAI_USE_VERTEXAI === undefined,
-          'gemini preserves GOOGLE_API_KEY explicitly supplied in spec.env while still stripping ambient Vertex flag')
+        ok(g2Env?.GOOGLE_API_KEY === 'explicit-gemini-key',
+          'gemini preserves GOOGLE_API_KEY explicitly supplied in spec.env')
         await g2.session.dispose()
+
+        // 3) Vertex mode preserves both GOOGLE_GENAI_USE_VERTEXAI and GOOGLE_API_KEY
+        process.env.GOOGLE_GENAI_USE_VERTEXAI = 'true'
+        const g3 = await openFake('gemini', 'plain')
+        const g3Env = g3.trace().find(row => row.method === 'initialize')?.env
+        ok(g3Env?.GOOGLE_GENAI_USE_VERTEXAI === 'true' && g3Env?.GOOGLE_API_KEY === 'ambient-google-conflict',
+          'gemini preserves Vertex AI credentials (GOOGLE_GENAI_USE_VERTEXAI and GOOGLE_API_KEY)')
+        await g3.session.dispose()
       } finally {
+        if (savedGeminiApiKey === undefined) delete process.env.GEMINI_API_KEY
+        else process.env.GEMINI_API_KEY = savedGeminiApiKey
         if (savedGoogleKey === undefined) delete process.env.GOOGLE_API_KEY
         else process.env.GOOGLE_API_KEY = savedGoogleKey
         if (savedVertex === undefined) delete process.env.GOOGLE_GENAI_USE_VERTEXAI
@@ -657,6 +737,15 @@ export async function verifyAcpUpgrades(): Promise<number> {
         ok(resolveNpmShimEntry(customShim) === undefined, 'resolveNpmShimEntry declines shims that set custom env vars like NODE_PATH')
         const fallbackSpawn = spawnCommand(customShim, ['--acp'])
         ok(fallbackSpawn.verbatim === true, 'spawnCommand falls back to cmd.exe when resolveNpmShimEntry declines')
+        ok(resolveNpmShimNode(npmShim, 'C:\\embedder\\custom-host.exe') === undefined,
+          'resolveNpmShimNode declines non-Node process.execPath so non-Node embedders fall back to cmd.exe')
+        const siblingNode = join(shimDir, 'node.exe')
+        writeFileSync(siblingNode, '')
+        ok(resolveNpmShimNode(npmShim) === siblingNode,
+          'resolveNpmShimNode prefers sibling %dp0%\\node.exe when present next to the shim')
+        const siblingSpawn = spawnCommand(npmShim, ['--acp'])
+        ok(siblingSpawn.file === siblingNode && siblingSpawn.args[0] === entryJs && siblingSpawn.verbatim === false,
+          'spawnCommand invokes sibling node.exe directly when present')
       }
     }
 

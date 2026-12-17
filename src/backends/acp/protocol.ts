@@ -82,6 +82,7 @@ export interface AcpToolCallFields {
   readonly locations?: readonly { readonly path: string; readonly line?: number | null }[] | null
   readonly rawInput?: unknown
   readonly rawOutput?: unknown
+  readonly _meta?: Readonly<Record<string, unknown>> | null
 }
 
 export type AcpSessionUpdate =

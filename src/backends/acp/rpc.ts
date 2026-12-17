@@ -61,21 +61,57 @@ export function mergeEnv(
   return result
 }
 
-const GEMINI_CONFLICT_ENV: Readonly<Record<string, undefined>> = {
-  GOOGLE_API_KEY: undefined,
-  GOOGLE_GENAI_USE_VERTEXAI: undefined,
+function getEnvCaseAware(env: Readonly<Record<string, string | undefined>>, key: string): string | undefined {
+  if (Object.prototype.hasOwnProperty.call(env, key)) return env[key]
+  if (process.platform === 'win32') {
+    const lower = key.toLowerCase()
+    for (const existing of Object.getOwnPropertyNames(env)) {
+      if (existing.toLowerCase() === lower) return env[existing]
+    }
+  }
+  return undefined
 }
 
+function hasEnvKeyCaseAware(source: Readonly<Record<string, string | undefined>> | undefined, key: string): boolean {
+  if (source === undefined || source === null) return false
+  if (process.platform === 'win32') {
+    const lower = key.toLowerCase()
+    return Object.getOwnPropertyNames(source).some(existing => existing.toLowerCase() === lower)
+  }
+  return Object.getOwnPropertyNames(source).includes(key)
+}
+
+function deleteEnvCaseAware(env: Record<string, string>, key: string): void {
+  if (process.platform === 'win32') {
+    const lower = key.toLowerCase()
+    for (const existing of Object.getOwnPropertyNames(env)) {
+      if (existing.toLowerCase() === lower) delete env[existing]
+    }
+    return
+  }
+  delete env[key]
+}
+
+const isTruthyEnv = (value: string | undefined): boolean =>
+  value !== undefined && /^(?:1|true|yes)$/iu.test(value.trim())
+
 /** Resolve the effective child environment for an ACP agent. For `gemini`,
- *  ambient `GOOGLE_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are stripped unless
- *  explicitly supplied in `override`. */
+ *  strip an ambient `GOOGLE_API_KEY` only when `GEMINI_API_KEY` is set, Vertex
+ *  mode (`GOOGLE_GENAI_USE_VERTEXAI`) is not enabled, and `override` did not
+ *  explicitly supply `GOOGLE_API_KEY`. Never strip `GOOGLE_GENAI_USE_VERTEXAI`. */
 export function resolveAcpEnv(
   agentKey: string,
   override?: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> {
-  return agentKey === 'gemini'
-    ? mergeEnv(process.env, GEMINI_CONFLICT_ENV, override)
-    : mergeEnv(process.env, override)
+  const merged = mergeEnv(process.env, override)
+  if (agentKey === 'gemini') {
+    const geminiKey = getEnvCaseAware(merged, 'GEMINI_API_KEY')?.trim()
+    const useVertex = isTruthyEnv(getEnvCaseAware(merged, 'GOOGLE_GENAI_USE_VERTEXAI'))
+    if (geminiKey && !useVertex && !hasEnvKeyCaseAware(override, 'GOOGLE_API_KEY')) {
+      deleteEnvCaseAware(merged, 'GOOGLE_API_KEY')
+    }
+  }
+  return merged
 }
 
 /** An error the agent answered a request with. */
@@ -144,7 +180,6 @@ export class AcpConnection {
   private readonly child: ChildProcess | undefined
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
   private readonly activeIncoming = new Set<string>()
-  private readonly cancelledIncoming = new Set<string>()
   private nextId = 1
   private closed = false
   private processClosed = false
@@ -223,15 +258,6 @@ export class AcpConnection {
 
   notify(method: string, params: unknown): void {
     if (!this.closed) this.write({ jsonrpc: '2.0', method, params })
-  }
-
-  /** Mark an in-flight agent-initiated request cancelled (`$/cancel_request`)
-   *  so its delayed settlement never writes a duplicate JSON-RPC reply. */
-  cancelIncomingRequest(id: AcpRequestId): boolean {
-    const key = acpWireIdKey(id)
-    if (!this.activeIncoming.delete(key)) return false
-    this.cancelledIncoming.add(key)
-    return true
   }
 
   /** Stop the agent process and await closed stdio; a sent signal is not
@@ -333,15 +359,11 @@ export class AcpConnection {
     }
     answer.then(
       result => {
-        const suppressed = this.cancelledIncoming.delete(idKey)
-        this.activeIncoming.delete(idKey)
-        if (suppressed || this.closed) return
+        if (!this.activeIncoming.delete(idKey) || this.closed) return
         this.write({ jsonrpc: '2.0', id, result: result ?? null })
       },
       (error: unknown) => {
-        const suppressed = this.cancelledIncoming.delete(idKey)
-        this.activeIncoming.delete(idKey)
-        if (suppressed || this.closed) return
+        if (!this.activeIncoming.delete(idKey) || this.closed) return
         this.write({ jsonrpc: '2.0', id, error: { code: error instanceof AcpRpcError ? error.code : -32603, message: error instanceof Error ? error.message : String(error) } })
       },
     )
@@ -352,7 +374,6 @@ export class AcpConnection {
     if (this.closed) return
     this.closed = true
     this.activeIncoming.clear()
-    this.cancelledIncoming.clear()
     const reason = new AcpClosedError(info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`)
     for (const waiter of this.pending.values()) waiter.reject(reason)
     this.pending.clear()

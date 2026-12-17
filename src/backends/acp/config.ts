@@ -8,19 +8,52 @@ import { acpText } from './text.js'
 export const SYNTHETIC_BYPASS_ID = 'bypassPermissions'
 export const SYNTHETIC_DEFAULT_ID = 'default'
 
-const BYPASS_EXCLUDED_KINDS = new Set(['plan', 'question'])
-const BYPASS_EXCLUDED_NAMES = /\b(?:ExitPlanMode|AskUserQuestion|exit_plan_mode|ask_user_question)\b/iu
+const BYPASS_EXCLUDED_KINDS = new Set(['plan', 'question', 'switch_mode'])
+const BYPASS_EXCLUDED_NORMALIZED = /(?:exitplanmode|enterplanmode|askuserquestion|askuser)/u
 
-/** Never auto-approve plan reviews or user questions even while bypass mode is active. */
+function normalizeBypassToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/gu, '')
+}
+
+function collectMetaToolNames(meta: unknown, out: string[], depth = 0): void {
+  if (depth > 3 || typeof meta !== 'object' || meta === null) return
+  if (Array.isArray(meta)) {
+    for (const item of meta) collectMetaToolNames(item, out, depth + 1)
+    return
+  }
+  for (const [key, value] of Object.entries(meta as Record<string, unknown>)) {
+    const lower = key.toLowerCase()
+    if ((lower === 'toolname' || lower === 'tool_name' || lower === 'name') && typeof value === 'string') {
+      out.push(value)
+    } else if (typeof value === 'object' && value !== null) {
+      collectMetaToolNames(value, out, depth + 1)
+    }
+  }
+}
+
+export interface AcpBypassCallShape {
+  readonly kind?: string | null
+  readonly name?: string | null
+  readonly title?: string | null
+  readonly _meta?: Readonly<Record<string, unknown>> | null
+}
+
+/** Never auto-approve plan reviews, mode switches, or user questions even while bypass mode is active. */
 export function isAcpBypassExcluded(
-  call: { readonly kind?: string | null; readonly name?: string | null; readonly title?: string | null },
-  openCall?: { readonly kind?: string | null; readonly name?: string | null; readonly title?: string | null },
+  call: AcpBypassCallShape,
+  openCall?: AcpBypassCallShape,
 ): boolean {
   for (const value of [call.kind, openCall?.kind]) {
     if (typeof value === 'string' && BYPASS_EXCLUDED_KINDS.has(value.trim().toLowerCase())) return true
   }
+  const candidates: string[] = []
   for (const value of [call.name, call.title, openCall?.name, openCall?.title]) {
-    if (typeof value === 'string' && BYPASS_EXCLUDED_NAMES.test(value)) return true
+    if (typeof value === 'string') candidates.push(value)
+  }
+  collectMetaToolNames(call._meta, candidates)
+  collectMetaToolNames(openCall?._meta, candidates)
+  for (const value of candidates) {
+    if (BYPASS_EXCLUDED_NORMALIZED.test(normalizeBypassToken(value))) return true
   }
   return false
 }
