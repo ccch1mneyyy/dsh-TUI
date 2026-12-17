@@ -900,6 +900,7 @@ fire('skills/change')
   // Legacy `stageImage()` keeps its own token binding; the adopted registry
   // block must not be delivered a second time for the same visible token.
   const legacyToken = await realChannel.stageImage({ data: TINY_PNG, mediaType: 'image/png' })
+  const legacyId = `img-real-${saves.length}`
   realAgent.followups.length = 0
   notices.length = 0
   const legacy = await realChannel.runExternalCommandOutcome('i-h', ` [Image #99] ${legacyToken}`)
@@ -947,6 +948,12 @@ fire('skills/change')
       await settled(() => sent.length === 3) && sent[2].length === 1 && sent[2][0] !== sent[0][0], JSON.stringify(sent))
   }
   backend.submit = submit
+  realChannel.holdInputs(['swap target'])
+  const swapped = realChannel.swapDockedForDraft(realChannel.pending.at(-1).id, { text: `draft ${legacyToken}` })
+  realChannel.deliverDocked()
+  check('a fresh draft parked by swap keeps its own legacy image', swapped
+    && await settled(() => realAgent.followups.at(-1)?.content[0]?.text === `draft ${legacyToken}`)
+    && realAgent.followups.at(-1)?.content[1]?.attachment?.attachmentId === legacyId)
 
   // Refusing the whole batch must not stage a prefix and evict a live image.
   const composer = createComposerImages(ctx, createChannelOwner(), { generation: () => 0 })
@@ -960,7 +967,17 @@ fire('skills/change')
   const paste = () => realChannel.stageComposerImage(
     { data: TINY_PNG, mediaType: 'image/png' }, realChannel.stagedImageGeneration(),
   )
+  const delayed = Promise.withResolvers()
+  backend.submit = () => delayed.promise
+  const delayedLine = '/i-h delayed [Image #1]'
+  await commands.execute(realAgent, delayedLine, [encoded], new AbortController().signal)
+  await settled(() => realChannel.pending.some(row => row.text === delayedLine))
+  const early = realChannel.pending.find(row => row.text === delayedLine)?.images[0]
   for (let i = 0; i < 128; i++) full.push(await paste())
+  delayed.resolve({ accepted: false, dropped: true })
+  check('a late hold keeps admission order behind all 128 newer drafts',
+    await settled(() => realChannel.pending.some(row => row.text === delayedLine && row.docked))
+      && !!early && !realChannel.hasStagedImage(early.stageId) && full.every(image => realChannel.hasStagedImage(image.stageId)))
   for (const failure of ['refuse', 'throw']) {
     const result = Promise.withResolvers()
     const line = `/i-h ${failure} [Image #1]`

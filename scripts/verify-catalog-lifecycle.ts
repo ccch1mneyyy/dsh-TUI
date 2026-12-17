@@ -35,7 +35,9 @@ const composer = createComposerImages(new Context(), createChannelOwner(), { gen
     execute(_agent: unknown, _line: string, _images: unknown, _signal: AbortSignal) { executions += 1; return Promise.resolve({ result: { text: 'executed' } }) },
   }
   const ref = { attachmentId: 'photo', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } as const
-  const preview = composer.previewAdmittedImages(new Map([['[Image #1]', ref]]))
+  const admitted = composer.bindAdmittedImages('[Image #1]', [ref], new AbortController().signal)
+  assert.ok(admitted)
+  const preview = composer.previewAdmittedImages(admitted)
   preview.settle(true)
   const images = preview.refs
   let read = image
@@ -138,7 +140,7 @@ const makeCatalog = (options: { throwSecondListener?: boolean } = {}) => {
     setCommands: () => { published += 1 }, commandDescriptions: () => undefined,
     working: () => false,
     deliverUserText: () => { delivered += 1 },
-    bindAdmittedImages: () => new Map(),
+    bindAdmittedImages: () => ({ byToken: new Map(), order: 0 }),
   })
   return {
     owner, handlers, commandService, catalog, setAgent(agent: typeof agentA) { currentAgent = agent }, setSkillTool(value: boolean) { hasSkillTool = value },

@@ -47,7 +47,7 @@ function fixture(t, initial = good) {
       menuStates.push(value.map(entry => ({ name: entry.name, skill: entry.skill, tag: entry.tag })))
     },
     deliverUserText(_text, placement) { placements.push(placement) }, working: () => working,
-    bindAdmittedImages: () => new Map(),
+    bindAdmittedImages: () => ({ byToken: new Map(), order: 0 }),
     commandService: {
       list: target => commands.list(target).filter(entry => !hideSkillDescriptors || entry.name === 'plan'),
       find: (target, name) => commands.find(target, name),
@@ -112,7 +112,7 @@ await test('activation-triggered skill registration belongs to the channel owner
       commandDescriptions: () => undefined, working: () => false,
       setCommands(value) { menu = value },
       deliverUserText(text, placement) { delivered.push({ text, placement }) },
-      bindAdmittedImages: () => new Map(),
+      bindAdmittedImages: () => ({ byToken: new Map(), order: 0 }),
     })
     catalog.start()
     await drain()

@@ -349,7 +349,7 @@ export function createInputActions(
         {
           id: `dock-swap-${randomUUID()}`,
           text: draft.text,
-          images: [...(draft.images ?? [])],
+          images: [...composer.includeLegacyImageRefs(draft.text, draft.images ?? [])],
           placement: 'followup',
           docked: true,
           ...(orphaned ? { orphaned: true } : {}),

@@ -84,7 +84,10 @@ export interface ComposerImageLimits {
 }
 
 /** Durable attachments keyed by this invocation's live placeholders. */
-export type AdmittedImages = ReadonlyMap<string, ChannelImageBlock['attachment']>
+export interface AdmittedImages {
+  readonly byToken: ReadonlyMap<string, ChannelImageBlock['attachment']>
+  readonly order: number
+}
 
 /** The composer's staged-image capability store plus its draft-binding rules. */
 export interface ComposerImages {
@@ -296,7 +299,8 @@ export function createComposerImages(
   const stagedImageViews = new Map<string, TranscriptImage>()
   // The input FIFO has at most one submitting batch per binding. Its preview
   // is readable immediately, but only committed capabilities count for eviction.
-  const committed = new Set<string>()
+  const committed = new Map<string, number>()
+  let admissionOrder = 0
 
   const deleteStagedImage = (stageId: string): void => {
     committed.delete(stageId)
@@ -315,11 +319,22 @@ export function createComposerImages(
     return stageId
   }
 
-  const commit = (stageId: string): void => {
+  const commit = (stageId: string, order: number): void => {
     // A discard or session switch during submit must not revive the preview.
     if (!stagedImages.has(stageId)) return
-    committed.add(stageId)
-    if (committed.size > STAGED_IMAGE_LIMIT) deleteStagedImage(committed.keys().next().value!)
+    committed.set(stageId, order)
+    if (committed.size <= STAGED_IMAGE_LIMIT) return
+    // A delayed skill can settle after newer pastes. Evict by admission,
+    // keeping insertion order among images admitted as one batch.
+    let oldest = stageId
+    let earliest = Infinity
+    for (const [id, admitted] of committed) {
+      if (admitted < earliest) {
+        earliest = admitted
+        oldest = id
+      }
+    }
+    deleteStagedImage(oldest)
   }
 
   const clearStagedImages = (): void => {
@@ -399,7 +414,7 @@ export function createComposerImages(
     }
     if (path !== undefined) rememberImagePath(String(attachment.attachmentId), path)
     const stageId = stage(attachment, local)
-    commit(stageId)
+    commit(stageId, ++admissionOrder)
     return adjustment === undefined ? { stageId } : { stageId, adjustment }
   }
 
@@ -432,7 +447,7 @@ export function createComposerImages(
       return () => submissions.delete(signal)
     },
     bindAdmittedImages(text, attachments, signal) {
-      if (attachments.length === 0) return new Map()
+      if (attachments.length === 0) return { byToken: new Map(), order: admissionOrder }
       owner.assertActive()
       syncSession()
       const submitted = submissions.get(signal)
@@ -446,16 +461,17 @@ export function createComposerImages(
       const resolved = submitted?.refs.map(ref => ref.token)
         ?? Array.from(new Set(Array.from(text.matchAll(COMPOSER_IMAGE_TOKEN), match => match[0])))
       if (attachments.length > resolved.length) return undefined
-      return new Map(attachments.map((attachment, index) => [resolved[index]!, attachment]))
+      const byToken = new Map(attachments.map((attachment, index) => [resolved[index]!, attachment]))
+      return { byToken, order: ++admissionOrder }
     },
-    previewAdmittedImages(images) {
+    previewAdmittedImages({ byToken, order }) {
       const local = deps.localImages?.()
-      const refs = Array.from(images, ([token, attachment]) => ({ token, stageId: stage(attachment, local) }))
+      const refs = Array.from(byToken, ([token, attachment]) => ({ token, stageId: stage(attachment, local) }))
       return {
         refs,
         settle(keep) {
           for (const { stageId } of refs) {
-            if (keep) commit(stageId)
+            if (keep) commit(stageId, order)
             else deleteStagedImage(stageId)
           }
         },

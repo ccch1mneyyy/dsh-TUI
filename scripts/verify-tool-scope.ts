@@ -68,7 +68,7 @@ async function skillGesture(root: Context, agent: object) {
     setCommands: () => undefined, commandDescriptions: () => undefined,
     commandService: { list: () => [], find: () => undefined, register: (entry: { handler: SkillHandler }) => { handlers.push(entry.handler); return () => undefined } } as never,
     deliverUserText: (text, _placement, attach) => { delivered.push({ text, attach: attach as { source?: unknown } | undefined }) },
-    bindAdmittedImages: () => new Map(),
+    bindAdmittedImages: () => ({ byToken: new Map(), order: 0 }),
   }).start()
   await new Promise(resolve => setTimeout(resolve, 0))
   try {

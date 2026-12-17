@@ -218,7 +218,7 @@ export function createInputDelivery(
     origin: UserTextOrigin,
     attach?: UserMessage,
   ): Promise<boolean> => {
-    const orderedImages = origin.skill?.images ?? orderedComposerImages(text, images, origin.stagedImages)
+    const orderedImages = origin.skill?.images.byToken ?? orderedComposerImages(text, images, origin.stagedImages)
     // A `[Image #N]` placeholder whose staging was evicted (FIFO cap) or
     // whose draft capability was lost (history/rewind/session switch) would
     // otherwise ship as plain text with no image attached — warn loudly,
@@ -262,7 +262,7 @@ export function createInputDelivery(
     // the submit so the pre-step listener can find it. A throwing submit
     // rolls both the pending preview and this entry back.
     if (attach !== undefined) attachedByMessageId.set(message.id, attach)
-    const preview = origin.skill?.images.size ? composer.previewAdmittedImages(origin.skill.images) : undefined
+    const preview = origin.skill?.images.byToken.size ? composer.previewAdmittedImages(origin.skill.images) : undefined
     const pendingImages = preview?.refs ?? images
     let keepPreview = false
     try {
