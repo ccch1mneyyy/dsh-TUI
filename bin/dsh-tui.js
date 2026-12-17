@@ -631,8 +631,10 @@ const MSG = {
       `Options:\n` +
       `  --resume [id]          Resume the last (or the given) session\n` +
       `  -c, --continue         Same as --resume\n` +
-      `  --backend <id>         Agent backend: dsh | claude | codex, or an installed plugin backend\n` +
-      `                         (claude, codex and plugin backends: experimental)\n` +
+      `  --backend <id>         Agent backend: dsh | claude | codex, built-in ACP presets\n` +
+      `                         (acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi),\n` +
+      `                         custom ACP (~/.dsh-tui/acp-backends.json), or an installed plugin backend\n` +
+      `                         (non-dsh backends: experimental)\n` +
       `  -- <prompt...>        Treat the remaining arguments as literal prompt text\n` +
       `  <path|url>             Open with the given workspace target\n\n` +
       `Leading DSH options (e.g. --dump-config, --patch <path>) are forwarded unchanged.\n` +
@@ -653,8 +655,10 @@ const MSG = {
       `选项：\n` +
       `  --resume [id]          恢复上次（或指定 id 的）会话\n` +
       `  -c, --continue         同 --resume\n` +
-      `  --backend <id>         Agent 后端：dsh | claude | codex，或已安装的插件后端\n` +
-      `                         （claude、codex 与插件后端均为实验性）\n` +
+      `  --backend <id>         Agent 后端：dsh | claude | codex、内置 ACP 预设\n` +
+      `                         （acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi）、\n` +
+      `                         自定义 ACP（~/.dsh-tui/acp-backends.json）或已安装的插件后端\n` +
+      `                         （非 dsh 后端均为实验性）\n` +
       `  -- <提示词...>         将剩余参数作为字面提示词\n` +
       `  <路径|URL>             以指定工作区目标启动\n\n` +
       `前置 DSH 选项（如 --dump-config、--patch <路径>）原样转发。\n` +
