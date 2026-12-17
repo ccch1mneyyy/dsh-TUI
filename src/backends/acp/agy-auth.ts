@@ -1,17 +1,43 @@
 /** Antigravity's documented ACP authentication, without a terminal fallback. */
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BackendHost } from '../../agent/backend.js'
 import type { SessionCapabilities } from '../../agent/capabilities.js'
 import type { AgentEvent } from '../../agent/events.js'
 import { writeFileAtomic } from '../shared/atomic-file.js'
+import { cleanAgentDiagnostic } from '../shared/diagnostics.js'
 import { acpAuthMethods, createAcpAuth, isAcpAuthRequired, supportsAcpAuthenticate, type AcpAuthAsk } from './auth.js'
 import { ACP_PROTOCOL_VERSION, type AcpInitializeResult } from './protocol.js'
-import { AcpConnection, AcpRpcError, type AcpLaunch } from './rpc.js'
+import { AcpConnection, AcpRpcError, copyEnv, type AcpLaunch } from './rpc.js'
 import { acpText } from './text.js'
 import { createAcpEventEmitter } from './events.js'
 
 const memory = new WeakMap<BackendHost, string>()
+
+function effectiveGeminiKey(launch: AcpLaunch): string {
+  const env = launch.env
+  if (env !== undefined && env !== null) {
+    const keys = Object.getOwnPropertyNames(env)
+    const ownKey = keys.includes('GEMINI_API_KEY')
+      ? 'GEMINI_API_KEY'
+      : process.platform === 'win32'
+        ? keys.find(key => key.toLowerCase() === 'gemini_api_key')
+        : undefined
+    if (ownKey !== undefined) {
+      const value = env[ownKey]
+      return typeof value === 'string' ? value : ''
+    }
+  }
+  return process.env.GEMINI_API_KEY ?? ''
+}
+
+export function clearAgyAuthSelection(host: BackendHost): void {
+  memory.delete(host)
+  if (host.dataDir === undefined) return
+  try {
+    rmSync(join(host.dataDir, 'agy-auth.json'), { force: true })
+  } catch { /* Missing or already removed preference is harmless. */ }
+}
 
 export interface AgyAuthMethodView {
   readonly id: string
@@ -38,16 +64,30 @@ export interface AgyAuthentication {
 
 export function selectedAgyAuth(host: BackendHost, launch: AcpLaunch): string | undefined {
   // A host-selected key belongs to this launch, not a previous login choice.
-  if (launch.env?.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY) return 'gemini-api-key'
-  if (host.dataDir === undefined) return memory.get(host)
-  try {
-    const value: unknown = JSON.parse(readFileSync(join(host.dataDir, 'agy-auth.json'), 'utf8'))
-    if (value !== null && typeof value === 'object' && 'methodId' in value && typeof value.methodId === 'string') return value.methodId
-  } catch { /* Missing or unreadable preference leaves the agent's own default. */ }
-  return undefined
+  if (effectiveGeminiKey(launch) !== '') return 'gemini-api-key'
+  let stored: string | undefined
+  if (host.dataDir === undefined) {
+    stored = memory.get(host)
+  } else {
+    try {
+      const value: unknown = JSON.parse(readFileSync(join(host.dataDir, 'agy-auth.json'), 'utf8'))
+      if (value !== null && typeof value === 'object' && 'methodId' in value && typeof value.methodId === 'string') stored = value.methodId
+    } catch { /* Missing or unreadable preference leaves the agent's own default. */ }
+  }
+  // A pinned API-key method with no key in the environment is stale residue:
+  // clean it up so opening falls back to OAuth instead of failing with agy-key-missing.
+  if (stored === 'gemini-api-key') {
+    clearAgyAuthSelection(host)
+    return undefined
+  }
+  return stored
 }
 
 function selectMethod(host: BackendHost, methodId: string): void {
+  if (methodId !== 'gemini-api-key') {
+    clearAgyAuthSelection(host)
+    return
+  }
   if (host.dataDir === undefined) memory.set(host, methodId)
   else writeFileAtomic(host.dataDir, 'agy-auth.json', `${JSON.stringify({ methodId })}\n`)
 }
@@ -56,15 +96,16 @@ function selectMethod(host: BackendHost, methodId: string): void {
  * authentication request masks it in that candidate process. */
 export function agyAuthLaunch(launch: AcpLaunch, host: BackendHost, methodId: string | undefined): AcpLaunch {
   const key = methodId === undefined || methodId === 'gemini-api-key'
-    ? launch.env?.GEMINI_API_KEY ?? process.env.GEMINI_API_KEY ?? '' : ''
+    ? effectiveGeminiKey(launch) : ''
   if (methodId === 'gemini-api-key' && key === '') throw new Error(acpText(host.locale(), 'agy-key-missing'))
-  return { ...launch, env: { ...launch.env, GEMINI_API_KEY: key } }
+  return { ...launch, env: { ...copyEnv(launch.env), GEMINI_API_KEY: key } }
 }
 
 /** Never forward a supplied key through an agent's stderr error text. */
 export function agyAuthStderr(launch: AcpLaunch, line: string): string {
-  const key = launch.env?.GEMINI_API_KEY
-  return key ? line.split(key).join('[redacted]') : line
+  const key = effectiveGeminiKey(launch)
+  const sanitized = cleanAgentDiagnostic(line, key ? { secrets: [key] } : {})
+  return key ? sanitized.split(key).join('[redacted]') : sanitized
 }
 
 export function requireAgyAuthMethod(init: AcpInitializeResult, methodId: string): void {
@@ -160,7 +201,7 @@ export async function openAgyAuthenticationProcess(launch: AcpLaunch, host: Back
   }
   signal?.throwIfAborted()
   // Discovery does not require a host key or start key authentication.
-  current = spawn({ ...launch, env: { ...launch.env, GEMINI_API_KEY: '' } })
+  current = spawn({ ...launch, env: { ...copyEnv(launch.env), GEMINI_API_KEY: '' } })
   const abort = (): void => { void current.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
   signal?.addEventListener('abort', abort, { once: true })
   let init: AcpInitializeResult

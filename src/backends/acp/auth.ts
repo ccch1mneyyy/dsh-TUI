@@ -1,10 +1,10 @@
-/** ACP agent-owned authentication. Terminal methods need a separate terminal. */
+/** ACP agent-owned and host-terminal authentication. */
 import { randomUUID } from 'node:crypto'
-import type { BackendLocale } from '../../agent/backend.js'
+import type { BackendLocale, TerminalCommandRequest } from '../../agent/backend.js'
 import type { QuestionAnswers, SessionCapabilities } from '../../agent/capabilities.js'
 import type { AgentEvent, QuestionItemView } from '../../agent/events.js'
 import type { AcpAuthMethod } from './protocol.js'
-import { AcpRpcError } from './rpc.js'
+import { AcpRpcError, copyEnv } from './rpc.js'
 import { acpText } from './text.js'
 
 export const isAcpAuthRequired = (error: unknown): boolean => error instanceof AcpRpcError && error.code === -32000
@@ -22,9 +22,100 @@ export function acpAuthMethods(advertised: readonly AcpAuthMethod[] | undefined)
   return [...methods.values()]
 }
 
+export const isTerminalAuthMethod = (method: AcpAuthMethod): boolean =>
+  method.type === 'terminal'
+  || (method._meta !== null && typeof method._meta === 'object' && Object.hasOwn(method._meta, 'terminal-auth'))
+
 export const supportsAcpAuthenticate = (method: AcpAuthMethod): boolean =>
-  (method.type === undefined || method.type === 'agent')
-    && !(method._meta !== null && typeof method._meta === 'object' && Object.hasOwn(method._meta, 'terminal-auth'))
+  (method.type === undefined || method.type === 'agent') && !isTerminalAuthMethod(method)
+
+export interface TerminalAuthDefaults {
+  readonly command: string
+  readonly cwd: string
+  readonly env?: Readonly<Record<string, string | undefined>>
+}
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function stringArray(value: unknown): readonly string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string') ? [...value] : []
+}
+
+/** Resolve an advertised terminal auth method (`_meta['terminal-auth']` or
+ *  `type === 'terminal'`) into a `TerminalCommandRequest`. */
+export function resolveTerminalAuthCommand(
+  method: AcpAuthMethod,
+  defaults: TerminalAuthDefaults,
+): TerminalCommandRequest | undefined {
+  if (method._meta !== null && typeof method._meta === 'object' && Object.hasOwn(method._meta, 'terminal-auth')) {
+    const meta = isPlainRecord(method._meta['terminal-auth']) ? method._meta['terminal-auth'] : {}
+    const command = typeof meta.command === 'string' && meta.command.trim() !== '' ? meta.command : defaults.command
+    const args = stringArray(meta.args)
+    const baseEnv = defaults.env !== undefined ? copyEnv(defaults.env) : undefined
+    let env = baseEnv
+    if (isPlainRecord(meta.env)) {
+      env = { ...(baseEnv ?? {}) }
+      for (const [key, value] of Object.entries(meta.env)) {
+        if (typeof value === 'string' || value === undefined) env[key] = value
+      }
+    }
+    return { command, args, cwd: defaults.cwd, ...(env === undefined ? {} : { env }) }
+  }
+  if (method.type === 'terminal') {
+    const args = stringArray(method.args)
+    const env = defaults.env !== undefined ? copyEnv(defaults.env) : undefined
+    return { command: defaults.command, args, cwd: defaults.cwd, ...(env === undefined ? {} : { env }) }
+  }
+  return undefined
+}
+
+/** Built-in CLI sign-in fallback when a preset agent advertises no runnable
+ *  auth method and the host supports `runTerminalCommand`. */
+export function presetTerminalAuthFallback(
+  agentKey: string,
+  defaults: TerminalAuthDefaults,
+  locale: BackendLocale,
+): { readonly method: AcpAuthMethod; readonly request: TerminalCommandRequest } | undefined {
+  let command: string
+  let args: readonly string[]
+  let display: string
+  switch (agentKey) {
+    case 'agy':
+      command = defaults.command
+      args = ['login']
+      display = 'agy login'
+      break
+    case 'pi':
+      command = 'pi'
+      args = []
+      display = 'pi'
+      break
+    case 'gemini':
+    case 'qwen':
+    case 'opencode':
+      command = defaults.command
+      args = []
+      display = agentKey
+      break
+    default:
+      return undefined
+  }
+  const env = defaults.env !== undefined ? copyEnv(defaults.env) : undefined
+  const request: TerminalCommandRequest = {
+    command,
+    args,
+    cwd: defaults.cwd,
+    ...(env === undefined ? {} : { env }),
+  }
+  const method: AcpAuthMethod = {
+    id: `terminal-fallback:${agentKey}`,
+    name: acpText(locale, 'auth-terminal-fallback-name', { command: display }),
+    type: 'terminal',
+    args,
+  }
+  return { method, request }
+}
 
 export type AcpAuthAsk = (question: QuestionItemView) => {
   readonly answer: Promise<QuestionAnswers | undefined>
@@ -36,16 +127,27 @@ export type AcpAuthAsk = (question: QuestionItemView) => {
 export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, context: {
   locale(): BackendLocale
   idle(): boolean
-  authenticate(methodId: string, ask: AcpAuthAsk): Promise<unknown>
+  authenticate(methodId: string, ask: AcpAuthAsk, method: AcpAuthMethod): Promise<unknown>
+  /** True when the host supports interactive terminal sign-in (`runTerminalCommand`). */
+  terminalAuth?: boolean
+  /** Built-in CLI fallback used only when `terminalAuth` is true and no advertised method is runnable. */
+  fallbackMethod?: AcpAuthMethod
   /** The agent-specific flow can ask for credentials or offer cancellation. */
   interactive?: boolean
   logout?(): Promise<void>
   emit(events: readonly AgentEvent[]): void
 }) {
   const methods = acpAuthMethods(advertised)
-  if (methods.length === 0 && context.logout === undefined) return undefined
-  const supported = methods.filter(supportsAcpAuthenticate)
-  const external = methods.filter(method => !supported.includes(method))
+  const isRunnable = (method: AcpAuthMethod): boolean =>
+    supportsAcpAuthenticate(method) || (context.terminalAuth === true && isTerminalAuthMethod(method))
+  const advertisedSupported = methods.filter(isRunnable)
+  const supported = advertisedSupported.length > 0
+    ? advertisedSupported
+    : context.terminalAuth === true && context.fallbackMethod !== undefined
+      ? [context.fallbackMethod]
+      : []
+  const external = methods.filter(method => !advertisedSupported.includes(method))
+  if (methods.length === 0 && supported.length === 0 && context.logout === undefined) return undefined
   let state: 'unknown' | 'required' | 'completed' = 'unknown'
   let disposed = false
   let loginPromise: Promise<boolean> | undefined
@@ -109,7 +211,7 @@ export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, 
       selected = method
     }
     try {
-      const completed = await context.authenticate(selected.id, ask)
+      const completed = await context.authenticate(selected.id, ask, selected)
       if (disposed) return false
       if (completed === false) { notice('info', text('auth-stopped')); return false }
       state = 'completed'
@@ -135,7 +237,7 @@ export function createAcpAuth(advertised: readonly AcpAuthMethod[] | undefined, 
   }
   const capability: NonNullable<SessionCapabilities['auth']> = {
     status: () => Promise.resolve({ lines: [text(state === 'required' ? 'auth-required' : state === 'completed' ? 'auth-completed' : 'auth-unknown'), ...(external.length === 0 ? [] : [externalText()])] }),
-    ...(methods.length === 0 ? {} : { login: () => login().then(() => undefined) }),
+    ...(methods.length === 0 && supported.length === 0 ? {} : { login: () => login().then(() => undefined) }),
     ...(context.logout === undefined ? {} : { logout() {
       if (disposed) return Promise.reject(new Error(text('auth-closed')))
       if (logoutPromise !== undefined) return logoutPromise

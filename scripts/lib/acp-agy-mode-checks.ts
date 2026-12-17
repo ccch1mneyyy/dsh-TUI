@@ -121,7 +121,11 @@ export async function verifyAcpAgyModes(): Promise<number> {
   }
   try {
     const other = await open({ kind: 'create', cwd: dir }, 'other')
-    ok(!other.session.capabilities.modes!.list().some(mode => mode.id === 'bypassPermissions'), 'other ACP agents keep only their own modes')
+    ok(
+      other.session.capabilities.modes!.list().some(mode => mode.id === 'bypassPermissions')
+      && !other.session.capabilities.modes!.cycle?.().some(mode => mode.id === 'bypassPermissions'),
+      'other ACP agents also offer universal synthetic bypassPermissions outside the Shift+Tab cycle',
+    )
 
     const live = await open({ kind: 'create', cwd: dir })
     const modes = live.session.capabilities.modes!

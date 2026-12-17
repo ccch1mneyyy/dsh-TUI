@@ -17,11 +17,11 @@ export function verifyAcpPermissionPreview(): number {
     options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
   })
   assert.ok(event.type === 'permission.request')
-  assert.equal(event.request.command, [
-    '/project/a.txt',
-    'Proposed changes',
-    'edit /project/a.txt', '-one', '-two', '+uno',
-    'create /project/new.txt', '+fresh',
-  ].join('\n'), 'locations, text and every diff reach the preview, a new file without a before side')
-  return 1
+  assert.equal(event.request.command, 'Proposed changes', 'command keeps non-diff text without duplicating raw diff lines')
+  assert.deepEqual(event.request.locations, [{ path: '/project/a.txt' }], 'locations are carried structurally without null lines')
+  assert.deepEqual(event.request.diffs, [
+    { path: '/project/a.txt', oldText: 'one\ntwo\n', newText: 'uno\n' },
+    { path: '/project/new.txt', oldText: null, newText: 'fresh' },
+  ], 'every diff reaches the approval structurally, a new file with null oldText')
+  return 3
 }

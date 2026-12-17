@@ -48,6 +48,7 @@ import { verifyAcpUsage } from './lib/acp-usage-checks.js'
 import { verifyAcpFraming } from './lib/acp-framing-checks.js'
 import { verifyAcpAgy } from './lib/acp-agy-checks.js'
 import { verifyAcpAgyModes } from './lib/acp-agy-mode-checks.js'
+import { verifyAcpUpgrades } from './lib/acp-upgrade-checks.js'
 
 const FAKE_AGENT = String.raw`
 if (process.argv.includes('--version')) {
@@ -253,6 +254,7 @@ try {
   const session = await backend.open({ kind: 'create', cwd: dir }, host)
   ok(session.ref.sessionId === 's1', 'session/new names the session')
   ok(session.status === 'idle', 'a fresh session is idle')
+  ok(session.inputConcurrency === 'serial', 'ACP session declares serial inputConcurrency')
   const seed = await session.history()
   ok(seed[0]?.type === 'session.ready' && seed[0].model === 'm1', 'session.ready seeds history with the current model')
   ok(seed.some(e => e.type === 'mode.changed' && e.modeId === 'ask'), 'the current mode is in the seed')
@@ -269,7 +271,16 @@ try {
   ok(!busy.accepted && busy.reason === 'busy' && busy.dropped === true, 'a followup during a turn is refused, not queued')
   const request = await asked
   ok(request.type === 'permission.request' && request.request.options.map(o => o.kind).join() === 'allow-once,reject', 'permission options map to the shared kinds')
-  ok(request.type === 'permission.request' && request.request.command === '/project/a.txt:4\nedit /project/a.txt\n-before\n+after', 'the approval preview shows the supplied locations and both sides of the diff')
+  ok(
+    request.type === 'permission.request'
+    && request.request.command === undefined
+    && request.request.locations?.[0]?.path === '/project/a.txt'
+    && request.request.locations?.[0]?.line === 4
+    && request.request.diffs?.[0]?.path === '/project/a.txt'
+    && request.request.diffs?.[0]?.oldText === 'before\n'
+    && request.request.diffs?.[0]?.newText === 'after\n',
+    'the approval carries structured locations and diffs without stringifying raw diff text into command',
+  )
   ok(session.status === 'requires-action', 'a parked permission puts the session in requires-action')
   const ended = live.until('turn.end')
   if (request.type === 'permission.request') session.capabilities.permissions?.respond(request.request.requestId, { kind: 'reject' })
@@ -654,6 +665,7 @@ try {
   checks += await verifyAcpFraming()
   checks += await verifyAcpAgy()
   checks += await verifyAcpAgyModes()
+  checks += await verifyAcpUpgrades()
   console.log(`verify:acp-backend OK (${checks} checks)`)
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch { /* a child still holds its cwd on Windows */ }

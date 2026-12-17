@@ -1,8 +1,47 @@
+import { readFileSync, statSync } from 'node:fs'
 import { win32 } from 'node:path'
 
-/** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly). */
+const MAX_SHIM_BYTES = 8192
+const NPM_SHIM_ENTRY = /(?:^|[&\s])(?:"%_prog%"|"%(?:~dp0|dp0%)\\?node\.exe"|node)\s+"(%(?:~dp0|dp0%)\\?[^"\r\n]+\.(?:[cm]?js))"\s+%\*\s*$/imu
+const SHIM_SET_VAR = /^\s*@?SET\s+"?([A-Za-z_][A-Za-z0-9_]*)=/gimu
+const STANDARD_NPM_SHIM_VARS = new Set(['dp0', '_prog', 'pathext'])
+
+/**
+ * On Windows, resolve a standard npm `.cmd` shim directly to its underlying JS
+ * entry script so callers can spawn `process.execPath` directly and bypass
+ * `cmd.exe` argument mangling and stdin EOF issues. Returns `undefined` for
+ * non-Windows, non-`.cmd` paths, custom shims that set extra env vars (such as
+ * `NODE_PATH`), or missing targets so `spawnCommand` falls back cleanly.
+ */
+export function resolveNpmShimEntry(cmdPath: string): string | undefined {
+  if (process.platform !== 'win32' || !/\.cmd$/iu.test(cmdPath)) return undefined
+  try {
+    const stat = statSync(cmdPath)
+    if (!stat.isFile() || stat.size > MAX_SHIM_BYTES) return undefined
+    const source = readFileSync(cmdPath, 'utf8')
+    for (const match of source.matchAll(SHIM_SET_VAR)) {
+      if (!STANDARD_NPM_SHIM_VARS.has(match[1]!.toLowerCase())) return undefined
+    }
+    const matched = NPM_SHIM_ENTRY.exec(source)
+    if (matched === null) return undefined
+    const rawTarget = matched[1]!
+    const rel = rawTarget.replace(/^%(?:~dp0|dp0%)[\\/]?/iu, '')
+    if (rel === '' || rel.includes('%')) return undefined
+    const entry = win32.resolve(win32.dirname(win32.normalize(cmdPath)), rel)
+    return statSync(entry).isFile() ? entry : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly),
+ *  except standard npm `.cmd` shims whose JS entry resolves directly to `process.execPath`. */
 export function spawnCommand(file: string, args: readonly string[]): { file: string; args: string[]; verbatim: boolean } {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(file)) {
+    const entry = resolveNpmShimEntry(file)
+    if (entry !== undefined) {
+      return { file: process.execPath, args: [entry, ...args], verbatim: false }
+    }
     // cross-spawn@7's escaping (MIT, André Cruz and contributors): backslashes and quotes for the
     // agent's own argv parsing, then carets for cmd.exe, twice for an npm `.bin` shim that re-parses `%*`.
     const meta = /([()\][%!^"`<>&|;, *?])/g

@@ -10,7 +10,7 @@
  * content; otherwise (a replay may send the status before the content) when
  * the agent moves on to other output, or at the prompt/replay boundary.
  */
-import type { AgentEvent, AgentEventType, ContentBlockView, CostReport, ImageRef, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
+import type { AgentEvent, AgentEventType, ContentBlockView, CostReport, ImageRef, PermissionLocationView, PermissionRequestView, TurnEndReason, UsageDelta } from '../../agent/events.js'
 import type { AcpContentBlock, AcpPermissionRequest, AcpPromptResult, AcpSessionUpdate, AcpToolCallContent, AcpToolCallFields } from './protocol.js'
 import { acpImage } from './images.js'
 import { acpCallPresentation, acpDiffs, acpResultPresentation, acpToolInput, acpToolName, type AcpPresentationPaths } from './presentation.js'
@@ -32,6 +32,7 @@ export function acpEmits(type: AgentEventType): boolean {
     case 'step.start':
     case 'step.end':
     case 'user.message':
+    case 'pending.changed':
     case 'assistant.attempt.start':
     case 'assistant.delta':
     case 'assistant.attempt.end':
@@ -55,7 +56,6 @@ export function acpEmits(type: AgentEventType): boolean {
     case 'session.color':
     case 'session.cwd':
     case 'session.reset':
-    case 'pending.changed':
     case 'tool.progress':
     case 'subagent.start':
     case 'subagent.progress':
@@ -103,12 +103,6 @@ function toolContentText(content: readonly AcpToolCallContent[] | null | undefin
     if (item.type === 'diff') return `${item.oldText == null ? 'create' : 'edit'} ${item.path}`
     return ''
   }).filter(text => text !== '').join('\n')
-}
-
-/** The approval preview has no diff view: show both supplied sides whole. */
-function diffPreview(diff: { path: string; oldText: string | null; newText: string }): string {
-  const lines = (text: string | null, prefix: string): string[] => text == null || text === '' ? [] : text.replace(/\n$/u, '').split('\n').map(line => prefix + line)
-  return [`${diff.oldText == null ? 'create' : 'edit'} ${diff.path}`, ...lines(diff.oldText, '-'), ...lines(diff.newText, '+')].join('\n')
 }
 
 function toolImages(call: AcpToolCallFields): ImageRef[] {
@@ -165,6 +159,11 @@ export class AcpTranslator {
   constructor(private readonly sessionId: string, private readonly paths?: AcpPresentationPaths, private readonly agentKey?: string) {}
 
   get currentTurn(): number { return this.turn }
+
+  /** Read-only view of an open tool call, used for permission metadata lookups. */
+  toolCallOf(toolCallId: string): AcpToolCallFields | undefined {
+    return this.tools.get(toolCallId)?.call
+  }
 
   /** A live user prompt opens a turn. */
   userPrompt(id: string, text: string, blocks: readonly ContentBlockView[], images: readonly ImageRef[] = [], live = true): AgentEvent[] {
@@ -240,18 +239,30 @@ export class AcpTranslator {
     const call = params.toolCall
     const open = this.tools.get(call.toolCallId)
     const title = call.title ?? open?.call.title ?? open?.name ?? 'tool'
-    const command = [
-      ...(call.locations ?? []).map(location => location.line == null ? location.path : `${location.path}:${location.line}`),
-      toolContentText(call.content?.filter(item => item.type !== 'diff')),
-      ...acpDiffs(call).map(diffPreview),
-    ].filter(text => text !== '').join('\n')
+    const diffs = acpDiffs(call)
+    const locations: PermissionLocationView[] = (call.locations ?? [])
+      .filter(location => typeof location.path === 'string' && location.path !== '')
+      .map(location => ({
+        path: location.path,
+        ...(typeof location.line === 'number' && Number.isFinite(location.line) ? { line: location.line } : {}),
+      }))
+    const rawRecord = call.rawInput !== undefined && typeof call.rawInput === 'object' && call.rawInput !== null && !Array.isArray(call.rawInput)
+      ? call.rawInput as Record<string, unknown>
+      : undefined
+    const contentText = toolContentText(call.content?.filter(item => item.type !== 'diff'))
+    const execCommand = contentText === '' && (call.kind ?? open?.call.kind) === 'execute'
+      ? (typeof rawRecord?.command === 'string' ? rawRecord.command : typeof rawRecord?.cmd === 'string' ? rawRecord.cmd : '')
+      : ''
+    const command = contentText || execCommand
     const request: PermissionRequestView = {
       requestId,
       toolName: title,
       callId: call.toolCallId,
       displayName: title,
-      ...(call.rawInput !== undefined && typeof call.rawInput === 'object' && call.rawInput !== null ? { input: call.rawInput as Record<string, unknown> } : {}),
+      ...(rawRecord === undefined ? {} : { input: rawRecord }),
       ...(command === '' ? {} : { command }),
+      ...(diffs.length === 0 ? {} : { diffs }),
+      ...(locations.length === 0 ? {} : { locations }),
       options: params.options.map(option => ({
         id: option.optionId,
         kind: option.kind === 'allow_once' ? 'allow-once' : option.kind === 'allow_always' ? 'allow-always' : 'reject',
