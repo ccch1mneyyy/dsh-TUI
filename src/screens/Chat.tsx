@@ -639,7 +639,7 @@ export function Chat({
    */
   kernelEntries?: readonly KernelEntry[]
   /** Optional custom ACP backend manager seam (`~/.dsh-tui/acp-backends.json`). */
-  customAcp?: CustomAcpManagerHost
+  customAcp?: CustomAcpManagerHost<KernelEntry>
   /**
    * SDK 安装向导（组合根注入，同上不 import 具体后端）：**按后端 id 现查安装面**——
    * 清单声明"装什么、用哪个执行器"，宿主查表给出动作（resolveTarget 同步、只读

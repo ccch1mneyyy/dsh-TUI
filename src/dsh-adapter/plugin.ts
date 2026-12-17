@@ -20,7 +20,7 @@ import { channelOwnerCurrent } from './channel/owner.js'
 import { createDshSession } from './backend/session.js'
 import { createTuiSettingsService, type DelegateSettings } from './tui-settings.js'
 import { EDITABLE_CONFIG_KEYS } from '../settings/definitions.js'
-import { kernelEntriesOf } from '../components/kernelCatalog.js'
+import { kernelEntriesOf, type KernelEntry } from '../components/kernelCatalog.js'
 import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { readCustomAcpBackends, removeCustomAcpBackend, saveCustomAcpBackend, validateCustomAcpBackend } from '../acpBackendsStore.js'
 import { openBackendStartup, prepareBackendStartup, probeKernels, installSurfaceFor } from './backends.js'
@@ -196,7 +196,7 @@ export { initialPromptFromCmdlineArgs }
 export function createCustomAcpManagerHost(options: {
   readonly file?: string
   readonly warn?: (message: string) => void
-} = {}): CustomAcpManagerHost {
+} = {}): CustomAcpManagerHost<KernelEntry> {
   const { file, warn } = options
   return {
     list: () => readCustomAcpBackends(file, warn),
@@ -3541,7 +3541,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // 蓝再变橙。Chat 里的 effect 会在品牌解析变化时跟进更新这个镜像。
   setActiveBrand(resolveBrand(config.brand, backendChoice))
   const liveThemeHost = (): TuiThemeHost | undefined => getHostThemes(ctx.get('tuiThemes') as TuiThemeRuntime | undefined)
-  const customAcp: CustomAcpManagerHost = createCustomAcpManagerHost({
+  const customAcp: CustomAcpManagerHost<KernelEntry> = createCustomAcpManagerHost({
     warn: message => ctx.logger.warn(message),
   })
   const buildChat = (): React.ReactElement => React.createElement(Chat, {

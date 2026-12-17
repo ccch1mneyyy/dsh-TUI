@@ -2,9 +2,8 @@
  * Host-owned port types and static built-in preset constants for custom ACP
  * backends (`~/.dsh-tui/acp-backends.json`).
  *
- * Pure declarations + static preset id list: zero runtime or vendor imports.
+ * Pure declarations + static preset id list: zero external or cross-directory imports.
  */
-import type { BackendId, KernelLabel } from '../../agent/backend-manifest.js'
 
 /** Built-in in-tree ACP preset backend ids (`src/backends/acp/manifest.ts`). */
 export const ACP_BUILTIN_PRESET_IDS = [
@@ -16,6 +15,11 @@ export const ACP_BUILTIN_PRESET_IDS = [
 ] as const
 
 export type AcpBuiltinPresetId = (typeof ACP_BUILTIN_PRESET_IDS)[number]
+
+/** Structural mirror of `KernelLabel` so `ports/` never imports outside itself. */
+export type CustomAcpKernelLabel =
+  | { readonly kind: 'key'; readonly key: string }
+  | { readonly kind: 'literal'; readonly text: string }
 
 /** One validated custom ACP backend entry stored in `~/.dsh-tui/acp-backends.json`. */
 export interface CustomAcpBackendEntry {
@@ -50,12 +54,11 @@ export type CustomAcpSaveResult =
 
 /**
  * Kernel row shape returned by `CustomAcpManagerHost.listKernelEntries()`.
- * Structurally identical to `KernelEntry` (`src/components/kernelCatalog.ts`)
- * so registry projections and Chat/picker state assign in both directions.
+ * Structurally compatible with `KernelEntry` (`src/components/kernelCatalog.ts`).
  */
 export interface CustomAcpKernelEntry {
-  readonly id: BackendId
-  readonly label: KernelLabel
+  readonly id: string
+  readonly label: CustomAcpKernelLabel
   readonly shortLabel: string
   readonly alwaysAvailable: boolean
   readonly product?: string
@@ -65,9 +68,9 @@ export interface CustomAcpKernelEntry {
 }
 
 /** Host manager seam handed to Chat for listing, saving and removing custom ACP backends. */
-export interface CustomAcpManagerHost {
+export interface CustomAcpManagerHost<TKernelEntry extends CustomAcpKernelEntry = CustomAcpKernelEntry> {
   list(): readonly CustomAcpBackendEntry[]
   save(input: CustomAcpBackendInput): CustomAcpSaveResult
   remove(id: string): boolean
-  listKernelEntries(): readonly CustomAcpKernelEntry[]
+  listKernelEntries(): readonly TKernelEntry[]
 }

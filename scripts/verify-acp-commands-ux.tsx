@@ -36,7 +36,7 @@ import { stringWidth } from '../src/ink/stringWidth.js'
 import type { CustomAcpBackendEntry, CustomAcpManagerHost } from '../src/adapter/ports/acp-backends.js'
 import type { AgentEvent, AgentEventMeta, CommandInfo } from '../src/agent/events.js'
 import type { AgentSession } from '../src/agent/session.js'
-import type { KernelStatus } from '../src/components/kernelCatalog.js'
+import type { KernelEntry, KernelStatus } from '../src/components/kernelCatalog.js'
 import type { PromptController } from '../src/components/PromptInput.js'
 
 const { Terminal: XTerm } = xterm
@@ -421,7 +421,7 @@ const bareCtx = () => ({
     JSON.stringify(parseEnvLine('TOKEN=abc=123 MODE=fast')) === JSON.stringify({ TOKEN: 'abc=123', MODE: 'fast' }))
 
   const store = new Map<string, CustomAcpBackendEntry>()
-  const host: CustomAcpManagerHost = {
+  const host: CustomAcpManagerHost<KernelEntry> = {
     list: () => [...store.values()],
     save(input) {
       if (!/^[a-z0-9-]+$/u.test(input.id)) return { ok: false, error: 'invalid id' }
@@ -557,7 +557,7 @@ const bareCtx = () => ({
     const controller: { current: PromptController | null } = { current: null }
     let probeCount = 0
     const baseEntries = kernelEntriesOf(listOfferedBackends())
-    const chatHost: CustomAcpManagerHost = {
+    const chatHost: CustomAcpManagerHost<KernelEntry> = {
       list: () => [...store.values()],
       save: input => host.save(input),
       remove: id => host.remove(id),

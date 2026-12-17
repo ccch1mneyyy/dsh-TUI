@@ -14,7 +14,7 @@ export function useKernelPicker({ channel, kernelVersion, kernelEntries, customA
    *  entry list it is handed and never imports the registry). */
   kernelEntries: readonly KernelEntry[]
   /** Optional custom ACP backend manager seam (`~/.dsh-tui/acp-backends.json`). */
-  customAcp?: CustomAcpManagerHost
+  customAcp?: CustomAcpManagerHost<KernelEntry>
   launchpadShown: boolean
   onProbeKernels: (() => Promise<Record<string, KernelStatus>>) | undefined
   onSwitchBackend: ((id: KernelBackendId) => void) | undefined
