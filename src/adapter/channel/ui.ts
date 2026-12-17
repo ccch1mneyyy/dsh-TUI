@@ -68,19 +68,28 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
   const AGENT_VIEW_UNSET = Symbol('agentViewUnset')
   let agentViewRaw: unknown = AGENT_VIEW_UNSET
   let agentViewProjected: unknown
+  // Chat reads this handle several times per frame. Reuse it only within
+  // this lease, and only while the receiver and both methods are unchanged.
+  type JobControl = ChannelUi['jobControl']
+  let cachedJob: {
+    control: JobControl
+    kill: JobControl['kill']
+    watch: JobControl['watchOutput']
+    value: JobControl
+  } | undefined
   const query = <T>(value: T): T => createChannelReadView(mutation => check(mutation ? 'mutate' : 'read-only'))(value, 0)
   const settle = <T>(value: T): T => {
     if (value instanceof Promise) return value.then(result => { check('read-only'); return query(result) }) as T
     return query(value)
   }
-  function methods<T extends object>(target: T, effects: Readonly<Record<keyof T, HostEffectClass>>): T {
+  function methods<T extends object>(target: T, effects: Readonly<Record<keyof T, HostEffectClass>>, receiver: object = target): T {
     const result: Record<string, unknown> = {}
     for (const key of Object.keys(effects) as (keyof T & string)[]) {
       const fn = target[key]
       if (typeof fn !== 'function') throw new Error(`dsh-tui: missing Channel handle method ${key}`)
       result[key] = (...args: unknown[]) => {
         check(effects[key])
-        return settle(Reflect.apply(fn, target, args))
+        return settle(Reflect.apply(fn, receiver, args))
       }
     }
     return Object.freeze(result) as T
@@ -101,15 +110,23 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
           return Object.freeze({ ...projected, history: (id: string, window?: import('../../agent/capabilities.js').SubagentTranscriptWindow) => { check('read-only'); return history.call(control, id, window) } })
         }
         if (key === 'jobControl') {
-          const control = channel.jobControl as ChannelUi['jobControl'] | undefined
-          if (control === undefined) return undefined
-          const projected = methods(control, { kill: 'mutate' } as Readonly<Record<keyof typeof control, HostEffectClass>>)
-          const watch = control.watchOutput
-          if (watch === undefined) return projected
+          const control = channel.jobControl as JobControl | undefined
+          if (control === undefined) {
+            cachedJob = undefined
+            return undefined
+          }
+          const { kill, watchOutput: watch } = control
+          if (cachedJob?.control === control && cachedJob.kill === kill && cachedJob.watch === watch) return cachedJob.value
+          const projected = methods({ kill }, { kill: 'mutate' }, control)
           // A renderer observation of an on-screen card (like `subscribe`):
           // the lease owns the unwatch, so a card unmounting after the
           // channel's release is a no-op.
-          return Object.freeze({ ...projected, watchOutput: (id: string) => { check('read-only'); return lease.own(watch.call(control, id)) } })
+          const value = watch === undefined ? projected : Object.freeze({
+            ...projected,
+            watchOutput: (id: string) => { check('read-only'); return lease.own(watch.call(control, id)) },
+          })
+          cachedJob = { control, kill, watch, value }
+          return value
         }
         if (key === 'autoRecapOnOpen' && (mode === 'passive-shadow' || mode === 'replay-shadow')) return false
         if (key === 'pluginScene') {
