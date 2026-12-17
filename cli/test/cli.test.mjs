@@ -133,6 +133,15 @@ test('MCP status groups only visible MCP tool names on both DSH registry APIs', 
   await assert.rejects(manage(context({}), { kind: 'mcp' }), /Missing service/u)
 })
 
+test('MCP status does not report a program root as an empty registration inventory', async () => {
+  const tools = { getAll: () => [{ name: 'run_code' }] }
+  await assert.rejects(manage(context({ tools }), { kind: 'mcp' }), { code: 'CAPABILITY_UNAVAILABLE' })
+  assert.deepEqual((await manage(context({ tools: { getAll: () => [] } }), { kind: 'mcp' })).servers, [])
+  const mixed = { getAll: () => [{ name: 'run_code' }, { name: 'mcp__server__read' }] }
+  assert.deepEqual((await manage(context({ tools: mixed }), { kind: 'mcp' })).servers,
+    [{ name: 'server', tools: ['mcp__server__read'] }])
+})
+
 test('read commands whitelist credential and model output', async () => {
   const ctx = context({
     credentials: { describe: async () => ({ configured: true, writable: false, source: 'env', value: 'DO_NOT_EMIT' }) },
