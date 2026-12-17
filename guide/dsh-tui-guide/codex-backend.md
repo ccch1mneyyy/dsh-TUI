@@ -7,7 +7,7 @@ dsh-TUI 可以作为你本机 Codex 的前端：界面不变，会话由 `codex 
 `AGENTS.md`、skills、hooks 与 MCP；thread 与官方 CLI 共用，不需要迁移历史。
 `dsh-tui migrate codex` 是另一件事：它把历史导入 **DSH**，不是打开原生 Codex thread。
 
-> 本文描述当前开发分支，不表示已发布。协议验证基线为 **codex-cli 0.160.1**，最低
+> 本文描述当前开发分支，不表示已发布。协议验证基线为 **codex-cli 0.177.4**，最低
 > **0.144.0**；其他版本可能有 drift 提示，最低版本并不保证每项进阶接口都可用。
 > 控制面、会话生命周期与进阶能力按实际能力声明提供。协议/假 app-server 回归与
 > 无凭据离线检查不等于真实 ChatGPT 登录、真实模型回合或真实 TTY 验证；本轮这些
@@ -18,7 +18,7 @@ dsh-TUI 可以作为你本机 Codex 的前端：界面不变，会话由 `codex 
 先按[安装说明](getting-started.md)安装 dsh-TUI，再安装你自己的 Codex：
 
 ```sh
-npm install -g @openai/codex@0.160.1
+npm install -g @openai/codex@0.177.4
 codex --version
 dsh-tui --backend codex
 ```
@@ -32,6 +32,8 @@ dsh-tui --backend codex
 - 仍使用你的 `$CODEX_HOME`（默认 `~/.codex`）和官方配置。dsh-TUI **不写
   `~/.codex/config.toml`**；自己的模型、effort、权限等选择保存在
   `~/.dsh-tui/backends/codex/prefs.json`，按 thread 请求应用。
+- 每个 thread 还会以按 thread 覆盖的方式拿到宿主的 MCP 服务器 `dsh`。你若也有名为
+  `dsh` 的服务器，其 `command`、`args` 和同名 `env` 键以宿主为准；其他服务器不受影响。
 - 后端标识/标题显示 Codex。品牌档 `auto`（默认）时整套换薰衣草紫：CODEX 大标题、
   "Build anything with Codex" 标语与 `codex-lavender`/`codex-paper` 双主题（黑白基底 +
   紫色点缀，随终端深浅自动落位）；`/theme` 手选或 `dsh-tui.brand` 固定档不被覆盖。
@@ -150,15 +152,19 @@ Chat Completions 端点当作 Responses 使用。通过 `/channel` 选择/新建
 - 命令、文件改动、网络/权限请求由 Codex 给出的选项驱动；允许本次、会话内允许、
   记住规则等选项只在服务端支持时出现。问卷与 MCP 表单共用现有面板，保密答案掩码。
 - Codex 的 `request_user_input_async` 在运行中打开问卷，智能体继续执行。建议答案默认
-  聚焦第一项，也可自由输入；提交通过原生问题回复信封插话，不可插话时排队到下一回合。
+  聚焦第一项，也可自由输入；提交通过原生问题回复信封插话，明确拒绝插话时排队到下一回合。
   取消只关闭该题，不中断回合。回合结束、连接断开或退出时撤回未答问题；历史恢复不会
   重新打开旧问卷。答案由 Codex 持久化回显投影成「问题 + 答案」，恢复历史时同样显示。
 
 ## 日常命令与输入
 
+插话只有得到明确的协议拒绝才自动退为排队。超时、断线或内部错误无法证明消息未被接受，
+因此会提示结果未确认，不自动重发，也不把它标成确定未发送。先查看回显或恢复后的历史，
+再决定是否手动发送；已回显的输入仍视为已接受。
+
 | 入口 | 行为 |
 | --- | --- |
-| 工作时 `Enter` / `Tab` / `Ctrl+Enter` | 插话（steer）/ 排队下一回合 / 打断并立即发送；不可 steer 时退为排队 |
+| 工作时 `Enter` / `Tab` / `Ctrl+Enter` | 插话（steer）/ 排队下一回合 / 打断并立即发送；明确拒绝 steer 时退为排队 |
 | `Esc` / `Ctrl+C` | 按当前焦点关闭面板或中断；取消阻塞提问会中断相应回合，取消异步提问只关闭该题 |
 | `/review` | 审查未提交改动，结果 inline 展示；需要空闲，消耗模型用量 |
 | `/review base <branch>` / `/review commit <sha>` | 按分支基线或提交审查；其他参数作为自定义审查说明 |
@@ -189,6 +195,19 @@ used      = max(0, T - 12000)
 显示会处理未知/无效窗口；`/context` 明细保留原始 `T / W`。账本 tokens、订阅额度
 与上下文占用是不同量，不能相互代替。Codex 转录通常不保存完整计费用量，恢复历史
 不会凭空重建先前所有 tokens/费用；等待新的用量通知更新。
+
+## Agent 设置清单
+
+宿主可以读取当前会话的 MCP、技能、子代理定义与指令文件清单。MCP 按当前 thread
+查询，状态归一为 connected、failed、pending、needs-auth 或 disabled；来源 scope
+未知时为 null。只有收到实际工具目录才提供工具数，目录缺失或发现失败时省略，
+不把未知当作 0。技能保留服务端给出的名字、描述与 scope，包括禁用项及与命令同名的
+项；旧服务端不支持技能查询时返回空数组。没有可用的子代理定义目录，子代理数组为空。
+
+项目指令文件是实际会话目录下的 `AGENTS.md`，恢复会话沿用其记录目录。用户指令文件
+位于该 app-server 的 Codex home；优先使用握手报告的目录，否则沿用启动时的
+`CODEX_HOME`，默认 `~/.codex`。路径在会话打开时绑定，存在状态每次读取清单时刷新。
+指令文件的读取和保存由公共入口校验，只接受该会话清单中列出的完整路径。
 
 ## 会话生命周期
 
@@ -274,6 +293,7 @@ Codex 的 imageView/已完成 imageGeneration 也会显示图片：生成结果�
 
 ## 本轮验证范围
 
-- 真实官方 0.160.1 app-server 在隔离 home 下 9 项离线检查通过：握手/隔离 home、新建 thread、模型列表、零上下文读数、权限与 Plan 正交、改名持久化、临时 fork、完整页恢复、归档。没有模型回合，不收费，不写用户的 ~/.codex/config.toml。
+- 真实官方 0.177.4 app-server 在隔离 home 下 14 项离线检查通过（`scripts/verify-codex-offline.ts`：握手/隔离 home、新建 thread、模型列表、零上下文读数、权限与 Plan 正交、改名持久化、目录共用 hub、临时 fork、首条消息回退、完整页恢复）。没有模型回合，不收费，不写用户的 ~/.codex/config.toml。0.160.1 时跑过同类 9 项。
+- 0.177.4 + 已有 ChatGPT 登录经无头入口（`src/agent-backends.ts`）跑过一次真实模型回合：检测无 drift，回合正常结束，恢复后的历史与实时一致。
 - 协议/映射、控制面、生命周期与进阶接口用假 app-server 和脱敏 fixture 回归；归档/普通删除的真实无头浏览器与宿主 OAuth-only 登出也有聚焦回归。它们验证接线、状态与安全边界，不等于真实服务端已经接受所有账号/模型请求。
-- 本轮未运行：真实 ChatGPT OAuth/设备码/API-key 登录、带凭据模型回合、真实图片/子代理/后台终端/goal/旁问回合，以及真实 TTY 的 inline/fullscreen/窄终端操作。凭据缺失或没有交互终端时不把跳过写为通过；详细结果见施工日志。
+- 本轮未运行：真实 ChatGPT OAuth/设备码/API-key 登录流程、TUI 里的带凭据模型回合、真实图片/子代理/后台终端/goal/旁问回合，以及真实 TTY 的 inline/fullscreen/窄终端操作。凭据缺失或没有交互终端时不把跳过写为通过；详细结果见施工日志。

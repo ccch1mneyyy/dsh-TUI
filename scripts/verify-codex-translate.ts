@@ -308,6 +308,8 @@ function delta(method: string, itemId: string, value: string, extra: Record<stri
   check('§7.5: MCP progress → tool.progress', of(run.events, 'tool.progress').some(event => event.callId === 'mcp1'))
   const mcpResult = of(run.events, 'tool.result').find(event => event.callId === 'mcp1')
   check('§7.4: an MCP result keeps its text and structured content', mcpResult?.text === 'found' && JSON.stringify(mcpResult.structured) === '{"n":1}')
+  const mcpRow = run.harness.state.rows.find(row => row.tool?.callId === 'mcp1')
+  check('§7.4: an MCP result keeps its call presentation through projection', JSON.stringify(mcpResult?.presentation) === JSON.stringify(mcp?.presentation) && JSON.stringify(mcpRow?.tool?.resultView) === JSON.stringify(mcp?.presentation))
   const web = run.harness.state.rows.find(row => row.tool?.name === 'web_search')
   check('§7.4: web search is a generic card named WebSearch titled by the query', web?.tool?.callView?.displayKey === 'tool-name-web_search' && web.tool.callView !== undefined && 'title' in web.tool.callView && web.tool.callView.title === 'codex app-server')
   const patch = of(run.events, 'tool.call').find(event => event.callId === 'p1')?.presentation

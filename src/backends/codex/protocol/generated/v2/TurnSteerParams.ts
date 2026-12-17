@@ -7,6 +7,7 @@ import type { UserInput } from "./UserInput";
 export type TurnSteerParams = { threadId: string, clientUserMessageId?: string | null, input: Array<UserInput>,
 /**
  * Optional metadata to enrich Codex's ResponsesAPI turn metadata.
+ * Replaces unprotected client-provided entries when supplied; an empty map clears them.
  *
  * Entries are flattened into the JSON string sent as
  * `client_metadata["x-codex-turn-metadata"]` on ResponsesAPI HTTP and websocket requests.
@@ -16,7 +17,15 @@ export type TurnSteerParams = { threadId: string, clientUserMessageId?: string |
  */
 responsesapiClientMetadata?: { [key in string]?: string } | null,
 /**
- * Optional client-provided context fragments keyed by an opaque source identifier.
+ * Merge entries into the ResponsesAPI turn metadata without removing existing entries.
+ * Applied after `responsesapiClientMetadata` if both are provided; reserved keys remain protected.
+ */
+responsesapiClientMetadataPatch?: { [key in string]?: string } | null,
+/**
+ * Client-provided context fragments keyed by an opaque source identifier.
+ * Omit this field or pass `null` to keep the current set. Pass a map to
+ * replace the set when the input is delivered, or `{}` to clear it.
+ * Clearing the set leaves previously recorded messages in the conversation history.
  */
 additionalContext?: { [key in string]?: AdditionalContextEntry } | null,
 /**

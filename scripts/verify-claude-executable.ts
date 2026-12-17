@@ -7,7 +7,7 @@
  * Run: node --import tsx/esm scripts/verify-claude-executable.ts
  */
 import assert from 'node:assert/strict'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { readClaudeVersion, resolveClaudeExecutable } from '../src/backends/claude/process.js'
@@ -183,11 +183,38 @@ try {
     console.log('SKIP a hung candidate is skipped after the bounded probe (no spawnable hang fixture on Windows without a compiler)')
   } else {
     const hang = dir('hang-only')
-    deadClaude(join(hang, 'claude'), '#!/bin/sh\nsleep 30\n')
+    symlinkSync(process.execPath, join(hang, 'node'))
+    deadClaude(join(hang, 'claude'), [
+      '#!/usr/bin/env node',
+      "process.on('SIGTERM', () => {})",
+      "require('node:fs').writeFileSync(process.argv[1] + '.pid', String(process.pid))",
+      'setInterval(() => {}, 1000)',
+      '',
+    ].join('\n'))
     withPath(hang)
+    const fixturePid = (): number => Number(readFileSync(join(hang, 'claude.pid'), 'utf8'))
+    const alive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true } catch { return false }
+    }
     const started = Date.now()
-    const resolved = await resolveClaudeExecutable(envFor(dir('home-unused-4')))
-    check('a hung candidate is skipped after the bounded probe, then the SDK bundle', resolved.source === 'bundled' && resolved.path === undefined && Date.now() - started >= 9000, resolved)
+    const probe = resolveClaudeExecutable(envFor(dir('home-unused-4')))
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      const resolved = await Promise.race([
+        probe,
+        new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('hung probe exceeded its 13s upper bound')), 13000) }),
+      ])
+      const elapsed = Date.now() - started
+      const exited = !alive(fixturePid())
+      check('a SIGTERM-resistant candidate exits within the bounded probe, then the SDK bundle',
+        resolved.source === 'bundled' && resolved.path === undefined && elapsed >= 9000 && elapsed < 13000 && exited,
+        { resolved, elapsed, exited })
+    } finally {
+      if (deadline !== undefined) clearTimeout(deadline)
+      const pid = fixturePid()
+      if (alive(pid)) process.kill(pid, 'SIGKILL')
+      await probe
+    }
   }
 
   // ── CLAUDE_CODE_EXECUTABLE: explicit wins, and is never second-guessed ──
@@ -275,9 +302,17 @@ try {
   // ── AC-4 (parser shape): the `.cmd` text is followed on any platform ───
   {
     const install = npmInstall('npm-cmd-text', { script: true, wrapper: 'cmd' })
+    // Only the wrapper text names the UTF-8 path: Windows `where` prints the
+    // wrapper's own path in the console code page.
+    const entry = join(dir('中文 安装'), ...PACKAGE_ENTRY)
+    mkdirSync(dirname(entry), { recursive: true })
+    copyFileSync(install.entry!, entry)
+    const cmd = `@node "${entry}" %*\r\n`
+    deadClaude(install.wrapper, `#!/nonexistent/dsh-tui-interpreter\n${cmd}`)
+    deadClaude(join(install.prefix, 'claude.cmd'), cmd)
     withPath(install.prefix, nodeDir)
     const resolved = await resolveClaudeExecutable(envFor(dir('home-no-native-2')))
-    check('AC-4 the wrapper text is followed to the package entry', resolved.path === install.entry, resolved)
+    check('AC-4 UTF-8 wrapper text preserves a CLI path with spaces and Chinese characters', resolved.path === entry, resolved)
   }
 
   // ── R2: the runtime a wrapper names is never the CLI ───────────────────

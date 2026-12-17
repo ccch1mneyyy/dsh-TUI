@@ -18,7 +18,27 @@ import type { ThreadSource } from "./ThreadSource";
  *
  * Prefer using thread_id whenever possible.
  */
-export type ThreadForkParams = { threadId: string,
+export type ThreadForkParams = {
+/**
+ * Select MCP with true or native web search with false.
+ * If Apps is unavailable or managed settings require standalone search,
+ * Core uses native routing, including its existing hosted fallback.
+ * Omit to use existing routing.
+ */
+useSearchMcp?: boolean | null, threadId: string,
+/**
+ * Start from the loaded parent's effective config, tools, environments, and
+ * persisted history to maximize prompt-cache reuse. Requires a loaded,
+ * persisted parent and `ephemeral: true`. Enables `features.reasoning_effort_override`
+ * on the fork. Only `config.thread_unload_delay_secs` may override the inherited
+ * config. Cannot be combined with `path`, `lastTurnId`, or `beforeTurnId`.
+ */
+experimentalPredictionMode?: boolean,
+/**
+ * Disable MCP servers in prediction mode when the inherited window uses incremental tools on Responses Lite.
+ * Requires `experimentalPredictionMode: true`.
+ */
+experimentalDisablePredictionMcp?: boolean,
 /**
  * Optional last turn id to fork through, inclusive.
  *
@@ -54,6 +74,12 @@ approvalsReviewer?: ApprovalsReviewer | null, sandbox?: SandboxMode | null,
  * `sandbox`.
  */
 permissions?: string | null, config?: { [key in string]?: JsonValue } | null, baseInstructions?: string | null, developerInstructions?: string | null, ephemeral?: boolean,
+/**
+ * Persist the fork as an attached thread of its resolved source, hidden from ordinary
+ * lists. The source cannot be deleted while attached threads exist. Requires a paginated source and local storage;
+ * incompatible with ephemeral and deferGoalContinuation. Omitted or false creates an ordinary fork.
+ */
+attachToSource?: boolean,
 /**
  * Optional client-supplied analytics source classification for this forked thread.
  */

@@ -2,7 +2,8 @@
  * Backend registry contract: how a backend is detected, how a session is
  * opened, and its offline catalog.
  */
-import type { PreviewEntry, SessionSummary } from '../adapter/ports/channel-session.js'
+import type { SessionSummary } from '../adapter/ports/channel-session.js'
+import type { AgentEvent } from './events.js'
 import type { AgentSession } from './session.js'
 
 /** What `detect()` found. Detection never throws: failures land here. */
@@ -132,9 +133,28 @@ export interface BackendTokenStore {
  *  domain contract does not depend on the host dictionary module). */
 export type BackendLocale = 'zh' | 'en'
 
+/** A stdio MCP server the host lends the sessions it opens. */
+export interface HostMcpServer {
+  readonly name: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+  /** The host answers for these tools: calling them needs no approval, where
+   *  the backend can be told so. What they lead to is approved as ever. */
+  readonly trusted?: boolean
+}
+
 /** Host services a backend may use while detecting or opening. */
 export interface BackendHost {
   readonly cwd: string
+  /** Known availability of command sandboxing. Only explicit false changes
+   *  backend fallback defaults; absent means unknown. This does not replace
+   *  user-selected permission modes. */
+  readonly sandboxAvailable?: boolean
+  /** MCP servers every session opened through this host gets: how an agent
+   *  reaches the host's own tools (asking DSH, for one). A backend that
+   *  cannot hand servers to its agent leaves them out. */
+  readonly mcpServers?: readonly HostMcpServer[]
   /**
    * A directory of this backend's own, under the TUI's data directory
    * (`~/.dsh-tui/backends/<id>`): where its prefs, stores and caches belong.
@@ -174,6 +194,13 @@ export interface SessionListScope {
   readonly allProjects?: boolean
 }
 
+/** Read-only recorded history, for display before a session is opened. */
+export interface SessionPreview {
+  readonly events: readonly AgentEvent[]
+  /** Earlier conversation was omitted, rather than just metadata. */
+  readonly hasEarlier: boolean
+}
+
 /**
  * A backend's offline session catalog: no session needs to be open. Rows
  * are the browser's own `SessionSummary` shape with `backendId` set. The
@@ -189,8 +216,11 @@ export interface SessionCatalog {
   snapshotKey?(): string | undefined
   /** One session's row, or undefined when the backend has no such session. */
   info?(sessionId: string, cwd?: string): Promise<SessionSummary | undefined>
-  /** The trailing exchanges of a session (browser preview), newest last. */
-  preview?(sessionId: string, options?: { readonly cwd?: string; readonly limit?: number }): Promise<readonly PreviewEntry[]>
+  /** Recorded events without starting a runtime. Undefined means no reliable
+   *  local snapshot. The default 200-event budget may expand to keep turns and
+   *  call/result pairs. A resumed history replaces this display-only snapshot;
+   *  it never enters the live billing or turn-state pipeline. */
+  preview?(sessionId: string, options?: { readonly cwd?: string; readonly limit?: number }): Promise<SessionPreview | undefined>
   rename?(sessionId: string, title: string, cwd?: string): Promise<void>
   delete?(sessionId: string, cwd?: string): Promise<void>
   /** Omitted means deletion; archive keeps the backend's durable transcript. */

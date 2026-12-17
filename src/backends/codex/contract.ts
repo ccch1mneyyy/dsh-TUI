@@ -8,7 +8,7 @@
  * against the generated unions.
  *
  * Version policy: a binary on the same minor line as a validated version and
- * not older than it is compatible (`0.160.x` ≥ `0.160.1`); anything else on
+ * not older than it is compatible (`0.177.x` ≥ `0.177.4`); anything else on
  * or above {@link MIN_CODEX_VERSION} runs with a drift notice; below it the
  * backend reports itself not installed, with an upgrade hint.
  */
@@ -25,7 +25,7 @@ export function codexResumeCommand(threadId: string): string {
 }
 
 /** The `codex-cli` versions the backend is validated against. */
-export const VALIDATED_CODEX_VERSIONS: readonly string[] = ['0.160.1']
+export const VALIDATED_CODEX_VERSIONS: readonly string[] = ['0.177.4']
 
 /**
  * The oldest `codex-cli` the backend starts on (C0 V16): 0.144.0's generated
@@ -41,10 +41,10 @@ export const MIN_CODEX_VERSION = '0.144.0'
 export const MIN_CODEX_BEFORE_TURN_FORK_VERSION = '0.160.1'
 
 /** The `codex-cli` version `protocol/generated/` was generated from. */
-export const PROTOCOL_VERSION = '0.160.1'
+export const PROTOCOL_VERSION = '0.177.4'
 
 /** Digest of `protocol/generated/` (scripts/lib/codex-protocol-digest.mjs). */
-export const PROTOCOL_DIGEST = 'sha256:3843848c108242f7364b986c80fefd6cd37aec4ab2863b0e2b6fb7bc86feb6f7'
+export const PROTOCOL_DIGEST = 'sha256:20046b630e71f545874e90a8e2a0122f602505c0d739f9005ca916f6d12d15d3'
 
 /** `X.Y.Z` (with an optional pre-release tail) from `codex --version`
  *  output (`codex-cli 0.160.1`), else undefined. */

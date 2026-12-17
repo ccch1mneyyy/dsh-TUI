@@ -94,6 +94,8 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
   const launch = backend.launch
   if (launch === undefined) throw new Error(`dsh-tui: backend "${backend.id}" does not support startup`)
   const host = await createBackendHost(ctx, backend.id, input.cwd, input.stderr)
+  // An ACP agent's catalog appears only once detection has asked the agent.
+  if (backend.catalog === undefined) await backend.detect(host)
   const prefs = launch.sessionPrefs(host)
   const requested = (input.configuredSessionId ?? resumeTargetFromArgv(input.argv, () => prefs.lastSession()))?.trim()
   const resumeId = requested === undefined || requested === ''

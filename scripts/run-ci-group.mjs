@@ -1124,6 +1124,7 @@ const GROUPS = {
 // 真实 CLI 的 verify-claude-live / verify-claude-headless 只在 DSH_TUI_CLAUDE_LIVE=1
 // 时跑，不进 CI（花真实用量、需要凭证）。
     ["verify-claude-session-lifecycle", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-session-lifecycle.ts']],
+    ["verify-claude-inventory", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-inventory.ts']],
 // Claude 会话恢复回放：fixtures/claude/transcripts/ 的脱敏转录经 replay + 共享投影器与
 // golden 比较；turn 切分、行锚点、排队提问、中断/通知/压缩摘要、工具结果配对、子代理
 // 不进主转录、回放与 live 一致、resume 后编号接续。
@@ -1132,6 +1133,7 @@ const GROUPS = {
 // /fork 与 rewind 三种模式、/resume 历史先于 live 绘制、claude:<id> 挂载账本（真实对端
 // 进程占用即拒绝）、当前或被占用的会话不可删。
     ["verify-claude-catalog", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-catalog.ts']],
+    ["verify-session-preview", ['node', '--import', 'tsx/esm', 'scripts/verify-session-preview.ts']],
 // Claude 子代理（假 SDK + 录制 fixture）：Agent 调用建卡并按任务 id 补全、子代理文本/
 // 工具进卡片与面板而不进主转录、进度与终态、stopTask、后台子代理、resume 回放，
 // 以及 /agents、仪表盘与详情的无头渲染。
@@ -1182,6 +1184,7 @@ const GROUPS = {
 // 刷新（文件锁内落盘）、认证失败刷新后同会话 resume 一次、再失败引导 /login；事件、
 // 提示和日志里都不出现令牌。
     ["verify-claude-auth", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-auth.ts']],
+    ['verify-claude-channel-auth', ['node', '--import', 'tsx/esm', 'scripts/verify-claude-channel-auth.ts']],
 // Claude 内核检测：未装凭证也返回 loginInSession（选择器不拦切换，行带「启动后用
 // /login 登录」注记）；环境变量凭据照常判 ok，检测本身不变。
     ["verify-claude-detect", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-detect.ts']],
@@ -1226,6 +1229,7 @@ const GROUPS = {
 // Codex 录制 fixture 的脱敏检查：凭据形状（sk-/Bearer/JWT）、白名单外的 URL 主机
 // （中转站主机名必须已换成 relay.invalid）、临时目录与 home 路径、机器标识。
     ["verify-codex-fixtures", ['node', 'scripts/lib/codex-fixture-sanitize.mjs', '--check']],
+    ['verify-codex-fixture-cli', ['node', 'scripts/verify-codex-fixture-cli.mjs']],
 // 假 Codex app-server 自测（不起进程、不走网络）：脚本化应答/错误/延后应答、服务端
 // 请求等待客户端作答、崩溃、录制回放的 id 映射与 thread 改写、两路回放交错各自保序。
     ["verify-codex-fake-app-server", ['node', '--import', 'tsx/esm', 'scripts/verify-codex-fake-app-server.ts']],

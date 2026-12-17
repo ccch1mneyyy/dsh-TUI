@@ -29,7 +29,7 @@ You need:
   `DSH_HOME` is set):
 
   ```sh
-  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.287
+  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.346
   ```
 
   The SDK ships as all-platform optional dependencies (one native bundle per
@@ -77,8 +77,12 @@ Credentials are used in this order; `/login` shows which one the session runs on
 
 1. The active channel in `/channel` (see
    [Channel profiles](interaction.en.md#channel-profiles-channel-claude-only)).
+   With a channel connection, `/login` reports the source and directs you to
+   `/channel` without opening account OAuth. Account status reports only the
+   channel source; it does not display the local account's subscription
+   metadata. API-key channels pointing to Anthropic's own API follow the same rule.
 2. Your dsh-auth `anthropic` sign-in, the same OAuth `/provider` offers. `/login`
-   in a Claude session opens it directly and reconnects the session afterwards
+   in an account session opens it directly and reconnects the session afterwards
    (after the running turn, if there is one). While it is used,
    `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` from your environment are kept
    away from the CLI so an old key cannot override the sign-in you just made.
@@ -120,7 +124,7 @@ Works, served by Claude:
 | Claude's own slash commands | Listed in completion and sent to Claude as typed; where a name matches a dsh-TUI built-in, the built-in wins |
 | `/channel` | Claude only: model names and connection of a relay channel, see [Channel profiles](interaction.en.md#channel-profiles-channel-claude-only) |
 
-`/init` delegates to Claude's native initialization command. `/logout` only removes the Anthropic login stored by dsh-auth; it does not invoke native Claude logout. A running child may retain the managed token until a normal restart.
+`/init` delegates to Claude's native initialization command. In an account session, `/logout` only removes the Anthropic login stored by dsh-auth; it does not invoke native Claude logout. A running child may retain the managed token until a normal restart. Channel sessions do not change account sign-in; manage their keys in `/channel`.
 
 Not available (hidden from completion; typing one shows a notice and nothing is
 sent to the model): `/tree`, `/agentview`, `/bg`, `/home`, `/workspace`,

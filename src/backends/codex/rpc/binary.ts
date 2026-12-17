@@ -12,10 +12,13 @@
  *   launcher's own markers (the binary we spawn sets its own). The user's
  *   own Codex settings (`CODEX_HOME`, `CODEX_API_KEY`, `CODEX_SQLITE_HOME`,
  *   certificates, `OPENAI_*`) pass through untouched.
+ * - Windows: a temp folder of its own (`codexTemp`).
  */
 import { execFile } from 'node:child_process'
-import { closeSync, existsSync, openSync, readSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { posix, win32 } from 'node:path'
+import { spawnCommand } from '../../shared/spawn-command.js'
 import { parseCodexVersion } from '../contract.js'
 
 /** Where the executable came from (`/doctor`). */
@@ -54,17 +57,33 @@ export function buildCodexEnv(base: NodeJS.ProcessEnv = process.env, extra: Read
     if (value === undefined || scrubbedCodexVariable(key)) continue
     env[key] = value
   }
+  if (process.platform === 'win32') {
+    for (const key of Object.keys(env)) if (/^te?mp$/iu.test(key)) delete env[key]
+    env.TEMP = env.TMP = codexTemp()
+  }
   return { ...env, ...extra }
+}
+
+/**
+ * Codex's Windows sandbox lets commands write to the temp folder, and to allow that it goes
+ * through every file in it before the first edit of a session: minutes of silence where the
+ * shared one has grown for years.
+ */
+function codexTemp(): string {
+  const folder = win32.join(tmpdir(), 'dsh-codex')
+  mkdirSync(folder, { recursive: true })
+  return folder
 }
 
 /** Run `<executable> --version` (bounded); the parsed version or undefined. */
 export function readCodexVersion(executable: string, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
-  const shim = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(executable)
   return new Promise(resolve => {
     try {
-      execFile(shim ? (process.env.ComSpec ?? 'cmd.exe') : executable, shim ? ['/d', '/s', '/c', `"${executable}" --version`] : ['--version'], {
+      const { file, args, verbatim } = spawnCommand(executable, ['--version'])
+      execFile(file, args, {
         timeout: 10_000,
         windowsHide: true,
+        windowsVerbatimArguments: verbatim,
         env: buildCodexEnv(env),
       }, (error, stdout) => {
         if (error !== null) { resolve(undefined); return }

@@ -26,9 +26,23 @@ const SDK_SPECIFIER: string = ['@anthropic-ai', 'claude-agent-sdk'].join('/')
 
 let loading: Promise<ClaudeSdkModule> | undefined
 
+/** A host-installed SDK (a module URL and its version), set by `useClaudeSdkModule`. */
+let hostModule: { readonly url: string; readonly version: string | undefined } | undefined
+
+/**
+ * Load the SDK from a module the embedding host installed (a `file:` URL of
+ * a module re-exporting the SDK) instead of resolving it next to this
+ * package: a headless host that bundles the backends has no node_modules of
+ * its own here. Call before the first load.
+ */
+export function useClaudeSdkModule(url: string, version?: string): void {
+  hostModule = { url, version }
+  loading = undefined
+}
+
 /** Import the SDK once per process; a failed import is retried next time. */
 export function loadClaudeSdk(): Promise<ClaudeSdkModule> {
-  loading ??= (import(SDK_SPECIFIER) as Promise<ClaudeSdkModule>).catch((error: unknown) => {
+  loading ??= (import(hostModule?.url ?? SDK_SPECIFIER) as Promise<ClaudeSdkModule>).catch((error: unknown) => {
     loading = undefined
     throw error
   })
@@ -37,6 +51,7 @@ export function loadClaudeSdk(): Promise<ClaudeSdkModule> {
 
 /** The installed SDK version, or undefined when it cannot be read. */
 export function installedSdkVersion(): string | undefined {
+  if (hostModule !== undefined) return hostModule.version
   try {
     const entry = createRequire(import.meta.url).resolve(SDK_SPECIFIER)
     const manifest: unknown = JSON.parse(readFileSync(join(dirname(entry), 'package.json'), 'utf8'))

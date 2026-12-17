@@ -78,6 +78,7 @@ const GATES = [
   'verify:initial-prompt',
   'verify:minimal-preset-tools',
   'verify:agent-capabilities',
+  'verify:acp-backend',
   'verify:minimal-ui-naming',
   'verify:liangshen-bootstrap',
   'verify:inject-channel',

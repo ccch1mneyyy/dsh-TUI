@@ -129,6 +129,24 @@ export interface McpServerView {
   readonly toolCount?: number
 }
 
+/** Resources available to one session. Missing metadata stays unknown. */
+export interface AgentInventory {
+  readonly mcpServers: readonly {
+    readonly name: string
+    readonly status: 'connected' | 'failed' | 'pending' | 'needs-auth' | 'disabled'
+    /** Omitted when the backend has no tool catalog. */
+    readonly toolCount?: number
+    readonly scope: 'project' | 'user' | 'local' | null
+  }[]
+  readonly skills: readonly { readonly name: string; readonly description: string; readonly scope: string | null }[]
+  readonly subagents: readonly { readonly name: string; readonly description: string }[]
+  readonly instructionFiles: readonly {
+    readonly path: string
+    readonly scope: 'project' | 'user'
+    readonly exists: boolean
+  }[]
+}
+
 /** One named context contributor and its token cost. */
 export interface ContextItemView {
   readonly name: string
@@ -168,6 +186,7 @@ export interface SessionAuthView {
 
 /** Every optional capability of one live session. */
 export interface SessionCapabilities {
+  readonly inventory?: () => Promise<AgentInventory>
   readonly pendingRetraction?: {
     remove(clientMessageId: string): boolean
     /** Withdraw the selected ids and optionally abort the turn. A previous
@@ -358,6 +377,8 @@ export interface SessionCapabilities {
     /** A backend-owned login flow; the optional callback offers host OAuth
      * sign-in and reports whether a credential was saved. */
     login?(loginOAuth?: () => Promise<boolean>): Promise<void>
+    /** Explicit backend-owned sign-out, separate from the host OAuth store. */
+    logout?(): Promise<void>
     reconnect(): Promise<void>
   }
   /**

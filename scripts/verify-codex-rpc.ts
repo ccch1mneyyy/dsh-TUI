@@ -12,7 +12,8 @@
  *    dropped without growing;
  *  - transport: a real child (node) echoes lines, its stderr arrives by line,
  *    stdin EOF ends it, a child that ignores EOF is terminated, a missing
- *    executable reports through `onExit`.
+ *    executable reports through `onExit`, and a closed input pipe settles
+ *    pending RPC calls through child shutdown rather than request timeouts.
  *
  * Run: node --import tsx/esm scripts/verify-codex-rpc.ts
  */
@@ -195,6 +196,62 @@ process.stdin.on('end', () => { setTimeout(() => process.exit(0), 10) })
   spawnTransport({ executable: join(dir, 'no-such-codex'), args: ['app-server'], env: {}, cwd: dir, onLine: () => undefined, onStderr: () => undefined, onExit: info => { missingExit = info } })
   for (let i = 0; i < 50 && missingExit === undefined; i++) await tick(20)
   check('transport: a missing executable reports through onExit with the error', missingExit?.error !== undefined && /ENOENT/u.test(missingExit.error.message), missingExit)
+
+  if (process.platform !== 'win32') {
+    const broken = join(dir, 'closed-input.cjs')
+    writeFileSync(broken, String.raw`
+const fs = require('node:fs')
+const send = message => process.stdout.write(JSON.stringify(message) + '\n')
+setInterval(() => {}, 1000)
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line)
+  if (message.method === 'turn/start') send({ method: 'held' })
+  if (message.method === 'close-input') {
+    process.stdin.destroy()
+    fs.closeSync(0)
+    send({ method: 'input-closed' })
+  }
+})
+`)
+    const errors: string[] = []
+    const exits: TransportExit[] = []
+    const pipe = spawnTransport({ executable: process.execPath, args: [broken], env: {}, cwd: dir,
+      onLine: line => client.receive(line), onStderr: line => errors.push(line),
+      onExit: info => { exits.push(info); client.close(new Error('transport exited')) },
+    })
+    // Never advance request deadlines: completion must come from actual exit.
+    const client = createRpcClient({ write: line => pipe.write(line), debug: () => undefined, clock: manualClock() })
+    let held = false
+    let inputClosed = false
+    client.onNotification(method => {
+      if (method === 'held') held = true
+      if (method === 'input-closed') inputClosed = true
+    })
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      const first = client.call('turn/start').catch((error: unknown) => error)
+      for (let i = 0; i < 100 && !held; i += 1) await tick(20)
+      assert.ok(held, 'the pending turn reached the child before closing input')
+      client.notify('close-input')
+      for (let i = 0; i < 100 && !inputClosed; i += 1) await tick(20)
+      assert.ok(inputClosed, 'the child closed its input while staying alive')
+      const second = client.call('model/list').catch((error: unknown) => error)
+      const outcomes = await Promise.race([
+        Promise.all([first, second]),
+        new Promise<never>((_resolve, reject) => { deadline = setTimeout(() => reject(new Error('failed input pipe left RPC calls pending')), 7000) }),
+      ])
+      await pipe.close()
+      let childAlive = false
+      try { process.kill(pipe.pid!, 0); childAlive = true } catch { /* fixture has exited */ }
+      check('transport: input failure closes the child once and rejects pending calls without their deadlines',
+        outcomes.every(error => error instanceof Error && error.message === 'transport exited') && client.pending === 0 && client.closed
+          && exits.length === 1 && !childAlive && errors.length === 1, { outcomes, exits, errors })
+    } finally {
+      clearTimeout(deadline)
+      await pipe.close()
+      rmSync(broken, { force: true })
+    }
+  } else console.log('transport input-pipe failure NOT_RUN (POSIX descriptor fixture)')
 }
 
 // ── npm shims: spawn the native binary, not codex.cmd (review fix) ──────
@@ -233,7 +290,7 @@ process.stdin.on('end', () => { setTimeout(() => process.exit(0), 10) })
 
 // ── native Windows spawn keeps -c quoting byte-for-byte ────────────────
 if (process.platform === 'win32') {
-  const { spawnablePath } = await import('../src/backends/codex/rpc/binary.js')
+  const { readCodexVersion, spawnablePath } = await import('../src/backends/codex/rpc/binary.js')
   const dir = mkdtempSync(join(tmpdir(), 'codex-native-'))
   let transport: ReturnType<typeof spawnTransport> | undefined
   try {
@@ -251,6 +308,20 @@ if (process.platform === 'win32') {
     transport = spawnTransport({ executable: spawnablePath(shim), args: [script, ...args], env: {}, cwd: dir, onLine: line => lines.push(line), onStderr: () => undefined, onExit: () => undefined })
     for (let i = 0; i < 100 && lines.length === 0; i += 1) await tick(20)
     check('native Windows: npm shim resolves to an exe and -c arguments remain exact', spawnablePath(shim) === executable && lines[0] === JSON.stringify(args), lines)
+    await transport.close()
+    const cmdDir = join(dir, '中文 cmd path')
+    mkdirSync(cmdDir)
+    const cmd = join(cmdDir, '代理 shim.cmd')
+    writeFileSync(cmd, '@echo off\r\n"%CODEX_LAUNCH_NODE%" %*\r\n')
+    const cmdArgs = ['app-server', '-c', 'model_provider="中文 quoted"', 'two words', '', 'a"b c', 'C:\\目录 with space\\tail\\']
+    lines.length = 0
+    transport = spawnTransport({ executable: cmd, args: [script, ...cmdArgs], env: { CODEX_LAUNCH_NODE: process.execPath }, cwd: dir, onLine: line => lines.push(line), onStderr: () => undefined, onExit: () => undefined })
+    for (let i = 0; i < 100 && lines.length === 0; i += 1) await tick(20)
+    check('Windows cmd: a shim in a Unicode path with spaces preserves every argument', lines[0] === JSON.stringify(cmdArgs), lines)
+    const versionShim = join(cmdDir, 'version & 100%.cmd')
+    writeFileSync(versionShim, '@echo off\r\nif "%~1"=="--version" echo codex-cli 0.177.4\r\n')
+    const version = await readCodexVersion(versionShim)
+    check('Windows cmd: version probe handles a Unicode path with spaces, & and %', version === '0.177.4', version)
   } finally {
     await transport?.close()
     // This absolute temporary directory belongs to this test invocation.

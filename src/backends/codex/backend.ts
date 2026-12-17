@@ -9,14 +9,14 @@
  * choices (start mode, model, effort) travel per thread as request
  * parameters; nothing is written into Codex's configuration.
  */
-import { isAbsolute, normalize } from 'node:path'
+import { isAbsolute, normalize, resolve } from 'node:path'
 import type { AgentBackend, BackendHost, OpenTarget } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
 import { codexLocale, codexText, installCodexLocale } from './text.js'
 import { CODEX_BACKEND_ID, CODEX_BACKEND_LABEL, codexResumeCommand, codexVersionSupported, MIN_CODEX_VERSION } from './contract.js'
 import { acquireCodexAuth, CODEX_OAUTH_PROVIDER, type CodexAuthRuntime } from './auth/external-tokens.js'
 import { codexAuthRoute } from './auth/route.js'
-import { createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
+import { activeProfileOf, codexChannelLaunch, createCodexChannelsRuntime, fileCodexChannels, memoryCodexChannels, type CodexChannels, type CodexChannelsRuntime } from './channels.js'
 import { createCodexCatalog } from './catalog.js'
 import { codexHomeDir, detectCodex } from './detect.js'
 import { errorText, rec, str, type Rec } from './narrow.js'
@@ -38,6 +38,10 @@ export interface CodexRuntime {
   readonly config?: Rec
   readonly auth: CodexAuthRuntime
   readonly channels: CodexChannelsRuntime
+  /** Model aliases belonging to this launch, independent of later selection. */
+  readonly channelModels: Readonly<Record<string, string>>
+  /** Instruction directory of this server, captured before later env edits. */
+  readonly codexHome?: string
   /** Store identity captured from this child, not later process env changes. */
   readonly catalogSource?: string
   readonly startNotices?: readonly string[]
@@ -55,12 +59,15 @@ export interface CodexRuntimeOptions {
 /** Acquire the same platform runtime for open/resume/catalog. Tests replace
  * only the process, executable discovery and profile file, not the plumbing. */
 export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost, options: CodexRuntimeOptions = {}): Promise<CodexRuntime> {
-  const env = options.env ?? process.env
+  // Keep this launch's environment and profile across executable discovery.
+  const env = { ...(options.env ?? process.env) }
+  const channels = createCodexChannelsRuntime({ store: options.channels ?? (host.dataDir === undefined ? memoryCodexChannels() : fileCodexChannels(host.dataDir, host.debug)), tokens: host.tokenStore, env })
+  const profile = channels.active()
   const executable = options.executable ?? await resolveCodexExecutable(env)
   if (executable === undefined) throw new Error(codexText('codex-not-installed'))
   if (!codexVersionSupported(executable.version)) throw new Error(codexText('codex-too-old', { version: executable.version ?? '', min: MIN_CODEX_VERSION }))
-  const channels = createCodexChannelsRuntime({ store: options.channels ?? (host.dataDir === undefined ? memoryCodexChannels() : fileCodexChannels(host.dataDir, host.debug)), tokens: host.tokenStore, env })
-  const launch = channels.launch()
+  const launch = codexChannelLaunch(profile, host.tokenStore)
+  const channelModels = { ...profile?.models }
   const credential = launch.provider === undefined ? host.oauthCredential?.(CODEX_OAUTH_PROVIDER) : undefined
   let cwd = target.cwd ?? host.cwd
   let settings: HubSettings = {
@@ -133,7 +140,6 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
       await hub.ready
     }
     channels.refreshConfig(config)
-    const profile = channels.active()
     let auth = acquireCodexAuth({
       hub, cwd, config, env, credential, externalAllowed,
       ...(launch.provider === undefined || profile === undefined ? {} : { channel: { name: profile.name, baseUrl: profile.baseUrl } }),
@@ -178,7 +184,9 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
         await daemonAuth.start()
         channels.refreshConfig(daemonConfig)
         handedOff = true
-        return { hub: daemon, release: releaseDaemon, cwd: daemonCwd, executable, config: daemonConfig, auth: daemonAuth, channels }
+        return { hub: daemon, release: releaseDaemon, cwd: daemonCwd, executable, config: daemonConfig, auth: daemonAuth, channels, channelModels,
+          codexHome: resolve(settings.cwd, str(daemon.info?.codexHome) || codexHomeDir(settings.env)),
+        }
       } catch {
         host.debug('codex: native daemon could not rejoin the retained thread')
         return undefined
@@ -189,7 +197,10 @@ export async function prepareCodexRuntime(target: OpenTarget, host: BackendHost,
         }
       }
     }
-    return { hub, release, cwd, executable, config, auth, channels, catalogSource: catalogSource(settings.env, hub.info?.codexHome), ...(startNotices === undefined ? {} : { startNotices }), ...(rejoinNativeDaemon === undefined ? {} : { rejoinNativeDaemon }) }
+    return { hub, release, cwd, executable, config, auth, channels, channelModels,
+      codexHome: resolve(settings.cwd, str(hub.info?.codexHome) || codexHomeDir(settings.env)),
+      catalogSource: catalogSource(settings.env, hub.info?.codexHome), ...(startNotices === undefined ? {} : { startNotices }), ...(rejoinNativeDaemon === undefined ? {} : { rejoinNativeDaemon }),
+    }
   } catch (error) {
     release()
     host.debug(`codex: app-server start failed (${errorText(error)})`)
@@ -205,6 +216,11 @@ function catalogSource(env: NodeJS.ProcessEnv = process.env, actualHome?: string
   const sqlite = env.CODEX_SQLITE_HOME
   if (!isAbsolute(home) || (sqlite !== undefined && sqlite !== '' && !isAbsolute(sqlite))) return undefined
   return JSON.stringify(['codex', normalize(home), sqlite ? normalize(sqlite) : null])
+}
+
+function selectedCatalogSource(host: BackendHost | undefined): string | undefined {
+  const profile = host?.dataDir === undefined ? undefined : activeProfileOf(fileCodexChannels(host.dataDir, host.debug).read())
+  return catalogSource(buildCodexEnv(process.env, profile?.env))
 }
 
 function rememberCatalogRuntime(runtime: CodexRuntime, host: BackendHost): void {
@@ -237,7 +253,7 @@ export async function openCodexBackendSession(target: OpenTarget, host: BackendH
   const open = (active: CodexRuntime): Promise<AgentSession> => openCodexSession({
     ...active, target,
     prefs: options.prefs ?? (host.dataDir === undefined ? memoryCodexPrefs() : fileCodexPrefs(host.dataDir, host.debug)),
-    host: { debug: host.debug, locale: host.locale },
+    host: { debug: host.debug, locale: host.locale, sandboxAvailable: host.sandboxAvailable, mcpServers: host.mcpServers },
     doctor: { get bubblewrapMissing() { return active.hub.bubblewrapMissing } },
   })
   try {
@@ -265,7 +281,7 @@ export const codexBackend: AgentBackend = {
       // this backend's locale without guessing a host data directory.
       const host = catalogHost ?? { cwd: process.cwd(), debug: () => undefined, warn: () => undefined, locale: codexLocale }
       catalogHost = host
-      const source = catalogSource()
+      const source = selectedCatalogSource(host)
       const known = catalogRuntime
       // Metadata listing needs the native store, not another executable probe,
       // config read or auth startup. Borrow the already-running session hub.
@@ -277,8 +293,18 @@ export const codexBackend: AgentBackend = {
       return runtime
     },
     cwd: () => catalogHost?.cwd ?? process.cwd(),
+    home: () => {
+      const host = catalogHost
+      const profile = host?.dataDir === undefined ? undefined : activeProfileOf(fileCodexChannels(host.dataDir, host.debug).read())
+      const env = buildCodexEnv(process.env, profile?.env)
+      // The runtime applies this profile's environment before resolving its
+      // home. Do not read a token or start it just to locate a local rollout.
+      // A profile changing the platform home without CODEX_HOME is unresolved.
+      if (!env.CODEX_HOME && ['HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'].some(key => profile?.env?.[key] !== undefined)) return undefined
+      return codexHomeDir(env)
+    },
     lastUsed: () => catalogPrefs()?.read().lastUsed ?? {},
-    snapshotKey: catalogSource,
+    snapshotKey: () => selectedCatalogSource(catalogHost),
   }),
 
   launch: {

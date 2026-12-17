@@ -590,9 +590,8 @@ DSH 中 `Tab` 切到下一个提供商，`Shift+Tab` 切到上一个，首尾循
   （`haiku`/`opus`/`sonnet`/`fable`）匹配，保留字 `default` 匹配其余所有模型（对应
   `ANTHROPIC_MODEL`）。两个字段都可省略。
 - `id` 由 `name` 生成（小写，非字母数字折叠成 `-`）；重复导入会更新同 id 的渠道。
-- 显示的模型名按以下顺序取：激活渠道的 `models` > 激活渠道的 `tiers` > 旧的
-  `model-names.json` > Claude 设置 `env` 里的档位变量 > 原始 id。没有激活渠道时与没有这个
-  文件一样。
+- 显示的模型名按以下顺序取：本会话连接对应档案的 `models` > 该档案的 `tiers` > 旧的
+  `model-names.json` > Claude 设置 `env` 里的档位变量 > 原始 id。没有对应档案时从后续来源取名。
 - `baseUrl`、`tokenRef` 与渠道私有的 `env` 是连接信息，都可省略。激活的渠道决定本会话连到
   哪里，并优先于 dsh-auth 订阅登录。令牌存在 `~/.dsh/.credentials.yaml`（0600，与 `/provider`
   的密钥同一个凭据库，引用名默认 `CHANNEL_<ID>_TOKEN`），`channels.json` 只存引用，不存明文。
@@ -614,6 +613,10 @@ DSH 中 `Tab` 切到下一个提供商，`Shift+Tab` 切到上一个，首尾循
   令牌，从设置刷新映射，或删除渠道（连同保存的令牌）。
 - 「查看映射」：把当前渠道的 `models` 和 `tiers` 打印成本地转录块。逐条编辑请直接改
   `channels.json`，模型名按上面的顺序实时生效。
+
+旧会话保持打开时的连接。同连接的档案切换或映射编辑会继续即时刷新说明；全局激活另一个
+连接不会改变旧会话的说明。原来使用的档案被删除或改成另一连接时，旧会话保留最后一次
+读取到的兼容映射。模型名是配置声明的显示信息，映射只用于显示，不改发给 SDK 的模型 ID。
 
 文件损坏时读作空，写入失败只记调试日志，写入经同目录临时文件 + rename 原子替换。
 dsh-tui 不修改 `~/.claude/settings.json`；会话启动时若其中的 `ANTHROPIC_BASE_URL` 或凭据与

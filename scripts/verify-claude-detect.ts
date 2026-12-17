@@ -32,7 +32,7 @@ const check = (label: string, ok: boolean, detail?: unknown): void => {
 /** The version the shared counting CLI reports in this script's fixture. */
 const COUNTED_CLI_VERSION = '2.1.287'
 
-// ── the isolated child: two detections over a scrubbed environment ───────────
+// ── the isolated child: credential sources in a scrubbed environment ───────
 {
   const home = mkdtempSync(join(tmpdir(), 'dshtui-claude-detect-'))
   const configDir = join(home, '.claude')
@@ -57,10 +57,10 @@ const COUNTED_CLI_VERSION = '2.1.287'
     "process.env.CLAUDE_CODE_EXECUTABLE = process.execPath",
     "const dataDir = path.join(home, '.dsh-tui', 'backends', 'claude')",
     "fs.mkdirSync(dataDir, { recursive: true })",
-    "const detect = async backend => {",
+    "const detect = async (backend, credentials) => {",
     "  try {",
-    "    const status = await backend.detect({ cwd: home, debug: () => undefined, warn: () => undefined })",
-    "    return { installed: status.installed, auth: status.auth, loginInSession: status.loginInSession === true }",
+    "    const status = await backend.detect({ cwd: home, dataDir, locale: () => 'en', debug: () => undefined, warn: () => undefined, oauthCredential: () => credentials })",
+    "    return { installed: status.installed, auth: status.auth, hint: status.hint, loginInSession: status.loginInSession === true }",
     "  } catch (error) { return { crashed: error instanceof Error ? error.message : String(error) } }",
     "}",
     "const report = outcome => console.log('@@RESULT@@' + JSON.stringify(outcome))",
@@ -71,15 +71,30 @@ const COUNTED_CLI_VERSION = '2.1.287'
     // no channel, a token in the environment: ok through the unchanged ambient path.
     "  process.env.ANTHROPIC_AUTH_TOKEN = 'synthetic-env-token-not-real'",
     "  const ambient = await detect(claudeBackend)",
-    "  report({ bare, ambient })",
+    "  const channelFile = path.join(dataDir, 'channels.json')",
+    "  const credentialsFile = path.join(dshHome, '.credentials.yaml')",
+    "  const profile = { id: 'relay', name: 'Relay', baseUrl: 'https://relay.invalid', tokenRef: 'CHANNEL_RELAY_TOKEN' }",
+    "  fs.writeFileSync(channelFile, JSON.stringify({ active: 'relay', channels: [profile] }))",
+    "  fs.writeFileSync(credentialsFile, JSON.stringify({ refs: { CHANNEL_RELAY_TOKEN: 'synthetic-channel-token-not-real' } }))",
+    "  delete process.env.ANTHROPIC_AUTH_TOKEN",
+    "  const channel = await detect(claudeBackend)",
+    "  fs.writeFileSync(credentialsFile, JSON.stringify({ refs: {} }))",
+    "  process.env.ANTHROPIC_AUTH_TOKEN = 'synthetic-env-token-not-real'",
+    "  const missingChannel = await detect(claudeBackend)",
+    "  delete process.env.ANTHROPIC_AUTH_TOKEN",
+    "  fs.writeFileSync(channelFile, JSON.stringify({ active: 'relay', channels: [{ id: 'relay', name: 'Relay', tokenRef: 'CHANNEL_RELAY_TOKEN' }] }))",
+    "  const credentials = { stored: async () => true, fresh: async () => { throw new Error('detect must not refresh OAuth') } }",
+    "  const missingReference = await detect(claudeBackend, credentials)",
+    "  report({ bare, ambient, channel, missingChannel, missingReference })",
     "} catch (error) {",
     "  report({ crashed: error instanceof Error ? error.message : String(error) })",
     "}",
   ].join('\n')
   const probe = join(home, 'detect-probe.mjs')
   writeFileSync(probe, child)
-  type Row = { readonly installed?: boolean; readonly auth?: string; readonly loginInSession?: boolean; readonly crashed?: string }
-  type Outcome = { readonly bare?: Row; readonly ambient?: Row; readonly crashed?: string }
+  type Row = { readonly installed?: boolean; readonly auth?: string; readonly hint?: string; readonly loginInSession?: boolean; readonly crashed?: string }
+  type Scenario = 'bare' | 'ambient' | 'channel' | 'missingChannel' | 'missingReference'
+  type Outcome = Partial<Record<Scenario, Row>> & { readonly crashed?: string }
   try {
     const ran = await new Promise<{ code: number | null; stdout: string; stderr: string }>(resolve => {
       execFile(process.execPath, ['--import', 'tsx/esm', probe, backendUrl, home, configDir, dshHome], {
@@ -93,7 +108,7 @@ const COUNTED_CLI_VERSION = '2.1.287'
     const line = ran.stdout.split(/\r?\n/u).find(l => l.startsWith('@@RESULT@@'))
     const parsed = line === undefined ? undefined : JSON.parse(line.slice('@@RESULT@@'.length)) as Outcome
     const outcomeText = JSON.stringify(parsed ?? {})
-    const row = (name: keyof Outcome): Row | undefined => parsed?.[name]
+    const row = (name: Scenario): Row | undefined => parsed?.[name]
     check('detect-backend: the isolated child ran and reported both scenarios',
       parsed !== undefined && parsed.crashed === undefined && ran.code === 0
         && row('bare')?.crashed === undefined && row('bare')?.installed === true
@@ -106,8 +121,14 @@ const COUNTED_CLI_VERSION = '2.1.287'
       row('bare')?.auth === bareAuth && row('bare')?.loginInSession === true, row('bare'))
     check('detect-backend: an ambient env token still reads ok',
       row('ambient')?.auth === 'ok' && row('ambient')?.loginInSession === true, row('ambient'))
+    check('detect-backend: a stored channel token reads ok without an account login',
+      row('channel')?.auth === 'ok' && row('channel')?.hint === undefined, row('channel'))
+    check('detect-backend: an ambient token cannot hide a missing custom-channel credential',
+      row('missingChannel')?.auth === 'missing' && row('missingChannel')?.hint?.includes('/channel') === true, row('missingChannel'))
+    check('detect-backend: a missing token reference alone preserves stored account detection',
+      row('missingReference')?.auth === 'ok' && row('missingReference')?.hint === undefined, row('missingReference'))
     check('detect-backend: no synthetic credential material travels in the status',
-      !outcomeText.includes('synthetic-env-token-not-real'), outcomeText.slice(0, 300))
+      !outcomeText.includes('synthetic-env-token-not-real') && !outcomeText.includes('synthetic-channel-token-not-real'), outcomeText.slice(0, 300))
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

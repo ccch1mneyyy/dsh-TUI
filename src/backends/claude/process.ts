@@ -50,7 +50,7 @@ function whichAll(name: string): Promise<string[]> {
   const args = win ? [name] : ['-a', name]
   return new Promise(resolve => {
     try {
-      execFile(tool, args, { timeout: 5000, windowsHide: true }, (error, stdout) => {
+      execFile(tool, args, { timeout: 5000, killSignal: 'SIGKILL', windowsHide: true }, (error, stdout) => {
         // `where` exits non-zero when nothing matches; `which -a` may too.
         if (error !== null && String(stdout).trim() === '') { resolve([]); return }
         resolve(String(stdout).split(/\r?\n/u).map(line => line.trim()).filter(line => line !== '' && existsSync(line)))
@@ -82,7 +82,7 @@ function shimTarget(shim: string): string | undefined {
     fd = openSync(shim, 'r')
     const buffer = Buffer.allocUnsafe(64 * 1024)
     const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
-    text = buffer.toString('latin1', 0, bytesRead)
+    text = buffer.toString('utf8', 0, bytesRead)
   } catch {
     return undefined
   } finally {
@@ -209,7 +209,7 @@ export function readClaudeVersion(executable: string, appVersion?: string): Prom
   const args = script ? [executable, '--version'] : ['--version']
   return new Promise(resolve => {
     try {
-      execFile(command, args, { timeout: 10000, windowsHide: true, env: buildClaudeEnv({ appVersion }) }, (error, stdout) => {
+      execFile(command, args, { timeout: 10000, killSignal: 'SIGKILL', windowsHide: true, env: buildClaudeEnv({ appVersion }) }, (error, stdout) => {
         if (error !== null) { resolve(undefined); return }
         resolve(/\d+\.\d+\.\d+(?:[-+][\w.]+)?/u.exec(String(stdout))?.[0])
       })

@@ -4,11 +4,15 @@
  * Run: node --import tsx/esm scripts/verify-codex-controls.ts
  */
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import type { OpenTarget } from '../src/agent/backend.js'
 import type { AgentEvent } from '../src/agent/events.js'
 import { getLang, setLang } from '../src/i18n.js'
-import { memoryCodexPrefs } from '../src/backends/codex/prefs.js'
+import { memoryCodexChannels, type CodexChannelProfile, type CodexChannels } from '../src/backends/codex/channels.js'
+import { memoryCodexPrefs, type CodexPrefs, type CodexPrefsData } from '../src/backends/codex/prefs.js'
 import { CLIENT, NOTIFY } from '../src/backends/codex/protocol/index.js'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createItemContext } from '../src/backends/codex/translate/items.js'
 import type { SettingsSnapshot } from '../src/backends/codex/translate/live.js'
@@ -22,6 +26,10 @@ const sourceUrl = (path: string): string => pathToFileURL(resolve(runtimeRoot, p
 const { createCodexHub } = await import(sourceUrl('src/backends/codex/rpc/hub.js')) as typeof import('../src/backends/codex/rpc/hub.js')
 const { createCodexControls } = await import(sourceUrl('src/backends/codex/session/controls.js')) as typeof import('../src/backends/codex/session/controls.js')
 const { openCodexSession } = await import(sourceUrl('src/backends/codex/session/session.js')) as typeof import('../src/backends/codex/session/session.js')
+const { createCodexAuth } = await import(sourceUrl('src/backends/codex/auth/external-tokens.js')) as typeof import('../src/backends/codex/auth/external-tokens.js')
+const { codexText } = await import(sourceUrl('src/backends/codex/text.js')) as typeof import('../src/backends/codex/text.js')
+const { prepareCodexRuntime } = await import(sourceUrl('src/backends/codex/backend.js')) as typeof import('../src/backends/codex/backend.js')
+const { manifest: codexManifest } = await import(sourceUrl('src/backends/codex/manifest.js')) as typeof import('../src/backends/codex/manifest.js')
 const runtimeI18n = await import(sourceUrl('src/i18n.js')) as typeof import('../src/i18n.js')
 runtimeI18n.setLang('en')
 let passed = 0
@@ -36,15 +44,16 @@ const model = (slug: string, effort: string[] = ['low', 'high'], defaultEffort =
 // 固定窗:探针 fake pipe notification delivery; no wall-clock performance assertions.
 const settle = (): Promise<void> => new Promise(resolve => { setTimeout(resolve, 0) })
 
-async function fixture(options: { answer?: Rec; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
-  const fake = createFakeAppServer()
+async function fixture(options: { answer?: Rec; channel?: boolean; initialize?: Rec; target?: OpenTarget; prefs?: CodexPrefsData; sandboxAvailable?: boolean; configure?(fake: ReturnType<typeof createFakeAppServer>): void } = {}) {
+  const fake = createFakeAppServer({ initialize: options.initialize })
   const clock = manualClock()
-  const prefs = memoryCodexPrefs({})
+  const prefs = memoryCodexPrefs(options.prefs ?? {})
   const events: AgentEvent[] = []
   const debug: string[] = []
   const hub = createCodexHub({ executable: '/fake/codex', args: ['app-server'], env: {}, cwd: CWD }, { transportFactory: fake.transportFactory, clock, debug: line => debug.push(line) })
   await hub.ready
   fake.on(CLIENT.threadStart, () => options.answer ?? threadAnswer())
+  fake.on(CLIENT.threadResume, () => options.answer ?? threadAnswer())
   fake.on(CLIENT.threadUnsubscribe, () => ({}))
   fake.on(CLIENT.collaborationModeList, () => ({ data: [{ mode: 'default' }, { mode: 'plan' }] }))
   fake.on(CLIENT.modelList, () => ({ data: [model('gpt-5.6-terra'), model('limited', ['medium'], 'medium')], nextCursor: null }))
@@ -53,9 +62,11 @@ async function fixture(options: { answer?: Rec; configure?(fake: ReturnType<type
   let turn = 0
   fake.on(CLIENT.turnStart, () => ({ turn: { id: 'turn-' + ++turn, status: 'inProgress', items: [] } }))
   options.configure?.(fake)
+  const auth = options.channel === true ? createCodexAuth({ hub, cwd: CWD, channel: { name: 'Relay', baseUrl: 'https://relay.invalid' }, externalAllowed: false, clock }) : undefined
   let session: Awaited<ReturnType<typeof openCodexSession>>
   try {
-    session = await openCodexSession({ hub, release: hub.retain(), target: { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang }, clock })
+    await auth?.start()
+    session = await openCodexSession({ hub, release: hub.retain(), target: options.target ?? { kind: 'create', cwd: CWD }, cwd: CWD, prefs, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang, sandboxAvailable: options.sandboxAvailable }, clock, ...(auth === undefined ? {} : { auth }) })
   } catch (error) { await hub.close(); throw error }
   session.subscribe(batch => events.push(...batch))
   await settle()
@@ -64,12 +75,95 @@ async function fixture(options: { answer?: Rec; configure?(fake: ReturnType<type
   const notify = async (method: string, params: Rec = {}): Promise<void> => { fake.notify(method, { threadId: THREAD, ...params }); await settle() }
   const submit = (text: string, id = text) => session.submit({ text, clientMessageId: id }, 'followup')
   const complete = (id: string) => notify(NOTIFY.turnCompleted, { turn: { id, status: 'completed', items: [], error: null } })
-  return { fake, hub, prefs, events, debug, session, sent, last, notify, submit, complete, close: async () => { await session.dispose(); await hub.close() } }
+  return { fake, hub, prefs, events, debug, session, clock, sent, last, notify, submit, complete, close: async () => { await session.dispose(); await hub.close() } }
 }
 async function scenario(name: string, run: () => Promise<void>): Promise<void> {
   console.log('\n' + name)
   try { await run() } catch (error) { failures.push(name); console.error('FAIL', name, error) }
 }
+
+let channelFixtureId = 0
+async function channelFixture(channels: CodexChannels, prefs: CodexPrefs, options: { readonly resume?: boolean; readonly initialize?: Rec; readonly env?: NodeJS.ProcessEnv; duringPrepare?(): void } = {}) {
+  const fake = createFakeAppServer({ initialize: options.initialize })
+  const clock = manualClock()
+  const target = options.resume ? { kind: 'resume' as const, sessionId: THREAD, cwd: CWD } : { kind: 'create' as const, cwd: CWD }
+  const host = { cwd: CWD, debug: () => {}, warn: () => {}, locale: getLang }
+  fake.on(CLIENT.configRead, () => ({ config: { model_provider: 'relay' } }))
+  fake.on(CLIENT.accountRead, () => ({ account: null, requiresOpenaiAuth: false }))
+  const answer = (params: Rec): Rec => threadAnswer({ model: params.model ?? 'native-model', initialTurnsPage: { data: [], nextCursor: null } })
+  fake.on(CLIENT.threadStart, answer)
+  fake.on(CLIENT.threadResume, answer)
+  fake.on(CLIENT.threadUnsubscribe, () => ({}))
+  fake.on(CLIENT.modelList, () => ({ data: [], nextCursor: null }))
+  fake.on(CLIENT.threadSettingsUpdate, () => ({}))
+  const preparing = prepareCodexRuntime(target, host, {
+    channels, env: options.env ?? {}, executable: { path: '/fake/channel-models-' + ++channelFixtureId, source: 'env', version: '0.177.4' },
+    hubDeps: { transportFactory: fake.transportFactory, clock },
+  })
+  options.duringPrepare?.()
+  const runtime = await preparing
+  let session: Awaited<ReturnType<typeof openCodexSession>>
+  try { session = await openCodexSession({ ...runtime, target, prefs, host, clock }) }
+  catch (error) { await runtime.hub.close(); throw error }
+  const last = (method: string): Rec => fake.requests.filter(request => request.method === method).at(-1)?.params ?? {}
+  return { fake, clock, runtime, session, last, close: async () => { await session.dispose(); await runtime.hub.close() } }
+}
+
+const channelProfiles = (): readonly CodexChannelProfile[] => [
+  { id: 'a', name: 'Channel A', baseUrl: 'http://localhost:18801/v1', models: { alias: 'served-a', 'served-a': 'other-a' } },
+  { id: 'b', name: 'Channel B', baseUrl: 'http://localhost:18802/v1', models: { alias: 'served-b' } },
+]
+
+await scenario('remembered channel aliases resolve on create and explicit resume', async () => {
+  const store = memoryCodexChannels({ active: 'a', channels: channelProfiles() })
+  const prefs = memoryCodexPrefs()
+  const first = await channelFixture(store, prefs)
+  try {
+    check('channel without a remembered model keeps native default selection', Object.hasOwn(first.last(CLIENT.threadStart), 'model'), false)
+    await first.session.capabilities.models!.set({ model: 'alias' })
+    check('channel selection sends actual model and persists alias', [first.last(CLIENT.threadSettingsUpdate).model, prefs.read().model], ['served-a', 'alias'])
+    check('channel selection displays the resolved model without remapping', [first.session.capabilities.models!.current()?.model, first.session.capabilities.models!.display?.()], ['served-a', 'served-a'])
+  } finally { await first.close() }
+  for (const resume of [false, true]) {
+    const reopened = await channelFixture(store, prefs, { resume })
+    try {
+      check('remembered alias translated once on ' + (resume ? 'resume' : 'create'), reopened.last(resume ? CLIENT.threadResume : CLIENT.threadStart).model, 'served-a')
+      check('reopened model display agrees with the actual model ' + resume, [reopened.session.capabilities.models!.current()?.model, reopened.session.capabilities.models!.display?.()], ['served-a', 'served-a'])
+      check('opening leaves the remembered alias intact ' + resume, prefs.read().model, 'alias')
+    } finally { await reopened.close() }
+  }
+  for (const value of ['unmapped-model', 'served-b']) {
+    const direct = await channelFixture(store, memoryCodexPrefs({ model: value }))
+    try { check('unmapped model remains unchanged: ' + value, direct.last(CLIENT.threadStart).model, value) }
+    finally { await direct.close() }
+  }
+  const native = await channelFixture(memoryCodexChannels(), memoryCodexPrefs({ model: 'alias' }))
+  try { check('native session does not borrow a channel mapping', native.last(CLIENT.threadStart).model, 'alias') }
+  finally { await native.close() }
+})
+
+await scenario('channel models stay with the route captured before initialization', async () => {
+  const store = memoryCodexChannels({ active: 'a', channels: channelProfiles() })
+  const prefs = memoryCodexPrefs({ model: 'alias' })
+  const first = await channelFixture(store, prefs, { duringPrepare: () => store.setActive('b') })
+  try {
+    check('initialization keeps the A endpoint', first.fake.spawns[0]!.args.some(arg => arg.endsWith('.base_url="http://localhost:18801/v1"')))
+    check('initialization keeps the A model', first.last(CLIENT.threadStart).model, 'served-a')
+    check('old session lists its own captured aliases', (await first.session.capabilities.models!.list()).find(row => row.id === 'alias')?.label, 'served-a')
+    await first.session.capabilities.models!.set({ model: 'alias' })
+    check('old session sends its own actual model after a global switch', first.last(CLIENT.threadSettingsUpdate).model, 'served-a')
+    first.fake.crash()
+    await settle()
+    first.clock.advance(1000)
+    await first.fake.waitForRequest(CLIENT.threadResume)
+    check('reconnect uses the resolved actual model without remapping', first.last(CLIENT.threadResume).model, 'served-a')
+    const next = await channelFixture(store, prefs)
+    try {
+      check('new session uses the new endpoint', next.fake.spawns[0]!.args.some(arg => arg.endsWith('.base_url="http://localhost:18802/v1"')))
+      check('new session resolves the remembered alias in the new channel', next.last(CLIENT.threadStart).model, 'served-b')
+    } finally { await next.close() }
+  } finally { await first.close() }
+})
 
 await scenario('models pagination/cache/mapping + effort defaults', async () => {
   const f = await fixture({ configure: fake => fake.on(CLIENT.modelList, params => params.cursor === undefined
@@ -126,6 +220,51 @@ await scenario('pending overrides preserve instructions and are acknowledged', a
     await f.notify(NOTIFY.threadSettingsUpdated, { threadSettings: { model: 'gpt-5.6-terra', effort: 'high' } })
     await f.submit('third')
     check('acknowledged pending effort cannot clobber later native update', Object.hasOwn(f.last(CLIENT.turnStart), 'effort'), false)
+  } finally { await f.close() }
+})
+
+await scenario('approval mode without a sandbox survives settings and reconnect', async () => {
+  const f = await fixture({ sandboxAvailable: false, prefs: { mode: 'auto' }, answer: threadAnswer({ approvalPolicy: 'untrusted', sandbox: { type: 'dangerFullAccess' } }) })
+  try {
+    const modes = f.session.capabilities.modes!
+    check('phone approval preference reaches thread start', [f.last(CLIENT.threadStart).approvalPolicy, f.last(CLIENT.threadStart).sandbox], ['untrusted', 'danger-full-access'])
+    check('phone lists two permission presets and the independent Plan toggle', modes.list().map(option => option.id), ['auto', 'full-access', 'plan'])
+    check('phone approval response is recognized', modes.current(), 'auto')
+    const before = f.sent(CLIENT.threadSettingsUpdate).length
+    let rejected = false
+    try { await modes.set('read-only') } catch { rejected = true }
+    check('unavailable read-only cannot send a settings request', [rejected, f.sent(CLIENT.threadSettingsUpdate).length], [true, before])
+    await modes.set('full-access')
+    check('phone full access still disables approvals and sandbox', [f.last(CLIENT.threadSettingsUpdate).approvalPolicy, object(f.last(CLIENT.threadSettingsUpdate).sandboxPolicy).type], ['never', 'dangerFullAccess'])
+    await modes.set('auto')
+    check('phone approval selection sends and remembers the preset', [f.last(CLIENT.threadSettingsUpdate).approvalPolicy, object(f.last(CLIENT.threadSettingsUpdate).sandboxPolicy).type, f.prefs.read().mode], ['untrusted', 'dangerFullAccess', 'auto'])
+    await f.notify(NOTIFY.threadSettingsUpdated, { threadSettings: { approvalPolicy: 'untrusted', sandboxPolicy: { type: 'dangerFullAccess' } } })
+    check('phone settings notification preserves approval mode', modes.current(), 'auto')
+    f.fake.notify(NOTIFY.configWarning, { summary: 'bubblewrap is unavailable' })
+    await settle()
+    check('approval mode does not advise disabling its approvals for bubblewrap', f.events.some(event => event.type === 'notice' && event.key === 'codex-bwrap'), false)
+    await f.submit('first')
+    await modes.set('auto')
+    await f.complete('turn-1')
+    await f.submit('second')
+    check('deferred phone approval sends no kernel sandbox', [f.last(CLIENT.turnStart).approvalPolicy, object(f.last(CLIENT.turnStart).sandboxPolicy).type], ['untrusted', 'dangerFullAccess'])
+    await f.complete('turn-2')
+    f.fake.crash()
+    await settle()
+    f.clock.advance(1000)
+    await f.fake.waitForRequest(CLIENT.threadResume)
+    await settle()
+    check('phone approval reconnect keeps its wire policy and display', [f.last(CLIENT.threadResume).approvalPolicy, f.last(CLIENT.threadResume).sandbox, modes.current()], ['untrusted', 'danger-full-access', 'auto'])
+  } finally { await f.close() }
+})
+
+await scenario('an existing phone read-only choice remains intact across Plan', async () => {
+  const f = await fixture({ sandboxAvailable: false, prefs: { mode: 'read-only' }, answer: threadAnswer({ approvalPolicy: 'on-request', sandbox: { type: 'readOnly' } }) })
+  try {
+    const modes = f.session.capabilities.modes!
+    await modes.set('plan')
+    await modes.set('read-only')
+    check('leaving Plan preserves explicit read-only without reselecting its sandbox', [modes.current(), f.prefs.read().mode, Object.hasOwn(f.last(CLIENT.threadSettingsUpdate), 'sandboxPolicy')], ['read-only', 'read-only', false])
   } finally { await f.close() }
 })
 
@@ -341,6 +480,21 @@ await scenario('diff fallback and usage windows/credits', async () => {
   } finally { await f.close() }
 })
 
+await scenario('channel usage does not read or display account quotas', async () => {
+  const f = await fixture({ channel: true, configure: fake => {
+    fake.on(CLIENT.accountRateLimitsRead, () => ({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300 } } }))
+  } })
+  try {
+    check('channel usage remains an accepted local command', (await f.submit('/usage', 'channel-usage')).accepted)
+    check('channel usage never asks for account rate limits', f.sent(CLIENT.accountRateLimitsRead).length, 0)
+    check('channel usage explains unavailable account data visibly', f.events.some(event => event.type === 'user.message' && event.label === '/usage' && event.displayLive === true && event.text === codexText('codex-usage-unavailable')))
+    check('channel usage retires the optimistic input', f.events.some(event => event.type === 'pending.changed' && event.claimed?.includes('channel-usage')))
+    f.fake.notify(NOTIFY.accountRateLimitsUpdated, { rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300 } } })
+    await settle()
+    check('channel ignores account quota responses and notifications', f.events.some(event => event.type === 'rate-limit' || (event.type === 'notice' && event.key === 'codex-rate-limit')), false)
+  } finally { await f.close() }
+})
+
 await scenario('skills collision filtering, cache, dynamic refresh and actual skill input', async () => {
   let skills = [{ name: 'Init', path: '/TMP/init/SKILL.md' }, { name: 'review', path: '/TMP/review/SKILL.md' }, { name: 'permission', path: '/TMP/permission/SKILL.md' }, { name: 'disabled', enabled: false, path: '/TMP/disabled/SKILL.md' }, { name: 'deploy', path: '/TMP/deploy/SKILL.md' }]
   const f = await fixture({ configure: fake => fake.on(CLIENT.skillsList, () => ({ data: [{ cwd: CWD, skills }] })) })
@@ -459,6 +613,89 @@ await scenario('busy Plan rejected on next turn rolls back only experimental kno
     check('turn failure preserves stable permission selection', recovered.approvalPolicy === 'on-request' && object(recovered.sandboxPolicy).type === 'readOnly')
     check('turn failure removes experimental mode without clearing stable pending', Object.hasOwn(recovered, 'collaborationMode'), false)
   } finally { await f.close() }
+})
+
+await scenario('inventory keeps native MCP states, skill metadata and session instruction paths', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'codex-inventory-'))
+  const project = join(temp, 'recorded-project')
+  const home = join(temp, 'server-home')
+  mkdirSync(project)
+  mkdirSync(home)
+  writeFileSync(join(project, 'AGENTS.md'), '# Project\n')
+  const statuses = ['notStarted', 'starting', 'connected', 'authenticationRequired', 'failed', 'cancelled', 'disabled']
+  const f = await fixture({
+    initialize: { codexHome: home },
+    target: { kind: 'resume', sessionId: THREAD },
+    answer: threadAnswer({ cwd: project, initialTurnsPage: { data: [], nextCursor: null } }),
+    configure: fake => {
+      fake.on(CLIENT.mcpServerStatusList, params => params.cursor === undefined ? {
+        data: statuses.map(runtimeStatus => ({ name: runtimeStatus, runtimeStatus, authStatus: 'oAuth', tools: { a: {}, b: {} }, httpUrl: 'https://example.invalid/?secret=synthetic' })), nextCursor: 'inventory-next',
+      } : { data: [
+        { name: 'login', runtimeStatus: null, authStatus: 'notLoggedIn', tools: {} },
+        { name: 'discovery', runtimeStatus: null, toolsError: 'catalog unavailable', tools: {} },
+        { name: 'token-only', runtimeStatus: null, authStatus: 'bearerToken', tools: {} },
+        { name: 'unknown', runtimeStatus: 'future-state', tools: {} },
+        { name: 'no-catalog', runtimeStatus: 'starting' },
+      ], nextCursor: null })
+      fake.on(CLIENT.skillsList, () => ({ data: [{ cwd: project, skills: [
+        { name: 'review', description: 'Native reserved-name skill', scope: 'repo', path: '/unused/review' },
+        { name: 'With Spaces', description: 'Not a slash-command spelling', scope: 'user' },
+        { name: 'disabled', description: 'A configured disabled skill', scope: 'admin', enabled: false },
+      ] }] }))
+    },
+  })
+  try {
+    check('Codex session exposes inventory', typeof f.session.capabilities.inventory, 'function')
+    check('Codex session stays within its declared capability set', Object.keys(f.session.capabilities).filter(key => !codexManifest.capabilities?.includes(key)), [])
+    if (f.session.capabilities.inventory === undefined) return
+    const inventory = await f.session.capabilities.inventory()
+    check('inventory has exactly the four agreed arrays', Object.keys(inventory).sort(), ['instructionFiles', 'mcpServers', 'skills', 'subagents'])
+    check('inventory maps runtime and fallback states', inventory.mcpServers.map(row => [row.name, row.status, row.toolCount, row.scope]), [
+      ['notStarted', 'pending', 2, null], ['starting', 'pending', 2, null], ['connected', 'connected', 2, null],
+      ['authenticationRequired', 'needs-auth', 2, null], ['failed', 'failed', 2, null], ['cancelled', 'failed', 2, null], ['disabled', 'disabled', 2, null],
+      ['login', 'needs-auth', 0, null], ['discovery', 'failed', undefined, null], ['token-only', 'pending', 0, null], ['unknown', 'pending', 0, null],
+      ['no-catalog', 'pending', undefined, null],
+    ])
+    check('inventory strips private MCP fields', inventory.mcpServers.every(row => Object.keys(row).every(key => ['name', 'status', 'toolCount', 'scope'].includes(key))))
+    check('inventory MCP request is bound to the session and paginated', f.sent(CLIENT.mcpServerStatusList).map(params => [params.threadId, params.detail, params.cursor]), [[THREAD, 'toolsAndAuthOnly', undefined], [THREAD, 'toolsAndAuthOnly', 'inventory-next']])
+    check('inventory skill list does not apply command-menu filters', inventory.skills, [
+      { name: 'review', description: 'Native reserved-name skill', scope: 'repo' },
+      { name: 'With Spaces', description: 'Not a slash-command spelling', scope: 'user' },
+      { name: 'disabled', description: 'A configured disabled skill', scope: 'admin' },
+    ])
+    check('inventory skills use the resumed thread directory', f.last(CLIENT.skillsList).cwds, [project])
+    check('inventory does not invent subagent definitions', inventory.subagents, [])
+    check('inventory binds instruction paths to the resumed cwd and server home', inventory.instructionFiles, [
+      { path: join(project, 'AGENTS.md'), scope: 'project', exists: true },
+      { path: join(home, 'AGENTS.md'), scope: 'user', exists: false },
+    ])
+    writeFileSync(join(home, 'AGENTS.md'), '# User\n')
+    check('inventory refreshes instruction file existence', (await f.session.capabilities.inventory()).instructionFiles[1]?.exists, true)
+  } finally { await f.close(); rmSync(temp, { recursive: true, force: true }) }
+})
+
+await scenario('inventory only treats unsupported skill RPC as an empty skill list', async () => {
+  const f = await fixture({ configure: fake => fake.on(CLIENT.mcpServerStatusList, () => ({ data: [], nextCursor: null })) })
+  try {
+    if (f.session.capabilities.inventory === undefined) return
+    check('unsupported skills return an empty array', (await f.session.capabilities.inventory()).skills, [])
+    f.fake.on(CLIENT.skillsList, () => { throw new FakeRpcError(-32603, 'skill scan failed') })
+    await assert.rejects(f.session.capabilities.inventory(), /skill scan failed/u)
+    check('skill scan failure remains an error', true)
+  } finally { await f.close() }
+})
+
+await scenario('inventory captures a launch CODEX_HOME when the handshake has none', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'codex-inventory-home-'))
+  const env = { CODEX_HOME: join(temp, 'configured-home') }
+  const f = await channelFixture(memoryCodexChannels(), memoryCodexPrefs(), { initialize: { codexHome: '' }, env })
+  f.fake.on(CLIENT.mcpServerStatusList, () => ({ data: [], nextCursor: null }))
+  f.fake.on(CLIENT.skillsList, () => ({ data: [] }))
+  try {
+    if (f.session.capabilities.inventory === undefined) return
+    env.CODEX_HOME = join(temp, 'later-home')
+    check('inventory preserves the captured launch home', (await f.session.capabilities.inventory()).instructionFiles.find(file => file.scope === 'user')?.path, join(temp, 'configured-home', 'AGENTS.md'))
+  } finally { await f.close(); rmSync(temp, { recursive: true, force: true }) }
 })
 
 console.log('\nCodex controls/commands: ' + passed + ' passed, ' + failures.length + ' failed')

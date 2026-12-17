@@ -60,7 +60,6 @@ export function useBackendChannels({ channel, host, questionStore, dispatchOverl
       }
       const imported = host.importFromSettings()
       refreshRoster()
-      channel.notify(imported === undefined ? t('channel-import-none') : t('channel-import-done', { name: imported.option.name }), { color: imported === undefined ? 'warning' : 'success' })
       if (imported?.restart) restart(imported.option.name)
       return
     }

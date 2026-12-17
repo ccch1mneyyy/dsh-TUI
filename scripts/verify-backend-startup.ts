@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import type { AgentBackend, BackendSessionPrefs, OpenTarget } from '../src/agent/backend.js'
+import type { AgentBackend, BackendSessionPrefs, OpenTarget, SessionCatalog } from '../src/agent/backend.js'
 import type { AgentSession } from '../src/agent/session.js'
 import type { AgentEvent } from '../src/agent/events.js'
 
@@ -14,7 +14,7 @@ const home = mkdtempSync(join(tmpdir(), 'dsh-backend-startup-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
 delete process.env.DSH_TUI_RESUME_SESSION
-const { openBackendStartup } = await import('../src/dsh-adapter/backends.js')
+const { openBackendStartup, prepareBackendStartup } = await import('../src/dsh-adapter/backends.js')
 const { ownMounts, publishMounts, readSessionOwners } = await import('../src/sessionMounts.js')
 const dir = join(home, '.dsh-tui')
 const ledger = join(dir, 'session-mounts.json')
@@ -60,6 +60,32 @@ const backend: AgentBackend = {
 }
 const start = (argv: readonly string[]) => openBackendStartup(ctx, backend, { cwd: home, stderr: () => undefined, argv })
 try {
+  let discovered: SessionCatalog | undefined
+  const catalog: SessionCatalog = { list: async () => [] }
+  let detections = 0
+  const discoveryBackend: AgentBackend = {
+    ...backend,
+    get catalog() { return discovered },
+    async detect() {
+      detections += 1
+      await Promise.resolve()
+      discovered = catalog
+      return { installed: false }
+    },
+    launch: {
+      ...backend.launch!,
+      sessionPrefs() {
+        assert.equal(discovered, catalog, 'startup waits for capability discovery before capturing backend surfaces')
+        return prefs
+      },
+    },
+  }
+  const prepared = await prepareBackendStartup(ctx, discoveryBackend, { cwd: home, stderr: () => undefined, argv: [] })
+  assert.equal(prepared.catalog, catalog, 'direct startup exposes the catalog without a kernel-picker probe')
+  assert.equal(detections, 1, 'startup detects only its selected backend once')
+  assert.equal(opened.length, 0, 'preparing capability discovery does not open a conversation')
+  console.log('PASS startup awaits offline capability discovery; detection status does not replace open')
+
   writeFileSync(ledger, JSON.stringify({ version: 1, owners: [{ pid: process.ppid, startedAt: Date.now(), sessionIds: ['fake:occupied'] }] }))
   await assert.rejects(start(['--resume', 'occupied']), /cannot resume Fake session.*occupied/)
   assert.equal(opened.length, 0, 'occupied resume opens neither resumed nor fresh session')
