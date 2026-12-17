@@ -198,14 +198,14 @@ export async function verifyAcpConfig(): Promise<number> {
     const staleModes = caps.modes!
     const staleModels = caps.models!
     await prompt(current.session, 'remove')
-    ok(caps.modes === undefined && caps.models === undefined && caps.effort === undefined, 'an empty full snapshot removes capabilities without reviving legacy selectors')
-    ok(staleEffort.current() === undefined && staleEffort.levels().length === 0 && staleModes.current() === '', 'held references do not retain removed choices')
+    ok(caps.models === undefined && caps.effort === undefined && caps.modes?.list().map(mode => mode.id).join() === 'default,bypassPermissions', 'an empty full snapshot removes native capabilities without reviving legacy selectors, leaving only synthetic bypass fallback')
+    ok(staleEffort.current() === undefined && staleEffort.levels().length === 0 && staleModes.current() === 'default', 'held references do not retain removed choices')
     const removedTrace = current.trace().length
     await assert.rejects(staleEffort.set('large-new'), /unavailable/u)
     await assert.rejects(staleModes.set('edit'), /unavailable/u)
     ok((await staleModels.set({ model: 'two' })).kind === 'refused' && current.trace().length === removedTrace, 'removed selectors cannot send stale configuration requests')
     await prompt(current.session, 'unknown')
-    ok(caps.modes === undefined && caps.models === undefined && caps.effort === undefined, 'uncategorized, custom, unsupported, and malformed options do not invent capabilities')
+    ok(caps.models === undefined && caps.effort === undefined && caps.modes?.list().map(mode => mode.id).join() === 'default,bypassPermissions', 'uncategorized, custom, unsupported, and malformed options do not invent capabilities')
     await prompt(current.session, 'restore')
     ok(caps.modes?.current() === 'review' && caps.effort?.current() === 'small', 'later snapshots can restore capabilities')
     ok(!current.trace().some(row => row.method === 'session/set_mode' || row.method === 'session/set_model'), 'config sessions never use legacy setters as a fallback')
@@ -222,7 +222,7 @@ export async function verifyAcpConfig(): Promise<number> {
     const nullable = await open('null')
     ok(nullable.session.capabilities.modes?.current() === 'legacy' && nullable.session.capabilities.effort === undefined, 'null initial config options preserve legacy support')
     const empty = await open('empty')
-    ok(empty.session.capabilities.modes === undefined && empty.session.capabilities.models === undefined, 'an initial empty config list declares no mapped selector')
+    ok(empty.session.capabilities.models === undefined && empty.session.capabilities.modes?.list().map(mode => mode.id).join() === 'default,bypassPermissions', 'an initial empty config list declares no mapped native selector')
     const restored = await open('replay', true)
     const modeEvents = restored.seed.filter(event => event.type === 'mode.changed')
     ok(modeEvents.at(-1)?.modeId === 'review' && restored.session.capabilities.modes?.current() === 'review', 'the setup snapshot follows old replay configuration in history order')
@@ -239,10 +239,10 @@ export async function verifyAcpConfig(): Promise<number> {
     for (const [scenario, expected, changes] of [
       ['order-new-after', 'edit', 'review,edit'],
       ['order-new-before', 'review', 'edit,review'],
-      ['order-new-remove', undefined, 'review'],
+      ['order-new-remove', 'default', 'review'],
       ['order-set-after', 'review', 'edit,review'],
       ['order-set-before', 'edit', 'review,edit'],
-      ['order-set-remove', undefined, 'edit'],
+      ['order-set-remove', 'default', 'edit'],
       ['order-new-split-after', 'edit', 'review,edit'],
       ['order-new-split-before', 'review', 'edit,review'],
       ['order-set-split-after', 'review', 'edit,review'],

@@ -7,6 +7,77 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { win32 } from 'node:path'
 import { spawnCommand } from '../shared/spawn-command.js'
 
+export type AcpRequestId = number | string
+
+/** Canonical wire-id key preserving JSON-RPC number vs string distinction. */
+export const acpWireIdKey = (id: AcpRequestId): string => `${typeof id}:${String(id)}`
+
+/** Copy all own string keys (including non-enumerable properties and Proxy
+ *  traps) while preserving explicit `undefined` unset markers. */
+export function copyEnv(source: Readonly<Record<string, string | undefined>> | undefined): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {}
+  if (source === undefined || source === null) return out
+  for (const key of Object.getOwnPropertyNames(source)) {
+    const value = source[key]
+    if (value === undefined || typeof value === 'string') out[key] = value
+  }
+  return out
+}
+
+/** Merge env layers left-to-right, honoring Proxy / non-enumerable own keys
+ *  and treating `undefined` values as explicit unsets (case-insensitive on Win32). */
+export function mergeEnv(
+  base: Readonly<Record<string, string | undefined>>,
+  ...layers: readonly (Readonly<Record<string, string | undefined>> | undefined)[]
+): Record<string, string> {
+  const result: Record<string, string> = {}
+  const lowerToKey = process.platform === 'win32' ? new Map<string, string>() : undefined
+  const setKey = (key: string, value: string | undefined): void => {
+    if (lowerToKey !== undefined) {
+      const lower = key.toLowerCase()
+      const previous = lowerToKey.get(lower)
+      if (previous !== undefined && previous !== key) delete result[previous]
+      if (value === undefined) {
+        delete result[key]
+        lowerToKey.delete(lower)
+      } else {
+        result[key] = value
+        lowerToKey.set(lower, key)
+      }
+      return
+    }
+    if (value === undefined) delete result[key]
+    else result[key] = value
+  }
+  const apply = (source: Readonly<Record<string, string | undefined>> | undefined): void => {
+    if (source === undefined || source === null) return
+    for (const key of Object.getOwnPropertyNames(source)) {
+      const value = source[key]
+      if (value === undefined || typeof value === 'string') setKey(key, value)
+    }
+  }
+  apply(base)
+  for (const layer of layers) apply(layer)
+  return result
+}
+
+const GEMINI_CONFLICT_ENV: Readonly<Record<string, undefined>> = {
+  GOOGLE_API_KEY: undefined,
+  GOOGLE_GENAI_USE_VERTEXAI: undefined,
+}
+
+/** Resolve the effective child environment for an ACP agent. For `gemini`,
+ *  ambient `GOOGLE_API_KEY` and `GOOGLE_GENAI_USE_VERTEXAI` are stripped unless
+ *  explicitly supplied in `override`. */
+export function resolveAcpEnv(
+  agentKey: string,
+  override?: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  return agentKey === 'gemini'
+    ? mergeEnv(process.env, GEMINI_CONFLICT_ENV, override)
+    : mergeEnv(process.env, override)
+}
+
 /** An error the agent answered a request with. */
 export class AcpRpcError extends Error {
   constructor(readonly code: number, message: string, readonly data?: unknown) {
@@ -28,13 +99,15 @@ export interface AcpLaunch {
   readonly args: readonly string[]
   readonly cwd: string
   readonly env?: Readonly<Record<string, string | undefined>>
+  /** Pre-resolved full environment; when set, bypasses merging `process.env`. */
+  readonly resolvedEnv?: Readonly<Record<string, string>>
 }
 
 export interface AcpConnectionHandlers {
   /** A notification from the agent. */
   notification(method: string, params: unknown): void
   /** A request from the agent; the resolved value is the result, a throw an error reply. */
-  request(method: string, params: unknown): Promise<unknown>
+  request(method: string, params: unknown, id: AcpRequestId): Promise<unknown>
   /** One stderr line (never parsed). */
   stderr(line: string): void
   /** The process exited; `error` when it could not be spawned at all. */
@@ -70,6 +143,8 @@ function lines(onLine: (line: string) => void): (chunk: string) => void {
 export class AcpConnection {
   private readonly child: ChildProcess | undefined
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
+  private readonly activeIncoming = new Set<string>()
+  private readonly cancelledIncoming = new Set<string>()
   private nextId = 1
   private closed = false
   private processClosed = false
@@ -80,7 +155,7 @@ export class AcpConnection {
     try {
       this.child = spawn(file, args, {
         cwd: launch.cwd,
-        env: { ...process.env, ...launch.env },
+        env: launch.resolvedEnv ?? mergeEnv(process.env, launch.env),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         windowsVerbatimArguments: verbatim,
@@ -148,6 +223,15 @@ export class AcpConnection {
 
   notify(method: string, params: unknown): void {
     if (!this.closed) this.write({ jsonrpc: '2.0', method, params })
+  }
+
+  /** Mark an in-flight agent-initiated request cancelled (`$/cancel_request`)
+   *  so its delayed settlement never writes a duplicate JSON-RPC reply. */
+  cancelIncomingRequest(id: AcpRequestId): boolean {
+    const key = acpWireIdKey(id)
+    if (!this.activeIncoming.delete(key)) return false
+    this.cancelledIncoming.add(key)
+    return true
   }
 
   /** Stop the agent process and await closed stdio; a sent signal is not
@@ -238,16 +322,28 @@ export class AcpConnection {
       return
     }
     const id = message.id
+    const idKey = acpWireIdKey(id)
+    this.activeIncoming.add(idKey)
     let answer: Promise<unknown>
     try {
-      answer = this.handlers.request(message.method, message.params)
+      answer = this.handlers.request(message.method, message.params, id)
     } catch (error) {
       // A handler that throws before returning its promise (malformed params) still gets a reply.
       answer = Promise.reject(error)
     }
     answer.then(
-      result => this.write({ jsonrpc: '2.0', id, result: result ?? null }),
-      (error: unknown) => this.write({ jsonrpc: '2.0', id, error: { code: error instanceof AcpRpcError ? error.code : -32603, message: error instanceof Error ? error.message : String(error) } }),
+      result => {
+        const suppressed = this.cancelledIncoming.delete(idKey)
+        this.activeIncoming.delete(idKey)
+        if (suppressed || this.closed) return
+        this.write({ jsonrpc: '2.0', id, result: result ?? null })
+      },
+      (error: unknown) => {
+        const suppressed = this.cancelledIncoming.delete(idKey)
+        this.activeIncoming.delete(idKey)
+        if (suppressed || this.closed) return
+        this.write({ jsonrpc: '2.0', id, error: { code: error instanceof AcpRpcError ? error.code : -32603, message: error instanceof Error ? error.message : String(error) } })
+      },
     )
   }
 
@@ -255,6 +351,8 @@ export class AcpConnection {
   finish(info: { readonly code: number | null; readonly signal: string | null; readonly error?: Error }): void {
     if (this.closed) return
     this.closed = true
+    this.activeIncoming.clear()
+    this.cancelledIncoming.clear()
     const reason = new AcpClosedError(info.error?.message ?? `agent process exited (${info.signal ?? info.code ?? 'unknown'})`)
     for (const waiter of this.pending.values()) waiter.reject(reason)
     this.pending.clear()

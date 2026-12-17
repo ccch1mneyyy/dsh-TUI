@@ -21,6 +21,8 @@ export interface AcpAuthMethod {
   readonly description?: string
   /** Missing type means agent-owned authenticate; terminal methods use a separate process. */
   readonly type?: string
+  /** CLI arguments for `type === 'terminal'` methods. */
+  readonly args?: readonly string[]
   readonly _meta?: Readonly<Record<string, unknown>> | null
 }
 
@@ -29,7 +31,7 @@ export interface AcpInitializeResult {
   readonly agentCapabilities?: {
     readonly loadSession?: boolean
     readonly promptCapabilities?: { readonly image?: boolean; readonly audio?: boolean; readonly embeddedContext?: boolean }
-    readonly sessionCapabilities?: { readonly list?: unknown; readonly resume?: unknown }
+    readonly sessionCapabilities?: { readonly list?: unknown; readonly resume?: unknown; readonly fork?: unknown }
     readonly auth?: { readonly logout?: unknown }
   }
   readonly authMethods?: readonly AcpAuthMethod[]

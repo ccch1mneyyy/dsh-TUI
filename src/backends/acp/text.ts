@@ -27,8 +27,17 @@ export const acpTexts = {
   'agy-close-failed': { zh: '认证完成，但旧 agent 进程未确认关闭。', en: 'Authentication completed, but the previous agent process did not confirm shutdown.' },
   'agy-mode-bypass': { zh: '跳过权限', en: 'Bypass permissions' },
   'agy-mode-bypass-desc': { zh: '所有权限请求都直接允许，不再询问（谨慎使用）', en: 'Allows every permission request without asking (use with care)' },
+  'acp-mode-default': { zh: '默认', en: 'Default' },
+  'acp-mode-default-desc': { zh: '执行敏感操作前询问权限', en: 'Ask for approval before sensitive actions' },
   'agy-settings-restore-failed': { zh: '没能恢复之前选的会话设置：{{error}}', en: 'Could not restore the session settings picked earlier: {{error}}' },
   'agy-open-required': { zh: 'Antigravity 要求先登录。请在主机的 Agent 登录设置中认证，再重新打开会话。', en: 'Antigravity requires authentication. Sign in through the host Agent login settings, then open the session again.' },
+  'auth-terminal-failed': { zh: '终端登录命令未成功退出（{{detail}}）；原有连接保持不变。', en: 'The terminal login command exited unsuccessfully ({{detail}}); the existing connection was kept.' },
+  'auth-terminal-fallback-name': { zh: 'CLI 终端登录（{{command}}）', en: 'CLI terminal sign-in ({{command}})' },
+  'doctor-unknown': { zh: '未知', en: 'unknown' },
+  'doctor-agent': { zh: 'ACP 进程：{{command}}（版本 {{version}}）', en: 'ACP agent: {{command}} (version {{version}})' },
+  'doctor-status': { zh: 'ACP 状态：{{status}} · 模式：{{mode}}', en: 'ACP status: {{status}} · mode: {{mode}}' },
+  'doctor-stderr-header': { zh: '最近 ACP stderr（{{count}} 行）：', en: 'Recent ACP stderr ({{count}} lines):' },
+  'pi-missing-with-npx': { zh: '未在 PATH 找到 pi-acp（检测到 npx：可用 `npx -y pi-acp` 试运行，或执行 `npm i -g @earendil-works/pi-coding-agent pi-acp` 安装，然后运行 `pi` 登录）。', en: 'pi-acp not found on PATH (npx is available: run `npx -y pi-acp` to try it, or install with `npm i -g @earendil-works/pi-coding-agent pi-acp`, then run `pi` to sign in).' },
 } as const
 
 export function acpText(locale: BackendLocale, key: keyof typeof acpTexts, params: TextParams = {}): string {

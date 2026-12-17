@@ -2,6 +2,21 @@
 import type { BackendManifest } from '../../agent/backend-manifest.js'
 import type { AcpAgentSpec } from './backend.js'
 
+/** Capabilities declared by every in-tree ACP preset. */
+export const ACP_CAPABILITIES = [
+  'permissions',
+  'questions',
+  'commands',
+  'images',
+  'models',
+  'modes',
+  'effort',
+  'auth',
+  'inventory',
+  'fork',
+  'diagnostics',
+] as const
+
 /** Agents known to serve ACP on stdio. */
 export const ACP_PRESETS: readonly AcpAgentSpec[] = [
   { key: 'agy', label: 'Antigravity', command: 'agy', args: ['acp'], versionArgs: ['--version'], hint: 'Install the Antigravity CLI (agy) and run `agy login`.' },
@@ -19,6 +34,6 @@ export const manifest: readonly BackendManifest[] = ACP_PRESETS.map(spec => ({
   shortLabel: spec.label,
   inTree: true,
   backendExport: `${spec.key}Backend`,
-  capabilities: ['permissions', 'questions', 'commands', 'images', 'models', 'modes', 'effort', 'auth', 'inventory'],
+  capabilities: ACP_CAPABILITIES,
   grants: [],
 }))

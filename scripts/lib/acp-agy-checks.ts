@@ -45,7 +45,7 @@ rl.on('line', line => {
 `
 
 const canonical = (events: readonly AgentEvent[]) => events
-  .filter(event => !['session.ready', 'session.status', 'assistant.delta', 'tool.output'].includes(event.type))
+  .filter(event => !['session.ready', 'session.status', 'pending.changed', 'assistant.delta', 'tool.output'].includes(event.type))
   .map(event => { const { time, ...rest } = event as AgentEvent & { time?: number }; return rest })
 
 function verifyInterleavedTodos(): number {
@@ -102,7 +102,7 @@ export async function verifyAcpAgy(): Promise<number> {
         history = await backend.open({ kind: 'resume', sessionId: 'steps', cwd: dir }, host)
         const replay = await history.history()
         for (const [label, rows] of [['live', events], ['replay', replay]] as const) {
-          assertAgentEventInvariants(rows)
+          assertAgentEventInvariants(rows, label === 'live' ? { enqueuedInputs: [{ id: 'steps#u1', beforeEvent: 0 }] } : undefined)
           checks += 1
           const calls = rows.filter(event => event.type === 'tool.call')
           const results = rows.filter(event => event.type === 'tool.result')

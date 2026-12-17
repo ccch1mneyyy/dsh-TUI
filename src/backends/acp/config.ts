@@ -1,7 +1,46 @@
 /** ACP's complete configuration snapshots, projected onto named capabilities. */
+import type { BackendLocale } from '../../agent/backend.js'
 import type { ModeOption, SessionCapabilities } from '../../agent/capabilities.js'
 import type { AgentEvent } from '../../agent/events.js'
 import type { AcpModelState, AcpModeState, AcpSessionState, AcpSessionUpdate } from './protocol.js'
+import { acpText } from './text.js'
+
+export const SYNTHETIC_BYPASS_ID = 'bypassPermissions'
+export const SYNTHETIC_DEFAULT_ID = 'default'
+
+const BYPASS_EXCLUDED_KINDS = new Set(['plan', 'question'])
+const BYPASS_EXCLUDED_NAMES = /\b(?:ExitPlanMode|AskUserQuestion|exit_plan_mode|ask_user_question)\b/iu
+
+/** Never auto-approve plan reviews or user questions even while bypass mode is active. */
+export function isAcpBypassExcluded(
+  call: { readonly kind?: string | null; readonly name?: string | null; readonly title?: string | null },
+  openCall?: { readonly kind?: string | null; readonly name?: string | null; readonly title?: string | null },
+): boolean {
+  for (const value of [call.kind, openCall?.kind]) {
+    if (typeof value === 'string' && BYPASS_EXCLUDED_KINDS.has(value.trim().toLowerCase())) return true
+  }
+  for (const value of [call.name, call.title, openCall?.name, openCall?.title]) {
+    if (typeof value === 'string' && BYPASS_EXCLUDED_NAMES.test(value)) return true
+  }
+  return false
+}
+
+/** Universal synthetic bypass mode offered across all ACP agents. */
+export function acpBypassMode(locale: BackendLocale): AcpBypassMode {
+  return {
+    option: {
+      id: SYNTHETIC_BYPASS_ID,
+      label: acpText(locale, 'agy-mode-bypass'),
+      description: acpText(locale, 'agy-mode-bypass-desc'),
+    },
+    defaultOption: {
+      id: SYNTHETIC_DEFAULT_ID,
+      label: acpText(locale, 'acp-mode-default'),
+      description: acpText(locale, 'acp-mode-default-desc'),
+    },
+    under: 'auto',
+  }
+}
 
 type Category = 'mode' | 'model' | 'thought_level'
 type ModelSource = Extract<AgentEvent, { type: 'model.changed' }>['source']
@@ -27,9 +66,11 @@ function readSelect(value: unknown): Select | undefined {
   return { id: value.id, category: value.category, current: value.currentValue, options }
 }
 
-/** A mode this client adds to the agent's own: every permission request is allowed here. */
+/** A mode this client adds to the agent's own: every eligible permission request is allowed here. */
 export interface AcpBypassMode {
   readonly option: ModeOption
+  /** Fallback default mode when the agent advertises no native modes. */
+  readonly defaultOption?: ModeOption
   /** The agent's own mode to run on when offered, so it asks as little as it can. */
   readonly under: string
 }
@@ -90,13 +131,33 @@ export class AcpConfig {
   }
 
   get modes(): SessionCapabilities['modes'] {
-    if (this.find('mode') === undefined && (this.options !== undefined || !this.legacyModes)) return undefined
     const bypass = this.extras.bypass
+    if (!this.hasNativeModes() && bypass?.defaultOption === undefined) return undefined
     return {
-      list: () => bypass === undefined ? this.agentModes() : [...this.agentModes(), bypass.option],
+      list: () => {
+        if (!this.hasNativeModes()) {
+          return bypass?.defaultOption === undefined ? [] : [bypass.defaultOption, bypass.option]
+        }
+        const native = this.agentModes()
+        if (bypass === undefined || native.some(mode => mode.id === bypass.option.id)) return native
+        return [...native, bypass.option]
+      },
       // Bypass is entered by an explicit pick only.
-      ...(bypass === undefined ? {} : { cycle: () => this.agentModes() }),
-      current: () => this.shown(this.agentMode()),
+      ...(bypass === undefined ? {} : {
+        cycle: () => {
+          if (!this.hasNativeModes()) {
+            return bypass.defaultOption === undefined ? [] : [bypass.defaultOption]
+          }
+          return this.agentModes().filter(mode => mode.id !== bypass.option.id)
+        },
+      }),
+      current: () => {
+        if (!this.hasNativeModes()) {
+          if (bypass?.defaultOption === undefined) return ''
+          return this.bypassing ? bypass.option.id : bypass.defaultOption.id
+        }
+        return this.shown(this.agentMode())
+      },
       set: async id => {
         await this.pick(id)
         this.picked = { ...this.picked, mode: id }
@@ -125,6 +186,10 @@ export class AcpConfig {
       && effort.options.some(level => level.id === picked.effort)) await this.set('thought_level', picked.effort)
   }
 
+  private hasNativeModes(): boolean {
+    return this.find('mode') !== undefined || (this.options === undefined && Boolean(this.legacyModes))
+  }
+
   private agentModes(): readonly ModeOption[] {
     return this.find('mode')?.options ?? (this.options === undefined ? this.legacyModes?.availableModes.map(mode => ({
       id: mode.id, label: mode.name, ...(mode.description ? { description: mode.description } : {}),
@@ -142,8 +207,24 @@ export class AcpConfig {
 
   private async pick(id: string): Promise<void> {
     const bypass = this.extras.bypass
-    const bypassing = bypass !== undefined && id === bypass.option.id
-    const agentMode = !bypassing ? id : this.agentModes().some(mode => mode.id === bypass.under) ? bypass.under : undefined
+    if (!this.hasNativeModes()) {
+      if (bypass?.defaultOption === undefined) throw new Error('ACP mode configuration is unavailable')
+      if (id === bypass.option.id) {
+        this.bypassing = true
+        this.emit([{ type: 'mode.changed', modeId: bypass.option.id }])
+        return
+      }
+      if (id === bypass.defaultOption.id) {
+        this.bypassing = false
+        this.emit([{ type: 'mode.changed', modeId: bypass.defaultOption.id }])
+        return
+      }
+      throw new Error('ACP mode configuration is unavailable')
+    }
+    const native = this.agentModes()
+    const nativeBypass = bypass !== undefined && native.some(mode => mode.id === bypass.option.id)
+    const bypassing = bypass !== undefined && !nativeBypass && id === bypass.option.id
+    const agentMode = !bypassing ? id : native.some(mode => mode.id === bypass.under) ? bypass.under : undefined
     const was = this.bypassing
     // Before the request: the agent's answer reports the mode picked here.
     this.bypassing = bypassing
