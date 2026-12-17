@@ -41,6 +41,7 @@ export interface ChannelHost extends ServiceLookup {
     name: string,
     payload: Record<string, unknown>,
     normalize: (result: unknown, warn: (what: string) => void) => T | undefined,
+    signal?: AbortSignal,
   ): Promise<T | undefined>
   /** Fire a `tui/*` notification event (no result). */
   dispatchNotification(name: string, payload: Record<string, unknown>): Promise<void>

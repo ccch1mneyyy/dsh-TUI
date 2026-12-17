@@ -1,6 +1,7 @@
 /** Focused lifecycle regression: deferred command authorization and skill ownership. */
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
+import { createComposerImages } from '../src/dsh-adapter/channel/composer-images.js'
 import { createExternalCommandInvoker } from '../src/dsh-adapter/channel/external-commands.js'
 import { createSkillCatalog } from '../src/dsh-adapter/channel/skill-catalog.js'
 import { createChannelOwner } from '../src/dsh-adapter/channel/owner.js'
@@ -16,6 +17,7 @@ const deferred = <T>() => {
 const agentA = { id: 'a', ctx: {} } as never
 const agentB = { id: 'b', ctx: {} } as never
 const runtime = { mode: 'legacy', slices: [] }
+const composer = createComposerImages(new Context(), createChannelOwner(), { generation: () => 0 })
 
 // Image awaits must re-read grants and reject a same-name replacement before execute.
 {
@@ -23,37 +25,54 @@ const runtime = { mode: 'legacy', slices: [] }
   const image = deferred<{ data: Uint8Array }>()
   let current: object
   let allowed = true
+  let bound = true
   let executions = 0
-  const definition = { name: 'photo', input: { images: true }, handler() {} }
+  const definition = { name: 'photo', input: { attachments: true }, handler() {} }
   current = definition
   stampCommandOwner(ctx, definition, { componentId: 'owner-a', activationId: 'activation-a' }, 'owner-a.photo')
   const service = {
     find: () => current,
     execute(_agent: unknown, _line: string, _images: unknown, _signal: AbortSignal) { executions += 1; return Promise.resolve({ result: { text: 'executed' } }) },
   }
+  const ref = { attachmentId: 'photo', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } as const
+  const admitted = composer.bindAdmittedImages('[Image #1]', [ref], new AbortController().signal)
+  assert.ok(admitted)
+  const preview = composer.previewAdmittedImages(admitted)
+  preview.settle(true)
+  const images = preview.refs
+  let read = image
+  const store = {
+    imageLimits: { mediaTypes: ['image/png'] as const, maxImageBytes: 10, maxImagesPerMessage: 1,
+      maxMessageImageBytes: 10, maxImageDimension: 10, maxImagePixels: 100 },
+    saveImage: async () => ref,
+    readImage: () => read.promise,
+  }
   const invoke = createExternalCommandInvoker(ctx, {
-    commandService: service as never, runtime, agent: () => agentA, capture: () => 'binding', bindingCurrent: () => true,
-    allows: () => allowed, stagedImages: () => new Map([['[image]', { mediaType: 'image/png', name: 'image' }]]),
-    attachments: () => ({ readImage: () => image.promise }), notify: () => {},
+    commandService: service as never, runtime, agent: () => agentA, capture: () => 'binding', bindingCurrent: () => bound,
+    allows: () => allowed, composer, attachments: () => store, notify: () => {},
   }).invoke
-  const pending = invoke('photo', ' [image]')
+  const pending = invoke('photo', ' [Image #1]', images)
   allowed = false
   image.resolve({ data: new Uint8Array([1]) })
-  assert.notEqual(await pending, undefined, 'revocation should report authorization denial')
+  const denied = await pending
+  assert.equal(denied?.kind, 'error')
+  assert.equal(denied.consumeDraft, false)
+  assert.ok(denied.text, 'revocation should report authorization denial')
   assert.equal(executions, 0, 'revoked grant must prevent execute after image await')
 
   allowed = true
-  const replacementImage = deferred<{ data: Uint8Array }>()
-  const replacementInvoke = createExternalCommandInvoker(ctx, {
-    commandService: service as never, runtime, agent: () => agentA, capture: () => 'binding', bindingCurrent: () => true,
-    allows: () => allowed, stagedImages: () => new Map([['[image]', { mediaType: 'image/png', name: 'image' }]]),
-    attachments: () => ({ readImage: () => replacementImage.promise }), notify: () => {},
-  }).invoke
-  const replacementPending = replacementInvoke('photo', ' [image]')
-  current = { name: 'photo', input: { images: true }, handler() {} }
-  replacementImage.resolve({ data: new Uint8Array([1]) })
-  assert.equal(await replacementPending, undefined)
+  read = deferred<{ data: Uint8Array }>()
+  const replacementPending = invoke('photo', ' [Image #1]', images)
+  current = { name: 'photo', input: { attachments: true }, handler() {} }
+  read.resolve({ data: new Uint8Array([1]) })
+  assert.equal((await replacementPending)?.consumeDraft, false)
   assert.equal(executions, 0, 'replacement handler must not inherit prior authorization')
+
+  read = deferred<{ data: Uint8Array }>()
+  const stale = invoke('photo', ' [Image #1]', images)
+  bound = false
+  read.reject(new Error('old image not found'))
+  assert.deepEqual(await stale, { kind: 'error', text: '', consumeDraft: false }, 'stale image failure must not surface in the new binding')
 }
 
 // Both success and failure completion paths must be fenced before exposing output.
@@ -69,14 +88,14 @@ for (const failure of [false, true]) {
   }
   const invoke = createExternalCommandInvoker(ctx, {
     commandService: service as never, runtime, agent: () => agentA, capture: () => 'binding', bindingCurrent: () => bound,
-    allows: () => true, stagedImages: () => new Map(), attachments: () => undefined, notify: () => { throw new Error('stale completion notified') },
+    allows: () => true, composer, attachments: () => undefined, notify: () => { throw new Error('stale completion notified') },
   }).invoke
   const pending = invoke('plain', '')
   await started.promise
   bound = false
   if (failure) completion.reject(new Error('OLD ERROR'))
   else completion.resolve({ result: { text: 'OLD RESULT' } })
-  assert.equal(await pending, undefined, `${failure ? 'failed' : 'successful'} stale execution must be silent`)
+  assert.deepEqual(await pending, { kind: 'error', text: '', consumeDraft: false }, `${failure ? 'failed' : 'successful'} stale execution must be silent`)
 }
 
 const skill = { name: 'skill-x', description: 'skill', invocation: { userInvocable: true }, content: 'BODY' }
@@ -117,11 +136,11 @@ const makeCatalog = (options: { throwSecondListener?: boolean } = {}) => {
     logger: { warn() {} },
   }
   const catalog = createSkillCatalog(ctx as never, {
-    owner, commandService: commandService as never, agent: () => currentAgent, cwd: () => '/tmp',
+    owner, generation: () => 0, commandService: commandService as never, agent: () => currentAgent, cwd: () => '/tmp',
     setCommands: () => { published += 1 }, commandDescriptions: () => undefined,
     working: () => false,
     deliverUserText: () => { delivered += 1 },
-    bindAdmittedImages: (_text, attachments) => ({ images: [], unbound: attachments }),
+    bindAdmittedImages: () => ({ byToken: new Map(), order: 0 }),
   })
   return {
     owner, handlers, commandService, catalog, setAgent(agent: typeof agentA) { currentAgent = agent }, setSkillTool(value: boolean) { hasSkillTool = value },

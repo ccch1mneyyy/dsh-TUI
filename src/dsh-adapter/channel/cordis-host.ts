@@ -29,7 +29,7 @@ export function cordisChannelHost(ctx: Context, services: Readonly<Record<string
       effect: (setup, label) => { withEffect.effect?.call(ctx, setup, label) },
     }),
     onAgentPreStep: listener => ctx.on('agent/pre-step', listener as never),
-    dispatchDecision: (name, payload, normalize) => dispatchTuiDecision(ctx, name, payload, normalize),
+    dispatchDecision: (name, payload, normalize, signal) => dispatchTuiDecision(ctx, name, payload, normalize, signal),
     dispatchNotification: (name, payload) => dispatchTuiNotification(ctx, name, payload),
     installDecisionGuard: grants => { installDecisionGuard(ctx, grants) },
     markDecisionDispatchTopology: () => markDecisionDispatchTopology(ctx),

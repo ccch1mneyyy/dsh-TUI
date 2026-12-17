@@ -9,11 +9,17 @@
  *
  * Run with plain node against the compiled lib: `node scripts/verify-skill-commands.mjs`
  */
+import './lib/fake-home.mjs'
+import { createComposerImages } from '../lib/types/dsh-adapter/channel/composer-images.js'
+import { createChannelOwner } from '../lib/types/dsh-adapter/channel/owner.js'
 import { createChannel } from '../lib/types/dsh-adapter/channel.js'
+import { createDshSession } from '../lib/types/dsh-adapter/backend/session.js'
 import { decisionRegistryOf } from '../lib/types/dsh-adapter/decision-guard.js'
 import { LOCAL_COMMANDS } from '../lib/types/commands.js'
 import { Context } from '@deepseek-ai/cordis'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
+import { getEventListeners } from 'node:events'
+import { createSession, SessionId, SessionStore } from './lib/dsh-runtime.mjs'
 import { settled, sleep } from './lib/term-test.mjs'
 
 /** A real 1×1 PNG for the registry round-trip below. */
@@ -690,6 +696,17 @@ fire('skills/change')
       JSON.stringify((agent.followups[0]?.content ?? []).map(block => block?.type)),
     )
 
+    // A registry caller may cancel while an asynchronous skill lookup is
+    // already running. The lookup need not observe the cancellation itself.
+    const controller = new AbortController()
+    const cancelled = registered.get('i-h').handler({
+      agent, rawInput: ' cancelled [Image #1]',
+      attachments: [{ type: 'image', attachment: imageRef }], signal: controller.signal,
+    })
+    controller.abort()
+    check('a cancelled skill lookup cannot deliver its image',
+      (await cancelled)?.kind === 'error' && agent.followups.length === 1)
+
     // An attachment the line cannot place (no placeholder, or a file block)
     // must report an error so the composer keeps the draft; it must not look
     // successful while the bytes are dropped.
@@ -734,6 +751,7 @@ fire('skills/change')
 {
   const ctx = new Context()
   const saves = []
+  const encoded = { type: 'image', mediaType: 'image/png', data: TINY_PNG.toString('base64') }
   const store = {
     imageLimits: {
       mediaTypes: ['image/png'],
@@ -767,15 +785,20 @@ fire('skills/change')
     get: async name => (name === 'i-h' ? liveSkill : undefined),
   })
   ctx.provide('tools', { get: name => (name === 'skill' ? {} : undefined) })
+  ctx.plugin(SessionStore)
   ctx.plugin(CommandRuntime)
-  await settled(() => ctx.get('commands') !== undefined)
+  await settled(() => ctx.get('commands') !== undefined && ctx.get('sessions') !== undefined)
+  const sessions = ctx.get('sessions')
+  const session = createSession(SessionId('real-a'))
+  const leave = sessions.enter(session)
+  sessions.announce(session)
   const commands = ctx.get('commands')
   const realAgent = {
     id: 'real-a',
     status: 'idle',
     options: {},
     ctx: { on: () => () => {} },
-    session: { id: 'real-s', seq: 0, events: [], header: { cwd: '/tmp' }, append() {} },
+    session,
     followups: [],
     followup(message) { this.followups.push(message) },
     steer() {},
@@ -783,7 +806,10 @@ fire('skills/change')
     cancel() {},
     whenIdle: () => Promise.resolve(),
   }
-  const realChannel = createChannel(ctx, realAgent, {
+  const agentB = { ...realAgent, id: 'real-b', session: createSession(SessionId('real-b')) }
+  ctx.provide('agents', { get: id => [realAgent, agentB].find(agent => agent.id === id) })
+  const backend = createDshSession(ctx, { agent: realAgent, handle: undefined })
+  const realChannel = createChannel(ctx, backend, {
     model: 'deepseek-chat',
     cwd: '/tmp',
     provider: 'deepseek',
@@ -839,9 +865,42 @@ fire('skills/change')
     `id=${deliveredImage?.attachment?.attachmentId} saveImage=${saves.length}`,
   )
 
+  // Two identical lines can have different live placeholders. Finish the
+  // second admission first, while the first is still inside execute().
+  const line = ' [Image #41] [Image #42]'
+  const other = await realChannel.stageComposerImage(
+    { data: TINY_PNG, mediaType: 'image/png' }, realChannel.stagedImageGeneration(),
+  )
+  const saveImages = store.saveImages.bind(store)
+  let second
+  const beforePair = saves.length
+  store.saveImages = async images => {
+    store.saveImages = saveImages
+    second = await realChannel.runExternalCommandOutcome('i-h', line, [{ token: '[Image #41]', stageId: other.stageId }])
+    return saveImages(images)
+  }
+  const first = await realChannel.runExternalCommandOutcome('i-h', line, [{ token: '[Image #42]', stageId: staged.stageId }])
+  const rows = () => realChannel.pending.filter(row => row.text === '/i-h' + line)
+  check('real registry: overlapping identical lines keep their own admitted tokens',
+    first?.kind === 'success' && second?.kind === 'success' && await settled(() => rows().length === 2)
+      && rows().map(row => row.images?.[0]?.token).join() === '[Image #41],[Image #42]'
+      && realAgent.followups.slice(-2).every((message, i) =>
+        message.content[1]?.attachment?.attachmentId === `img-real-${beforePair + i + 1}`),
+    JSON.stringify(rows().map(row => row.images)))
+
+  store.saveImages = async images => {
+    realChannel.discardStagedImage(other.stageId)
+    return saveImages(images)
+  }
+  const revoked = await realChannel.runExternalCommandOutcome('i-h', line, [{ token: '[Image #41]', stageId: other.stageId }])
+  store.saveImages = saveImages
+  check('real registry: revocation during admission must not resend the image or consume the draft',
+    revoked?.kind === 'error' && !revoked.consumeDraft && rows().length === 2, JSON.stringify(revoked))
+
   // Legacy `stageImage()` keeps its own token binding; the adopted registry
   // block must not be delivered a second time for the same visible token.
   const legacyToken = await realChannel.stageImage({ data: TINY_PNG, mediaType: 'image/png' })
+  const legacyId = `img-real-${saves.length}`
   realAgent.followups.length = 0
   notices.length = 0
   const legacy = await realChannel.runExternalCommandOutcome('i-h', ` [Image #99] ${legacyToken}`)
@@ -856,18 +915,219 @@ fire('skills/change')
   // Direct `commands.execute` has no composer note. Without a placeholder the
   // handler cannot place the image and must refuse, not return success.
   realAgent.followups.length = 0
-  const direct = await commands.execute(realAgent, '/i-h describe this image', [
-    { type: 'image', mediaType: 'image/png', data: TINY_PNG.toString('base64') },
-  ], new AbortController().signal)
+  const direct = await commands.execute(realAgent, '/i-h describe this image', [encoded], new AbortController().signal)
   check('real registry: direct call without a placeholder is refused', direct?.result?.kind === 'error', JSON.stringify(direct?.result))
   check('real registry: the refused direct call delivers nothing', realAgent.followups.length === 0)
 
-  const directWithToken = await commands.execute(realAgent, '/i-h describe [Image #1]', [
-    { type: 'image', mediaType: 'image/png', data: TINY_PNG.toString('base64') },
-  ], new AbortController().signal)
+  const directWithToken = await commands.execute(realAgent, `/i-h describe [Image #90] ${legacyToken}`, [encoded], new AbortController().signal)
   check('real registry: direct call with a placeholder succeeds', directWithToken?.result?.kind === 'success', JSON.stringify(directWithToken?.result))
-  check('real registry: direct placeholder call delivers the image', await settled(() =>
-    (realAgent.followups[0]?.content ?? []).filter(block => block?.type === 'image').length === 1))
+  check('real registry: direct call sends only the admitted image, not another draft’s legacy image',
+    await settled(() => realAgent.followups.length === 1)
+      && realAgent.followups[0].content.filter(block => block.type === 'image').length === 1
+      && realAgent.followups[0].content[1]?.attachment?.attachmentId === `img-real-${saves.length}`,
+    JSON.stringify(realAgent.followups[0]?.content))
+
+  const submit = backend.submit
+  for (const resend of ['deliverDocked', 'interruptAndDeliver']) {
+    const line = `/i-h ${resend} [Image #90] ${legacyToken}`
+    const sent = []
+    backend.submit = async ({ blocks }) => {
+      sent.push(blocks.filter(block => block.type === 'image').map(block => block.attachment.attachmentId))
+      return sent.length === 1 ? { accepted: false, dropped: true } : { accepted: true }
+    }
+    await commands.execute(realAgent, line, [encoded], new AbortController().signal)
+    check(`real registry: ${resend} starts with a held skill`,
+      await settled(() => realChannel.pending.some(row => row.text === line && row.docked)))
+    if (resend === 'deliverDocked') realChannel.deliverDocked()
+    else realChannel.interruptAndDeliver([`next ${legacyToken}`])
+    check(`real registry: ${resend} cannot add a legacy image to a held skill`,
+      await settled(() => sent.length >= 2) && sent[0].length === 1 && sent[1].length === 1 && sent[1][0] === sent[0][0],
+      JSON.stringify(sent))
+    if (resend === 'deliverDocked') realChannel.steer(`next ${legacyToken}`)
+    check(`${resend}: fresh input still resolves its own legacy token`,
+      await settled(() => sent.length === 3) && sent[2].length === 1 && sent[2][0] !== sent[0][0], JSON.stringify(sent))
+  }
+  backend.submit = submit
+  realChannel.holdInputs(['swap target'])
+  const swapped = realChannel.swapDockedForDraft(realChannel.pending.at(-1).id, { text: `draft ${legacyToken}` })
+  realChannel.deliverDocked()
+  check('a fresh draft parked by swap keeps its own legacy image', swapped
+    && await settled(() => realAgent.followups.at(-1)?.content[0]?.text === `draft ${legacyToken}`)
+    && realAgent.followups.at(-1)?.content[1]?.attachment?.attachmentId === legacyId)
+
+  // Refusing the whole batch must not stage a prefix and evict a live image.
+  const composer = createComposerImages(ctx, createChannelOwner(), { generation: () => 0 })
+  const excess = composer.bindAdmittedImages('[Image #1] [Image #1]',
+    [deliveredImage.attachment, deliveredImage.attachment], new AbortController().signal)
+  check('too many images for distinct tokens is an atomic refusal',
+    excess === undefined && composer.snapshot().size === 0)
+
+  // A failed submit must release only its own preview, even at the FIFO cap.
+  const full = []
+  const paste = () => realChannel.stageComposerImage(
+    { data: TINY_PNG, mediaType: 'image/png' }, realChannel.stagedImageGeneration(),
+  )
+  const delayed = Promise.withResolvers()
+  backend.submit = () => delayed.promise
+  const delayedLine = '/i-h delayed [Image #1]'
+  await commands.execute(realAgent, delayedLine, [encoded], new AbortController().signal)
+  await settled(() => realChannel.pending.some(row => row.text === delayedLine))
+  const early = realChannel.pending.find(row => row.text === delayedLine)?.images[0]
+  for (let i = 0; i < 128; i++) full.push(await paste())
+  delayed.resolve({ accepted: false, dropped: true })
+  check('a late hold keeps admission order behind all 128 newer drafts',
+    await settled(() => realChannel.pending.some(row => row.text === delayedLine && row.docked))
+      && !!early && !realChannel.hasStagedImage(early.stageId) && full.every(image => realChannel.hasStagedImage(image.stageId)))
+  for (const failure of ['refuse', 'throw']) {
+    const result = Promise.withResolvers()
+    const line = `/i-h ${failure} [Image #1]`
+    backend.submit = () => result.promise
+    await commands.execute(realAgent, line, [encoded], new AbortController().signal)
+    const preview = () => realChannel.pending.find(row => row.text === line)?.images[0]
+    await settled(() => !!preview())
+    const ref = preview()
+    check(`${failure}: the preview is live without evicting a draft`,
+      !!ref && realChannel.hasStagedImage(ref.stageId) && full.every(image => realChannel.hasStagedImage(image.stageId)))
+    if (failure === 'throw') {
+      const oldest = full.shift()
+      full.push(await paste())
+      check('a paste during submit evicts only the oldest draft', !realChannel.hasStagedImage(oldest.stageId))
+      result.reject(new Error('test submit failed'))
+    } else result.resolve({ accepted: false })
+    check(`${failure}: the preview alone is revoked`,
+      await settled(() => !preview()) && !!ref && !realChannel.hasStagedImage(ref.stageId)
+        && full.every(image => realChannel.hasStagedImage(image.stageId)))
+  }
+  backend.submit = submit
+  const retained = await paste()
+  check('the next paste still evicts just the oldest draft', !realChannel.hasStagedImage(full[0].stageId)
+    && full.slice(1).every(image => realChannel.hasStagedImage(image.stageId)))
+
+  // A held row keeps its image through A → B → A, but the parked invocation
+  // belongs to the old binding and must not take the new draft's context.
+  const held = [{ token: '[Image #1]', stageId: retained.stageId }]
+  realChannel.holdInputs([{ text: 'held [Image #1]', images: held }])
+  store.saveImages = async images => {
+    const away = await realChannel.resumeTo(agentB.id)
+    const back = await realChannel.resumeTo(realAgent.id)
+    check('real registry: reattach the same agent with a live held image',
+      away.ok && back.ok && realChannel.hasStagedImage(retained.stageId))
+    realChannel.attachContext({ source: 'panel', sourceId: 'new', title: 'New', content: 'new context' })
+    return saveImages(images)
+  }
+  realAgent.followups.length = 0
+  const stale = await realChannel.runExternalCommandOutcome('i-h', ' [Image #1]', held)
+  check('real registry: a prior binding cannot send the held image or take new context',
+    stale?.kind === 'error' && !stale.consumeDraft && realAgent.followups.length === 0
+      && realChannel.attachedContexts.length === 1,
+    JSON.stringify({ stale, sent: realAgent.followups.length, contexts: realChannel.attachedContexts.length }))
+
+  const directStale = await commands.execute(realAgent, '/i-h [Image #1]', [encoded], new AbortController().signal)
+  check('real registry: direct admission cannot take a new binding’s context',
+    directStale?.result.kind === 'error' && realAgent.followups.length === 0 && realChannel.attachedContexts.length === 1,
+    JSON.stringify({ result: directStale?.result, contexts: realChannel.attachedContexts.length }))
+  store.saveImages = saveImages
+  const registry = decisionRegistryOf(ctx)
+  const originalGrants = registry.grants
+  const originalInputHandlers = registry.handlers.get('tui/input')
+  const installInputs = (...listeners) => {
+    registry.handlers.set('tui/input', new Map(listeners.map((listener, index) => {
+      const id = `verify-skill-input-${index}`
+      return [id, { event: 'tui/input', scope: 'tui/input', componentId: id, activationId: id,
+        order: id, identity: {}, ownerContext: ctx, listener }]
+    })))
+  }
+  registry.grants = { ...originalGrants, allows: () => true }
+  try {
+    // An asynchronous fallback lookup must not deliver into a new binding of A.
+    const tools = ctx.get('tools')
+    const skills = ctx.get('skills')
+    const originalToolsGet = tools.get
+    const originalSkillGet = skills.get
+    const lookup = Promise.withResolvers()
+    const seen = []
+    installInputs(({ text }) => { seen.push(text) })
+    tools.get = name => name === 'skill' ? undefined : originalToolsGet(name)
+    let reading = false
+    skills.get = () => { reading = true; return lookup.promise }
+    try {
+      const pending = commands.execute(realAgent, '/i-h stale', [], new AbortController().signal)
+      check('fallback lookup has started before switching', await settled(() => reading))
+      const away = await realChannel.resumeTo(agentB.id)
+      const back = await realChannel.resumeTo(realAgent.id)
+      lookup.resolve(liveSkill)
+      const outcome = await pending
+      check('real registry: a fallback lookup cannot cross A→B→A',
+        away.ok && back.ok && outcome?.result.kind === 'error' && seen.length === 0)
+    } finally {
+      lookup.resolve(liveSkill)
+      tools.get = originalToolsGet
+      skills.get = originalSkillGet
+    }
+
+    // The first listener can finish after cancellation. The second must only
+    // see the successor, even once the original listener has returned.
+    const decision = Promise.withResolvers()
+    const controller = new AbortController()
+    let deciding = false
+    installInputs(({ text }) => {
+      if (!text.startsWith('/i-h cancel')) return
+      deciding = true
+      return decision.promise
+    }, ({ text }) => { seen.push(text) })
+    realAgent.followups.length = 0
+    // Even with a full composer store, an intercepted submission must not
+    // evict the oldest live draft just to create a temporary preview.
+    const drafts = []
+    for (let i = 0; i < 128; i++) {
+      drafts.push(await realChannel.stageComposerImage(
+        { data: TINY_PNG, mediaType: 'image/png' }, realChannel.stagedImageGeneration(),
+      ))
+    }
+    const queued = await commands.execute(realAgent, '/i-h cancel [Image #1]', [encoded], controller.signal)
+    check('first listener is pending before abort', await settled(() => deciding))
+    controller.abort()
+    realChannel.submit('after-cancel')
+    const released = await settled(() => realAgent.followups.length === 1, { timeoutMs: 300 })
+    decision.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    check('real registry: abort releases the queue and stops later listeners',
+      queued?.result.kind === 'success' && released && seen.join() === 'after-cancel'
+        && realAgent.followups.map(message => message.content[0].text).join() === 'after-cancel',
+      JSON.stringify({ released, seen }))
+
+    check('aborted admission leaves live drafts and no abort listeners',
+      drafts.every(draft => realChannel.hasStagedImage(draft.stageId)) && getEventListeners(controller.signal, 'abort').length === 0,
+      JSON.stringify({ live: drafts.filter(draft => realChannel.hasStagedImage(draft.stageId)).length,
+        listeners: getEventListeners(controller.signal, 'abort').length }))
+
+    for (const action of ['cancel', 'handled']) {
+      const panel = { source: 'panel', sourceId: 'tab', title: 'Tab' }
+      const first = Promise.withResolvers()
+      installInputs(({ text }) => text.startsWith('/i-h first') ? first.promise : undefined)
+      realAgent.followups.length = 0
+      realChannel.attachContext({ ...panel, content: 'OLD' })
+      const signal = new AbortController().signal
+      await commands.execute(realAgent, '/i-h first [Image #1]', [encoded], signal)
+      realChannel.attachContext({ ...panel, content: 'NEW' })
+      realChannel.submit('second')
+      first.resolve({ [action]: true })
+      await settled(() => realAgent.followups.length === 1)
+      realChannel.submit('third')
+      check(`skill ${action} leaves live drafts intact and does not restore an older panel`,
+        await settled(() => realAgent.followups.length === 2)
+          && realAgent.followups[0].content[1]?.text?.includes('NEW')
+          && realAgent.followups[1].content.length === 1
+          && realChannel.hasStagedImage(drafts[0].stageId) && getEventListeners(signal, 'abort').length === 0,
+        JSON.stringify(realAgent.followups.map(message => message.content)))
+    }
+  } finally {
+    if (originalInputHandlers === undefined) registry.handlers.delete('tui/input')
+    else registry.handlers.set('tui/input', originalInputHandlers)
+    registry.grants = originalGrants
+    realChannel.releaseContributions()
+    leave()
+  }
 }
 
 // ---- /skills: an isolated channel must discard a snapshot from its old agent
