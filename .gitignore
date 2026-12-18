@@ -20,3 +20,6 @@ HANDOVER.md
 .upstream/
 # run-ci-group 保留的失败脚本帧日志（CI 传 artifact，本地随手跑也会生成）
 ci-render-logs/
+# dev-loop 规划脚手架与按 spec 隔离的 worktree（本地记录，不入库）
+**/.agents/planning
+.agents/worktrees/
