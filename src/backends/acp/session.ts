@@ -45,6 +45,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
+/**
+ * Snapshot `process.env` overlaid with `overlay` while preserving explicit
+ * `undefined` unsets so `AcpConnection`'s subsequent `normalizeEnv(process.env, launch.env)`
+ * does not re-inherit unset parent variables.
+ */
+function snapshotLaunchEnv(overlay?: Readonly<Record<string, string | undefined>>): Record<string, string | undefined> {
+  const merged: Record<string, string | undefined> = normalizeEnv(process.env, overlay)
+  if (overlay !== undefined) {
+    for (const [key, value] of Object.entries(overlay)) {
+      if (value === undefined) merged[key] = undefined
+    }
+  }
+  return merged
+}
+
 export async function openAcpSession(backendId: string, launch: AcpLaunch, target: OpenTarget, host: BackendHost, agentKey: string, discovery: AcpDiscovery): Promise<AgentSession> {
   const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
   const paths = { cwd, home: homedir() }
@@ -65,7 +80,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
   const agy = agentKey === 'agy'
   const savedMethod = agy ? selectedAgyAuth(host, launch) : undefined
   const selectedLaunch = agy ? agyAuthLaunch(launch, host, savedMethod) : launch
-  const initialLaunch = { ...selectedLaunch, env: normalizeEnv(process.env, selectedLaunch.env) }
+  const initialLaunch = { ...selectedLaunch, env: snapshotLaunchEnv(selectedLaunch.env) }
   const candidates = new Set<AcpConnection>()
 
   const publish = createAcpEventEmitter(listeners)
@@ -246,7 +261,7 @@ export async function openAcpSession(backendId: string, launch: AcpLaunch, targe
     locale: () => host.locale(), idle: () => status === 'idle',
     authenticate: (methodId, ask) => agy
       ? authenticateAgy(methodId, launch, host, ask, async (next, id, signal, confirmed) => {
-        const env = normalizeEnv(process.env, next.env)
+        const env = snapshotLaunchEnv(next.env)
         const candidate = startConnection({ ...next, env })
         candidates.add(candidate)
         const abort = (): void => { void candidate.close().catch(() => host.warn(acpText(host.locale(), 'agy-auth-failed'))) }
