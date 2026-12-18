@@ -20,7 +20,8 @@ import { CLAUDE_OAUTH_PROVIDER, ClaudeChannelConflictError, channelMissingCreden
 import { createClaudeCatalog } from './catalog.js'
 import { resolveStartPermissionMode, type StartPermissionMode } from './options.js'
 import { fileClaudePrefs, memoryClaudePrefs, type ClaudePrefs } from './prefs.js'
-import { buildClaudeEnv, readClaudeVersion, resolveClaudeExecutable, type ClaudeExecutable } from './process.js'
+import { buildClaudeEnv, probeClaudeVersion, resolveClaudeExecutable, type ClaudeExecutable } from './process.js'
+import { normalizeEnv } from '../shared/cli-discovery.js'
 import { activeProfileOf, fileClaudeChannels, memoryClaudeChannels, type ClaudeChannelProfile, type ClaudeChannels } from './channels.js'
 import { fileClaudeChannelTokens, type ClaudeChannelTokens } from '../shared/channel-tokens.js'
 import { replayClaudeTranscript, type ClaudeReplay, type ClaudeSubagentTranscript } from './replay.js'
@@ -183,23 +184,56 @@ function channelConnectionOf(profile: ClaudeChannelProfile | undefined, tokens: 
   return connection
 }
 
-/** Reuse the winning probe; explicit env paths still need their first probe. */
-async function resolvedCliVersion(executable: ClaudeExecutable, host: BackendHost): Promise<string | undefined> {
-  if (executable.version !== undefined) return executable.version
-  if (executable.path === undefined) return undefined
-  return readClaudeVersion(executable.path, host.appVersion)
+function hostClaudeEnv(host: BackendHost): Record<string, string> {
+  return host.env === undefined ? normalizeEnv(process.env) : normalizeEnv(process.env, host.env)
 }
 
-/** Best-effort CLI note for an SDK-missing hint; no CLI means no extra line. */
-async function foundClaudeCli(host: BackendHost): Promise<{ hint: string; version?: string } | undefined> {
+/** Reuse the winning probe; explicit env paths still need their first probe. */
+async function resolvedCliProbe(
+  executable: ClaudeExecutable,
+  host: BackendHost,
+  env: NodeJS.ProcessEnv,
+): Promise<{ readonly version?: string; readonly diagnostic?: string }> {
+  if (executable.version !== undefined) return { version: executable.version }
+  if (executable.diagnostic !== undefined) return { diagnostic: executable.diagnostic }
+  if (executable.path === undefined) return {}
+  const probe = await probeClaudeVersion(executable.path, host.appVersion, env)
+  return {
+    ...(probe.version === undefined ? {} : { version: probe.version }),
+    ...(probe.version === undefined && probe.diagnostic !== undefined ? { diagnostic: probe.diagnostic } : {}),
+  }
+}
+
+/** Best-effort CLI note for an SDK-missing hint; preserves CLI metadata for UIs. */
+async function foundClaudeCli(host: BackendHost, env: NodeJS.ProcessEnv): Promise<{
+  readonly executable: ClaudeExecutable
+  readonly hint?: string
+  readonly version?: string
+  readonly diagnostic?: string
+} | undefined> {
   try {
-    const executable = await resolveClaudeExecutable()
-    if (executable.path === undefined) return undefined
-    const version = await resolvedCliVersion(executable, host)
-    const hint = version === undefined
+    const executable = await resolveClaudeExecutable(env, {
+      ...(host.executableOverride === undefined ? {} : { executableOverride: host.executableOverride }),
+      cwd: host.cwd,
+      ...(host.appVersion === undefined ? {} : { appVersion: host.appVersion }),
+    })
+    if (executable.path === undefined) {
+      if (executable.candidatePath === undefined) return undefined
+      return {
+        executable,
+        ...(executable.diagnostic === undefined ? {} : { diagnostic: executable.diagnostic }),
+      }
+    }
+    const probed = await resolvedCliProbe(executable, host, env)
+    const hint = probed.version === undefined
       ? claudeText('claude-sdk-missing-found-cli-path', { path: executable.path })
-      : claudeText('claude-sdk-missing-found-cli', { version, path: executable.path })
-    return { hint, ...(version === undefined ? {} : { version }) }
+      : claudeText('claude-sdk-missing-found-cli', { version: probed.version, path: executable.path })
+    return {
+      executable,
+      hint,
+      ...(probed.version === undefined ? {} : { version: probed.version }),
+      ...(probed.diagnostic === undefined ? {} : { diagnostic: probed.diagnostic }),
+    }
   } catch (error) {
     host.debug(`claude: native CLI probe failed (${errorText(error)})`)
     return undefined
@@ -213,17 +247,40 @@ export const claudeBackend: AgentBackend = {
   /** What is installed and whether it is the validated pair. Never throws. */
   async detect(host: BackendHost): Promise<BackendDetection> {
     rememberHost(host)
+    const env = hostClaudeEnv(host)
     try {
       await loadClaudeSdk()
     } catch (error) {
       host.debug(`claude: SDK import failed (${errorText(error)})`)
       // A local CLI does not remove the SDK requirement.
       const missing = claudeText('claude-sdk-missing', { version: VALIDATED_SDK_VERSION })
-      const found = await foundClaudeCli(host)
+      const found = await foundClaudeCli(host, env)
+      if (found === undefined) {
+        return { installed: false, status: 'not-installed', cliFound: false, hint: missing }
+      }
+      if (found.executable.path !== undefined) {
+        return {
+          installed: false,
+          status: 'needs-component',
+          cliFound: true,
+          executablePath: found.executable.path,
+          ...(found.executable.installSource === undefined ? {} : { source: found.executable.installSource }),
+          ...(found.executable.offPath === undefined ? {} : { offPath: found.executable.offPath }),
+          hint: found.hint === undefined ? missing : `${missing}\n${found.hint}`,
+          ...(found.version === undefined ? {} : { version: found.version }),
+          ...(found.diagnostic === undefined ? {} : { diagnostic: found.diagnostic }),
+        }
+      }
+      const overrideMissing = found.executable.installSource === 'override'
       return {
         installed: false,
-        hint: found === undefined ? missing : `${missing}\n${found.hint}`,
-        ...(found?.version === undefined ? {} : { version: found.version }),
+        status: 'broken',
+        cliFound: !overrideMissing,
+        ...(found.executable.candidatePath === undefined ? {} : { executablePath: found.executable.candidatePath }),
+        ...(found.executable.installSource === undefined ? {} : { source: found.executable.installSource }),
+        ...(found.executable.offPath === undefined ? {} : { offPath: found.executable.offPath }),
+        ...(found.diagnostic === undefined ? {} : { diagnostic: found.diagnostic }),
+        hint: missing,
       }
     }
     let auth: 'ok' | 'missing' | 'unknown' = 'unknown'
@@ -234,8 +291,8 @@ export const claudeBackend: AgentBackend = {
       // A channel connection replaces the ambient credentials, and open()
       // never adds the dsh-auth login alongside it.
       auth = connection === undefined
-        ? await detectClaudeAuth(process.env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
-        : await detectClaudeAuth((await resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion }), undefined, { channel: connection })).env, undefined)
+        ? await detectClaudeAuth(env, host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER))
+        : await detectClaudeAuth((await resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion, base: env }), undefined, { channel: connection })).env, undefined)
     } catch (error) {
       if (error instanceof ClaudeChannelConflictError) {
         auth = 'missing'
@@ -245,16 +302,62 @@ export const claudeBackend: AgentBackend = {
       }
     }
     try {
-      const executable = await resolveClaudeExecutable()
-      const version = await resolvedCliVersion(executable, host)
+      const executable = await resolveClaudeExecutable(env, {
+        ...(host.executableOverride === undefined ? {} : { executableOverride: host.executableOverride }),
+        cwd: host.cwd,
+        ...(host.appVersion === undefined ? {} : { appVersion: host.appVersion }),
+      })
+      if (host.executableOverride !== undefined && host.executableOverride.trim() !== '') {
+        if (executable.path === undefined) {
+          return {
+            installed: false,
+            status: 'broken',
+            cliFound: false,
+            auth,
+            ...(executable.candidatePath === undefined ? {} : { executablePath: executable.candidatePath }),
+            source: 'override',
+            offPath: false,
+            ...(executable.diagnostic === undefined ? {} : { diagnostic: executable.diagnostic, hint: executable.diagnostic }),
+          }
+        }
+        if (executable.version === undefined) {
+          const diagnostic = executable.diagnostic ?? 'Configured Claude executable failed version check'
+          return {
+            installed: false,
+            status: 'broken',
+            cliFound: true,
+            auth,
+            executablePath: executable.path,
+            source: 'override',
+            offPath: false,
+            diagnostic,
+            hint: diagnostic,
+          }
+        }
+      }
+      const probed = await resolvedCliProbe(executable, host, env)
+      const version = probed.version
       const drift = cliVersionDrift(version) ?? sdkVersionDrift(installedSdkVersion())
+      const source = executable.path === undefined ? 'native' : (executable.installSource ?? 'path')
       // The picker never blocks on a missing credential (the probe cannot see
       // a settings-file env or an apiKeyHelper), and `/login` plus
       // `/channel` work in-session: offer the sign-in-after-start note.
-      return { installed: true, auth, loginInSession: true, ...(version === undefined ? {} : { version }), ...(drift === undefined ? {} : { drift }), ...(auth === 'missing' ? { hint: authHint ?? claudeText('claude-auth-missing-hint') } : {}) }
+      return {
+        installed: true,
+        status: 'ready',
+        cliFound: true,
+        source,
+        offPath: executable.offPath ?? false,
+        ...(executable.path === undefined ? {} : { executablePath: executable.path }),
+        auth,
+        loginInSession: true,
+        ...(version === undefined ? {} : { version }),
+        ...(drift === undefined ? {} : { drift }),
+        ...(auth === 'missing' ? { hint: authHint ?? claudeText('claude-auth-missing-hint') } : {}),
+      }
     } catch (error) {
       host.debug(`claude: detection failed (${errorText(error)})`)
-      return { installed: true, auth, loginInSession: true }
+      return { installed: true, status: 'ready', cliFound: true, auth, loginInSession: true }
     }
   },
 
@@ -308,15 +411,20 @@ export const claudeBackend: AgentBackend = {
     const prefs: ClaudePrefs = host.dataDir === undefined
       ? memoryClaudePrefs()
       : fileClaudePrefs(host.dataDir, message => host.debug(message))
+    const effectiveEnv = hostClaudeEnv(host)
     const [executable, start] = await Promise.all([
-      resolveClaudeExecutable(),
-      resolveStartPermissionMode(sdk, cwd, process.env, prefs.read().permissionMode),
+      resolveClaudeExecutable(effectiveEnv, {
+        ...(host.executableOverride === undefined ? {} : { executableOverride: host.executableOverride }),
+        cwd,
+        ...(host.appVersion === undefined ? {} : { appVersion: host.appVersion }),
+      }),
+      resolveStartPermissionMode(sdk, cwd, effectiveEnv, prefs.read().permissionMode),
     ])
     const sdkVersion = installedSdkVersion()
     // The credential: a dsh-auth login wins (refreshed now if
     // it is about to expire), else the environment, else the local login.
     const credentials = host.oauthCredential?.(CLAUDE_OAUTH_PROVIDER)
-    const baseEnv = buildClaudeEnv({ appVersion: host.appVersion })
+    const baseEnv = buildClaudeEnv({ appVersion: host.appVersion, base: effectiveEnv })
     // The route decides whether the subscription token may be injected at
     // all (auth.ts): the CLI applies the settings' `env`, so a base URL set
     // in ~/.claude/settings.json counts like one in the environment.
@@ -399,7 +507,7 @@ export const claudeBackend: AgentBackend = {
         // session's channel connection. After an authentication failure the
         // refused token is refreshed only if dsh-auth still holds it
         // (compare-and-swap); `/login` uses the stored credential as is.
-        renew: renewal => resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion }), credentials, {
+        renew: renewal => resolveClaudeAuth(buildClaudeEnv({ appVersion: host.appVersion, base: hostClaudeEnv(host) }), credentials, {
           settings,
           ...(renewal.rejected === undefined ? {} : { rejected: renewal.rejected }),
           ...(connection === undefined ? {} : { channel: connection }),

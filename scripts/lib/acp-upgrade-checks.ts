@@ -772,9 +772,9 @@ export async function verifyAcpUpgrades(): Promise<number> {
       }
     }
 
-    // ── 8. src/agent-backends.ts 19-export freeze + dynamic spec.env Proxy / spec.args getter + inputConcurrency & pending.changed ──
+    // ── 8. src/agent-backends.ts export contract (19 original + 13 CLI discovery) + dynamic spec.env Proxy / spec.args getter + inputConcurrency & pending.changed ──
     {
-      const expectedExports = [
+      const frozenOriginalExports = [
         'ACP_PRESETS',
         'CLAUDE_SDK_VERSION',
         'channelProfileSlug',
@@ -795,9 +795,26 @@ export async function verifyAcpUpgrades(): Promise<number> {
         'useClaudeSdkModule',
         'validateCodexBaseUrl',
       ]
+      const cliDiscoveryExports = [
+        'discoverExecutable',
+        'discoverExecutables',
+        'getPathValue',
+        'getUserBinDirs',
+        'inferExecutableSource',
+        'invalidateScanCache',
+        'isGuiExecutable',
+        'isWindowsAppsDir',
+        'locateExecutable',
+        'normalizeEnv',
+        'parseShimTarget',
+        'readPackageVersion',
+        'spawnCommand',
+        'splitPathEnv',
+      ]
+      const expectedExports = [...frozenOriginalExports, ...cliDiscoveryExports].sort()
       const actualExports = Object.keys(agentBackends).sort()
-      assert.deepEqual(actualExports, expectedExports, 'src/agent-backends.ts keeps all 19 frozen value exports')
-      ok(actualExports.length === 19, 'src/agent-backends.ts exports exactly 19 value symbols')
+      assert.deepEqual(actualExports, expectedExports, 'src/agent-backends.ts keeps all 19 frozen value exports plus the 14 CLI discovery exports')
+      ok(frozenOriginalExports.every(name => actualExports.includes(name)), 'src/agent-backends.ts retains all 19 frozen original value symbols')
       ok(typeof agentBackends.createAcpBackend === 'function' && Array.isArray(agentBackends.ACP_PRESETS) && typeof agentBackends.openAgyAuthentication === 'function',
         'ACP exports from src/agent-backends.ts preserve their runtime types')
 

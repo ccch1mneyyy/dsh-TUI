@@ -26,3 +26,23 @@ export { channelTokenRef, fileChannelTokens } from './backends/shared/channel-to
 export { openAgyAuthentication } from './backends/acp/backend.js'
 export type { AgyAuthentication, AgyAuthMethodView } from './backends/acp/agy-auth.js'
 export { inventory, instructionFile, instructionFileSave } from './backends/shared/inventory.js'
+export {
+  discoverExecutable,
+  discoverExecutables,
+  locateExecutable,
+  getUserBinDirs,
+  invalidateScanCache,
+  readPackageVersion,
+  isGuiExecutable,
+  isWindowsAppsDir,
+  splitPathEnv,
+  getPathValue,
+  normalizeEnv,
+  parseShimTarget,
+  inferExecutableSource,
+  type BinDirEntry,
+  type LocatedExecutable,
+  type LocateExecutableOptions,
+  type GetUserBinDirsOptions,
+} from './backends/shared/cli-discovery.js'
+export { spawnCommand } from './backends/shared/spawn-command.js'

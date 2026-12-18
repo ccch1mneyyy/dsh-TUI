@@ -19,6 +19,7 @@ import type { ChannelTokenStore } from '../shared/channel-tokens.js'
 import { codexVersionDrift, codexVersionSupported, MIN_CODEX_VERSION } from './contract.js'
 import { errorText } from './narrow.js'
 import { resolveCodexExecutable } from './rpc/binary.js'
+import { normalizeEnv } from '../shared/cli-discovery.js'
 
 /** The Codex home the app-server will use (`CODEX_HOME`, else `~/.codex`). */
 export function codexHomeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -49,17 +50,60 @@ export function detectCodexAuth(env: NodeJS.ProcessEnv = process.env, options: {
 
 export async function detectCodex(host: BackendHost & { readonly tokenStore?: ChannelTokenStore }, env: NodeJS.ProcessEnv = process.env): Promise<BackendDetection> {
   try {
-    const executable = await resolveCodexExecutable(env)
-    if (executable === undefined) return { installed: false, hint: codexText('codex-not-installed') }
+    const effectiveEnv = host.env === undefined ? env : normalizeEnv(env, host.env)
+    const executable = await resolveCodexExecutable(effectiveEnv, {
+      ...(host.executableOverride === undefined ? {} : { executableOverride: host.executableOverride }),
+      cwd: host.cwd,
+    })
+    if (executable === undefined) {
+      return { installed: false, cliFound: false, status: 'not-installed', hint: codexText('codex-not-installed') }
+    }
+    const sourceMeta = {
+      executablePath: executable.path,
+      ...(executable.installSource === undefined ? {} : { source: executable.installSource }),
+      ...(executable.offPath === undefined ? {} : { offPath: executable.offPath }),
+    }
+    if (executable.missing === true) {
+      const diagnostic = executable.diagnostic ?? `Executable not found: ${executable.path}`
+      return {
+        installed: false,
+        cliFound: false,
+        status: 'broken',
+        ...sourceMeta,
+        diagnostic,
+        hint: diagnostic,
+      }
+    }
     const version = executable.version
+    if (executable.broken === true || version === undefined) {
+      const diagnostic = executable.diagnostic ?? 'codex --version failed'
+      return {
+        installed: false,
+        cliFound: true,
+        status: 'broken',
+        ...sourceMeta,
+        diagnostic,
+        hint: diagnostic,
+      }
+    }
     if (!codexVersionSupported(version)) {
       // `stale`: the binary is here, just older than this backend supports. The
       // picker says "too old / upgrade", not "not installed" (P0 D5-2) — the
       // knowledge stays here, where the version is actually known.
-      return { installed: false, stale: true, ...(version === undefined ? {} : { version }), hint: codexText('codex-too-old', { version: version ?? '', min: MIN_CODEX_VERSION }) }
+      const tooOld = codexText('codex-too-old', { version, min: MIN_CODEX_VERSION })
+      return {
+        installed: false,
+        stale: true,
+        cliFound: true,
+        status: 'broken',
+        ...sourceMeta,
+        version,
+        diagnostic: tooOld,
+        hint: tooOld,
+      }
     }
     const channel = activeProfileOf((host.dataDir === undefined ? memoryCodexChannels() : fileCodexChannels(host.dataDir, host.debug)).read())
-    let auth = detectCodexAuth(env, { channel, tokens: host.tokenStore })
+    let auth = detectCodexAuth(effectiveEnv, { channel, tokens: host.tokenStore })
     if (!hasChannelConnection(channel)) {
       try { if (await host.oauthCredential?.(CODEX_OAUTH_PROVIDER)?.stored() === true) auth = 'ok' }
       catch { host.debug('codex: stored OAuth detection failed') }
@@ -67,14 +111,18 @@ export async function detectCodex(host: BackendHost & { readonly tokenStore?: Ch
     const drift = codexVersionDrift(version)
     return {
       installed: true,
+      cliFound: true,
+      status: 'ready',
+      ...sourceMeta,
       loginInSession: true,
       auth,
-      ...(version === undefined ? {} : { version }),
+      version,
       ...(drift === undefined ? {} : { drift }),
       ...(auth === 'missing' ? { hint: codexText('codex-auth-missing-hint') } : {}),
     }
   } catch (error) {
-    host.debug(`codex: detection failed (${errorText(error)})`)
-    return { installed: false }
+    const message = errorText(error)
+    host.debug(`codex: detection failed (${message})`)
+    return { installed: false, status: 'broken', diagnostic: message }
   }
 }

@@ -7,6 +7,14 @@ const SHIM_SET_VAR = /^\s*@?SET\s+"?([A-Za-z_][A-Za-z0-9_]*)=/gimu
 const STANDARD_NPM_SHIM_VARS = new Set(['dp0', '_prog', 'pathext'])
 const NODE_EXECUTABLE_NAME = /^node(?:\.exe)?$/iu
 
+function isExistingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
 /**
  * On Windows, resolve the Node executable that a standard npm `.cmd` shim
  * would invoke: prefer a sibling `%dp0%\node.exe` when present (matching npm's
@@ -52,9 +60,28 @@ export function resolveNpmShimEntry(cmdPath: string): string | undefined {
   }
 }
 
-/** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly),
- *  except standard npm `.cmd` shims whose JS entry resolves directly to Node. */
+/**
+ * Windows runs `.cmd`/`.bat` shims through `cmd.exe` (Node refuses to spawn
+ * them directly) — except standard npm `.cmd` shims whose JS entry resolves
+ * directly to Node — and `.ps1` shims either via a same-directory
+ * `.cmd`/`.bat`/`.exe` sibling or
+ * `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`.
+ */
 export function spawnCommand(file: string, args: readonly string[]): { file: string; args: string[]; verbatim: boolean } {
+  if (process.platform === 'win32' && /\.ps1$/iu.test(file)) {
+    const stem = file.slice(0, -4)
+    for (const ext of ['.cmd', '.bat'] as const) {
+      const sibling = `${stem}${ext}`
+      if (isExistingFile(sibling)) return spawnCommand(sibling, args)
+    }
+    const exeSibling = `${stem}.exe`
+    if (isExistingFile(exeSibling)) return { file: exeSibling, args: [...args], verbatim: false }
+    return {
+      file: 'powershell.exe',
+      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', win32.normalize(file), ...args],
+      verbatim: false,
+    }
+  }
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(file)) {
     const entry = resolveNpmShimEntry(file)
     const nodeExec = entry === undefined ? undefined : resolveNpmShimNode(file)

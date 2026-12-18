@@ -6,6 +6,38 @@ import type { SessionSummary } from '../adapter/ports/channel-session.js'
 import type { AgentEvent } from './events.js'
 import type { AgentSession } from './session.js'
 
+/** Granular availability state for desktop/host detection UIs. */
+export type BackendDetectionStatus =
+  | 'ready'
+  | 'needs-component'
+  | 'broken'
+  | 'not-installed'
+  | 'checking'
+
+/** Where an agent CLI executable was discovered. */
+export type ExecutableSource =
+  | 'override'
+  | 'env'
+  | 'path'
+  | 'npm'
+  | 'pnpm'
+  | 'yarn'
+  | 'bun'
+  | 'volta'
+  | 'fnm'
+  | 'nvm'
+  | 'mise'
+  | 'asdf'
+  | 'scoop'
+  | 'winget'
+  | 'choco'
+  | 'homebrew'
+  | 'cargo'
+  | 'deno'
+  | 'local-bin'
+  | 'native'
+  | 'other'
+
 /** What `detect()` found. Detection never throws: failures land here. */
 export interface BackendDetection {
   readonly installed: boolean
@@ -32,7 +64,22 @@ export interface BackendDetection {
    * says to sign in after start, instead of dimming it.
    */
   readonly loginInSession?: true
+  /** Granular health/install status for multi-stage scans and UI cards. */
+  readonly status?: BackendDetectionStatus
+  /** Resolved CLI executable path (or the configured override path). */
+  readonly executablePath?: string
+  /** Discovery provenance (package manager, PATH, override, env, etc.). */
+  readonly source?: ExecutableSource
+  /** True when discovered in a fallback user bin directory outside PATH. */
+  readonly offPath?: boolean
+  /** Actionable diagnostic detail when a found CLI or override failed to run. */
+  readonly diagnostic?: string
+  /** True when a CLI binary/entry exists on disk even if not ready yet. */
+  readonly cliFound?: boolean
 }
+
+/** Cross-repo alias matching the shared agent detection contract. */
+export type AgentDetection = BackendDetection
 
 /**
  * One-click install surface for an optional backend's SDK peer (the Claude
@@ -201,6 +248,11 @@ export interface BackendHost {
    *  terminal command such as an agent login flow. Absent on headless hosts:
    *  backends feature-detect it and fall back to external terminal prompts. */
   runTerminalCommand?(request: TerminalCommandRequest): Promise<TerminalCommandResult>
+  /** Host-supplied environment overrides (for example refreshed registry or
+   *  login-shell PATH) merged into detection and session launches. */
+  readonly env?: Readonly<Record<string, string | undefined>>
+  /** Explicit user-configured CLI executable path overriding auto-discovery. */
+  readonly executableOverride?: string
 }
 
 /** Where an offline listing looks. */

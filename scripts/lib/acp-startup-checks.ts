@@ -109,7 +109,11 @@ setTimeout(() => process.exit(97), 20_000)
           detecting,
           new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('ACP version probe exceeded its timeout')), 13_000) }),
         ])
-        assert.ok(detected.installed && detected.version === undefined, 'a timed-out probe discards its partial version output')
+        assert.ok(
+          detected.installed === false && detected.cliFound === true && detected.status === 'broken'
+            && detected.version === undefined && typeof detected.diagnostic === 'string',
+          'a timed-out probe reports broken with diagnostic and discards its partial version output',
+        )
         assert.throws(() => process.kill(Number(readFileSync(versionPid, 'utf8')), 0), { code: 'ESRCH' }, 'the timed-out version process has exited')
         checks += 2
       } finally {
