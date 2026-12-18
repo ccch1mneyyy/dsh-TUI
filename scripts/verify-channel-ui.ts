@@ -994,7 +994,14 @@ for (const method of ['writeProfile', 'mutateProfile', 'removeProfile'] as const
   const unregister = registerTuiChannel(ctx, raw)
   const mount = mountChannelUi(ctx, raw, undefined, 'new')
   const component = () => null
-  const outlet = createChannelSceneOutlet(() => ({ id: 'demo', component }))
+  raw.pluginScene = { id: 'demo', title: 'Demo', component }
+  const metadata = mount.channel.pluginScene!
+  assert.ok(Object.isFrozen(metadata))
+  assert.deepEqual({ ...metadata }, { id: 'demo', title: 'Demo' })
+  assert.equal(mount.channel.pluginScene, metadata, 'same scene reuses its metadata within a frame')
+  raw.emit()
+  assert.equal(mount.channel.pluginScene, metadata, 'unrelated channel updates retain the scene metadata')
+  const outlet = createChannelSceneOutlet(() => raw.pluginScene)
   const first = outlet('demo', mount.channel)
   const second = outlet('demo', mount.channel)
   assert.ok(React.isValidElement<{ channel: unknown }>(first))
@@ -1002,7 +1009,18 @@ for (const method of ['writeProfile', 'mutateProfile', 'removeProfile'] as const
   assert.equal(first.type, second.type)
   assert.equal(first.props.channel, mount.channel)
   assert.equal('releaseContributions' in first.props.channel!, false)
+  raw.pluginScene = { id: 'demo', title: 'Renamed', component }
+  assert.equal(mount.channel.pluginScene?.title, 'Renamed')
+  assert.equal(metadata.title, 'Demo')
+  raw.pluginScene = { id: 'other', title: 'Renamed', component }
+  assert.equal(mount.channel.pluginScene?.id, 'other')
+  raw.pluginScene = undefined
+  assert.equal(mount.channel.pluginScene, undefined)
+  raw.pluginScene = { id: 'other', component }
+  assert.equal(mount.channel.pluginScene?.title, undefined)
+  assert.equal(mount.channel.pluginScene?.id, 'other')
   mount.dispose(); unregister(); raw.releaseContributions()
+  assert.throws(() => mount.channel.pluginScene, /lifetime/)
 }
 
 // Production source fence includes lifecycle exceptions explicitly, not raw UI.
