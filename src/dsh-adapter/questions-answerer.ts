@@ -34,6 +34,7 @@ interface UserQuestionWaterfallContext {
       request: AskUserQuestionRequest,
       next: () => Promise<AskUserQuestionAnswer>,
     ) => Promise<AskUserQuestionAnswer>,
+    options?: { readonly prepend?: boolean },
   ): () => void
 }
 
@@ -84,10 +85,12 @@ export function prepareQuestionAnswerer(
     const events = ctx as unknown as UserQuestionWaterfallContext
     return {
       kind: 'waterfall',
+      // Prepend: a composed Web client's remote forwarder registers first and
+      // parks the request until a browser answers, starving the terminal.
       register: owner => events.on('user-questions/request', (request, next) => {
         if (request.agent !== undefined && String(request.agent.id) !== owner.agentId) return next()
         return answerer.ask(request)
-      }),
+      }, { prepend: true }),
     }
   }
 
