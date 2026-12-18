@@ -193,6 +193,31 @@ const type = async (io, text) => {
   clearTooltip()
   await app.unmount(); io.term.dispose()
 }
+
+// A streaming projection replaces the goal object without restarting the
+// goal (#901). Two-digit rounds exercise the same narrow fit as 9s → 10s.
+{
+  const io = makeTerm(54, 18)
+  const { activateModernEmojiWidths } = await import('./lib/modern-widths.mjs')
+  activateModernEmojiWidths(io.term)
+  const goal = { id: 'live', revision: 1, objective: 'LIVE_GOAL ' + '验证'.repeat(24), phase: 'active', roundsStarted: 10, maxGoalRounds: 12 }
+  const channel = makeChannel({ goal })
+  const app = await mount(io, channel, false)
+  const stream = setInterval(() => {
+    channel.goal = { ...goal }
+    channel.emit()
+  }, 50)
+  try {
+    check('inline: the same goal keeps counting during streaming updates',
+      await settled(() => /active · 10\/12 · [1-9]\d*s/.test(io.screen())), io.screen())
+    check('inline: the ticking badge stays separated from the truncated goal',
+      /LIVE_GOAL .*… +● active · 10\/12/.test(io.screen()), io.screen())
+  } finally {
+    clearInterval(stream)
+    await app.unmount(); io.term.dispose()
+  }
+}
+
 // Footer dismissal is a Chat action, so exercise its real key route in both modes.
 for (const fullscreen of [false, true]) {
   const io = makeTerm(70, 24)
