@@ -1,7 +1,34 @@
+import { existsSync, statSync } from 'node:fs'
 import { win32 } from 'node:path'
 
-/** Windows runs a `.cmd`/`.bat` shim through `cmd.exe` (Node refuses to spawn one directly). */
+function isExistingFile(filePath: string): boolean {
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Windows runs `.cmd`/`.bat` shims through `cmd.exe` (Node refuses to spawn
+ * them directly) and `.ps1` shims either via a same-directory `.cmd`/`.bat`/`.exe`
+ * sibling or `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`.
+ */
 export function spawnCommand(file: string, args: readonly string[]): { file: string; args: string[]; verbatim: boolean } {
+  if (process.platform === 'win32' && /\.ps1$/iu.test(file)) {
+    const stem = file.slice(0, -4)
+    for (const ext of ['.cmd', '.bat'] as const) {
+      const sibling = `${stem}${ext}`
+      if (isExistingFile(sibling)) return spawnCommand(sibling, args)
+    }
+    const exeSibling = `${stem}.exe`
+    if (isExistingFile(exeSibling)) return { file: exeSibling, args: [...args], verbatim: false }
+    return {
+      file: 'powershell.exe',
+      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', win32.normalize(file), ...args],
+      verbatim: false,
+    }
+  }
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(file)) {
     // cross-spawn@7's escaping (MIT, André Cruz and contributors): backslashes and quotes for the
     // agent's own argv parsing, then carets for cmd.exe, twice for an npm `.bin` shim that re-parses `%*`.

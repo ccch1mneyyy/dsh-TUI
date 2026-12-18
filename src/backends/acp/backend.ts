@@ -2,15 +2,20 @@
  * A generic Agent Client Protocol backend: any agent that serves ACP over
  * stdio (`agy acp`, `opencode acp`, `gemini --experimental-acp`, …) becomes
  * an `AgentBackend` with the id `acp:<agent>` (the TUI registers presets as
- * `acp-<agent>`). Detection resolves the command and reads its version;
- * capabilities wait until use, and sign-in stays the agent's own.
+ * `acp-<agent>`). Detection resolves the command via the unified cross-platform
+ * discovery engine and reads its version; capabilities wait until use, and
+ * sign-in stays the agent's own.
  */
-import { execFile } from 'node:child_process'
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
 import type { AgentBackend, BackendDetection, BackendHost, OpenTarget } from '../../agent/backend.js'
 import type { AgentSession } from '../../agent/session.js'
-import { spawnCommand } from '../shared/spawn-command.js'
+import {
+  discoverExecutables,
+  mergeEnvOverrides,
+  normalizeEnv,
+  probeExecutableVersion,
+  readPackageVersion,
+  type LocatedExecutable,
+} from '../shared/cli-discovery.js'
 import { createAcpCatalog, type AcpCatalogContext, type AcpDiscovery } from './catalog.js'
 import { openAcpSession } from './session.js'
 import { acpSessionPrefs } from './prefs.js'
@@ -31,52 +36,61 @@ export interface AcpAgentSpec {
   readonly hint?: string
 }
 
+function mergeAcpEnv(host: BackendHost, spec: AcpAgentSpec): Record<string, string> {
+  const withHost = host.env === undefined ? normalizeEnv(process.env) : normalizeEnv(process.env, host.env)
+  return spec.env === undefined ? withHost : normalizeEnv(withHost, spec.env)
+}
+
+function launchEnvFor(host: BackendHost, spec: AcpAgentSpec): Readonly<Record<string, string | undefined>> | undefined {
+  if (host.env === undefined) return spec.env
+  return mergeEnvOverrides(host.env, spec.env)
+}
+
+function cleanOverride(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  const cleaned = process.platform === 'win32' ? trimmed.replace(/^"+|"+$/gu, '').trim() : trimmed
+  return cleaned === '' ? undefined : cleaned
+}
+
+/** Resolve the executable spawn would start with this cwd, env, and optional override. */
+function resolveAcpExecutable(
+  command: string,
+  cwd: string,
+  env: Record<string, string>,
+  executableOverride?: string,
+): LocatedExecutable | undefined {
+  const override = cleanOverride(executableOverride)
+  const candidates = discoverExecutables(command, {
+    cwd,
+    env,
+    ...(override === undefined ? {} : { executableOverride: override }),
+  })
+  if (override !== undefined) return candidates[0]
+  if (process.platform === 'win32') {
+    // Windows CreateProcess cannot execute raw JS scripts directly; require a
+    // spawnable .exe / .cmd / .bat / .ps1 (or an unwrapped .exe target).
+    return candidates.find(candidate => !candidate.isScript)
+  }
+  return candidates[0]
+}
+
+function fastPackageVersion(located: LocatedExecutable, versionArgs: readonly string[]): string | undefined {
+  if (versionArgs.length !== 1) return undefined
+  const isPackagedLauncher = /\.(?:cmd|bat|ps1)$/iu.test(located.executablePath)
+    || located.realPath !== located.executablePath
+    || located.source === 'volta'
+  if (!isPackagedLauncher) return undefined
+  return located.packageVersion ?? readPackageVersion(located.executablePath)
+}
+
 /** Headless Antigravity login before session/new can demand authentication. */
 export async function openAgyAuthentication(spec: AcpAgentSpec, host: BackendHost, signal?: AbortSignal): Promise<AgyAuthentication> {
   if (spec.key !== 'agy') throw new Error('This authentication entry is for the agy ACP agent')
-  const command = await which(spec.command, host.cwd, { ...process.env, ...spec.env }) ?? spec.command
-  return openAgyAuthenticationProcess({ command, args: spec.args, cwd: host.cwd, ...(spec.env ? { env: spec.env } : {}) }, host, signal)
-}
-
-/** The executable spawn would start with this cwd and env, or undefined. */
-function which(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  if (process.platform !== 'win32') {
-    // Walk PATH as the child's exec would: minimal installs may have no `which`,
-    // and relative or empty entries belong to the child's cwd. Plain joins leave
-    // symlink/.. components to the kernel, as exec does.
-    const base = isAbsolute(cwd) ? cwd : `${process.cwd()}/${cwd}`
-    const absolute = (path: string): string => isAbsolute(path) ? path : `${base}/${path}`
-    const candidates = command.includes('/') ? [absolute(command)]
-      : (env.PATH ?? '/usr/bin:/bin').split(':').map(directory => absolute(directory === '' ? command : `${directory}/${command}`))
-    return Promise.resolve(candidates.find(candidate => {
-      try {
-        accessSync(candidate, constants.X_OK)
-        return statSync(candidate).isFile()
-      } catch {
-        return false
-      }
-    }))
-  }
-  // A custom agent given by path is found where it says it is.
-  if (isAbsolute(command)) return Promise.resolve(existsSync(command) ? command : undefined)
-  return new Promise(resolve => {
-    execFile('where', [command], { cwd, env, timeout: 5000, windowsHide: true }, (error, stdout) => {
-      if (error) return resolve(undefined)
-      const paths = stdout.split(/\r?\n/u).map(line => line.trim()).filter(line => line !== '')
-      // `where` lists the extensionless npm shim first; only .exe/.cmd spawn.
-      resolve(paths.find(path => /\.(?:exe|cmd|bat)$/iu.test(path)) ?? paths[0])
-    })
-  })
-}
-
-function readVersion(executable: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  return new Promise(resolve => {
-    const { file, args: commandArgs, verbatim } = spawnCommand(executable, args)
-    execFile(file, commandArgs, { cwd, env, timeout: 10_000, killSignal: 'SIGKILL', windowsHide: true, windowsVerbatimArguments: verbatim }, (error, stdout) => {
-      if (error) return resolve(undefined)
-      resolve(/\d+\.\d+[\w.+-]*/u.exec(stdout)?.[0])
-    })
-  })
+  const env = mergeAcpEnv(host, spec)
+  const command = resolveAcpExecutable(spec.command, host.cwd, env, host.executableOverride)?.executablePath ?? spec.command
+  const launchEnv = launchEnvFor(host, spec)
+  return openAgyAuthenticationProcess({ command, args: spec.args, cwd: host.cwd, ...(launchEnv ? { env: launchEnv } : {}) }, host, signal)
 }
 
 /** A registered host id enables TUI startup; the headless factory keeps its
@@ -118,26 +132,106 @@ export function createAcpBackend(spec: AcpAgentSpec, hostId?: string): AgentBack
       const current = ++selection
       context = undefined
       detected = undefined
-      const env = { ...process.env, ...spec.env }
-      const resolved = await which(spec.command, host.cwd, env)
-      if (resolved === undefined) return { installed: false, ...(spec.hint ? { hint: spec.hint } : {}) }
-      const version = spec.versionArgs === undefined ? undefined : await readVersion(resolved, spec.versionArgs, host.cwd, env)
-      const launch = { command: resolved, args: spec.args, cwd: host.cwd, ...(spec.env ? { env: spec.env } : {}) }
+      // Yield once so callers observing the catalog while `detect()` is
+      // pending always see `context === undefined`, matching async lookup.
+      await Promise.resolve()
+      const env = mergeAcpEnv(host, spec)
+      const override = cleanOverride(host.executableOverride)
+      const located = resolveAcpExecutable(spec.command, host.cwd, env, override)
+      if (located === undefined) {
+        if (override !== undefined) {
+          return {
+            installed: false,
+            cliFound: false,
+            status: 'broken',
+            executablePath: override,
+            source: 'override',
+            offPath: false,
+            diagnostic: `Configured executable not found: ${override}`,
+            ...(spec.hint ? { hint: spec.hint } : {}),
+          }
+        }
+        return {
+          installed: false,
+          cliFound: false,
+          status: 'not-installed',
+          ...(spec.hint ? { hint: spec.hint } : {}),
+        }
+      }
+
+      const resolved = located.executablePath
+      let version: string | undefined
+
+      if (spec.versionArgs !== undefined) {
+        const fastVersion = fastPackageVersion(located, spec.versionArgs)
+        if (fastVersion !== undefined) {
+          version = fastVersion
+        } else {
+          const probe = await probeExecutableVersion(resolved, spec.versionArgs, {
+            cwd: host.cwd,
+            env,
+            timeoutMs: 10_000,
+            parse: stdout => /\d+\.\d+[\w.+-]*/u.exec(stdout)?.[0],
+          })
+          const failedExit = probe.exitCode !== undefined && probe.exitCode !== null && probe.exitCode !== 0
+          if (probe.failed === true || probe.timedOut === true || probe.errorCode !== undefined || failedExit) {
+            return {
+              installed: false,
+              cliFound: true,
+              status: 'broken',
+              executablePath: resolved,
+              source: located.source,
+              offPath: located.offPath,
+              ...(probe.diagnostic === undefined ? {} : { diagnostic: probe.diagnostic }),
+              ...(spec.hint ? { hint: spec.hint } : {}),
+            }
+          }
+          version = probe.version
+        }
+      }
+
+      const launchEnv = launchEnvFor(host, spec)
+      const launch = { command: resolved, args: spec.args, cwd: host.cwd, ...(launchEnv ? { env: launchEnv } : {}) }
       if (current === selection) {
         detected = { command: resolved, version }
         context = { launch, host, discovery: discovery(resolved, version) }
       }
-      return { installed: true, auth: 'unknown', loginInSession: true, ...(version === undefined ? {} : { version }) }
+      return {
+        installed: true,
+        cliFound: true,
+        status: 'ready',
+        executablePath: resolved,
+        source: located.source,
+        offPath: located.offPath,
+        auth: 'unknown',
+        loginInSession: true,
+        ...(version === undefined ? {} : { version }),
+      }
     },
     async open(target: OpenTarget, host: BackendHost): Promise<AgentSession> {
       const current = ++selection
       const cwd = target.kind === 'create' ? target.cwd : target.cwd ?? host.cwd
+      const env = mergeAcpEnv(host, spec)
       // A target can use a different cwd than detect; relative commands and
       // PATH entries must be resolved again for the process being opened.
-      const command = await which(spec.command, cwd, { ...process.env, ...spec.env }) ?? spec.command
-      const version = detected?.command === command ? detected.version
-        : spec.versionArgs === undefined ? undefined : await readVersion(command, spec.versionArgs, cwd, { ...process.env, ...spec.env })
-      const launch = { command, args: spec.args, cwd, ...(spec.env ? { env: spec.env } : {}) }
+      const located = resolveAcpExecutable(spec.command, cwd, env, host.executableOverride)
+      const command = located?.executablePath ?? cleanOverride(host.executableOverride) ?? spec.command
+      let version = detected?.command === command ? detected.version : undefined
+      if (detected?.command !== command && spec.versionArgs !== undefined) {
+        const fastVersion = located === undefined ? undefined : fastPackageVersion(located, spec.versionArgs)
+        if (fastVersion !== undefined) {
+          version = fastVersion
+        } else {
+          version = (await probeExecutableVersion(command, spec.versionArgs, {
+            cwd,
+            env,
+            timeoutMs: 10_000,
+            parse: stdout => /\d+\.\d+[\w.+-]*/u.exec(stdout)?.[0],
+          })).version
+        }
+      }
+      const launchEnv = launchEnvFor(host, spec)
+      const launch = { command, args: spec.args, cwd, ...(launchEnv ? { env: launchEnv } : {}) }
       const shared = discovery(command, version)
       const session = await openAcpSession(id, launch, target, host, spec.key, shared)
       // Startup consumers may already hold the catalog. A newer detect/open
