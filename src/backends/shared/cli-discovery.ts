@@ -1297,7 +1297,7 @@ export function discoverExecutables(command: string, options: LocateExecutableOp
     return found === undefined ? [] : [found]
   }
 
-  // 2. Configured environment variable (e.g. CLAUDE_CODE_EXECUTABLE, CODEX_EXECUTABLE).
+  // 2. Configured environment variable (e.g. a backend-specific *_EXECUTABLE override).
   if (options.envVar !== undefined && options.envVar !== '') {
     const configured = getEnvValue(env, options.envVar, platform)
     if (configured !== undefined && configured.trim() !== '') {

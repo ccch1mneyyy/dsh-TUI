@@ -69,7 +69,12 @@ export function KernelPicker({
   // Pane top padding (1) + divider (1) + title & bottom gap (2) + manage row + detail + pinned + HintLine (1).
   const frameRows = 5 + (hasManageRow ? 1 : 0) + detailRows + pinnedRows
   const listRows = useOverlayListRows(frameRows)
-  const heights = options.map(option => (subtitleOf(option) !== undefined ? 2 : 1))
+  const expandedHeights = options.map(option => (subtitleOf(option) !== undefined ? 2 : 1))
+  const expandedTotal = expandedHeights.reduce((sum, height) => sum + height, 0)
+  // 浮层垂直空间吃紧（例如启动页上方叠加 8–10 个内核）时自动切换 1 行紧凑模式，
+  // 让所有内置/可安装内核尽量同屏可见可点；仅在 1 行模式仍超限时才由 listWindow 截窗。
+  const compact = expandedTotal > listRows
+  const heights = compact ? options.map(() => 1) : expandedHeights
   const windowFocus = Math.min(Math.max(0, focusIndex), Math.max(0, options.length - 1))
   const { start, end } = listWindow(heights, windowFocus, listRows)
   const visible = options.slice(start, end)
@@ -93,22 +98,35 @@ export function KernelPicker({
               key={option.id}
               isFocused={focused}
               isSelected={option.current}
-              description={subtitle}
+              description={compact ? undefined : subtitle}
               showScrollUp={start > 0 && offset === 0}
               showScrollDown={end < options.length && offset === visible.length - 1}
               styled={false}
               onClick={onPick === undefined ? undefined : () => onPick(index)}
             >
-              <Text
-                // 不可选 = 变暗（**始终**变暗，焦点落上来也只是多一个 ❯ 指针，
-                // 不把「这一行选不了」这件事照亮成可选的假象）。
-                dimColor={!option.selectable}
-                color={option.current ? 'success' : focused && option.selectable ? 'suggestion' : undefined}
-                bold={focused && option.selectable}
-                wrap="truncate-end"
-              >
-                {label}
-              </Text>
+              {compact ? (
+                <Box flexShrink={0}>
+                  <Text
+                    dimColor={!option.selectable}
+                    color={option.current ? 'success' : focused && option.selectable ? 'suggestion' : undefined}
+                    bold={focused && option.selectable}
+                    wrap="truncate-end"
+                  >
+                    {label}
+                  </Text>
+                </Box>
+              ) : (
+                <Text
+                  // 不可选 = 变暗（**始终**变暗，焦点落上来也只是多一个 ❯ 指针，
+                  // 不把「这一行选不了」这件事照亮成可选的假象）。
+                  dimColor={!option.selectable}
+                  color={option.current ? 'success' : focused && option.selectable ? 'suggestion' : undefined}
+                  bold={focused && option.selectable}
+                  wrap="truncate-end"
+                >
+                  {label}
+                </Text>
+              )}
               {option.custom === true && (
                 <Text dimColor wrap="truncate-end">
                   [{t('kernel-badge-custom')}]
@@ -122,6 +140,11 @@ export function KernelPicker({
               {option.readiness === 'needs-login' && (
                 <Text color="warning" wrap="truncate-end">
                   {t(option.noteKey === 'kernel-login-in-session' ? 'kernel-status-needs-login' : 'kernel-login-in-session')}
+                </Text>
+              )}
+              {compact && subtitle !== undefined && (
+                <Text dimColor wrap="truncate-end">
+                  · {subtitle}
                 </Text>
               )}
             </ListItem>

@@ -2958,6 +2958,7 @@ const dict = {
   'kernel-status-ready': { zh: '已就绪', en: 'Ready' },
   'kernel-status-needs-login': { zh: '未登录（启动后 /login）', en: 'Not signed in (/login after start)' },
   'kernel-badge-custom': { zh: '自定义', en: 'custom' },
+  'kernel-corner-acp-count': { zh: '{{count}} 个后端', en: '{{count}} backends' },
   'kernel-acp-capability-hint': { zh: 'ACP 协议：支持流式输出、diff 审批、串行排队与 /login；暂不支持团队、轨迹与本地回退', en: 'ACP: streaming, diff approvals, serial queue & /login; teams, trace & local rewind unavailable' },
   'kernel-manage-custom-acp': { zh: '管理自定义 ACP 后端 (m)', en: 'Manage custom ACP backends (m)' },
   'kernel-picker-hint-manage': { zh: 'Enter 确认 · m 管理自定义 ACP · Esc 退出', en: 'Enter to confirm · m manage custom ACP · Esc to close' },

@@ -107,29 +107,30 @@ export function CommandSuggestions({
         const commandIndex = startIndex + offset
         const isSelected = command.name === commands[selectedIndex]?.name
         const isHeld = commandIndex >= holdStart
-        // 名字比名字列还宽时（长 spec、长 bundle 名、acp:* 消歧别名）至少留一格分隔；
-        // 把实际占用的名字列宽算进 rowBudget，保证 argumentHint / tag / description
-        // 总宽绝不超过 `usable`（避免负空间引起幽灵空行）。
         const padAfter = Math.max(1, nameWidth - stringWidth(command.name))
         const actualNameCols = stringWidth(command.name) + padAfter
-        // 行预算：内容宽 − 前导空格 1 − 指针列 2 − 实际名字列。
-        const rowBudget = Math.max(0, usable - 3 - actualNameCols)
+        // 行预算：内容宽 − 前导空格 1 − 指针列 2 − 名字列（保持右 │ 前 ≥1 列留白）。
+        // 含 argumentHint / tag 时按实际名字列夹紧，避免长名 + 提示在窄屏出现负空间幽灵空行；
+        // 无 hint/tag 的超宽命令名保留原始 nameWidth 预算，由行尾 wrap="truncate" 收口。
+        const rowBudget = Math.max(0, usable - 3 - nameWidth)
         const cleanHint = command.argumentHint?.replace(/[\r\n]+/gu, ' ').trim() ?? ''
         const rawHintText = cleanHint !== '' ? `${cleanHint} ` : ''
-        const hintText = rawHintText === '' || rowBudget === 0
+        const rawTagText = command.tag ? `[${command.tag}] ` : ''
+        const hasPrefix = rawHintText !== '' || rawTagText !== ''
+        const effectiveBudget = hasPrefix ? Math.max(0, usable - 3 - actualNameCols) : rowBudget
+        const hintText = rawHintText === '' || effectiveBudget === 0
           ? ''
-          : stringWidth(rawHintText) <= rowBudget
+          : stringWidth(rawHintText) <= effectiveBudget
             ? rawHintText
-            : rowBudget >= 1 ? truncateToWidth(rawHintText, rowBudget - 1) + '…' : ''
+            : effectiveBudget >= 1 ? truncateToWidth(rawHintText, effectiveBudget - 1) + '…' : ''
         const hintWidth = stringWidth(hintText)
-        const budgetAfterHint = Math.max(0, rowBudget - hintWidth)
+        const budgetAfterHint = Math.max(0, effectiveBudget - hintWidth)
         // tag = 宿主命令/技能的 `input.hint`（如 `/goal` 的
         // `[<objective>|clear|edit <objective>|pause|resume]`，52 列），可能比整行
         // 预算还长。它必须先吃预算并**截断**：行内容一旦超过 `usable`，flex 行就
         // 出现负空间——两侧 `│` 被压到亚 1 列宽，`measure-text` 的
         // `ceil(1 / 0.98) = 2` 会把整行量成两行，屏幕上就是该行后面多出一条幽灵
         // 空行（启动页 72 列的卡片里 `/goal` 实测如此）。
-        const rawTagText = command.tag ? `[${command.tag}] ` : ''
         const tagText = rawTagText === '' || budgetAfterHint === 0
           ? ''
           : stringWidth(rawTagText) <= budgetAfterHint
