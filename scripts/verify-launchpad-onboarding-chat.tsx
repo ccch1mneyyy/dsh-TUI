@@ -291,7 +291,7 @@ function makeChannel(over: Record<string, unknown> = {}) {
     channel.version = (channel.version as number) + 1
     for (const fn of listeners) fn()
   }
-  return { channel, notifications, calls }
+  return { channel, notifications, calls, bump }
 }
 
 interface Flags {
@@ -308,7 +308,7 @@ async function mountChat(flags: Flags, over: Record<string, unknown> = {}, chatP
   const stdout = new FakeStdout(term)
   stdout.isTTY = flags.stdoutIsTTY ?? true
   const stdin = new FakeStdin()
-  const { channel, notifications, calls } = makeChannel(over)
+  const { channel, notifications, calls, bump } = makeChannel(over)
   const node = (
     <ThemeProvider theme="dark">
       {/* 与真机同构：根是整屏尺寸（Chat 的每个整屏 early-return 都按整屏排版）。 */}
@@ -355,7 +355,7 @@ async function mountChat(flags: Flags, over: Record<string, unknown> = {}, chatP
     stdin.write(`\u001b[<0;${cell.col};${cell.row}M\u001b[<0;${cell.col};${cell.row}m`)
     await settle(() => stdout.frames.length > before, { timeoutMs: 400 })
   }
-  return { term, stdout, stdin, channel, notifications, calls, screen, send, type, click, unmount: async () => { await instance.unmount() } }
+  return { term, stdout, stdin, channel, notifications, calls, bump, screen, send, type, click, unmount: async () => { await instance.unmount() } }
 }
 
 const LAUNCHPAD_MARK = '说点什么，或输入 /' + ' 看命令…'
@@ -1466,6 +1466,29 @@ for (const fullscreen of [false, true]) {
     await settled(() => chat2calls.includes('resume:s1') && !chat.screen().includes('说点什么')),
     JSON.stringify(chat2calls))
   await chat.unmount()
+}
+{
+  // 占位会话不提供名册订阅；接管只更新一次 channel，之后名册独立通知。
+  const listeners = new Set<() => void>()
+  const history = [{ id: 's2', title: '稍后到达', current: false, updatedAt: 2 }]
+  let rows: typeof history = []
+  const chat = await mountChat({ launchpadOnBoot: true }, {
+    ready: false,
+    agentViewRows: () => rows,
+    subscribeAgentView(this: { ready: boolean }, fn: () => void) {
+      if (this.ready) listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+  })
+  check('Q2c 占位会话先画出启动页', await settled(() => chat.screen().includes(LAUNCHPAD_MARK)))
+  chat.channel.ready = true
+  chat.bump()
+  check('Q2d 接管后订阅真实会话名册', await settled(() => listeners.size === 1))
+  rows = history
+  for (const fn of listeners) fn()
+  check('Q2e 仅名册更新就显示继续入口', await settled(() => chat.screen().includes('继续「稍后到达」')))
+  await chat.unmount()
+  check('Q2f 卸载后释放名册订阅', listeners.size === 0)
 }
 {
   // 条件位①：有后台任务在跑 → 第四格是「后台任务」，Enter 打开任务面板
