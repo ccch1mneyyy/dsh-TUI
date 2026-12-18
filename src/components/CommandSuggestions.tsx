@@ -112,8 +112,9 @@ export function CommandSuggestions({
         // 总宽绝不超过 `usable`（避免负空间引起幽灵空行）。
         const padAfter = Math.max(1, nameWidth - stringWidth(command.name))
         const actualNameCols = stringWidth(command.name) + padAfter
-        // 行预算：内容宽 − 前导空格 1 − 指针列 2 − 实际名字列。
-        const rowBudget = Math.max(0, usable - 3 - actualNameCols)
+        // 行预算：SuggestionCard 内框宽 = columns - 2 = usable + 2，
+        // 扣行首空格 1 + 指针列 2 + 实际名字列后剩余 usable - 1 - actualNameCols。
+        const rowBudget = Math.max(0, usable - 1 - actualNameCols)
         const cleanHint = command.argumentHint?.replace(/[\r\n]+/gu, ' ').trim() ?? ''
         const rawHintText = cleanHint !== '' ? `${cleanHint} ` : ''
         const hintText = rawHintText === '' || rowBudget === 0

@@ -2853,16 +2853,21 @@ await checkPaletteCardGeometry(60, '窄终端（cardWidth = columns - 4）')
   const firstGlyph = (row: number) => firstGlyphCell(s.term, row, COLS)
   /** 对照基准：右下角第一行 TUI 版本号。 */
   const tuiCell = cellAtText(s.term, lines, tuiRow, 'dsh-tui v' + VERSION)
-  /** 铭牌行号：按模型的顺序推导，不写死位置（P0 §1.2：新增后端不得让这里变红）。
-   *  名字只在**推导出的那一行**上校验：manifest 并不要求短名互不为子串，全局
-   *  findIndex 找子串会被排在 Claude 之前、短名又含 "Claude" 的新后端抢先命中，
-   *  S1/S2/S3 便拿它的行当 Claude 的行而假红（PR #1380 review）。 */
-  const plateRows = probing.map((option, index) => (
-    tuiRow >= 0 && lines[tuiRow + 1 + index]?.includes(option.shortLabel) ? tuiRow + 1 + index : -1
+  /** 铭牌行号：按模型的顺序推导（多个非当前 ACP 后端折叠成末尾 1 行 ACP 摘要，
+   *  保持右下角铭牌紧凑且不写死位置，P0 §1.2）。 */
+  const nonCurrentAcps = probing.filter(option => option.acp === true && !option.current)
+  const expectedCornerRows: readonly { id: string; needle: string }[] = [
+    ...probing
+      .filter(option => !(nonCurrentAcps.length >= 2 && option.acp === true && !option.current))
+      .map(option => ({ id: option.id, needle: option.shortLabel })),
+    ...(nonCurrentAcps.length >= 2 ? [{ id: '__acp-summary__', needle: 'ACP \u00b7 ' }] : []),
+  ]
+  const plateRows = expectedCornerRows.map((rowSpec, index) => (
+    tuiRow >= 0 && lines[tuiRow + 1 + index]?.includes(rowSpec.needle) ? tuiRow + 1 + index : -1
   ))
   /** 内核 id → 铭牌行号（按 ID 取项，不按位置也不按子串）。 */
   const plateRowOf = (id: string): number => {
-    const index = probing.findIndex(option => option.id === id)
+    const index = expectedCornerRows.findIndex(rowSpec => rowSpec.id === id)
     return index < 0 ? -1 : plateRows[index]!
   }
   /** 行内某段文字首字符的单元格（1 起，与 findCell 同口径）。 */
@@ -2873,12 +2878,11 @@ await checkPaletteCardGeometry(60, '窄终端（cardWidth = columns - 4）')
   }
   const dshRow = plateRowOf('dsh')
   const claudeRow = plateRowOf('claude')
-  check('S1 内核区排在 TUI 版本之下，一行一个内核：当前行打 ▸ 且带版本串',
+  check('S1 内核区排在 TUI 版本之下，非当前 ACP 折叠为 1 行摘要：当前行打 ▸ 且带版本串',
     tuiRow >= 0 && plateRows.every((row, index) => row === tuiRow + 1 + index)
       && lines[tuiRow + 1]!.includes('dsh-core v0.2.0-rc.2')
-      // 内核区正好这么多行：紧邻的下一行不得再是任何内核的铭牌。少了这条，上面
-      // 那句只证明「每行写的是它自己」，多画一行照样通过。
-      && !probing.some(option => (lines[tuiRow + 1 + probing.length] ?? '').includes(option.shortLabel)),
+      // 内核区正好这么多行：紧邻的下一行不得再是任何内核的铭牌。
+      && !probing.some(option => (lines[tuiRow + 1 + expectedCornerRows.length] ?? '').includes(option.shortLabel)),
     `tui=${tuiRow} plate=${JSON.stringify(plateRows)} ${JSON.stringify(lines[tuiRow + 1]?.trimEnd())}`)
   const dshFg = fgKeyOf(firstGlyph(dshRow))
   const claudeFg = fgKeyOf(firstGlyph(claudeRow))
@@ -2973,8 +2977,10 @@ await checkPaletteCardGeometry(60, '窄终端（cardWidth = columns - 4）')
       await settled(() => s4.screen().includes(CLAUDE_LABEL + ' · claude-code v2.0.1')), s4.screen().slice(-160))
     const lines4 = viewportLines(s4.term)
     const tui4 = lines4.findIndex(l => l.includes('dsh-tui v' + VERSION))
-    // 按 ID 定位 Claude 那一行，不用全屏找 "Claude" 子串（理由见 S1）。
-    const claude4 = tui4 + 1 + ready.findIndex(option => option.id === 'claude')
+    // 按折叠后的底栏行序定位 Claude 那一行，不用全屏找 "Claude" 子串（理由见 S1）。
+    const readyNonCurrentAcps = ready.filter(option => option.acp === true && !option.current)
+    const readyCornerEntries = ready.filter(option => !(readyNonCurrentAcps.length >= 2 && option.acp === true && !option.current))
+    const claude4 = tui4 + 1 + readyCornerEntries.findIndex(option => option.id === 'claude')
     const claude4Fg = fgKeyOf(firstGlyphCell(s4.term, claude4, COLS))
     // 底栏只管「现在跑的是它」：可选择的内核行**照样** dim（可选性由选择器那一行
     // 表达——picker 里只有不可选行才变暗，两条不同的口径各测各的）。

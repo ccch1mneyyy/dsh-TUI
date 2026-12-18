@@ -862,12 +862,31 @@ export function Launchpad({
   // 「内核 · DSH」那个 chip 同源）：这一格与左下角的 `工作目录:分支` 共用底边，
   // 全名（DeepSeek Harness · … = 40 列）在窄终端里会把左边的目录铭牌挤掉。
   // 选择器那一屏有地方，仍用全名（label）。
-  const kernelRows = (kernels ?? []).map(option => {
-    const { noteKey: _loginNote, ...rest } = option
-    const subtitle = kernelSubtitle(rest, key => t(key))
-    const name = option.shortLabel
-    return { id: option.id, current: option.current, label: subtitle === undefined ? name : name + ' \u00b7 ' + subtitle }
-  })
+  // 多个非当前 ACP 后端折叠成 1 行精简摘要，避免右下角铭牌膨胀成 9–12 行高墙
+  // 挤掉启动页 Tips 与上方浮层（/help、/kernel）空间；当前激活的 ACP 始终单行高亮。
+  const kernelRows = (() => {
+    const all = kernels ?? []
+    const nonCurrentAcps = all.filter(option => option.acp === true && !option.current)
+    const collapseAcps = nonCurrentAcps.length >= 2
+    const rowsOut: { id: string; current: boolean; label: string }[] = []
+    for (const option of all) {
+      if (collapseAcps && option.acp === true && !option.current) continue
+      const { noteKey: _loginNote, ...rest } = option
+      const subtitle = kernelSubtitle(rest, key => t(key))
+      const name = option.shortLabel
+      rowsOut.push({ id: option.id, current: option.current, label: subtitle === undefined ? name : name + ' \u00b7 ' + subtitle })
+    }
+    if (collapseAcps) {
+      const readyAcps = nonCurrentAcps.filter(option => option.selectable)
+      const summary = readyAcps.length > 0
+        ? (nonCurrentAcps.length > 1
+            ? `${readyAcps[0]!.shortLabel} +${nonCurrentAcps.length - 1}`
+            : readyAcps[0]!.shortLabel)
+        : t('kernel-corner-acp-count', { count: nonCurrentAcps.length })
+      rowsOut.push({ id: '__acp-summary__', current: false, label: `ACP \u00b7 ${summary}` })
+    }
+    return rowsOut
+  })()
   /** 内核区进不进焦点环：画得出来**且**接了回调（可点才需要键盘等价操作）。 */
   const kernelCornerFocusable = kernelRows.length > 0 && onKernelPick !== undefined
   const cardWidth = Math.max(24, Math.min(columns - 4, 72))

@@ -156,6 +156,7 @@ const COUNTED_CLI_VERSION = '2.1.287'
   mkdirSync(dshHome, { recursive: true })
   // Keep separators native so POSIX can reach the same parser fixture.
   writeFileSync(cliPath, `"%dp0%${join(...PACKAGE_ENTRY)}" %*\n`)
+  if (!win) chmodSync(cliPath, 0o755)
   // An explicit, versionless CLI must still be reported by its path.
   const versionlessPath = join(root, win ? 'claude-versionless.exe' : 'claude-versionless')
   if (win) copyFileSync(join(systemRoot, 'System32', 'where.exe'), versionlessPath)
