@@ -53,6 +53,7 @@ export function foldAgentMessage(views: AgentMessageView[], next: AgentMessageVi
   views[index] = {
     ...current,
     state: next.state,
+    firstObservedAt: current.firstObservedAt ?? current.observedAt,
     observedAt: next.observedAt,
     ...(next.text === '' ? {} : { text: next.text }),
   }

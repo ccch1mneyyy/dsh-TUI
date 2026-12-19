@@ -223,6 +223,54 @@ console.log('--- S1: fold interleave + key uniqueness ---')
   const m1Idx = leaves.findIndex(l => l.kind === 'agent-message' && (l as { message: { messageId: string } }).message.messageId === 'm1')
   check('S1 消息落在 text 与 tool 之间', textIdx >= 0 && m1Idx === textIdx + 1 && toolIdx === m1Idx + 1, JSON.stringify(kinds))
   check('S1 尾部消息在最后', kinds[kinds.length - 1] === 'agent-message', JSON.stringify(kinds))
+  // Receipt updates keep their slot; newly observed messages can arrive out
+  // of order, including between live lines, without a second history read.
+  const live = makeSubagent({ outputEvents: [
+    { kind: 'text', text: 'first', at: NOW - 4_000 },
+    { kind: 'text', text: 'last', at: NOW - 2_000 },
+  ] })
+  const feed = [
+    msg({ messageId: 'm1', observedAt: NOW, state: 'delivered' }),
+    msg({ messageId: 'tail', observedAt: NOW - 3_000 }),
+    msg({ messageId: 'tie', observedAt: NOW - 30_000 }),
+    msg({ messageId: 'early', observedAt: NOW - 40_000 }),
+  ]
+  const rows = foldMod.mergeLiveWindow(leaves as never, live as never, true, feed as never, NOW - 40_000)
+  const order = rows.map(row => row.kind === 'live' ? row.line.text : row.key)
+  check('S1 晚到消息按时间插入历史和实时尾部，回执不移动原行',
+    order.join(',') === 'am-early,a1,am-m1,am-tie,c1,first,am-tail,last', JSON.stringify(order))
+  const reloaded: typeof leaves = []
+  foldTranscriptLeaves(events as never, reloaded as never, feed as never)
+  check('S1 重新加载按时间插入乱序消息', reloaded.map(row => row.key).join(',') === 'am-early,a1,am-tie,c1,am-tail,am-m1')
+  const { foldAgentMessage, MAX_AGENT_MESSAGES } = await import('../src/agent/messages.js')
+  const observations: import('../src/components/messages/agentTeam.js').AgentMessageView[] = []
+  const record = (messageId: string, observedAt: number, state: 'issued' | 'refused' | 'delivered' = 'issued') =>
+    foldAgentMessage(observations, { messageId, via: 'parent-mediated', text: state === 'issued' ? messageId : '', state, observedAt })
+  const page = historyPage(events) as never
+  const newest = () => foldMod.foldNewestPage('child', page, observations).leaves
+  const timeline = (history: ReturnType<typeof newest>) => foldMod.mergeLiveWindow(history, live as never, true, observations)
+    .map(row => row.kind === 'live' ? row.line.text : row.key).join(',')
+  const emptyFeedPage = newest()
+  record('A', NOW - 30_000)
+  const withA = newest()
+  record('B', NOW - 30_000)
+  check('S1 已加载与晚到的同时间消息保持流内顺序，先于同时间的工具',
+    timeline(withA) === 'a1,am-A,am-B,c1,first,last' && timeline(withA) === timeline(newest()), timeline(withA))
+  record('B', NOW - 1_000, 'refused')
+  record('A', NOW, 'delivered')
+  check('S1 逆序回执刷新状态而不把新消息移到实时输出之后',
+    timeline(emptyFeedPage) === 'a1,am-A,am-B,c1,first,last' && timeline(emptyFeedPage) === timeline(newest()), timeline(emptyFeedPage))
+  record('C', NOW - 3_000)
+  check('S1 重载也按首次观察时间与实时行交错', timeline(newest()) === 'a1,am-A,am-B,c1,first,am-C,last', timeline(newest()))
+  // The bounded feed can forget the original timestamp while the page
+  // still knows it. Replaying a receipt twice must not relocate the row.
+  for (let i = 0; i < MAX_AGENT_MESSAGES; i++) record(`filler-${i}`, NOW + i)
+  const indexOfA = () => timeline(withA).split(',').indexOf('am-A')
+  check('S1 淘汰的消息不从历史复活', indexOfA() === -1)
+  record('A', NOW, 'delivered')
+  const replayed = indexOfA()
+  record('A', NOW, 'delivered')
+  check('S1 重放已淘汰消息的回执复用原历史位置', replayed === 1 && indexOfA() === replayed, `${replayed} → ${indexOfA()}`)
   // repeated anchors keep unique render keys
   const repeated = uniqueRenderKeys([
     { kind: 'text', key: 'a1', text: 'x' },
@@ -290,6 +338,31 @@ console.log('--- S2: scene renders history + header ---')
       }))
     },
   )
+  // A single assistant anchor can span multiple pages and tools. Inserting
+  // a late message before repeated keys used to leave ghost copies behind.
+  const text = (time: number, text: string) => ev('assistant.message', { anchor: 'x', time, blocks: [{ type: 'text', text }] })
+  const tool = (time: number, callId: string) => ev('tool.call', { callId, time, name: 'Read', argsJson: '{}' })
+  const recent = historyPage([text(20, 'rowBBB'), tool(23, 'V'), text(30, 'rowCCC')], { hasOlder: true, skippedFromStart: 2 })
+  const older = historyPage([text(10, 'rowAAA'), tool(15, 'U')])
+  const paged = (feed: typeof messages) => React.createElement(AgentTranscriptScene, {
+    subagent: makeSubagent({ status: 'running' }), source: { kind: 'chat', returnFocus: 'prompt' }, onExit: () => {},
+    loadTranscript: async (_id: string, window?: unknown) => window ? older : recent, messages: feed,
+  })
+  await withTerminal(() => paged([]), async frame => {
+    check('S2 跨页重复锚点：最新页可见', await settled(() => frame.screen().includes('rowCCC')))
+    frame.stdin.write('o')
+    check('S2 跨页重复锚点：更早页可见', await settled(() => frame.screen().includes('rowAAA')))
+    const feed: typeof messages = []
+    for (const observedAt of [12, 11]) {
+      const label = `late-${observedAt}`
+      feed.push(msg({ messageId: label, text: label, observedAt }))
+      frame.rerender(paged(feed.slice()))
+      const visible = await settled(() => frame.screen().includes(label))
+      const screen = frame.screen()
+      check(`S2 跨页插入 ${label} 不重影`, visible && ['rowAAA', 'rowBBB', 'rowCCC', label].every(s => screen.split(s).length === 2),
+        screen.match(/row[A-C]+|late-\d+/g)?.join(','))
+    }
+  }, 100, 48)
   // history read failure → unavailable, not empty
   await withTerminal(
     () => React.createElement(AgentTranscriptScene, {

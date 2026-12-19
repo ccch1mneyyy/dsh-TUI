@@ -35,6 +35,7 @@ export function createContextBookkeeping(
     channel.pending = [...channel.pending, {
       id: message.id,
       ...(message.generated ? { generated: true as const } : {}),
+      ...(message.relayGeneration === undefined ? {} : { relayGeneration: message.relayGeneration }),
       text: message.text,
       images: message.images ?? [],
       placement,

@@ -731,6 +731,8 @@ export interface PendingMessage {
   id: string
   /** Re-queue without consuming the parent composer's staged draft. */
   generated?: true
+  /** An addressed relay is only valid in the binding that chose its child. */
+  relayGeneration?: number
   text: string
   images: readonly ComposerImageRef[]
   placement: 'steer' | 'followup'
@@ -827,7 +829,10 @@ export interface AgentMessageView {
   /** Back-reference to the fact this view came from: a parent tool call id,
    *  a durable session seq, or a prompt receipt's message id. */
   readonly sourceRef?: string
+  /** Time of the latest accepted observation, including receipts. */
   readonly observedAt: number
+  /** Original transcript position once a receipt refreshes observedAt. */
+  readonly firstObservedAt?: number
   /** The parent session the observation rode; absent when unknown. */
   readonly parentSessionId?: string
 }

@@ -486,6 +486,7 @@ export function createCoreChannel(
             status: sub.status,
           }))),
           submit: async (input: AgentMessageSubmitInput): Promise<AgentMessageSubmitResult> => {
+            if (binding.session !== session) return { ok: false, reason: 'parent-unavailable' }
             const text = input.text.trim()
             if (text === '') return { ok: false, reason: 'failed', message: 'empty text' }
             const name = input.targetName !== undefined && input.targetName.trim() !== '' ? input.targetName.trim() : input.targetId
@@ -493,7 +494,7 @@ export function createCoreChannel(
             const envelope = tool === undefined ? t('agent-message-envelope', { name, id: input.targetId, text }) : t('agent-message-native-envelope', { tool, name, id: input.targetId, text })
             const intentId = `agent-message-${(agentMessageIntents += 1)}`
             // The relay belongs to the child composer, not the staged chat draft.
-            const accepted = await inputDelivery.deliverGeneratedText(envelope, 'followup', 'keep-draft')
+            const accepted = await inputDelivery.deliverGeneratedText(envelope, 'followup', 'initial')
             return accepted ? { ok: true, intentId, state: 'issued' } : { ok: false, reason: 'failed' }
           },
           messages: () => activity.agentMessages(),

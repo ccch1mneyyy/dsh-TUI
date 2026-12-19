@@ -33,13 +33,13 @@ export interface InputConvergence {
 type InputActions = Pick<ChannelState, 'submit' | 'steer' | 'removePending' | 'cancel' | 'interruptAndDeliver' | 'interruptAndDock' | 'deliverDocked' | 'swapDockedForDraft' | 'holdInputs'>
 
 export function createInputActions(
-  getState: () => Pick<ChannelState, 'agentId' | 'pending' | 'cancelPending' | 'emit' | 'notify' | 'backendCapabilities' | 'status'>,
+  getState: () => Pick<ChannelState, 'agentId' | 'agentBindingGeneration' | 'pending' | 'cancelPending' | 'emit' | 'notify' | 'backendCapabilities' | 'status'>,
   getSession: () => AgentSession,
   owner: { assertActive(): void },
   input: InputConvergence,
   composer: { includeLegacyImageRefs(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[] },
   dispatchUserText: (text: string, placement: 'steer' | 'followup', images?: readonly ComposerImageRef[], attach?: never, contexts?: readonly AttachedContext[]) => void,
-  deliverGeneratedText: (text: string, placement: 'followup') => Promise<boolean>,
+  deliverGeneratedText: (text: string, placement: 'followup', relay?: 'retry') => Promise<boolean>,
   runLocalCommand: (command: string, includeInContext: boolean) => Promise<void>,
   /** Move the used session to the front of the `/resume` MRU (DSH session
    *  history); a backend whose sessions that list cannot open passes a no-op. */
@@ -53,9 +53,31 @@ export function createInputActions(
   },
   retireSerialAttachment?: (id: string) => void,
 ): InputActions {
-  const redeliver = (entry: Pick<PendingMessage, 'text' | 'images' | 'contexts' | 'generated'>): void => {
-    if (entry.generated) void deliverGeneratedText(entry.text, 'followup')
+  const redeliver = (entry: Pick<PendingMessage, 'text' | 'images' | 'contexts' | 'generated' | 'relayGeneration'>): void => {
+    if (entry.generated) void deliverGeneratedText(entry.text, 'followup', entry.relayGeneration === undefined ? undefined : 'retry')
     else dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
+  }
+  // Both Enter and Ctrl+Enter drain the dock. Ordinary drafts can travel
+  // across sessions, but the child address in an old relay cannot.
+  const takeDocked = (state: ReturnType<typeof getState>, warnPending: boolean): PendingMessage[] => {
+    const ready: PendingMessage[] = []
+    let waiting = 0
+    const kept = state.pending.filter(item => {
+      if (!item.docked) return true
+      if (item.relayGeneration !== undefined && item.relayGeneration !== state.agentBindingGeneration) return true
+      if (input.provisionalDockIds?.includes(item.id)) {
+        waiting += 1
+        return true
+      }
+      ready.push(item)
+      return false
+    })
+    if (ready.length > 0) {
+      state.pending = kept
+      state.emit()
+    }
+    if (warnPending && waiting > 0) state.notify(t('input-dock-confirming', { n: waiting }), { color: 'warning', timeoutMs: 4000 })
+    return ready
   }
   const actions = {
     submit(text, images = []) {
@@ -355,24 +377,11 @@ export function createInputActions(
     deliverDocked(): number {
       owner.assertActive()
       const state = getState()
-      const held = (id: string): boolean => input.provisionalDockIds?.includes(id) === true
-      const docked = state.pending.filter(item => item.docked === true)
-      if (docked.length === 0) return 0
-      // The session ended: nothing would run them, and a refused send would
-      // lose them. They stay docked for the next session.
       if (state.status === 'disposed') {
-        state.notify(t('input-dock-session-disposed'), { color: 'warning', timeoutMs: 6000 })
+        if (state.pending.some(item => item.docked)) state.notify(t('input-dock-session-disposed'), { color: 'warning', timeoutMs: 6000 })
         return 0
       }
-      // Provisional rows are always the newest dock batches, so the confirmed
-      // remainder is a FIFO prefix; holding the tail never reorders anyone.
-      const ready = docked.filter(item => !held(item.id))
-      if (ready.length < docked.length) {
-        state.notify(t('input-dock-confirming', { n: docked.length - ready.length }), { color: 'warning', timeoutMs: 4000 })
-      }
-      if (ready.length === 0) return 0
-      state.pending = state.pending.filter(item => item.docked !== true || held(item.id))
-      state.emit()
+      const ready = takeDocked(state, true)
       for (const entry of ready) {
         touch(state.agentId)
         redeliver(entry)
@@ -466,8 +475,9 @@ export function createInputActions(
           : {
               text: input.text.trim(), images: [...(input.images ?? [])], contexts: input.contexts, pendingId: input.pendingId,
               generated: input.pendingId === undefined ? undefined : pending.get(input.pendingId)?.generated,
+              relayGeneration: input.pendingId === undefined ? undefined : pending.get(input.pendingId)?.relayGeneration,
             })
-        .filter(input => input.text !== '')
+        .filter(input => input.text !== '' && (input.relayGeneration === undefined || input.relayGeneration === state.agentBindingGeneration))
       if (queued.length === 0) return 0
       // An `interrupt` cancel drops the parked copies (their discard events
       // retire the preview), then each message is re-queued as a fresh
@@ -524,12 +534,7 @@ export function createInputActions(
         // of the given inputs, since docked rows are the oldest texts (FIFO).
         // Rows still awaiting their receipt stay parked for the verdict:
         // their backend copies may still run.
-        const heldHere = (id: string): boolean => input.provisionalDockIds?.includes(id) === true
-        const docked = state.pending.filter(item => item.docked === true && !heldHere(item.id))
-        if (docked.length > 0) {
-          state.pending = state.pending.filter(item => item.docked !== true || heldHere(item.id))
-          state.emit()
-        }
+        const docked = takeDocked(state, false)
         // On a targeted backend the confirmed dock already owns the
         // withdrawn inputs. A racing claim removed its row and cannot be
         // re-sent from the composer's older snapshot.

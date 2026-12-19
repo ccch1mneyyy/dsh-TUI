@@ -16,9 +16,9 @@ import { ARGS_PREVIEW_LIMIT, preview, RESULT_PREVIEW_LIMIT } from '../../channel
  *  degrades to), text and tool cards — the vocabulary the shared leaf
  *  renderers paint, so a child row reads exactly like a main one. */
 export type TranscriptLeaf =
-  | { kind: 'thinking'; key: string; text: string }
-  | { kind: 'thinking-unavailable'; key: string; tokens: number | undefined }
-  | { kind: 'text'; key: string; text: string }
+  | { kind: 'thinking'; key: string; at: number; text: string }
+  | { kind: 'thinking-unavailable'; key: string; at: number; tokens: number | undefined }
+  | { kind: 'text'; key: string; at: number; text: string }
   | { kind: 'tool'; key: string; tool: ToolRow }
   | { kind: 'agent-message'; key: string; message: AgentMessageView }
 
@@ -56,6 +56,22 @@ function applyToolResult(tool: ToolRow, event: ToolResultEvent): void {
   }
 }
 
+const messageTime = (message: AgentMessageView): number => message.firstObservedAt ?? message.observedAt
+
+/** Only sort the selected feed (at most one channel window), never the
+ *  transcript: replay can deliver an older observation after a newer one. */
+function messageFlusher(into: (TranscriptLeaf | LiveLeaf)[], own: AgentMessageView[]) {
+  own.sort((a, b) => messageTime(a) - messageTime(b))
+  let next = 0
+  return (before: number): void => {
+    while (next < own.length && messageTime(own[next]!) <= before) {
+      const message = own[next]!
+      into.push({ kind: 'agent-message', key: `am-${message.messageId}`, message })
+      next += 1
+    }
+  }
+}
+
 /** Fold one history page's lane events into leaf rows (oldest first;
  *  `into` may already hold the older pages' rows). A tool result whose
  *  call is not on this page goes to `page.orphans` (or is dropped without
@@ -63,8 +79,8 @@ function applyToolResult(tool: ToolRow, event: ToolResultEvent): void {
  *  of one API message join (the store splits a message into per-block
  *  entries sharing the anchor).
  *
- *  `messages` (the agent↔agent feed for THIS child, newest last) is
- *  interleaved by observedAt: each is flushed as an `agent-message` leaf
+ *  `messages` (the agent↔agent feed for THIS child) is
+ *  interleaved by first observation: each is flushed as an `agent-message` leaf
  *  before the first event observed at/after it. Only the messages that
  *  fall inside this page's span are placed (see TranscriptPagePlacement),
  *  so loading an older page never repeats one. Returns the lower bound of
@@ -73,15 +89,8 @@ export function foldTranscriptLeaves(events: readonly AgentEvent[], into: Transc
   const start = events.find(event => eventTime(event) !== undefined)
   const from = page.olderPagesRemain === true && start !== undefined ? eventTime(start)! : Number.NEGATIVE_INFINITY
   const until = page.before ?? Number.POSITIVE_INFINITY
-  const own = messages.filter(message => message.observedAt >= from && message.observedAt < until)
-  let next = 0
-  const flushMessages = (before: number): void => {
-    while (next < own.length && own[next]!.observedAt <= before) {
-      const message = own[next]!
-      into.push({ kind: 'agent-message', key: `am-${message.messageId}`, message })
-      next += 1
-    }
-  }
+  const own = messages.filter(message => messageTime(message) >= from && messageTime(message) < until)
+  const flushMessages = messageFlusher(into, own)
   for (const event of events) {
     const at = eventTime(event)
     if (at !== undefined) flushMessages(at)
@@ -116,17 +125,17 @@ export function foldTranscriptLeaves(events: readonly AgentEvent[], into: Transc
         if (block.type === 'reasoning') {
           const last = into.at(-1)
           if (last !== undefined && last.kind === 'thinking' && last.key === event.anchor) last.text = last.text === '' ? block.text ?? '' : `${last.text}\n${block.text ?? ''}`
-          else into.push({ kind: 'thinking', key: event.anchor, text: block.text ?? '' })
+          else into.push({ kind: 'thinking', at: event.time, key: event.anchor, text: block.text ?? '' })
           continue
         }
         if (block.type === 'reasoning-tokens' || block.type === 'reasoning-signature') {
-          into.push({ kind: 'thinking-unavailable', key: `${event.anchor}:ua`, tokens: block.type === 'reasoning-tokens' && Number.isFinite(Number(block.text)) ? Number(block.text) : undefined })
+          into.push({ kind: 'thinking-unavailable', at: event.time, key: `${event.anchor}:ua`, tokens: block.type === 'reasoning-tokens' && Number.isFinite(Number(block.text)) ? Number(block.text) : undefined })
           continue
         }
         if (block.type === 'text') {
           const last = into.at(-1)
           if (last !== undefined && last.kind === 'text' && last.key === event.anchor) last.text = `${last.text}\n${block.text ?? ''}`
-          else into.push({ kind: 'text', key: event.anchor, text: block.text ?? '' })
+          else into.push({ kind: 'text', at: event.time, key: event.anchor, text: block.text ?? '' })
         }
       }
     }
@@ -210,11 +219,15 @@ export type LiveLeaf = { kind: 'live'; line: SubagentOutputLine }
  *  dropped for its key. The first occurrence keeps its key, later ones are
  *  copied. */
 export function uniqueRenderKeys(leaves: readonly TranscriptLeaf[]): TranscriptLeaf[] {
+  // A page we prepend to may already contain keys such as x#2. Reserve
+  // them before assigning suffixes to repeated anchors on the older page.
   const seen = new Map<string, number>()
+  for (const leaf of leaves) seen.set(leaf.key, 0)
   return leaves.map(leaf => {
-    const n = seen.get(leaf.key) ?? 0
-    seen.set(leaf.key, n + 1)
-    return n === 0 ? leaf : { ...leaf, key: `${leaf.key}#${n + 1}` }
+    let n = seen.get(leaf.key)! + 1
+    while (n > 1 && seen.has(`${leaf.key}#${n}`)) n += 1
+    seen.set(leaf.key, n)
+    return n === 1 ? leaf : { ...leaf, key: `${leaf.key}#${n}` }
   })
 }
 
@@ -239,7 +252,7 @@ export function prependOlderLeaves(fresh: readonly TranscriptLeaf[], current: re
   ) {
     // Same-kind boundary blocks of one message: one continuous block the
     // page slice cut — the older text precedes, the order it was written in.
-    head = [{ ...first, text: `${last.text}\n${first.text}` }, ...current.slice(1)]
+    head = [{ ...first, at: last.at, text: `${last.text}\n${first.text}` }, ...current.slice(1)]
     older = fresh.slice(0, -1)
   }
   return uniqueRenderKeys([...older, ...head])
@@ -257,24 +270,34 @@ export function mergeLiveWindow(
   leaves: readonly TranscriptLeaf[], subagent: SubagentState, hasHistory: boolean,
   messages?: readonly AgentMessageView[], messagesFrom = Number.NEGATIVE_INFINITY,
 ): (TranscriptLeaf | LiveLeaf)[] {
-  // The page fixes row positions, not receipts. Use the bounded live feed
-  // in those slots (never resurrect evicted rows), then append observations
-  // in the loaded span. No extra history read or copy when a receipt changes.
-  const pending = new Map<string, AgentMessageView>()
-  for (const message of messages ?? []) pending.set(message.messageId, message)
-  const rows: (TranscriptLeaf | LiveLeaf)[] = []
+  // Merge the whole bounded feed in one stable pass: a tie can straddle
+  // the page load, and even a page's last message may follow a live line.
+  const current = new Map<string, AgentMessageView>()
+  for (const message of messages ?? []) current.set(message.messageId, message)
+  const seen = new Set<string>()
   for (const leaf of leaves) {
-    if (leaf.kind !== 'agent-message' || messages === undefined) {
-      rows.push(leaf)
+    if (leaf.kind === 'agent-message') {
+      // The window can forget a timestamp on eviction. A replayed receipt
+      // keeps the page's original position; an absent one stays evicted.
+      const message = current.get(leaf.message.messageId)
+      const firstObservedAt = messageTime(leaf.message)
+      if (message !== undefined && messageTime(message) !== firstObservedAt) {
+        current.set(message.messageId, { ...message, firstObservedAt })
+      }
       continue
     }
-    const message = pending.get(leaf.message.messageId)
-    if (message === undefined) continue
-    rows.push({ ...leaf, message })
-    pending.delete(message.messageId)
+    if (!hasHistory || subagent.outputEvents.length === 0 || (leaf.kind !== 'text' && leaf.kind !== 'thinking')) continue
+    for (const line of leaf.text.split('\n')) if (line.trim() !== '') seen.add(capLike(line))
   }
-  for (const message of pending.values()) {
-    if (message.observedAt >= messagesFrom) rows.push({ kind: 'agent-message', key: `am-${message.messageId}`, message })
+  const rows: (TranscriptLeaf | LiveLeaf)[] = []
+  const flushMessages = messageFlusher(rows, [...current.values()].filter(message => messageTime(message) >= messagesFrom))
+  for (const leaf of leaves) {
+    if (leaf.kind === 'agent-message') {
+      if (messages === undefined) rows.push(leaf)
+      continue
+    }
+    flushMessages(leaf.kind === 'tool' ? leaf.tool.startedAt : leaf.at)
+    rows.push(leaf)
   }
   subagent.toolCalls.forEach((call, callIndex) => {
     let at = -1
@@ -297,6 +320,7 @@ export function mergeLiveWindow(
       }
       return
     }
+    flushMessages(call.startedAt)
     rows.push({ kind: 'tool', key: call.id ?? `live-call-${callIndex}`, tool: {
       callId: call.id ?? call.name,
       name: call.name,
@@ -308,19 +332,12 @@ export function mergeLiveWindow(
       ...(call.error !== undefined ? { errorText: call.error } : {}),
     } })
   })
-  if (!hasHistory) {
-    for (const line of subagent.outputEvents) rows.push({ kind: 'live', line })
-    return rows
-  }
-  const seen = new Set<string>()
-  for (const leaf of leaves) {
-    if (leaf.kind !== 'text' && leaf.kind !== 'thinking') continue
-    for (const line of leaf.text.split('\n')) if (line.trim() !== '') seen.add(capLike(line))
-  }
   for (const line of subagent.outputEvents) {
-    if (line.text.trim() !== '' && seen.has(capLike(line.text))) continue
+    if (hasHistory && line.text.trim() !== '' && seen.has(capLike(line.text))) continue
+    flushMessages(line.at)
     rows.push({ kind: 'live', line })
   }
+  flushMessages(Number.POSITIVE_INFINITY)
   return rows
 }
 

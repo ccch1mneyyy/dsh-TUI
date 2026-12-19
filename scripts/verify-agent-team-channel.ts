@@ -30,6 +30,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { AgentEvent } from '../src/agent/events.js'
+import type { AgentSession } from '../src/agent/session.js'
 
 const home = mkdtempSync(join(tmpdir(), 'dsh-tui-agent-team-channel-'))
 process.env.HOME = home
@@ -288,14 +290,14 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 {
   const ctx = { on: () => () => undefined, get: () => undefined, logger: { warn: () => undefined } } as never
   const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek', activity: false }
-  const makeSession = (withCapability: boolean) => {
+  const makeSession = (withCapability: boolean, sessionId = 'cs1') => {
     const state = {
       accepted: true,
       submits: [] as { text: string; placement: string; blocks: readonly unknown[] }[],
-      listeners: new Set<(batch: readonly unknown[], meta: unknown) => void>(),
+      listeners: new Set<Parameters<AgentSession['subscribe']>[0]>(),
     }
-    const session = {
-      ref: { backendId: 'claude', sessionId: 'cs1' },
+    const session: AgentSession = {
+      ref: { backendId: 'claude', sessionId },
       cwd: '/tmp',
       status: 'running' as const,
       capabilities: {
@@ -306,11 +308,12 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
         } } : {}),
       },
       history: async () => [],
-      subscribe(listener: (batch: readonly unknown[], meta: unknown) => void) {
+      subscribe(listener) {
         state.listeners.add(listener)
         return () => { state.listeners.delete(listener) }
       },
-      submit(input: { text: string; blocks: readonly unknown[] }, placement: string) {
+      submit(input, placement) {
+        assert.ok(input.blocks)
         state.submits.push({ text: input.text, placement, blocks: input.blocks })
         return Promise.resolve({ accepted: state.accepted, dropped: !state.accepted })
       },
@@ -318,7 +321,7 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
       cancel: async () => ({ stillQueued: [], outcome: 'confirmed' as const }),
       dispose: async () => {},
     }
-    const push = (event: unknown): void => {
+    const push = (event: AgentEvent): void => {
       for (const listener of [...state.listeners]) listener([event], { replay: false, wake: 'sync' })
     }
     return { session, state, push }
@@ -326,14 +329,15 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
   // Without the capability: no message member at all (the composer hides).
   const bare = makeSession(false)
-  const bareChannel = createChannel(ctx, bare.session as never, launchOptions)
+  const bareChannel = createChannel(ctx, bare.session, launchOptions)
   const bareMount = mountChannelUi(ctx, bareChannel, undefined, 'new')
   check('D0 no session capability = no message control', bareChannel.subagentControl.message === undefined && bareMount.channel.subagentControl.message === undefined)
   bareMount.dispose()
 
   // With it: the parent-mediated control over the ordinary submit pipeline.
-  const med = makeSession(true)
-  const channel = createChannel(ctx, med.session as never, launchOptions)
+  const med = makeSession(true, 'cs-parent')
+  const replacement = makeSession(true, 'cs-replacement')
+  const channel = createChannel(ctx, med.session, { ...launchOptions, openSession: async () => replacement.session })
   const mount = mountChannelUi(ctx, channel, undefined, 'new')
   const { message, history } = mount.channel.subagentControl
   check('D1a history remains available alongside messaging', (await history?.('toolu_1'))?.events.length === 0)
@@ -384,6 +388,26 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
     channel.deliverDocked() === 1 && await settled(() => channel.pending.some(item =>
       item.id !== issued.id && item.text === issued.text && item.docked && item.orphaned))
     && med.state.submits[6]?.blocks.length === 1 && channel.attachedContexts.length === 1, channel.pending)
+  // A projected message control can outlive a session adoption. It must not
+  // use the old child target to relay into the replacement parent session.
+  check('D13 /new replaces the parent session', await channel.newSession() === true && channel.sessionRef.sessionId === 'cs-replacement')
+  const stale = await message!.submit({ targetId: 'toolu_1', targetName: 'Scan the repo', text: 'stale relay', delivery: 'queue' })
+  check('D14 a retained message control refuses after parent adoption', !stale.ok && stale.reason === 'parent-unavailable', stale)
+  check('D15 a stale control does not submit to the replacement parent', replacement.state.submits.length === 0, replacement.state.submits)
+  // Explicit dock sends and Ctrl+Enter can both sweep held input from the
+  // previous parent. Keep the addressed envelope editable, not retargeted.
+  const held = channel.pending.find(item => item.text === issued.text)!
+  channel.holdInputs(['ordinary held draft'])
+  const sent = channel.deliverDocked()
+  await settled(() => replacement.state.submits.some(item => item.text === 'ordinary held draft'))
+  check('D16 only ordinary held input travels to the new session', sent === 1
+    && replacement.state.submits.length === 1 && replacement.state.submits[0]!.text === 'ordinary held draft', replacement.state.submits)
+  channel.interruptAndDeliver(['interrupting draft'])
+  check('D17 an interrupt leaves the old relay available for editing', await settled(() =>
+    replacement.state.submits[1]?.text === 'interrupting draft') && channel.removePending(held.id), replacement.state.submits)
+  const fresh = await mount.channel.subagentControl.message!.submit({ targetId: 'toolu_2', text: 'fresh relay', delivery: 'queue' })
+  check('D18 the replacement control can still relay', fresh.ok && replacement.state.submits.length === 3
+    && replacement.state.submits[2]!.text.includes('fresh relay'), replacement.state.submits)
   mount.dispose()
 }
 

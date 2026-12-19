@@ -59,7 +59,7 @@ export interface UserTextOrigin {
   readonly generated?: true
   /** Only the initial relay has a caller retaining the draft on refusal.
    *  Once accepted, any later drop or dock retry belongs to the channel. */
-  readonly onRefusal?: 'keep-draft'
+  readonly relay?: 'initial' | 'retry'
 }
 
 /** Input FIFO, staged attachments and decision notice timers share one lifetime. */
@@ -195,7 +195,7 @@ export function createInputDelivery(
    * user's next submit), and with no fs surface the text's `@` tokens (plan
    * titles quote paths) never resolve into file attachments.
    */
-  const captureGeneratedOrigin = (onRefusal: UserTextOrigin['onRefusal']): UserTextOrigin => ({
+  const captureGeneratedOrigin = (relay: UserTextOrigin['relay']): UserTextOrigin => ({
     session: binding.session,
     agentId: state().agentId,
     generation: state().agentBindingGeneration,
@@ -207,7 +207,7 @@ export function createInputDelivery(
     selection: undefined,
     attachedContexts: [],
     generated: true,
-    onRefusal,
+    relay,
   })
 
   /**
@@ -271,7 +271,10 @@ export function createInputDelivery(
     // the message is claimed or discarded. Serial-concurrency sessions always
     // queue as followups (no mid-turn steer).
     const effectivePlacement: PendingMessage['placement'] = origin.session.inputConcurrency === 'serial' ? 'followup' : placement
-    trackPending({ id: message.id, text, images, contexts: origin.attachedContexts, generated: origin.generated }, effectivePlacement)
+    trackPending({
+      id: message.id, text, images, contexts: origin.attachedContexts, generated: origin.generated,
+      relayGeneration: origin.relay === undefined ? undefined : origin.generation,
+    }, effectivePlacement)
     try {
       // The message id IS the clientMessageId every ledger above keys on; the
       // DSH session delivers this exact message (steer/followup).
@@ -292,7 +295,7 @@ export function createInputDelivery(
       }
       // Capture the startup backstop before submit can await a session change.
       const starting = origin.session.status === 'starting'
-      const canDock = origin.onRefusal !== 'keep-draft'
+      const canDock = origin.relay !== 'initial'
       const useSerialQueue = serialQueue !== undefined
         && origin.session.inputConcurrency === 'serial'
         && origin.session.status !== 'disposed'
@@ -516,9 +519,9 @@ export function createInputDelivery(
    *   or the send failed (each already notified on the way).
    */
   const deliverGeneratedText = (
-    text: string, placement: PendingMessage['placement'], onRefusal?: UserTextOrigin['onRefusal'],
+    text: string, placement: PendingMessage['placement'], relay?: UserTextOrigin['relay'],
   ): Promise<boolean> => {
-    const origin = captureGeneratedOrigin(onRefusal)
+    const origin = captureGeneratedOrigin(relay)
     dispatched += 1
     inFlight.push(text)
     const run = inputChain.then(() => runUserTextDecision(text, placement, [], origin))

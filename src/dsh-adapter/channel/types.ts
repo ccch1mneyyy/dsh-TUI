@@ -144,6 +144,7 @@ export type FileSuggestionFs = {
 export interface PendingTrackInput {
   readonly id: string
   readonly generated?: true
+  readonly relayGeneration?: number
   readonly text: string
   readonly images?: readonly ComposerImageRef[]
   readonly contexts?: readonly AttachedContext[]
