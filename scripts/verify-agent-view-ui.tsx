@@ -243,6 +243,11 @@ console.log('--- S1: fold interleave + key uniqueness ---')
   const mixed = foldMod.mergeLiveWindow(leaves as never, { ...live, toolCalls: [liveTool] } as never, true, feed as never)
     .map(row => row.kind === 'live' ? row.line.text : row.key)
   check('S1 实时工具前的消息不越过更早的输出行', mixed.slice(-4).join(',') === 'first,am-tail,read,last', mixed.join(','))
+  const later = { kind: 'text', key: 'later', text: 'persisted', at: NOW - 2_200 }
+  const overlap = (messages: typeof feed) => foldMod.mergeLiveWindow([later] as never, { ...live, toolCalls: [liveTool] } as never, true, messages as never)
+    .map(row => row.kind === 'live' ? row.line.text : row.key)
+  check('S1 历史末行不让消息越过更早的实时输出或工具', overlap([feed[1]!]).join(',') === 'first,am-tail,read,later,last')
+  check('S1 没有子代理消息时保留原来的历史与实时尾部边界', overlap([]).join(',') === 'later,first,read,last')
   const reloaded: typeof leaves = []
   foldTranscriptLeaves(events as never, reloaded as never, feed as never)
   check('S1 重新加载按时间插入乱序消息', reloaded.map(row => row.key).join(',') === 'am-early,a1,am-tie,c1,am-tail,am-m1')
@@ -525,6 +530,27 @@ console.log('--- S4: esc layering + queue/steer ---')
       frame.stdin.write('\r')
       check('S4 失败保留草稿', await settled(() => failLog.length === 1 && frame.screen().includes('draft stays')), 'log=' + JSON.stringify(failLog))
       check('S4 失败 notice 稳定理由 + 草稿保留说明', frame.screen().includes(t('agent-message-target-not-resumable')) && frame.screen().includes(t('agent-message-draft-retained')))
+    },
+  )
+  const uncertainLog: Array<Record<string, unknown>> = []
+  await withTerminal(
+    () => React.createElement(AgentTranscriptScene, {
+      subagent: makeSubagent(), source: { kind: 'chat', returnFocus: 'prompt' }, onExit: () => {},
+      compose: { control: makeControl(uncertainLog, { fail: true, reason: 'unconfirmed' }), target: { agentId: 'agent-child-0001', name: 'helper' } } as never,
+    }),
+    async frame => {
+      frame.stdin.write('uncertain draft')
+      await settled(() => frame.screen().includes('uncertain draft'))
+      frame.stdin.write('\r')
+      check('S4 未确认的转发保留草稿并提示核对父会话', await settled(() =>
+        frame.screen().includes('uncertain draft') && frame.screen().includes(t('agent-message-unconfirmed'))))
+      frame.stdin.write('\r\x1b[13;5u')
+      await new Promise(resolve => setImmediate(resolve))
+      frame.stdin.write(' edited')
+      await settled(() => frame.screen().includes('uncertain draft edited'))
+      frame.stdin.write('\r')
+      check('S4 未确认时连续回车不能重发原文，编辑后可发送', await settled(() =>
+        uncertainLog.length === 2 && uncertainLog[1]?.text === 'uncertain draft edited'), JSON.stringify(uncertainLog))
     },
   )
   // no composer → Esc exits immediately

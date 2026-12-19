@@ -89,7 +89,7 @@ agy 已打开会话中的 `/login` 可列出声明的登录方法，并通过主
 | `dsh-tui update` · `doctor` · `safe` | 一键对齐版本 · 环境体检 · 只读诊断与救援 profile |
 | `dsh-tui migrate [agent]` | 只读导入 Claude Code / Codex / OMP / zcode / Grok Build 对话 |
 | `/model` `/kernel` `/resume` `/team` `/settings` | 模型与推理强度 · 切内核 · 统一会话管理 · Agent Teams · 设置 |
-| `Ctrl+A` → `v` | 查看选中的子代理，支持消息的会话可在此发送。转发等待确认时，`Ctrl+Enter` 会保留父会话草稿，确认后可重试。「已发出」不代表子代理已收到。切换会话后，批量发送会跳过旧转发。按 ↑ 选中，再按 Enter 取回编辑。 |
+| `Ctrl+A` → `v` | 查看选中的子代理，支持消息的会话可在此发送。`Ctrl+Enter` 在转发等待确认时保留父会话草稿，已接受的转发留在父会话队列中。投递未确认时，请先核对父会话；回车不会重发未修改的子代理草稿。「已发出」不代表子代理已收到。切换会话后，批量发送会跳过旧转发。按 ↑ 选中，再按 Enter 取回编辑。 |
 | `Ctrl+B` · `Ctrl+O` · `Ctrl+R` · `Esc×2` · `?` | 侧栏面板 · 展开详情 · 项目历史搜索 · 时间回溯 · 全部快捷键 |
 
 完整命令、Mermaid / LaTeX / Kitty 与 Sixel 图像渲染（无图形协议时对话缩略图自动回退为彩色半块字符）、通知与鼠标交互见 [交互与命令](docs/interaction.md) · [使用说明](docs/user-guide.md)。

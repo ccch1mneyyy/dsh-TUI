@@ -496,6 +496,7 @@ export function createCoreChannel(
             const intentId = `agent-message-${(agentMessageIntents += 1)}`
             // The relay belongs to the child composer, not the staged chat draft.
             const accepted = await inputDelivery.deliverGeneratedText(envelope, 'followup', 'initial')
+            if (accepted === 'unconfirmed') return { ok: false, reason: 'unconfirmed' }
             return accepted ? { ok: true, intentId, state: 'issued' } : { ok: false, reason: 'failed' }
           },
           messages: () => activity.agentMessages(),
@@ -588,7 +589,7 @@ export function createCoreChannel(
           // title never reads as a `!` shell route, the chat draft's staged
           // attachments stay for the user's own next submit, and the result is
           // the real admission (a cancelled or refused message is not posted).
-          return inputDelivery.deliverGeneratedText(text, state.working ? 'steer' : 'followup')
+          return inputDelivery.deliverGeneratedText(text, state.working ? 'steer' : 'followup').then(result => result === true)
         },
       })
     },

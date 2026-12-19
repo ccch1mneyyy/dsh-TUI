@@ -21,6 +21,7 @@ type ComposerNoticeKey =
   | 'agent-message-unauthorized'
   | 'agent-message-delivery-unavailable'
   | 'agent-message-dispatch-failed'
+  | 'agent-message-unconfirmed'
   | 'agent-message-parent-interrupted'
 
 /** The control's stable failure reason → the notice word. */
@@ -32,6 +33,7 @@ const NOTICE_OF_REASON: Readonly<Record<Extract<AgentMessageSubmitResult, { ok: 
   unauthorized: 'agent-message-unauthorized',
   'delivery-unavailable': 'agent-message-delivery-unavailable',
   cancelled: 'agent-message-parent-interrupted',
+  unconfirmed: 'agent-message-unconfirmed',
   failed: 'agent-message-dispatch-failed',
 }
 
@@ -40,6 +42,7 @@ interface ComposerState {
   sending: boolean
   sent: { intentId: string; state: AgentMessageState } | null
   notice: ComposerNoticeKey | null
+  unconfirmed?: string
 }
 
 /** A question or approval temporarily unmounts the scene. The active view
@@ -134,8 +137,11 @@ export function nextCodePoint(text: string, caret: number): number {
  */
 export function AgentMessageComposer({ target, control, editor, messages, focused, onBlur, keyHandlerRef }: AgentMessageComposerProps): React.ReactNode {
   const store = React.useMemo(() => editor ?? createAgentMessageDraft(), [editor, target.agentId])
-  const { draft: { text, caret }, sending, sent, notice } = React.useSyncExternalStore(store.subscribe, store.get)
-  const setDraft = (draft: ComposerState['draft']): void => store.update({ draft })
+  const { draft: { text, caret }, sending, sent, notice, unconfirmed } = React.useSyncExternalStore(store.subscribe, store.get)
+  const blocked = !sending && unconfirmed !== undefined && text.trim() === unconfirmed
+  const setDraft = (draft: ComposerState['draft']): void => {
+    store.update({ draft, ...(draft.text !== store.get().draft.text ? { notice: null } : {}) })
+  }
 
   // The display name: the unique name, the stable id when ambiguous, or the
   // short id when the backend reports no name at all.
@@ -149,8 +155,9 @@ export function AgentMessageComposer({ target, control, editor, messages, focuse
   }, [messages, sent])
 
   const submit = async (delivery: 'queue' | 'steer'): Promise<void> => {
-    const { draft, sending } = store.get()
-    if (target.name === undefined || sending || draft.text.trim() === '') return
+    const { draft, sending, unconfirmed } = store.get()
+    const text = draft.text.trim()
+    if (target.name === undefined || sending || text === '' || text === unconfirmed) return
     store.update({ sending: true, notice: null })
     let outcome: AgentMessageSubmitResult
     try {
@@ -161,12 +168,19 @@ export function AgentMessageComposer({ target, control, editor, messages, focuse
       return
     }
     if (!outcome.ok) {
-      store.update({ sending: false, notice: NOTICE_OF_REASON[outcome.reason] })
+      // A lost acknowledgement may hide a running parent turn. Fence only
+      // that text, not edits made while the submit was in flight.
+      store.update({
+        sending: false,
+        notice: NOTICE_OF_REASON[outcome.reason],
+        ...(outcome.reason === 'unconfirmed' ? { unconfirmed: text } : {}),
+      })
       return
     }
     // Text typed while the submit was in flight stays in the box.
     store.update({
       sending: false,
+      unconfirmed: undefined,
       sent: { intentId: outcome.intentId, state: outcome.state },
       ...(store.get().draft.text === draft.text ? { draft: { text: '', caret: 0 } } : {}),
     })
@@ -215,10 +229,7 @@ export function AgentMessageComposer({ target, control, editor, messages, focuse
       return true
     }
     if (input !== '' && key.ctrl !== true && key.meta !== true) {
-      store.update({
-        draft: { text: current.text.slice(0, current.caret) + input + current.text.slice(current.caret), caret: current.caret + input.length },
-        notice: null,
-      })
+      setDraft({ text: current.text.slice(0, current.caret) + input + current.text.slice(current.caret), caret: current.caret + input.length })
       return true
     }
     return false
@@ -245,7 +256,7 @@ export function AgentMessageComposer({ target, control, editor, messages, focuse
         <InputCaret active={focused}>{text.slice(caret, afterCaret) || ' '}</InputCaret>
         <Text>{text.slice(afterCaret)}</Text>
       </Box>
-      {notice !== null && (
+      {!blocked && notice !== null && (
         <Text color="error">{`${t(notice)} · ${t('agent-message-draft-retained')}`}</Text>
       )}
       {latestIntentState !== undefined && sent !== null && (
@@ -255,12 +266,14 @@ export function AgentMessageComposer({ target, control, editor, messages, focuse
           {latestIntentState === 'queued' && <Text dimColor>{` · ${t('agent-message-inbox-note')}`}</Text>}
         </Text>
       )}
-      <Text dimColor>
-        {sending ? t('agent-message-sending')
-          : target.name === undefined ? t('agent-message-hint-nameless')
-          : control.steer ? t('agent-message-hint-queue-steer')
-          : t('agent-message-hint-queue')}
-      </Text>
+      {blocked ? <Text color="warning">{t('agent-message-unconfirmed')}</Text> : (
+        <Text dimColor>
+          {sending ? t('agent-message-sending')
+            : target.name === undefined ? t('agent-message-hint-nameless')
+            : control.steer ? t('agent-message-hint-queue-steer')
+            : t('agent-message-hint-queue')}
+        </Text>
+      )}
     </Box>
   )
 }

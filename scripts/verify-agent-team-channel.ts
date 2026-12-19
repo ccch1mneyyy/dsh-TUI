@@ -314,6 +314,8 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   const makeSession = (withCapability: boolean, sessionId = 'cs1') => {
     const state = {
       accepted: true as boolean | Promise<boolean>,
+      dropped: true,
+      cancels: [] as string[],
       submits: [] as { text: string; placement: string; blocks: readonly unknown[] }[],
       listeners: new Set<Parameters<AgentSession['subscribe']>[0]>(),
     }
@@ -337,10 +339,13 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
         assert.ok(input.blocks)
         state.submits.push({ text: input.text, placement, blocks: input.blocks })
         const accepted = await state.accepted
-        return { accepted, dropped: !accepted }
+        return { accepted, ...(!accepted && state.dropped ? { dropped: true } : {}) }
       },
 
-      cancel: async () => ({ stillQueued: [], outcome: 'confirmed' as const }),
+      async cancel(cause) {
+        state.cancels.push(cause)
+        return { stillQueued: [], outcome: 'confirmed' as const }
+      },
       dispose: async () => {},
     }
     const push = (event: AgentEvent): void => {
@@ -398,11 +403,11 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   check('D10 only the next chat submission takes the staged context', await settled(() =>
     channel.attachedContexts.length === 0 && JSON.stringify(med.state.submits[3]?.blocks ?? []).includes('parent draft only')))
   channel.attachContext({ source: 'panel', sourceId: 'job-2', title: 'Job', content: 'next parent draft' })
-  const relay = channel.pending[0]!
-  channel.interruptAndDeliver([{ pendingId: relay.id, text: relay.text }, 'next chat input'])
-  check('D11 re-queued relay does not take the interrupting draft’s context', await settled(() =>
-    med.state.submits[4]?.text === relay.text && med.state.submits[4].blocks.length === 1
-    && JSON.stringify(med.state.submits[5]?.blocks ?? []).includes('next parent draft')), med.state.submits.slice(4))
+  const queued = channel.pending.map(item => ({ pendingId: item.id, text: item.text }))
+  channel.interruptAndDeliver([...queued, 'next chat input'])
+  check('D11 Ctrl+Enter keeps the accepted relay queue intact and sends only the new parent draft', await settled(() =>
+    med.state.submits.at(-1)?.text === 'next chat input') && med.state.cancels[0] === 'user'
+    && med.state.submits.length === 5 && JSON.stringify(med.state.submits[4]?.blocks).includes('next parent draft'), med.state.submits.slice(4))
   // Once accepted, the child no longer has the draft. A later drop and a
   // refused dock retry must both preserve the one remaining copy.
   const issued = channel.pending.find(item => item.text.endsWith('ping'))!
@@ -412,7 +417,7 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   check('D12 a dropped, previously issued relay survives a refused dock retry',
     channel.deliverDocked() === 1 && await settled(() => channel.pending.some(item =>
       item.id !== issued.id && item.text === issued.text && item.docked && item.orphaned))
-    && med.state.submits[6]?.blocks.length === 1 && channel.attachedContexts.length === 1, channel.pending)
+    && med.state.submits[5]?.blocks.length === 1 && channel.attachedContexts.length === 1, channel.pending)
   // A projected message control can outlive a session adoption. It must not
   // use the old child target to relay into the replacement parent session.
   check('D13 /new replaces the parent session', await channel.newSession() === true && channel.sessionRef.sessionId === 'cs-replacement')
@@ -484,7 +489,29 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   check('D22 a confirmed interrupt cannot give the parent a second copy before relay admission',
     dock.deliverDocked() === 0 && !dock.removePending(id) && !dock.swapDockedForDraft(id, { text: 'other' }))
   admission.resolve(true)
-  check('D23 an accepted relay remains editable after the interrupt', (await sending).ok && dock.removePending(id))
+  check('D23 an interrupt before backend registration cannot offer a second send on acceptance',
+    (await sending).ok && dock.pending[0]?.id === id && !dock.pending[0].docked && dock.deliverDocked() === 0)
+  docking.push({ type: 'pending.changed', items: [], claimed: [id] })
+  check('D24 the backend claim retires the only preview', dock.pending.length === 0 && docking.state.submits.length === 1)
+  // A lost turn/start response is not proof that the parent never ran it.
+  docking.state.accepted = false
+  docking.state.dropped = false
+  const uncertain = await dock.subagentControl.message!.submit({ targetId: 'child', text: 'unconfirmed', delivery: 'queue' })
+  check('D25 a negative result without a known drop is not a definite refusal',
+    !uncertain.ok && uncertain.reason === 'unconfirmed' && dock.pending.length === 0, uncertain)
+  docking.state.accepted = true
+  dock.submit('ordinary input')
+  assert.ok((await dock.subagentControl.message!.submit({ targetId: 'child', text: 'retry', delivery: 'queue' })).ok)
+  docking.push({ type: 'pending.changed', items: [], dropped: [dock.pending[1]!.id] })
+  const retry = Promise.withResolvers<boolean>()
+  docking.state.accepted = retry.promise
+  assert.equal(dock.deliverDocked(), 1)
+  assert.ok(await settled(() => dock.pending.length === 2))
+  const count = dock.interruptAndDock()
+  retry.resolve(true)
+  await flush()
+  check('D26 an interrupt docks ordinary input but not a relay retry waiting for admission',
+    count === 1 && dock.pending[0]?.docked && !dock.pending[1]?.docked && dock.pending[1]?.text.endsWith('retry'), dock.pending)
   dock.releaseContributions()
 }
 

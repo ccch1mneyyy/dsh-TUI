@@ -225,7 +225,10 @@ export function createInputActions(
       const abortTurn = !input.cancelInFlight
       const retraction = session.capabilities.pendingRetraction
       const targeted = retraction?.interrupt !== undefined
-      const shouldDock = (item: PendingMessage): boolean => item.docked !== true && (only === undefined || only.has(item.id))
+      // An interrupt can snapshot the backend queue before a reconnecting
+      // submit registers the relay. Only a later drop can park that copy.
+      const shouldDock = (item: PendingMessage): boolean => item.docked !== true
+        && item.id !== delivery.submittingRelayId && (only === undefined || only.has(item.id))
       const dockable = state.pending.filter(shouldDock)
       const dockedNow = dockable.map(item => item.id)
       if (dockable.length > 0) {
@@ -474,8 +477,7 @@ export function createInputActions(
       const session = getSession()
       // Capture the origin before cancellation withdraws the pending rows.
       const pending = new Map(state.pending.map(item => [item.id, item]))
-      // Don't cancel first and then guess who owns the relay: refusal keeps
-      // it in the child editor, acceptance hands it to the parent queue.
+      // Until the backend registers a relay, a cancel cannot cover it.
       if (delivery.submittingRelayId !== undefined && pending.has(delivery.submittingRelayId)) {
         state.notify(t('input-relay-confirming'), { color: 'warning', timeoutMs: 4000 })
         return 0
@@ -504,6 +506,11 @@ export function createInputActions(
       // owner before docking, observation, or any synchronous inbox callback.
       const token = ++input.interruptSeq
       const scoped = session.capabilities.pendingRetraction?.interrupt !== undefined
+      // A parent may keep its queue even after an interrupt (e.g. a CLI
+      // without cancel-queued support). Abort just the turn and keep the
+      // accepted FIFO in place instead of submitting its relays twice.
+      const keepQueue = !scoped && session.inputConcurrency !== 'serial'
+        && state.pending.some(item => !item.docked && item.relayGeneration !== undefined)
       const needsCancel = !input.cancelInFlight || input.cancelCause === 'user'
       if (serialQueue !== undefined && serialQueue.size > 0) {
         // On the initial interrupt (or upgrading a 'user' cancel), withdraw
@@ -522,7 +529,9 @@ export function createInputActions(
           state.emit()
         }
       }
-      if (scoped) {
+      if (keepQueue) {
+        actions.cancel()
+      } else if (scoped) {
         // Use the same confirmed dock as Esc. It holds the withdrawn rows
         // even if another Ctrl+Enter supersedes this draft before deliver().
         const selected = new Set(queued.flatMap(entry => entry.pendingId === undefined ? [] : [entry.pendingId]))
@@ -549,7 +558,7 @@ export function createInputActions(
         // On a targeted backend the confirmed dock already owns the
         // withdrawn inputs. A racing claim removed its row and cannot be
         // re-sent from the composer's older snapshot.
-        const send = scoped ? queued.filter(entry => entry.pendingId === undefined) : queued
+        const send = scoped || keepQueue ? queued.filter(entry => entry.pendingId === undefined) : queued
         for (const entry of [...docked, ...send]) {
           touch(state.agentId)
           // Same tui/input decision pass as a typed submit: Ctrl+Enter must

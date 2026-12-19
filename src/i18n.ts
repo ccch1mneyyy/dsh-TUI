@@ -2212,6 +2212,7 @@ const dict = {
   'send-message-card-summary-label': { zh: '摘要', en: 'summary' },
   'agent-message-sending': { zh: '发送中…', en: 'Sending…' },
   'agent-message-dispatch-failed': { zh: '发送失败', en: 'dispatch failed' },
+  'agent-message-unconfirmed': { zh: '投递未确认。请先核对父会话，修改后可发送。', en: 'Unconfirmed. Check the parent, then edit to send.' },
   'agent-message-parent-interrupted': { zh: '父回合被中断，未送达', en: 'parent turn interrupted; not delivered' },
   'agent-message-draft-retained': { zh: '草稿已保留', en: 'draft retained' },
   'agent-message-hint-queue': { zh: 'Enter 发送（排在父代理当前回合之后，不打断）· Esc 退出输入', en: 'Enter send (after the parent\'s current turn, no interrupt) · Esc leave input' },
