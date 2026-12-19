@@ -30,10 +30,11 @@ export function createContextBookkeeping(
       color: 'warning', timeoutMs: 8000,
     })
   }
-  const trackPending = (message: PendingTrackInput, placement: PendingMessage['placement']): void => {
+  const trackPending = (message: PendingTrackInput, placement: PendingMessage['placement'], hold = false): void => {
     const channel = state()
     channel.pending = [...channel.pending, {
       id: message.id,
+      ...(hold ? { docked: true, orphaned: true } : {}),
       ...(message.generated ? { generated: true as const } : {}),
       ...(message.relayGeneration === undefined ? {} : { relayGeneration: message.relayGeneration }),
       text: message.text,

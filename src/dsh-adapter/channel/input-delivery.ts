@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentSession } from '../../agent/session.js'
 import { t } from '../../i18n.js'
@@ -70,7 +71,7 @@ export function createInputDelivery(
  ctx: ChannelHost, owner: ChannelOwner, binding: { readonly session: AgentSession },
  state: () => Pick<ChannelState, 'cwd' | 'workingDirectory' | 'agentId' | 'agentBindingGeneration'>,
  notify: ChannelState['notify'],
- trackPending: (message: PendingTrackInput, placement: PendingMessage['placement']) => void,
+ trackPending: (message: PendingTrackInput, placement: PendingMessage['placement'], hold?: boolean) => void,
  untrackPending: (id: string, hold?: boolean) => void,
  composer: ComposerImages,
  selection: () => ChannelSelection | undefined,
@@ -470,6 +471,11 @@ export function createInputDelivery(
       // typed line vanish silently (the host-localized fallback mirrors the
       // other decision events' ext-action-cancelled handling).
       if ('cancel' in decision) {
+        // A retry has left the dock and no editor owns it. A veto, unlike
+        // a handled input, leaves it unsent; restore it under a local id.
+        if (origin.relay === 'retry') {
+          trackPending({ id: `dock-held-${randomUUID()}`, text, generated: true, relayGeneration: origin.generation }, placement, true)
+        }
         notify(decision.reason ?? t('ext-action-cancelled'), { color: 'warning', timeoutMs: 4000 })
         return false
       }

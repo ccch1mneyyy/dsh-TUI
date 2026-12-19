@@ -46,6 +46,9 @@ const [
   { createClaudeTranslator },
   { openClaudeSession },
   { createChannel },
+  { cordisChannelHost },
+  { createCoreChannel },
+  { createChannelOwner },
   { mountChannelUi },
   fakes,
 ] = await Promise.all([
@@ -56,6 +59,9 @@ const [
   import('../src/backends/claude/translate.js'),
   import('../src/backends/claude/session.js'),
   import('../src/dsh-adapter/channel.js'),
+  import('../src/dsh-adapter/channel/cordis-host.js'),
+  import('../src/dsh-adapter/channel/core/compose.js'),
+  import('../src/dsh-adapter/channel/owner.js'),
   import('../src/dsh-adapter/channel-ui.js'),
   import('./lib/claude-fake-sdk.js'),
 ])
@@ -513,6 +519,44 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   check('D26 an interrupt docks ordinary input but not a relay retry waiting for admission',
     count === 1 && dock.pending[0]?.docked && !dock.pending[1]?.docked && dock.pending[1]?.text.endsWith('retry'), dock.pending)
   dock.releaseContributions()
+
+  const policy = makeSession(true)
+  const host = cordisChannelHost(ctx)
+  const policyInputs: unknown[] = []
+  let decision: 'cancel' | 'handled' | undefined
+  host.dispatchDecision = async (name, payload, normalize) => {
+    if (name !== 'tui/input' || !decision) return undefined
+    policyInputs.push(payload.text)
+    if (payload.text === 'parent draft') return undefined
+    return normalize({ [decision]: true }, assert.fail)
+  }
+  const parent = createCoreChannel(host, policy.session, launchOptions, createChannelOwner()).start()
+  const relay = () => parent.subagentControl.message!.submit({ targetId: 'child', text: 'keep me', delivery: 'queue' })
+  assert.ok((await relay()).ok)
+  const original = parent.pending[0]!
+  policy.push({ type: 'pending.changed', items: [], dropped: [original.id] })
+  parent.attachContext({ source: 'panel', sourceId: 'job', title: 'Job', content: 'parent only' })
+  decision = 'cancel'
+  assert.equal(parent.deliverDocked(), 1)
+  await flush()
+  const heldRelay = () => parent.pending.filter(item => item.docked && item.orphaned && item.generated
+    && item.relayGeneration === parent.agentBindingGeneration && item.text === original.text)
+  check('D27 a policy veto restores the only editable relay without taking the parent context',
+    heldRelay().length === 1 && policy.state.submits.length === 1 && parent.attachedContexts.length === 1, parent.pending)
+  assert.deepEqual(policyInputs, [original.text])
+  policyInputs.length = 0
+  parent.interruptAndDeliver(['parent draft'])
+  check('D28 a veto during Ctrl+Enter holds just the relay and still sends the parent draft once',
+    await settled(() => policy.state.submits.length === 2) && policy.state.submits[1]?.text === 'parent draft'
+    && JSON.stringify(policy.state.submits[1].blocks).includes('parent only') && heldRelay().length === 1, parent.pending)
+  assert.deepEqual(policyInputs, [original.text, 'parent draft'])
+  decision = 'handled'
+  assert.equal(parent.deliverDocked(), 1)
+  await flush()
+  decision = 'cancel'
+  check('D29 neither a handled retry nor a cancelled initial relay creates a dock copy',
+    !(await relay()).ok && parent.pending.length === 1 && parent.pending[0]?.text === 'parent draft' && policy.state.submits.length === 2, parent.pending)
+  parent.releaseContributions()
 }
 
 // ── Section E: the Claude session end to end over the fake SDK ────────────
