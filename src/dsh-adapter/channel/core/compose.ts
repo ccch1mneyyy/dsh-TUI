@@ -384,7 +384,7 @@ export function createCoreChannel(
     () => currentSelection, (messageId, info) => selectionAttachments.remember(messageId, info),
     files.fallbackFs, localImages, () => contextRegistry.consume(),
     serialQueue, () => drainSerialQueue())
-  const { dispatchUserText, withDecisionPending, clearStagedImages } = inputDelivery
+  const { withDecisionPending, clearStagedImages } = inputDelivery
   /** Monotonic token: only the latest `interruptAndDeliver` re-queues, so a
    *  second interrupt while the abort settles cannot double-deliver. */
   const inputConvergence: InputConvergence = { interruptSeq: 0, cancelInFlight: false, cancelCause: undefined }
@@ -447,7 +447,7 @@ export function createCoreChannel(
    */
   const subagentControlFor = (session: AgentSession): ChannelState['subagentControl'] => {
     const messaging = session.capabilities.subagents?.messaging
-    return {
+    const subagentControl: ChannelState['subagentControl'] = {
       interrupt: agentId => {
         const control = binding.session.capabilities.subagents
         if (control === undefined) { unavailable('agents'); return false }
@@ -486,7 +486,8 @@ export function createCoreChannel(
             status: sub.status,
           }))),
           submit: async (input: AgentMessageSubmitInput): Promise<AgentMessageSubmitResult> => {
-            if (binding.session !== session) return { ok: false, reason: 'parent-unavailable' }
+            // Each adoption installs a fresh control, even if it reuses the session object.
+            if (state.subagentControl !== subagentControl || binding.session !== session) return { ok: false, reason: 'parent-unavailable' }
             const text = input.text.trim()
             if (text === '') return { ok: false, reason: 'failed', message: 'empty text' }
             const name = input.targetName !== undefined && input.targetName.trim() !== '' ? input.targetName.trim() : input.targetId
@@ -501,12 +502,12 @@ export function createCoreChannel(
         },
       }),
     }
+    return subagentControl
   }
 
   const state: ChannelState = {
     ...createInputActions(() => state, () => binding.session, owner, inputConvergence,
-      composer,
-      dispatchUserText, inputDelivery.deliverGeneratedText,
+      composer, inputDelivery,
       (command, includeInContext) => getReadyActions().runLocalCommand(command, includeInContext),
       sessionId => { extension.touchSession?.(sessionId) },
       session => feed.watchCancellation(session),

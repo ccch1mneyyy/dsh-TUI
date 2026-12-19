@@ -96,6 +96,9 @@ export function createInputDelivery(
    * through this chain to keep the send order FIFO.
    */
   let inputChain: Promise<void> = Promise.resolve()
+  // Only one submit can be at the head of the FIFO. The child still owns
+  // its draft until that initial relay has actually been accepted.
+  let submittingRelayId: string | undefined
   /** Monotonic: inputs that entered the FIFO, and how many of them have
    *  left it (delivered, dropped or failed). `/new` compares them. */
   let dispatched = 0
@@ -271,11 +274,12 @@ export function createInputDelivery(
     // the message is claimed or discarded. Serial-concurrency sessions always
     // queue as followups (no mid-turn steer).
     const effectivePlacement: PendingMessage['placement'] = origin.session.inputConcurrency === 'serial' ? 'followup' : placement
-    trackPending({
-      id: message.id, text, images, contexts: origin.attachedContexts, generated: origin.generated,
-      relayGeneration: origin.relay === undefined ? undefined : origin.generation,
-    }, effectivePlacement)
+    if (origin.relay === 'initial') submittingRelayId = message.id
     try {
+      trackPending({
+        id: message.id, text, images, contexts: origin.attachedContexts, generated: origin.generated,
+        relayGeneration: origin.relay === undefined ? undefined : origin.generation,
+      }, effectivePlacement)
       // The message id IS the clientMessageId every ledger above keys on; the
       // DSH session delivers this exact message (steer/followup).
       // A session that takes images itself reads them through their
@@ -332,6 +336,8 @@ export function createInputDelivery(
       if (attach !== undefined) attachedByMessageId.delete(message.id)
       untrackPending(message.id)
       throw error
+    } finally {
+      if (submittingRelayId === message.id) submittingRelayId = undefined
     }
     if (current(origin)) {
       for (const { path, adjustment } of expansion.imageAdjustments ?? []) {
@@ -552,11 +558,13 @@ export function createInputDelivery(
       for (const entry of serialQueue.takeAll()) retireAttachment(entry.id)
     }
     inputChain = Promise.resolve()
+    submittingRelayId = undefined
     for (const cleanup of [...pendingDecisionCleanups]) cleanup()
   }
 
   return {
     dispatchUserText,
+    get submittingRelayId() { return submittingRelayId },
     /** Inputs dispatched so far, and whether any is still in the FIFO (a
      *  parked decision, an `@` read, an IDE-selection read). */
     activity: (): { readonly dispatched: number; readonly unsettled: boolean; readonly parked?: string } => ({

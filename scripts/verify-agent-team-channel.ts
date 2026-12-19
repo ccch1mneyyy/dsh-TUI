@@ -119,7 +119,7 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
 // ── Section B: the DSH subagent projection ────────────────────────────────
 {
-  const stateStub = { rows: [], subagents: [] as unknown[], subagentCost: [], emitCount: 0, emit() { this.emitCount += 1 }, emitStream() {} }
+  const stateStub = { rows: [], subagents: [] as unknown[], subagentCost: [], agentBindingGeneration: 1, emitCount: 0, emit() { this.emitCount += 1 }, emitStream() {} }
   const parentSession = { id: 'sess-parent-1' }
   const agent = { id: 'ag-1', status: 'idle', session: parentSession }
   const childSession = { id: 'sess-child-1' }
@@ -201,15 +201,36 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   const targets = await control.message!.listTargets()
   check('B11 the roster lists continuable children only', targets.length === 1 && targets[0]!.agentId === 'child-cont' && targets[0]!.sessionId === 'child-cont' && targets[0]!.label === 'Scanner' && targets[0]!.mode === 'continuable', targets)
 
-  const bare = createSubagentProjection(() => stateStub as never, { rowIds: { value: 0 }, agent: () => agent as never, subagents: () => undefined, lookupChild: () => undefined })
-  const bareResult = await bare.control.message!.submit({ targetId: 'child-cont', text: 'x', delivery: 'queue' })
-  check('B12 no continuation service = no capability (unavailable)', bareResult.ok === false && bareResult.reason === 'unavailable', bareResult)
+  let runtime: { prompt?: typeof service.prompt } | undefined = { prompt: service.prompt }
+  const bare = createSubagentProjection(() => stateStub as never, {
+    rowIds: { value: 0 }, agent: () => agent as never, subagents: () => runtime, lookupChild: () => undefined,
+    readChildTranscript: async () => null,
+  })
+  const retained = bare.control.message!
+  runtime = {}
+  check('B12a no prompt method hides the composer but keeps the transcript', bare.control.message === undefined && bare.control.history !== undefined)
+  runtime = undefined
+  const bareResult = await retained.submit({ targetId: 'child-cont', text: 'x', delivery: 'queue' })
+  check('B12 no continuation service = no capability (unavailable)', bare.control.message === undefined && !bareResult.ok && bareResult.reason === 'unavailable', bareResult)
   let rosterFailed = false
-  await bare.control.message!.listTargets().catch(() => { rosterFailed = true })
+  await retained.listTargets().catch(() => { rosterFailed = true })
   check('B13 a missing roster read rejects instead of answering empty', rosterFailed)
 
+  const previous = control.message!
+  const requestCount = recordedRequests.length
+  projection.park(agent as never)
   projection.reset()
+  const stale = await previous.submit({ targetId: 'child-cont', text: 'old parent', delivery: 'queue' })
+  check('B14a a retained direct control cannot submit through the replacement projection',
+    !stale.ok && stale.reason === 'parent-unavailable' && recordedRequests.length === requestCount, stale)
   check('B14 reset clears the observed messages', control.message!.messages().length === 0)
+  stateStub.agentBindingGeneration += 1
+  projection.restore(agent as never)
+  const restored = await previous.submit({ targetId: 'child-cont', text: 'stale after restore', delivery: 'queue' })
+  check('B14b restoring the same projection does not reactivate an old sender',
+    !restored.ok && restored.reason === 'parent-unavailable' && recordedRequests.length === requestCount, restored)
+  check('B14c the restored projection accepts a fresh sender',
+    (await control.message!.submit({ targetId: 'child-cont', text: 'fresh after restore', delivery: 'queue' })).ok)
 
   // rc.2 host: the service no longer serves listChildren; the recursive
   // listDescendants roster stands in (probed by shape, not by version). The
@@ -292,7 +313,7 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek', activity: false }
   const makeSession = (withCapability: boolean, sessionId = 'cs1') => {
     const state = {
-      accepted: true,
+      accepted: true as boolean | Promise<boolean>,
       submits: [] as { text: string; placement: string; blocks: readonly unknown[] }[],
       listeners: new Set<Parameters<AgentSession['subscribe']>[0]>(),
     }
@@ -312,10 +333,11 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
         state.listeners.add(listener)
         return () => { state.listeners.delete(listener) }
       },
-      submit(input, placement) {
+      async submit(input, placement) {
         assert.ok(input.blocks)
         state.submits.push({ text: input.text, placement, blocks: input.blocks })
-        return Promise.resolve({ accepted: state.accepted, dropped: !state.accepted })
+        const accepted = await state.accepted
+        return { accepted, dropped: !accepted }
       },
 
       cancel: async () => ({ stillQueued: [], outcome: 'confirmed' as const }),
@@ -337,7 +359,10 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   // With it: the parent-mediated control over the ordinary submit pipeline.
   const med = makeSession(true, 'cs-parent')
   const replacement = makeSession(true, 'cs-replacement')
-  const channel = createChannel(ctx, med.session, { ...launchOptions, openSession: async () => replacement.session })
+  const channel = createChannel(ctx, med.session, {
+    ...launchOptions, openSession: async target => target.kind === 'resume' ? med.session : replacement.session,
+    sessionCatalog: { list: async () => [] },
+  })
   const mount = mountChannelUi(ctx, channel, undefined, 'new')
   const { message, history } = mount.channel.subagentControl
   check('D1a history remains available alongside messaging', (await history?.('toolu_1'))?.events.length === 0)
@@ -408,7 +433,59 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   const fresh = await mount.channel.subagentControl.message!.submit({ targetId: 'toolu_2', text: 'fresh relay', delivery: 'queue' })
   check('D18 the replacement control can still relay', fresh.ok && replacement.state.submits.length === 3
     && replacement.state.submits[2]!.text.includes('fresh relay'), replacement.state.submits)
+  assert.ok((await channel.resumeTo('cs-parent')).ok)
+  const before = med.state.submits.length
+  const rebound = await message!.submit({ targetId: 'toolu_1', text: 'stale after resume', delivery: 'queue' })
+  check('D18a resuming the same session object does not reactivate an old relay control',
+    !rebound.ok && rebound.reason === 'parent-unavailable' && med.state.submits.length === before, rebound)
+  med.state.accepted = true
+  check('D18b the resumed session accepts a fresh relay control',
+    (await mount.channel.subagentControl.message!.submit({ targetId: 'toolu_1', text: 'fresh after resume', delivery: 'queue' })).ok
+    && med.state.submits.length === before + 1)
   mount.dispose()
+
+  // Ctrl+Enter snapshots the parent queue while the child's first relay
+  // may still be waiting for its admission verdict.
+  for (const accepted of [false, true]) {
+    const slow = makeSession(true)
+    const verdict = Promise.withResolvers<boolean>()
+    slow.state.accepted = verdict.promise
+    const parent = createChannel(ctx, slow.session, launchOptions)
+    const mounted = mountChannelUi(ctx, parent, undefined, 'new')
+    const sending = mounted.channel.subagentControl.message!.submit({ targetId: 'child', text: 'in flight', delivery: 'queue' })
+    assert.ok(await settled(() => slow.state.submits.length === 1))
+    const [row] = parent.pending
+    assert.ok(row)
+    const count = parent.interruptAndDeliver([{ pendingId: row.id, text: row.text }, 'parent draft'])
+    slow.state.accepted = true
+    verdict.resolve(accepted)
+    const result = await sending
+    parent.submit('after verdict')
+    assert.ok(await settled(() => slow.state.submits.at(-1)?.text === 'after verdict'))
+    check(`D19 Ctrl+Enter cannot duplicate or lose a relay awaiting admission (accepted=${accepted})`,
+      result.ok === accepted && slow.state.submits.filter(item => item.text === row.text).length === 1
+      && parent.pending.filter(item => item.text === row.text).length === Number(accepted), slow.state.submits)
+    check(`D20 the interrupt keeps the parent draft until admission settles (accepted=${accepted})`,
+      count === 0 && !parent.cancelPending && slow.state.submits.length === 2)
+    check(`D21 the parent can interrupt after admission settles (accepted=${accepted})`, parent.interruptAndDeliver(['parent draft']) === 1
+      && await settled(() => slow.state.submits.at(-1)?.text === 'parent draft'))
+    mounted.dispose()
+  }
+
+  const docking = makeSession(true)
+  const admission = Promise.withResolvers<boolean>()
+  docking.state.accepted = admission.promise
+  const dock = createChannel(ctx, docking.session, launchOptions)
+  const sending = dock.subagentControl.message!.submit({ targetId: 'child', text: 'dock me', delivery: 'queue' })
+  assert.ok(await settled(() => docking.state.submits.length === 1))
+  const id = dock.pending[0]!.id
+  dock.interruptAndDock()
+  await flush()
+  check('D22 a confirmed interrupt cannot give the parent a second copy before relay admission',
+    dock.deliverDocked() === 0 && !dock.removePending(id) && !dock.swapDockedForDraft(id, { text: 'other' }))
+  admission.resolve(true)
+  check('D23 an accepted relay remains editable after the interrupt', (await sending).ok && dock.removePending(id))
+  dock.releaseContributions()
 }
 
 // ── Section E: the Claude session end to end over the fake SDK ────────────

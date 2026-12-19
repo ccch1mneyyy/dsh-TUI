@@ -239,6 +239,10 @@ console.log('--- S1: fold interleave + key uniqueness ---')
   const order = rows.map(row => row.kind === 'live' ? row.line.text : row.key)
   check('S1 晚到消息按时间插入历史和实时尾部，回执不移动原行',
     order.join(',') === 'am-early,a1,am-m1,am-tie,c1,first,am-tail,last', JSON.stringify(order))
+  const liveTool = { id: 'read', name: 'Read', startedAt: NOW - 2_500, status: 'running' }
+  const mixed = foldMod.mergeLiveWindow(leaves as never, { ...live, toolCalls: [liveTool] } as never, true, feed as never)
+    .map(row => row.kind === 'live' ? row.line.text : row.key)
+  check('S1 实时工具前的消息不越过更早的输出行', mixed.slice(-4).join(',') === 'first,am-tail,read,last', mixed.join(','))
   const reloaded: typeof leaves = []
   foldTranscriptLeaves(events as never, reloaded as never, feed as never)
   check('S1 重新加载按时间插入乱序消息', reloaded.map(row => row.key).join(',') === 'am-early,a1,am-tie,c1,am-tail,am-m1')
@@ -262,15 +266,18 @@ console.log('--- S1: fold interleave + key uniqueness ---')
     timeline(emptyFeedPage) === 'a1,am-A,am-B,c1,first,last' && timeline(emptyFeedPage) === timeline(newest()), timeline(emptyFeedPage))
   record('C', NOW - 3_000)
   check('S1 重载也按首次观察时间与实时行交错', timeline(newest()) === 'a1,am-A,am-B,c1,first,am-C,last', timeline(newest()))
-  // The bounded feed can forget the original timestamp while the page
-  // still knows it. Replaying a receipt twice must not relocate the row.
+  // The bounded feed can forget both the timestamps and the order of ties.
+  const withBoth = newest()
   for (let i = 0; i < MAX_AGENT_MESSAGES; i++) record(`filler-${i}`, NOW + i)
   const indexOfA = () => timeline(withA).split(',').indexOf('am-A')
   check('S1 淘汰的消息不从历史复活', indexOfA() === -1)
+  record('B', NOW, 'refused')
   record('A', NOW, 'delivered')
   const replayed = indexOfA()
   record('A', NOW, 'delivered')
   check('S1 重放已淘汰消息的回执复用原历史位置', replayed === 1 && indexOfA() === replayed, `${replayed} → ${indexOfA()}`)
+  const restored = timeline(withBoth).split(',').slice(0, 4).join(',')
+  check('S1 同时间的两条消息被淘汰后逆序重放仍按历史顺序显示', restored === 'a1,am-A,am-B,c1', restored)
   // repeated anchors keep unique render keys
   const repeated = uniqueRenderKeys([
     { kind: 'text', key: 'a1', text: 'x' },

@@ -160,7 +160,7 @@ interface ProjectionDependencies {
  * stream attempt/settlement cursor. A display snapshot cannot resume either
  * a run epoch or an in-flight assistant attempt faithfully.
  */
-export function createSubagentProjection(getState: () => ProjectionState, deps: ProjectionDependencies) {
+export function createSubagentProjection(getState: () => ProjectionState & Pick<ChannelState, 'agentBindingGeneration'>, deps: ProjectionDependencies) {
   type Projection = ReturnType<typeof createSessionSubagentProjection>
   const parked = new Map<Agent, Projection>()
   const hidden: ProjectionState = { rows: [], subagents: [], subagentCost: [], emit() {}, emitStream() {} }
@@ -271,15 +271,23 @@ export function createSubagentProjection(getState: () => ProjectionState, deps: 
       // The shared transcript page source: the capability exists exactly
       // when the injected reader does.
       ...(deps.readChildTranscript === undefined ? {} : { history: deps.readChildTranscript }),
-      message: {
-        via: 'direct-continuable',
-        // The prompt control plane takes both deliveries natively; the
-        // composer shows steer for Ctrl+Enter only because this says so.
-        steer: true,
-        listTargets,
-        submit: input => active.submitPrompt(input),
-        messages: () => [...active.agentMessages],
-      } satisfies AgentMessageControl,
+      get message(): AgentMessageControl | undefined {
+        // The host can register or remove the continuation service after mount.
+        if (deps.subagents()?.prompt === undefined) return undefined
+        const projection = active
+        const generation = getState().agentBindingGeneration
+        return {
+          via: 'direct-continuable',
+          steer: true,
+          listTargets,
+          submit: async input => {
+            // A parked projection may become visible again on resume.
+            if (projection !== active || generation !== getState().agentBindingGeneration) return { ok: false, reason: 'parent-unavailable' }
+            return projection.submitPrompt(input)
+          },
+          messages: () => [...active.agentMessages],
+        }
+      },
     },
     onSessionEvent(session: unknown, event: { type?: string }): boolean {
       let handled = false

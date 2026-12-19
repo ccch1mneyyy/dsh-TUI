@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import type { AgentSession, CancelOutcome } from '../../agent/session.js'
 import { t } from '../../i18n.js'
 import { touchSession } from '../../sessionHistory.js'
-import type { AttachedContext, ChannelState, ComposerImageRef, ComposerSubmission, PendingMessage } from './types.js'
+import type { createInputDelivery } from './input-delivery.js'
+import type { ChannelState, ComposerImageRef, ComposerSubmission, PendingMessage } from './types.js'
 
 export interface InputConvergence {
   cancelInFlight: boolean
@@ -38,8 +39,7 @@ export function createInputActions(
   owner: { assertActive(): void },
   input: InputConvergence,
   composer: { includeLegacyImageRefs(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[] },
-  dispatchUserText: (text: string, placement: 'steer' | 'followup', images?: readonly ComposerImageRef[], attach?: never, contexts?: readonly AttachedContext[]) => void,
-  deliverGeneratedText: (text: string, placement: 'followup', relay?: 'retry') => Promise<boolean>,
+  delivery: Pick<ReturnType<typeof createInputDelivery>, 'dispatchUserText' | 'deliverGeneratedText' | 'submittingRelayId'>,
   runLocalCommand: (command: string, includeInContext: boolean) => Promise<void>,
   /** Move the used session to the front of the `/resume` MRU (DSH session
    *  history); a backend whose sessions that list cannot open passes a no-op. */
@@ -53,6 +53,7 @@ export function createInputActions(
   },
   retireSerialAttachment?: (id: string) => void,
 ): InputActions {
+  const { dispatchUserText, deliverGeneratedText } = delivery
   const redeliver = (entry: Pick<PendingMessage, 'text' | 'images' | 'contexts' | 'generated' | 'relayGeneration'>): void => {
     if (entry.generated) void deliverGeneratedText(entry.text, 'followup', entry.relayGeneration === undefined ? undefined : 'retry')
     else dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
@@ -65,6 +66,10 @@ export function createInputActions(
     const kept = state.pending.filter(item => {
       if (!item.docked) return true
       if (item.relayGeneration !== undefined && item.relayGeneration !== state.agentBindingGeneration) return true
+      if (item.id === delivery.submittingRelayId) {
+        if (warnPending) state.notify(t('input-relay-confirming'), { color: 'warning', timeoutMs: 4000 })
+        return true
+      }
       if (input.provisionalDockIds?.includes(item.id)) {
         waiting += 1
         return true
@@ -135,7 +140,7 @@ export function createInputActions(
       const state = getState()
       const session = getSession()
       const index = state.pending.findIndex(item => item.id === id)
-      if (index === -1) return false
+      if (index === -1 || id === delivery.submittingRelayId) return false
       // A docked preview is a channel-side asset: the backend dropped its
       // queued copy with the aborted turn, so pulling it back is purely
       // local and works on every backend, including backends without
@@ -404,7 +409,7 @@ export function createInputActions(
       owner.assertActive()
       const state = getState()
       const index = state.pending.findIndex(item => item.id === id)
-      if (index === -1 || state.pending[index]!.docked !== true) return false
+      if (index === -1 || state.pending[index]!.docked !== true || id === delivery.submittingRelayId) return false
       // The clicked row's backend copy may still run while its receipt
       // is in flight; swapping its text into the composer now would hand
       // the user a second copy the late revocation cannot reach.
@@ -469,6 +474,12 @@ export function createInputActions(
       const session = getSession()
       // Capture the origin before cancellation withdraws the pending rows.
       const pending = new Map(state.pending.map(item => [item.id, item]))
+      // Don't cancel first and then guess who owns the relay: refusal keeps
+      // it in the child editor, acceptance hands it to the parent queue.
+      if (delivery.submittingRelayId !== undefined && pending.has(delivery.submittingRelayId)) {
+        state.notify(t('input-relay-confirming'), { color: 'warning', timeoutMs: 4000 })
+        return 0
+      }
       const queued = inputs
         .map(input => typeof input === 'string'
           ? { text: input.trim(), images: [] as readonly ComposerImageRef[], contexts: undefined, pendingId: undefined }

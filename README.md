@@ -88,7 +88,7 @@ For agy, an open session's `/login` offers advertised methods and saves Gemini k
 | `dsh-tui update` · `doctor` · `safe` | One-shot aligned upgrade · pre-flight checks · diagnostics & rescue |
 | `dsh-tui migrate [agent]` | Read-only import from Claude Code, Codex, OMP, zcode, or Grok Build |
 | `/model` `/kernel` `/resume` `/team` `/settings` | Model & effort · switch kernel · session manager · Agent Teams · settings |
-| `Ctrl+A` → `v` | View the selected subagent and send a message when supported. For a parent relay, `issued` does not mean the child received it. After a session switch, sending the queue skips old relays. Select one with ↑ and press Enter to edit it. |
+| `Ctrl+A` → `v` | View the selected subagent and send a message when supported. While a relay awaits acceptance, `Ctrl+Enter` keeps the parent draft; retry after confirmation. `issued` does not mean the child received it. After a session switch, sending the queue skips old relays. Select one with ↑ and press Enter to edit it. |
 | `Ctrl+B` · `Ctrl+O` · `Ctrl+R` · `Esc×2` · `?` | Side panel · toggle details · project history search · rewind · all shortcuts |
 
 Full commands, Mermaid / LaTeX / Kitty & Sixel images (with colored half-block transcript thumbnails when graphics are unavailable), notifications, and mouse controls: [Interaction and commands](docs/interaction.en.md) · [User guide](docs/user-guide.en.md).

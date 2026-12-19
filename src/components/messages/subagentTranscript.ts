@@ -274,38 +274,54 @@ export function mergeLiveWindow(
   // the page load, and even a page's last message may follow a live line.
   const current = new Map<string, AgentMessageView>()
   for (const message of messages ?? []) current.set(message.messageId, message)
+  const ordered: AgentMessageView[] = []
   const seen = new Set<string>()
   for (const leaf of leaves) {
     if (leaf.kind === 'agent-message') {
-      // The window can forget a timestamp on eviction. A replayed receipt
-      // keeps the page's original position; an absent one stays evicted.
+      // Eviction can lose both the timestamp and the order of ties. Seed
+      // the stable sort in page order, then add new IDs in feed order.
       const message = current.get(leaf.message.messageId)
+      if (message === undefined) continue
+      current.delete(message.messageId)
       const firstObservedAt = messageTime(leaf.message)
-      if (message !== undefined && messageTime(message) !== firstObservedAt) {
-        current.set(message.messageId, { ...message, firstObservedAt })
-      }
+      ordered.push(messageTime(message) === firstObservedAt ? message : { ...message, firstObservedAt })
       continue
     }
     if (!hasHistory || subagent.outputEvents.length === 0 || (leaf.kind !== 'text' && leaf.kind !== 'thinking')) continue
     for (const line of leaf.text.split('\n')) if (line.trim() !== '') seen.add(capLike(line))
   }
   const rows: (TranscriptLeaf | LiveLeaf)[] = []
-  const flushMessages = messageFlusher(rows, [...current.values()].filter(message => messageTime(message) >= messagesFrom))
+  for (const message of current.values()) if (messageTime(message) >= messagesFrom) ordered.push(message)
+  const flushMessages = messageFlusher(rows, ordered)
+  // Index just the live call IDs. Interleaving output must not make each
+  // call scan all earlier lines. The last matching history row wins.
+  const toolAt = new Map<string, number | undefined>()
+  for (const call of subagent.toolCalls) if (call.id !== undefined) toolAt.set(call.id, undefined)
   for (const leaf of leaves) {
     if (leaf.kind === 'agent-message') {
       if (messages === undefined) rows.push(leaf)
       continue
     }
     flushMessages(leaf.kind === 'tool' ? leaf.tool.startedAt : leaf.at)
+    if (leaf.kind === 'tool' && toolAt.has(leaf.tool.callId)) toolAt.set(leaf.tool.callId, rows.length)
     rows.push(leaf)
   }
-  subagent.toolCalls.forEach((call, callIndex) => {
-    let at = -1
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      const row = rows[i]!
-      if (row.kind === 'tool' && row.tool.callId === call.id) { at = i; break }
+  // Interleave the two live streams without sorting the transcript. Calls
+  // still precede output at exactly the same time.
+  let nextLine = 0
+  const flushOutput = (before: number): void => {
+    while (nextLine < subagent.outputEvents.length) {
+      const line = subagent.outputEvents[nextLine]!
+      if (line.at >= before) break
+      nextLine += 1
+      if (hasHistory && line.text.trim() !== '' && seen.has(capLike(line.text))) continue
+      flushMessages(line.at)
+      rows.push({ kind: 'live', line })
     }
-    if (at >= 0) {
+  }
+  subagent.toolCalls.forEach((call, callIndex) => {
+    const at = call.id === undefined ? undefined : toolAt.get(call.id)
+    if (at !== undefined) {
       const leaf = rows[at] as Extract<TranscriptLeaf, { kind: 'tool' }>
       // A copy: the history leaves are the transcript state, read again on
       // every render — the live status only overlays them here.
@@ -320,7 +336,9 @@ export function mergeLiveWindow(
       }
       return
     }
+    flushOutput(call.startedAt)
     flushMessages(call.startedAt)
+    toolAt.set(call.id ?? call.name, rows.length)
     rows.push({ kind: 'tool', key: call.id ?? `live-call-${callIndex}`, tool: {
       callId: call.id ?? call.name,
       name: call.name,
@@ -332,11 +350,7 @@ export function mergeLiveWindow(
       ...(call.error !== undefined ? { errorText: call.error } : {}),
     } })
   })
-  for (const line of subagent.outputEvents) {
-    if (hasHistory && line.text.trim() !== '' && seen.has(capLike(line.text))) continue
-    flushMessages(line.at)
-    rows.push({ kind: 'live', line })
-  }
+  flushOutput(Number.POSITIVE_INFINITY)
   flushMessages(Number.POSITIVE_INFINITY)
   return rows
 }

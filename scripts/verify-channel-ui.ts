@@ -516,6 +516,7 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
     ctx.logger.warn = () => undefined
     const fiber = ctx.plugin({ name: 'channel-ui-host', apply(child: Context) { new TuiPluginHostRuntime(child) } })
     const live = fixture()
+    live.services.subagents = { prompt: async () => ({ messageId: 'receipt' }) }
     const { raw } = live
     const unregister = registerTuiChannel(ctx, raw)
     await tick()
