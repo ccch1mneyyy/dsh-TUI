@@ -13,7 +13,7 @@ import { AlternateScreen, Box, Image, Text, InputCaret, useInput, useApp, useStd
 import * as tuiKit from '../ui.js'
 import { usePageInset } from '../components/PageMargin.js'
 import { POINTER } from '../terminal-utils/figures.js'
-import { previousCodePoint } from '../components/AgentMessageComposer.js'
+import { createAgentMessageDraft, previousCodePoint } from '../components/AgentMessageComposer.js'
 import { resetRevealSession } from '../components/smoothReveal.js'
 import { RevealScopeContext } from '../components/revealScope.js'
 import { isPlainReturnInput } from '../utils/modifiers.js'
@@ -2098,6 +2098,10 @@ export function Chat({
    * 的地方（对话 / 代理面板 / 详情 / 转录卡）。不建第二个 Channel。
    */
   const [agentView, setAgentView] = React.useState<{ agentId: string; source: AgentViewSource } | null>(null)
+  // Keep the child editor across a temporary question/approval, never across
+  // a session switch, a different child or a fresh visit to the scene.
+  const agentEditor = React.useMemo(() => agentView === null && subagentDetailId === null
+    ? undefined : createAgentMessageDraft(), [channel, bindingGeneration, agentView, subagentDetailId])
   const openAgentView = React.useCallback((agentId: string, source: AgentViewSource): void => {
     setAgentView({ agentId, source })
   }, [])
@@ -7297,7 +7301,7 @@ export function Chat({
         onExit={() => exitAgentView(agentView.source)}
         {...(loadTranscript === undefined ? {} : { loadTranscript })}
         messages={viewMessages}
-        {...(messageControl === undefined ? {} : { compose: { control: messageControl, target: viewTarget } })}
+        {...(messageControl === undefined ? {} : { compose: { control: messageControl, target: viewTarget, editor: agentEditor } })}
         roster={channel.subagents}
         // Switching to a sibling or the parent swaps the viewed agent in
         // place; Esc still returns to the original entry point.
@@ -7328,7 +7332,7 @@ export function Chat({
         {...(channel.subagentControl?.history === undefined ? {} : { loadTranscript: channel.subagentControl.history })}
         onOpenView={() => openAgentView(subagent.agentId, { kind: 'agent-detail', agentId: subagent.agentId })}
         messages={detailMessages}
-        {...(detailControl === undefined ? {} : { compose: { control: detailControl, target: detailTarget } })}
+        {...(detailControl === undefined ? {} : { compose: { control: detailControl, target: detailTarget, editor: agentEditor } })}
         onBack={() => {
           setSubagentDetailId(null)
           setSubagentDashboardOpen(true)

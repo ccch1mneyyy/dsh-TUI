@@ -1123,6 +1123,7 @@ const dict = {
   'input-interrupted-next': { zh: '已插话 · 下一步立即处理', en: 'Interrupted · processed next' },
   'input-steer-pending': { zh: '已插话；中断尚未生效，等待回合恢复后再处理', en: 'Steered; the interrupt has not taken effect — held until the turn can advance' },
   'input-queued-after-turn': { zh: '已排队 · 回合结束后处理', en: 'Queued · processed after the turn' },
+  'input-queue-full-draft': { zh: '追问队列已满（最多 {{max}} 条）', en: 'Follow-up queue is full (max {{max}})' },
   'input-queue-full': { zh: '追问队列已满（最多 {{max}} 条），消息已暂存到待发区', en: 'Follow-up queue is full (max {{max}}); message held in dock' },
   'input-cannot-retract': { zh: '无法撤回：消息可能已被处理，或当前版本不支持', en: 'Cannot retract: the message may already be processed, or this version doesn\'t support it' },
   'input-retracted': { zh: '已撤回，可编辑后重新发送', en: 'Retracted, editable and resendable' },
@@ -1151,6 +1152,7 @@ const dict = {
   'input-pending-orphan-label': { zh: '已暂存 · 未送达，不会自动发送', en: 'Held · not delivered, not sent automatically' },
   'input-pending-dock-hint': { zh: '按 ↑ 编辑排队消息，⏎ 立即发送', en: 'Press ↑ to edit queued messages, ⏎ to send now' },
   'input-pending-dock-hint-disposed': { zh: '会话已结束：/new 或 /restart 后，⏎ 发送暂存消息，↑ 编辑', en: 'Session ended: after /new or /restart, ⏎ sends the held messages and ↑ edits them' },
+  'input-pending-dock-hint-relay': { zh: '↑ 编辑 · ⏎ 跳过旧会话的子代理转发', en: '↑ edit · ⏎ skips previous-session relays' },
   'input-pending-dock-hint-working': { zh: '按 ↑ 编辑排队消息，回合结束后 ⏎ 发送', en: 'Press ↑ to edit queued messages, ⏎ sends after the turn' },
   'input-dock-sent': { zh: '已发送 {{n}} 条暂存消息', en: 'Sent {{n}} held message(s)' },
   'input-dock-swapped': { zh: '已交换：草稿暂存，所点消息回到输入框（Ctrl+Z 换回）', en: 'Swapped: the draft is held and the picked message is back in the input (Ctrl+Z swaps back)' },
@@ -1159,6 +1161,7 @@ const dict = {
   'input-orphans-held': { zh: '{{count}} 条排队消息没有送达，已暂存：按 ↑ 编辑', en: { one: '{{count}} queued message was not delivered and is held: ↑ to edit', other: '{{count}} queued messages were not delivered and are held: ↑ to edit' } },
   'input-dock-session-disposed': { zh: '会话已结束，暂存消息仍保留；/new 开新会话或 /restart 恢复该会话后按 ⏎ 发送', en: 'This session has ended; held messages are kept. After /new or /restart, ⏎ sends them' },
   'input-dock-confirming': { zh: '{{n}} 条暂存消息还在等打断完成，稍后再发送或编辑', en: '{{n}} held message(s) are waiting for the interrupt to finish; send or edit again in a moment' },
+  'input-relay-confirming': { zh: '子代理转发仍在等待父会话确认，请稍后再试', en: 'Waiting for the parent to accept the relay. Try again in a moment.' },
   // U+30FB (not U+00B7): the separator participates in the folded-chip
   // width arithmetic; U+00B7 is EA-ambiguous and paints 2 cells on CJK
   // terminal fonts while the model measures 1 (see PromptInput foldBadge).
@@ -2207,7 +2210,9 @@ const dict = {
   'send-message-card-args': { zh: '── 参数 ──', en: '── args ──' },
   'send-message-card-result': { zh: '── 结果 ──', en: '── result ──' },
   'send-message-card-summary-label': { zh: '摘要', en: 'summary' },
+  'agent-message-sending': { zh: '发送中…', en: 'Sending…' },
   'agent-message-dispatch-failed': { zh: '发送失败', en: 'dispatch failed' },
+  'agent-message-unconfirmed': { zh: '投递未确认。请先核对父会话，修改后可发送。', en: 'Unconfirmed. Check the parent, then edit to send.' },
   'agent-message-parent-interrupted': { zh: '父回合被中断，未送达', en: 'parent turn interrupted; not delivered' },
   'agent-message-draft-retained': { zh: '草稿已保留', en: 'draft retained' },
   'agent-message-hint-queue': { zh: 'Enter 发送（排在父代理当前回合之后，不打断）· Esc 退出输入', en: 'Enter send (after the parent\'s current turn, no interrupt) · Esc leave input' },

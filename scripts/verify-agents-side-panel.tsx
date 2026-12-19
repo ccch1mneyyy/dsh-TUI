@@ -78,6 +78,7 @@ const channel = {
   // jobs 面板默认启用，适配器读名册（jobs.length 摘要）
   backgroundJobs: [] as unknown[],
   subagentControl: {
+    message: undefined as import('../src/adapter/ports/channel-view.js').AgentMessageControl | undefined,
     interrupt(id: string) { interrupted.push(id); return true },
   },
   notifications: [] as Array<{ text: string }>,
@@ -116,6 +117,7 @@ const A5 = agent('agent-done-5', 'AAA5', 'completed', { completedAt: NOW - 8_000
 const A6 = agent('agent-done-6', 'AAA6', 'completed', { completedAt: NOW - 7_000 })
 
 // --- harness ----------------------------------------------------------------
+let keyHandled = false
 let exposedFocus = ''
 let exposedActive = ''
 let exposedSplit = false
@@ -134,7 +136,7 @@ function Harness(): React.ReactNode {
   openTodo = () => sp.openPanel('todo', { focus: true })
   React.useEffect(() => channel.subscribe(() => bump(previous => previous + 1)), [])
   useInput((input: string, key: Record<string, boolean | undefined>) => {
-    sp.handleKey(input, key as never)
+    keyHandled = sp.handleKey(input, key as never)
     bump(previous => previous + 1)
   })
   return (
@@ -448,6 +450,33 @@ try {
   await settled(() => agentViewStore.get()?.source === 'agents-dashboard')
   check('keys: plain v on the dashboard still opens the main view (guard is modifier-only)',
     agentViewStore.get()?.source === 'agents-dashboard', JSON.stringify(agentViewStore.get()))
+
+  // --- 13. a focused child composer owns Ctrl+Enter, not the chat draft ---
+  const sends: string[] = []
+  channel.subagentControl.message = {
+    via: 'direct-continuable', steer: true, messages: () => [], listTargets: async () => [],
+    async submit(input) {
+      sends.push([input.targetId, input.delivery, input.text].join(':'))
+      return { ok: true, state: 'queued', intentId: 'side' }
+    },
+  }
+  await writeKey('\r')
+  check('keys: detail shows the child composer', await settled(() => has('Send to AAA1')))
+  await writeKey('i')
+  check('keys: caret enters the child input row', await settled(() =>
+    term.buffer.active.cursorX > exposedChatColumns && term.buffer.active.cursorY === findRow('Send to AAA1') + 1))
+  await writeKey('ping')
+  check('keys: the child owns the draft', await settled(() => has('ping')))
+  for (const chord of ['\x15', '\x17', '\x0b', '\x1a']) {
+    await writeKey(chord)
+    check(`keys: child editor blocks parent draft changes (${chord.charCodeAt(0)})`, keyHandled)
+  }
+  await writeKey('\x1b')
+  await settled(() => term.buffer.active.cursorY !== findRow('Send to AAA1') + 1)
+  await writeKey('i\x1b[13;5u')
+  check('keys: Ctrl+Enter in the same batch as i steers the child without falling through to chat',
+    await settled(() => keyHandled && sends.join(',') === 'agent-run-1:steer:ping'), JSON.stringify(sends))
+  check('keys: receipt and summary remain visible', await settled(() => has('submitted: queued') && has('Status')))
 } finally {
   // 失败时把最后一帧打给 stderr：CI 日志里能直接看到断言看到的那一屏。
   if (failed > 0) dumpScreen()
