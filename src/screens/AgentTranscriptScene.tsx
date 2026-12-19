@@ -9,10 +9,10 @@ import {
   useSubagentTranscript,
   type TranscriptLoader,
 } from '../components/messages/subagentTranscript.js'
-import { AgentMessageComposer } from '../components/AgentMessageComposer.js'
+import { AgentMessageComposer, useAgentSceneFocus, type AgentMessageSession } from '../components/AgentMessageComposer.js'
 import { ExitButton } from '../components/SubagentDashboard.js'
 import { t } from '../i18n.js'
-import type { AgentComposeTarget, AgentMessageControl, AgentMessageView, AgentViewSource } from '../components/messages/agentTeam.js'
+import type { AgentMessageView, AgentViewSource } from '../components/messages/agentTeam.js'
 import { agentNeighbourhood, type AgentParentFact } from '../components/messages/agentTeam.js'
 
 /** The workbench rail only appears on wide terminals; below this the view
@@ -85,7 +85,7 @@ export interface AgentTranscriptSceneProps {
   readonly messages?: readonly AgentMessageView[]
   /** The channel's message control + resolved target
    *  (`subagentControl.message`); absent = no composer. */
-  readonly compose?: { readonly control: AgentMessageControl; readonly target: AgentComposeTarget }
+  readonly compose?: AgentMessageSession
   /** The session roster: drives the workbench rail (metadata, tools,
    *  parent, sibling switcher). Absent, or a narrow terminal = the single
    *  transcript column. */
@@ -120,7 +120,6 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
 
   // ── workbench rail: only on wide terminals, and only with a roster ──────
   const panelEnabled = roster !== undefined && columns >= WORKBENCH_MIN_COLUMNS
-  const [panelFocused, setPanelFocused] = React.useState(false)
   const [siblingCursor, setSiblingCursor] = React.useState(0)
 
   // ── history pages (the same pager the Detail transcript page uses) ──
@@ -161,17 +160,16 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
   }, [agentId])
 
   // ── keyboard: the scene owns the whole screen while open ────────────────
-  const [composerFocused, setComposerFocused] = React.useState(true)
+  const { focus, focusRef, focusOn, editsText, composerKeys } = useAgentSceneFocus(compose !== undefined, 'composer')
   useInput((input, key, event) => {
     // The focused workbench rail owns every key: the arrows walk the switch
     // targets, Enter switches in place, Esc/Tab hand focus back. Esc here
     // does not exit the scene — that happens only when no inner layer
     // holds focus.
-    if (panelFocused && panelEnabled) {
+    if (focusRef.current === 'rail' && panelEnabled) {
       event.stopImmediatePropagation()
       if (key.escape || key.tab) {
-        setPanelFocused(false)
-        setComposerFocused(compose !== undefined)
+        focusOn(compose === undefined ? 'scene' : 'composer')
         return
       }
       if (key.upArrow || key.downArrow) {
@@ -189,13 +187,12 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
     // no tab stops).
     if (key.tab && panelEnabled) {
       event.stopImmediatePropagation()
-      setPanelFocused(true)
-      setComposerFocused(false)
+      focusOn('rail')
       return
     }
     // A focused composer owns plain typing; the scene still takes the
     // vertical arrows so the transcript keeps scrolling.
-    if (composerFocused && compose !== undefined) {
+    if (editsText()) {
       if (key.pageUp || key.pageDown) {
         event.stopImmediatePropagation()
         scrollRef.current?.scrollBy(key.pageUp ? -8 : 8)
@@ -204,7 +201,7 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
       if (key.upArrow || key.downArrow) {
         event.stopImmediatePropagation()
         scrollRef.current?.scrollBy(key.upArrow ? -3 : 3)
-      }
+      } else if (composerKeys.current?.(input, key)) event.stopImmediatePropagation()
       return
     }
     if (key.escape || (key.ctrl && input === 'c')) {
@@ -234,7 +231,7 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
     }
     if (input === '' && key.return && compose !== undefined) {
       event.stopImmediatePropagation()
-      setComposerFocused(true)
+      focusOn('composer')
       return
     }
     event.stopImmediatePropagation()
@@ -263,9 +260,11 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
     : `${liveBadge === '' ? '' : ` · ${liveBadge}`} · ${t('agent-view-readonly')} · id ${agentId.slice(0, 8)}`
   const fallbackTail = subagent.outputEvents
   const retained = fallbackTail.length >= OUTPUT_WINDOW_CAP
+  // Only the transcript should shrink when a receipt or a hint wraps.
+  const bodySize = compose === undefined ? { maxHeight: Math.max(10, rows - 6) } : { flexBasis: 0, flexGrow: 1 }
 
   return (
-    <Box flexDirection="column" paddingX={2} paddingY={1}>
+    <Box flexDirection="column" height={compose === undefined ? undefined : rows} paddingX={2} paddingY={1}>
       {/* Header: identity + live/history + read-only, one truncating line. */}
       <Box flexDirection="row" gap={1}>
         <Box flexShrink={0}><Text color="accent" bold>⤢</Text></Box>
@@ -285,7 +284,7 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
 
       {/* Body: the transcript column, plus the workbench rail on wide
        * terminals. */}
-      <Box flexDirection="row" paddingX={1} maxHeight={Math.max(10, rows - (compose !== undefined ? 12 : 6))}>
+      <Box flexDirection="row" paddingX={1} {...bodySize}>
         <Box flexDirection="column" flexGrow={1} minWidth={panelEnabled ? 44 : 0}>
         <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
           {loadTranscript === undefined ? (
@@ -310,9 +309,6 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
                   {line.text}{!line.settled && isRunning ? ' ▍' : ''}
                 </Text>
               ))}
-              {messages.map(message => (
-                <AgentMessageLeafRow key={`am-${message.messageId}`} message={message} selfAgentId={agentId} marginTopOnTurn />
-              ))}
             </Box>
           ) : (
             <Box flexDirection="column">
@@ -326,7 +322,7 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
               {transcript.status === 'loading' && <Text dimColor>{`⏳ ${t('subagent-transcript-loading')}`}</Text>}
               {transcript.status === 'unavailable' && <Text color="error">{t('subagent-transcript-unavailable')}</Text>}
               {transcript.status === 'ready' && (() => {
-                const merged = mergeLiveWindow(transcript.leaves, subagent, true)
+                const merged = mergeLiveWindow(transcript.leaves, subagent, true, messages, transcript.messagesFrom)
                 const liveStart = merged.findIndex(row => row.kind === 'live')
                 if (merged.length === 0) return <Text dimColor>{t('subagent-transcript-empty')}</Text>
                 return (
@@ -389,6 +385,9 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
               })()}
             </Box>
           )}
+          {(loadTranscript === undefined || transcript.status === 'unavailable') && messages.map(message => (
+            <AgentMessageLeafRow key={`am-${message.messageId}`} message={message} selfAgentId={agentId} marginTopOnTurn />
+          ))}
         </ScrollBox>
         </Box>
         {panelEnabled && roster !== undefined && (
@@ -400,7 +399,7 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
             siblings={neighbourhood.siblings}
             switchTargets={switchTargets}
             cursor={siblingCursor}
-            focused={panelFocused}
+            focused={focus === 'rail'}
             onSwitch={switchTo}
           />
         )}
@@ -413,11 +412,11 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
         <Box flexDirection="column" marginTop={1}>
           <AgentMessageComposer
             key={compose.target.agentId}
-            target={compose.target}
-            control={compose.control}
+            {...compose}
             messages={messages}
-            focused={composerFocused}
-            onFocusChange={setComposerFocused}
+            focused={focus === 'composer'}
+            onBlur={() => focusOn('scene')}
+            keyHandlerRef={composerKeys}
           />
         </Box>
       )}

@@ -37,13 +37,14 @@ process.env.USERPROFILE = home
 process.env.FORCE_COLOR = '3'
 
 const [
-  { setLang },
+  { setLang, t },
   { foldAgentMessage, agentRelaySourceOf, agentMessageTextOf, agentMessageFailureOf, MAX_AGENT_MESSAGES },
   { createSubagentProjection },
   { parseSendMessageInput, sendMessageCallView, sendMessageResultState },
   { createClaudeTranslator },
   { openClaudeSession },
   { createChannel },
+  { mountChannelUi },
   fakes,
 ] = await Promise.all([
   import('../src/i18n.js'),
@@ -53,6 +54,7 @@ const [
   import('../src/backends/claude/translate.js'),
   import('../src/backends/claude/session.js'),
   import('../src/dsh-adapter/channel.js'),
+  import('../src/dsh-adapter/channel-ui.js'),
   import('./lib/claude-fake-sdk.js'),
 ])
 
@@ -287,23 +289,30 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   const ctx = { on: () => () => undefined, get: () => undefined, logger: { warn: () => undefined } } as never
   const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek', activity: false }
   const makeSession = (withCapability: boolean) => {
-    const state = { submits: [] as { text: string; placement: string }[], listeners: new Set<(batch: readonly unknown[], meta: unknown) => void>() }
+    const state = {
+      accepted: true,
+      submits: [] as { text: string; placement: string; blocks: readonly unknown[] }[],
+      listeners: new Set<(batch: readonly unknown[], meta: unknown) => void>(),
+    }
     const session = {
       ref: { backendId: 'claude', sessionId: 'cs1' },
       cwd: '/tmp',
       status: 'running' as const,
       capabilities: {
         native: {},
-        ...(withCapability ? { subagents: { interrupt: async () => true, messaging: 'parent-mediated' as const } } : {}),
+        ...(withCapability ? { subagents: {
+          interrupt: async () => true, messaging: 'parent-mediated' as const,
+          history: async () => ({ events: [], uuids: [], skippedFromStart: 0, hasOlder: false, parentAgentId: null }),
+        } } : {}),
       },
       history: async () => [],
       subscribe(listener: (batch: readonly unknown[], meta: unknown) => void) {
         state.listeners.add(listener)
         return () => { state.listeners.delete(listener) }
       },
-      submit(input: { text: string }, placement: string) {
-        state.submits.push({ text: input.text, placement })
-        return Promise.resolve({ accepted: true })
+      submit(input: { text: string; blocks: readonly unknown[] }, placement: string) {
+        state.submits.push({ text: input.text, placement, blocks: input.blocks })
+        return Promise.resolve({ accepted: state.accepted, dropped: !state.accepted })
       },
 
       cancel: async () => ({ stillQueued: [], outcome: 'confirmed' as const }),
@@ -318,12 +327,16 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   // Without the capability: no message member at all (the composer hides).
   const bare = makeSession(false)
   const bareChannel = createChannel(ctx, bare.session as never, launchOptions)
-  check('D0 no session capability = no message control', bareChannel.subagentControl.message === undefined)
+  const bareMount = mountChannelUi(ctx, bareChannel, undefined, 'new')
+  check('D0 no session capability = no message control', bareChannel.subagentControl.message === undefined && bareMount.channel.subagentControl.message === undefined)
+  bareMount.dispose()
 
   // With it: the parent-mediated control over the ordinary submit pipeline.
   const med = makeSession(true)
   const channel = createChannel(ctx, med.session as never, launchOptions)
-  const message = channel.subagentControl.message
+  const mount = mountChannelUi(ctx, channel, undefined, 'new')
+  const { message, history } = mount.channel.subagentControl
+  check('D1a history remains available alongside messaging', (await history?.('toolu_1'))?.events.length === 0)
   check('D1 the parent-mediated control is composed', message !== undefined && message.via === 'parent-mediated' && message.steer === false)
   med.push({ type: 'agent.message', message: { messageId: 'obs-1', via: 'parent-mediated', text: 'seen', state: 'issued', observedAt: 9 } })
   check('D2 agent.message folds into channel activity', message!.messages().length === 1 && message!.messages()[0]!.messageId === 'obs-1')
@@ -332,17 +345,46 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
   const targets = await message!.listTargets()
   check('D3 listTargets mirrors the live roster', targets.length === 1 && targets[0]!.agentId === 'toolu_1' && targets[0]!.label === 'Scan the repo' && targets[0]!.status === 'running', targets)
 
+  channel.attachContext({ source: 'panel', sourceId: 'job-1', title: 'Job', content: 'parent draft only' })
   const submitted = await message!.submit({ targetId: 'toolu_1', targetName: 'Scan the repo', text: 'focus on tests', delivery: 'steer' })
   check('D4 the submit reports issued with a local intent id', submitted.ok === true && submitted.state === 'issued' && typeof submitted.intentId === 'string', submitted)
   check('D5 the envelope rode the ordinary FIFO as a FIXED followup', await settled(() => med.state.submits.length === 1) && med.state.submits[0]!.placement === 'followup', med.state.submits)
   check('D6 the envelope addresses the target and carries the text verbatim',
     med.state.submits[0]!.text.includes('Scan the repo') && med.state.submits[0]!.text.includes('toolu_1') && med.state.submits[0]!.text.includes('focus on tests'),
     med.state.submits[0]?.text)
+  check('D6a the parent relay never takes the chat draft context',
+    med.state.submits[0]!.blocks.length === 1 && channel.attachedContexts.length === 1, med.state.submits[0]!.blocks)
   const noName = await message!.submit({ targetId: 'toolu_2', text: 'ping', delivery: 'queue' })
   check('D7 a missing name falls back to the stable id', noName.ok === true && (await settled(() => med.state.submits.length === 2)) && med.state.submits[1]!.text.includes('toolu_2'))
   const empty = await message!.submit({ targetId: 'toolu_1', text: '  ', delivery: 'queue' })
   check('D8 empty text refuses without dispatching', empty.ok === false && empty.reason === 'failed' && med.state.submits.length === 2)
-  void bareChannel
+  med.state.accepted = false
+  const refused = await message!.submit({ targetId: 'toolu_1', text: 'keep my draft', delivery: 'queue' })
+  check('D9 a refused relay does not report issued', !refused.ok && refused.reason === 'failed' && med.state.submits.length === 3, refused)
+  check('D9a a dropped relay stays with the child draft, not also in the parent dock',
+    !channel.pending.some(item => item.text.includes('keep my draft'))
+    && channel.notifications.some(note => note.text === t('input-not-accepted')), channel.pending)
+  med.state.accepted = true
+  channel.submit('chat draft')
+  check('D10 only the next chat submission takes the staged context', await settled(() =>
+    channel.attachedContexts.length === 0 && JSON.stringify(med.state.submits[3]?.blocks ?? []).includes('parent draft only')))
+  channel.attachContext({ source: 'panel', sourceId: 'job-2', title: 'Job', content: 'next parent draft' })
+  const relay = channel.pending[0]!
+  channel.interruptAndDeliver([{ pendingId: relay.id, text: relay.text }, 'next chat input'])
+  check('D11 re-queued relay does not take the interrupting draft’s context', await settled(() =>
+    med.state.submits[4]?.text === relay.text && med.state.submits[4].blocks.length === 1
+    && JSON.stringify(med.state.submits[5]?.blocks ?? []).includes('next parent draft')), med.state.submits.slice(4))
+  // Once accepted, the child no longer has the draft. A later drop and a
+  // refused dock retry must both preserve the one remaining copy.
+  const issued = channel.pending.find(item => item.text.endsWith('ping'))!
+  med.push({ type: 'pending.changed', items: [], dropped: [issued.id] })
+  channel.attachContext({ source: 'panel', sourceId: 'job-3', title: 'Job', content: 'unsent chat context' })
+  med.state.accepted = false
+  check('D12 a dropped, previously issued relay survives a refused dock retry',
+    channel.deliverDocked() === 1 && await settled(() => channel.pending.some(item =>
+      item.id !== issued.id && item.text === issued.text && item.docked && item.orphaned))
+    && med.state.submits[6]?.blocks.length === 1 && channel.attachedContexts.length === 1, channel.pending)
+  mount.dispose()
 }
 
 // ── Section E: the Claude session end to end over the fake SDK ────────────

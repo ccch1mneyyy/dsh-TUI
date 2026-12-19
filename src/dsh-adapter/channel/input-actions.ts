@@ -39,6 +39,7 @@ export function createInputActions(
   input: InputConvergence,
   composer: { includeLegacyImageRefs(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[] },
   dispatchUserText: (text: string, placement: 'steer' | 'followup', images?: readonly ComposerImageRef[], attach?: never, contexts?: readonly AttachedContext[]) => void,
+  deliverGeneratedText: (text: string, placement: 'followup') => Promise<boolean>,
   runLocalCommand: (command: string, includeInContext: boolean) => Promise<void>,
   /** Move the used session to the front of the `/resume` MRU (DSH session
    *  history); a backend whose sessions that list cannot open passes a no-op. */
@@ -52,6 +53,10 @@ export function createInputActions(
   },
   retireSerialAttachment?: (id: string) => void,
 ): InputActions {
+  const redeliver = (entry: Pick<PendingMessage, 'text' | 'images' | 'contexts' | 'generated'>): void => {
+    if (entry.generated) void deliverGeneratedText(entry.text, 'followup')
+    else dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
+  }
   const actions = {
     submit(text, images = []) {
       owner.assertActive()
@@ -370,7 +375,7 @@ export function createInputActions(
       state.emit()
       for (const entry of ready) {
         touch(state.agentId)
-        dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
+        redeliver(entry)
       }
       return ready.length
     },
@@ -453,10 +458,15 @@ export function createInputActions(
       owner.assertActive()
       const state = getState()
       const session = getSession()
+      // Capture the origin before cancellation withdraws the pending rows.
+      const pending = new Map(state.pending.map(item => [item.id, item]))
       const queued = inputs
         .map(input => typeof input === 'string'
           ? { text: input.trim(), images: [] as readonly ComposerImageRef[], contexts: undefined, pendingId: undefined }
-          : { text: input.text.trim(), images: [...(input.images ?? [])], contexts: input.contexts, pendingId: input.pendingId })
+          : {
+              text: input.text.trim(), images: [...(input.images ?? [])], contexts: input.contexts, pendingId: input.pendingId,
+              generated: input.pendingId === undefined ? undefined : pending.get(input.pendingId)?.generated,
+            })
         .filter(input => input.text !== '')
       if (queued.length === 0) return 0
       // An `interrupt` cancel drops the parked copies (their discard events
@@ -532,7 +542,7 @@ export function createInputActions(
           // row carries the "send to Chat" contexts its original submission
           // did, and their chips are gone: forward them or the model loses
           // that context.
-          dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
+          redeliver(entry)
         }
       }
       // Let cancel finish its synchronous inbox bookkeeping before waking.

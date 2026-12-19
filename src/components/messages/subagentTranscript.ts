@@ -253,8 +253,29 @@ const capLike = (line: string): string => (line.length > 400 ? `${line.slice(0, 
  *  and text/thinking tail lines the loaded history already paints are
  *  suppressed — a settled block's lines are identical on both sides — so
  *  history and live neither double a row nor drop a tail. */
-export function mergeLiveWindow(leaves: readonly TranscriptLeaf[], subagent: SubagentState, hasHistory: boolean): (TranscriptLeaf | LiveLeaf)[] {
-  const rows: (TranscriptLeaf | LiveLeaf)[] = [...leaves]
+export function mergeLiveWindow(
+  leaves: readonly TranscriptLeaf[], subagent: SubagentState, hasHistory: boolean,
+  messages?: readonly AgentMessageView[], messagesFrom = Number.NEGATIVE_INFINITY,
+): (TranscriptLeaf | LiveLeaf)[] {
+  // The page fixes row positions, not receipts. Use the bounded live feed
+  // in those slots (never resurrect evicted rows), then append observations
+  // in the loaded span. No extra history read or copy when a receipt changes.
+  const pending = new Map<string, AgentMessageView>()
+  for (const message of messages ?? []) pending.set(message.messageId, message)
+  const rows: (TranscriptLeaf | LiveLeaf)[] = []
+  for (const leaf of leaves) {
+    if (leaf.kind !== 'agent-message' || messages === undefined) {
+      rows.push(leaf)
+      continue
+    }
+    const message = pending.get(leaf.message.messageId)
+    if (message === undefined) continue
+    rows.push({ ...leaf, message })
+    pending.delete(message.messageId)
+  }
+  for (const message of pending.values()) {
+    if (message.observedAt >= messagesFrom) rows.push({ kind: 'agent-message', key: `am-${message.messageId}`, message })
+  }
   subagent.toolCalls.forEach((call, callIndex) => {
     let at = -1
     for (let i = rows.length - 1; i >= 0; i -= 1) {

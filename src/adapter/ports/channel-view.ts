@@ -729,6 +729,8 @@ export interface LoadedContextTool {
  *  `followup` waits for the turn to end. */
 export interface PendingMessage {
   id: string
+  /** Re-queue without consuming the parent composer's staged draft. */
+  generated?: true
   text: string
   images: readonly ComposerImageRef[]
   placement: 'steer' | 'followup'

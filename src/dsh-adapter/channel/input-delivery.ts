@@ -57,6 +57,9 @@ export interface UserTextOrigin {
   /** Text the channel generated itself (see `deliverGeneratedText`): it took
    *  none of the composer's staged context and carries no `@` references. */
   readonly generated?: true
+  /** Only the initial relay has a caller retaining the draft on refusal.
+   *  Once accepted, any later drop or dock retry belongs to the channel. */
+  readonly onRefusal?: 'keep-draft'
 }
 
 /** Input FIFO, staged attachments and decision notice timers share one lifetime. */
@@ -184,15 +187,15 @@ export function createInputDelivery(
   }
 
   /**
-   * The origin of text the channel generates itself (a timeline request or
-   * note): the same session binding and generation as a typed submit, so the
+   * The origin of text the channel generates (a timeline request, note or
+   * relay): the same session binding and generation as a typed submit, so the
    * stale fence and the `tui/input` admission apply unchanged — but none of
    * the composer's staged context. Staged images, the IDE selection and the
    * "Send to Chat" chips are neither read nor consumed (they stay for the
    * user's next submit), and with no fs surface the text's `@` tokens (plan
    * titles quote paths) never resolve into file attachments.
    */
-  const captureGeneratedOrigin = (): UserTextOrigin => ({
+  const captureGeneratedOrigin = (onRefusal: UserTextOrigin['onRefusal']): UserTextOrigin => ({
     session: binding.session,
     agentId: state().agentId,
     generation: state().agentBindingGeneration,
@@ -204,6 +207,7 @@ export function createInputDelivery(
     selection: undefined,
     attachedContexts: [],
     generated: true,
+    onRefusal,
   })
 
   /**
@@ -267,7 +271,7 @@ export function createInputDelivery(
     // the message is claimed or discarded. Serial-concurrency sessions always
     // queue as followups (no mid-turn steer).
     const effectivePlacement: PendingMessage['placement'] = origin.session.inputConcurrency === 'serial' ? 'followup' : placement
-    trackPending({ id: message.id, text, images, contexts: origin.attachedContexts }, effectivePlacement)
+    trackPending({ id: message.id, text, images, contexts: origin.attachedContexts, generated: origin.generated }, effectivePlacement)
     try {
       // The message id IS the clientMessageId every ledger above keys on; the
       // DSH session delivers this exact message (steer/followup).
@@ -288,6 +292,7 @@ export function createInputDelivery(
       }
       // Capture the startup backstop before submit can await a session change.
       const starting = origin.session.status === 'starting'
+      const canDock = origin.onRefusal !== 'keep-draft'
       const useSerialQueue = serialQueue !== undefined
         && origin.session.inputConcurrency === 'serial'
         && origin.session.status !== 'disposed'
@@ -297,8 +302,8 @@ export function createInputDelivery(
         const queued = serialQueue.enqueue({ id: message.id, input: agentInput, origin })
         if (!queued.ok) {
           if (attach !== undefined) attachedByMessageId.delete(message.id)
-          untrackPending(message.id, true)
-          notify(t('input-queue-full', { max: queued.max }), { color: 'warning', timeoutMs: 5000 })
+          untrackPending(message.id, canDock)
+          notify(t(canDock ? 'input-queue-full' : 'input-queue-full-draft', { max: queued.max }), { color: 'warning', timeoutMs: 5000 })
           return false
         }
         if (origin.session.status === 'idle') onSerialEnqueuedIdle?.()
@@ -306,14 +311,11 @@ export function createInputDelivery(
         const result = await origin.session.submit(agentInput, effectivePlacement)
         // A backend refusal need not emit pending.changed. Retire its preview
         // and attached context here, and show the refusal instead of queuing it.
-        // An ended session refuses every retry: its text stays as a held dock
-        // row instead (#1651), sent only when the user sends the dock.
         if (!result.accepted) {
           if (attach !== undefined) attachedByMessageId.delete(message.id)
-          // `dropped` states that the input never ran. Ordinary input stays in
-          // the dock, while command refusals keep their notice. An ended
-          // session retains every refused input for retry.
-          const hold = origin.session.status === 'disposed' || (result.dropped === true && !starting && result.command !== true)
+          // Hold undelivered input (#1651) unless its editor still owns it.
+          const hold = canDock && (origin.session.status === 'disposed'
+            || (result.dropped === true && !starting && result.command !== true))
           untrackPending(message.id, hold)
           // A refusal with no reason is still a refusal: say so, or the send
           // looks successful while nothing was queued.
@@ -505,7 +507,7 @@ export function createInputDelivery(
     })
   }
   /**
-   * Deliver text the channel generated itself (a timeline request or note):
+   * Deliver text the channel generated (a timeline request, note or relay):
    * the same FIFO, stale fence, `tui/input` decision and session submit as a
    * typed line, from {@link captureGeneratedOrigin} — the composer's staged
    * context is left alone for the user's next submit.
@@ -513,8 +515,10 @@ export function createInputDelivery(
    *   cancelled or handled it, the session changed, the backend refused it,
    *   or the send failed (each already notified on the way).
    */
-  const deliverGeneratedText = (text: string, placement: PendingMessage['placement']): Promise<boolean> => {
-    const origin = captureGeneratedOrigin()
+  const deliverGeneratedText = (
+    text: string, placement: PendingMessage['placement'], onRefusal?: UserTextOrigin['onRefusal'],
+  ): Promise<boolean> => {
+    const origin = captureGeneratedOrigin(onRefusal)
     dispatched += 1
     inFlight.push(text)
     const run = inputChain.then(() => runUserTextDecision(text, placement, [], origin))

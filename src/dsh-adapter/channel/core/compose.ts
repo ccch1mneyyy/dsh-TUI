@@ -485,15 +485,16 @@ export function createCoreChannel(
             ...(sub.mode === undefined ? {} : { mode: sub.mode }),
             status: sub.status,
           }))),
-          submit: (input: AgentMessageSubmitInput): Promise<AgentMessageSubmitResult> => {
+          submit: async (input: AgentMessageSubmitInput): Promise<AgentMessageSubmitResult> => {
             const text = input.text.trim()
-            if (text === '') return Promise.resolve({ ok: false, reason: 'failed', message: 'empty text' })
+            if (text === '') return { ok: false, reason: 'failed', message: 'empty text' }
             const name = input.targetName !== undefined && input.targetName.trim() !== '' ? input.targetName.trim() : input.targetId
             const tool = binding.session.capabilities.subagents?.messagingTool
             const envelope = tool === undefined ? t('agent-message-envelope', { name, id: input.targetId, text }) : t('agent-message-native-envelope', { tool, name, id: input.targetId, text })
             const intentId = `agent-message-${(agentMessageIntents += 1)}`
-            dispatchUserText(envelope, 'followup', [], undefined)
-            return Promise.resolve({ ok: true, intentId, state: 'issued' })
+            // The relay belongs to the child composer, not the staged chat draft.
+            const accepted = await inputDelivery.deliverGeneratedText(envelope, 'followup', 'keep-draft')
+            return accepted ? { ok: true, intentId, state: 'issued' } : { ok: false, reason: 'failed' }
           },
           messages: () => activity.agentMessages(),
         },
@@ -504,7 +505,7 @@ export function createCoreChannel(
   const state: ChannelState = {
     ...createInputActions(() => state, () => binding.session, owner, inputConvergence,
       composer,
-      (text, placement, images, attach, contexts) => dispatchUserText(text, placement, images, attach, contexts),
+      dispatchUserText, inputDelivery.deliverGeneratedText,
       (command, includeInContext) => getReadyActions().runLocalCommand(command, includeInContext),
       sessionId => { extension.touchSession?.(sessionId) },
       session => feed.watchCancellation(session),

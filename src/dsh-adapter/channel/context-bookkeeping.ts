@@ -34,6 +34,7 @@ export function createContextBookkeeping(
     const channel = state()
     channel.pending = [...channel.pending, {
       id: message.id,
+      ...(message.generated ? { generated: true as const } : {}),
       text: message.text,
       images: message.images ?? [],
       placement,

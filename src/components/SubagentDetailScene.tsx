@@ -3,8 +3,8 @@ import { Box, Text, useInput, ScrollBox, type ScrollBoxHandle, useTerminalSize }
 import type { SubagentOutputLine, SubagentState } from '../dsh-adapter/subagents.js'
 import { AgentMessageLeafRow, AssistantTextLeafRow, ThinkingLeafRow, ToolLeafRow } from './messages/TranscriptLeaves.js'
 import { AgentMessageFlowRow } from './messages/AgentMessageFlow.js'
-import { AgentMessageComposer, type ComposerKeyHandler } from './AgentMessageComposer.js'
-import type { AgentComposeTarget, AgentMessageControl, AgentMessageView } from './messages/agentTeam.js'
+import { AgentMessageComposer, useAgentSceneFocus, type AgentMessageSession } from './AgentMessageComposer.js'
+import type { AgentMessageView } from './messages/agentTeam.js'
 import { subagentDetailMemory } from './subagentDetailMemory.js'
 import {
   mergeLiveWindow,
@@ -16,7 +16,7 @@ import {
 import { t } from '../i18n.js'
 import { Divider } from './design-system/Divider.js'
 import { ExitButton, isPanelPlainReturn } from './SubagentDashboard.js'
-import { isPlainReturnInput } from '../utils/modifiers.js'
+import { isMod, isPlainReturnInput } from '../utils/modifiers.js'
 import { actionMatches } from '../utils/keymap.js'
 import { toolNameColor } from './messages/AssistantToolUseMessage.js'
 import { Markdown } from './Markdown.js'
@@ -186,7 +186,7 @@ export interface SubagentDetailSceneProps {
   /** 代理↔代理消息流：非空时出现 Messages 页。 */
   messages?: readonly AgentMessageView[]
   /** 发送能力：存在才渲染 composer；独立草稿，不经父 PromptInput。 */
-  compose?: { readonly control: AgentMessageControl; readonly target: AgentComposeTarget }
+  compose?: AgentMessageSession
   /** 'panel' 挂在侧栏宿主里（去外层 padding、键盘走 usePanelInput 分发器）；
    *  default（缺省）与整屏形态逐字节一致。 */
   variant?: 'default' | 'panel'
@@ -339,15 +339,15 @@ export function SubagentDetailScene({
 
   // Detail 的主手势是翻页阅读，composer 默认不聚焦（'i' 聚焦、Esc 让焦）；
   // 聚焦期 ←/→/Esc/Enter 归编辑器，↑/↓ 仍滚动正文。
-  const [composerFocused, setComposerFocused] = React.useState(false)
-  const composerKeys = React.useRef<ComposerKeyHandler | null>(null)
+  const hasComposer = compose !== undefined
+  const { focus, focusOn, editsText, composerKeys } = useAgentSceneFocus(hasComposer, 'scene')
   useInput((input, key, event) => {
     if (panelMode) return
-    if (compose !== undefined && composerFocused) {
+    if (editsText()) {
       if (key.upArrow || key.downArrow) {
         event.stopImmediatePropagation()
         scrollRef.current?.scrollBy(key.upArrow ? -3 : 3)
-      }
+      } else if (composerKeys.current?.(input, key)) event.stopImmediatePropagation()
       return
     }
     if (key.escape || (key.ctrl && input === 'c')) {
@@ -389,7 +389,7 @@ export function SubagentDetailScene({
     // i = 聚焦 composer（发送输入的入口；Esc 让焦回来）。
     if (input.toLowerCase() === 'i' && compose !== undefined) {
       event.stopImmediatePropagation()
-      setComposerFocused(true)
+      focusOn('composer')
       return
     }
     // o = 转录页载入更早一页（与页首按钮同一动作）。
@@ -421,11 +421,13 @@ export function SubagentDetailScene({
     // 粘贴键会在子代理 composer 里删字/移光标（Cmd+V 还会插入字面 v）。
     if (actionMatches('paste', input, key, true)) return false
     // composer 聚焦时键先给编辑器（含 Esc）；↑/↓ 仍滚动正文。
-    if (compose !== undefined && composerFocused) {
+    if (editsText()) {
       if (key.upArrow === true || key.downArrow === true) {
         scrollRef.current?.scrollBy(key.upArrow === true ? -3 : 3)
         return true
       }
+      // Unsupported prompt edits must not change the parent's hidden draft.
+      if ((isMod(key) && ['u', 'k', 'w', 'j'].includes(input)) || actionMatches('undo', input, key)) return true
       return composerKeys.current?.(input, key) ?? false
     }
     if (key.escape === true || (key.ctrl === true && input === 'c')) {
@@ -461,7 +463,7 @@ export function SubagentDetailScene({
       return true
     }
     if (input.toLowerCase() === 'i' && compose !== undefined) {
-      setComposerFocused(true)
+      focusOn('composer')
       return true
     }
     if (input.toLowerCase() === 'o' && activePage === 'transcript') {
@@ -476,7 +478,10 @@ export function SubagentDetailScene({
     }
     return false
   }
-  usePanelInput(panelKeyHandler, { active: panelMode && focused && visible })
+  usePanelInput(panelKeyHandler, {
+    active: panelMode && focused && visible,
+    editsText,
+  })
 
   const tab = (name: DetailPage, label: string): React.ReactNode => {
     const active = activePage === name
@@ -501,23 +506,35 @@ export function SubagentDetailScene({
     ? { paddingLeft: 1, paddingRight: 1, paddingTop: 0 }
     : { paddingX: 2, paddingY: 1 }
 
+  // 回执与输入提示会换行；有发送框时只让滚动区分配剩余高度。
+  const wrap = hasComposer ? 'wrap' : 'nowrap'
+  // The Summary grid repeats the stats and timestamps. Leave room for it at panel widths.
+  const compact = hasComposer && columns < 40
+  const bodySize = !hasComposer
+    ? { maxHeight: panelMode ? Math.max(6, rows - 10) : Math.max(10, rows - 14) }
+    : { flexBasis: 0, flexGrow: 1 }
+
   return (
-    <Box flexDirection="column" {...outer}>
+    <Box flexDirection="column" height={hasComposer ? rows : undefined} {...outer}>
       {/* Header: identity line, stats line, timing line */}
-      <Box flexDirection="row" gap={1}>
+      <Box flexDirection="row" flexWrap={compact ? 'nowrap' : wrap} columnGap={1}>
         <Text color={info.color} bold>{info.glyph}</Text>
-        <Text bold>{`${t('subagent-card-prefix')}${subagent.description}`}</Text>
-        {/* rc.2 catalog v3 name: the addressable path (`reviewer/checker`,
-            root = `lead`); historical rows have none. */}
-        {subagent.name !== undefined && subagent.name !== '' && (
-          <Box flexShrink={1} overflow="hidden">
-            <Text color="accent" wrap="truncate-end">{subagent.name}</Text>
-          </Box>
-        )}
-        <Text dimColor>·</Text>
-        <Text color={info.color}>{info.label}</Text>
-        {subagent.mode === 'continuable' && <Text color="warning">{t('subagent-mode-continuable')}</Text>}
-        {subagent.mode === 'one-shot' && <Text dimColor>{t('subagent-mode-one-shot')}</Text>}
+        {compact ? (
+          <Box flexShrink={1} minWidth={0}><Text bold wrap="truncate-end">{subagent.description}</Text></Box>
+        ) : <>
+          <Text bold>{`${t('subagent-card-prefix')}${subagent.description}`}</Text>
+          {/* rc.2 catalog v3 name: the addressable path (`reviewer/checker`,
+              root = `lead`); historical rows have none. */}
+          {subagent.name !== undefined && subagent.name !== '' && (
+            <Box flexShrink={1} overflow="hidden">
+              <Text color="accent" wrap="truncate-end">{subagent.name}</Text>
+            </Box>
+          )}
+          <Text dimColor>·</Text>
+          <Text color={info.color}>{info.label}</Text>
+          {subagent.mode === 'continuable' && <Text color="warning">{t('subagent-mode-continuable')}</Text>}
+          {subagent.mode === 'one-shot' && <Text dimColor>{t('subagent-mode-one-shot')}</Text>}
+        </>}
         <Box flexGrow={1} />
         {/* 主屏查看（'v' 键的鼠标等价）。只放字形：窄面板里长标签会把
             Subagent: <名> 顶到下一行。 */}
@@ -529,15 +546,17 @@ export function SubagentDetailScene({
         {/* 可点击退出（Esc/Enter 的鼠标等价），hover 提亮 */}
         <ExitButton onClick={onBack} />
       </Box>
-      <Text>
-        <Text>{subagent.model ?? subagent.provider ?? 'default'}</Text>
-        <Text dimColor>{shownDuration !== undefined ? ` · ${formatDuration(shownDuration)} · ` : ' · '}{totalTokens || '—'} tok · {toolsCount} tools</Text>
-      </Text>
-      <Text dimColor>
-        {`${t('subagent-started')} ${formatTimestamp(subagent.startedAt)}`
-        + (subagent.completedAt ? ` · ${t('subagent-completed')} ${formatTimestamp(subagent.completedAt)}` : '')}
-        {` · id ${subagent.agentId.slice(0, 8)}`}
-      </Text>
+      {!compact && (<>
+        <Text>
+          <Text>{subagent.model ?? subagent.provider ?? 'default'}</Text>
+          <Text dimColor>{shownDuration !== undefined ? ` · ${formatDuration(shownDuration)} · ` : ' · '}{totalTokens || '—'} tok · {toolsCount} tools</Text>
+        </Text>
+        <Text dimColor>
+          {`${t('subagent-started')} ${formatTimestamp(subagent.startedAt)}`
+          + (subagent.completedAt ? ` · ${t('subagent-completed')} ${formatTimestamp(subagent.completedAt)}` : '')}
+          {` · id ${subagent.agentId.slice(0, 8)}`}
+        </Text>
+      </>)}
       {subagent.error && (
         <Box marginTop={0}>
           <Text color="error" wrap="wrap">{`${t('subagent-error-label')}: ${subagent.error}`}</Text>
@@ -545,7 +564,7 @@ export function SubagentDetailScene({
       )}
 
       {/* Tab bar with page indicator */}
-      <Box flexDirection="row" gap={0} marginTop={1}>
+      <Box flexDirection="row" flexWrap={wrap} gap={0} marginTop={hasComposer ? 0 : 1}>
         {tab('summary', t('subagent-tab-summary'))}
         {tab('output', subagent.outputEvents.length > 0 ? `${t('subagent-output-label')} ${subagent.outputEvents.length}` : t('subagent-output-label'))}
         {/* 没有转录来源就没有这个页签 */}
@@ -558,14 +577,12 @@ export function SubagentDetailScene({
       <Text dimColor>{'─'.repeat(Math.max(20, Math.min(72, columns - 6)))}</Text>
 
       {/* Paged body */}
-      {/* 行数预算：整屏形态沿用原公式；侧栏形态的 rows 已是宿主高度，单独
-          收一档，保证底部提示行仍在可视区内。 */}
       {/* 没有转录来源时只有这段有界 tail：标出保留范围。放在分隔线上方，
           免得被 160 行 tail 压到滚动区顶部看不见。 */}
       {activePage === 'output' && loadTranscript === undefined && subagent.outputEvents.length >= OUTPUT_WINDOW_CAP && (
         <Text dimColor>{t('subagent-transcript-retained', { count: subagent.outputEvents.length })}</Text>
       )}
-      <Box flexDirection="column" paddingX={1} maxHeight={panelMode ? Math.max(6, rows - 10) : Math.max(10, rows - 14)}>
+      <Box flexDirection="column" paddingX={1} {...bodySize}>
         <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
           {activePage === 'summary' && (
             <Box flexDirection="column">
@@ -670,7 +687,7 @@ export function SubagentDetailScene({
               {transcript.status === 'loading' && <Text dimColor>{`⏳ ${t('subagent-transcript-loading')}`}</Text>}
               {transcript.status === 'unavailable' && <Text color="error">{t('subagent-transcript-unavailable')}</Text>}
               {transcript.status === 'ready' && (() => {
-                const merged = mergeLiveWindow(transcript.leaves, subagent, true)
+                const merged = mergeLiveWindow(transcript.leaves, subagent, true, messages, transcript.messagesFrom)
                 const liveStart = merged.findIndex(row => row.kind === 'live')
                 if (merged.length === 0) return <Text dimColor>{t('subagent-transcript-empty')}</Text>
                 return (
@@ -798,21 +815,18 @@ export function SubagentDetailScene({
 
       {/* 有发送能力才渲染；Detail 自己的草稿，不碰父输入框。 */}
       {compose !== undefined && (
-        <Box flexDirection="column" marginTop={1}>
-          <AgentMessageComposer
-            target={compose.target}
-            control={compose.control}
-            messages={messages}
-            focused={composerFocused && (!panelMode || (focused && visible))}
-            onFocusChange={setComposerFocused}
-            {...(panelMode ? { keyHandlerRef: composerKeys } : {})}
-          />
-        </Box>
+        <AgentMessageComposer
+          {...compose}
+          messages={messages}
+          focused={focus === 'composer' && (!panelMode || (focused && visible))}
+          onBlur={() => focusOn('scene')}
+          keyHandlerRef={composerKeys}
+        />
       )}
 
       <Divider color="subtle" title="" />
       {/* Footer hint */}
-      <Box marginTop={0} flexDirection="row">
+      <Box marginTop={0} flexDirection="row" flexWrap={wrap}>
         <Text dimColor>
           {`←/→ ${t('subagent-hint-page')} · ↑/↓ ${t('subagent-hint-scroll')}`
             + ((activePage === 'output' && hasThinking) || (activePage === 'transcript' && hasTranscriptThinking) ? ` · ${t('subagent-hint-fold')}` : '')

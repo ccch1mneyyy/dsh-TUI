@@ -1,5 +1,5 @@
 import React from 'react'
-import { Box, Text, InputCaret, useInput } from '../ui.js'
+import { Box, Text, InputCaret } from '../ui.js'
 import { t } from '../i18n.js'
 import { isPlainReturnInput } from '../utils/modifiers.js'
 import { agentMessageStateColor, agentMessageStateText, agentMessageViaText } from './messages/TranscriptLeaves.js'
@@ -35,32 +35,48 @@ const NOTICE_OF_REASON: Readonly<Record<Extract<AgentMessageSubmitResult, { ok: 
   failed: 'agent-message-dispatch-failed',
 }
 
-/** What this composer sent and what the channel answered. The feed
- *  (`messages`) may later advance the same intent; the status line shows
- *  the newest channel fact and never upgrades a state on its own. */
-interface SentIntent {
-  readonly intentId: string
-  readonly text: string
-  state: AgentMessageState
+interface ComposerState {
+  draft: { text: string; caret: number }
+  sending: boolean
+  sent: { intentId: string; state: AgentMessageState } | null
+  notice: ComposerNoticeKey | null
 }
 
-export interface AgentMessageComposerProps {
+/** A question or approval temporarily unmounts the scene. The active view
+ *  owns the draft and in-flight receipt; only the editor subscribes. */
+export function createAgentMessageDraft() {
+  let state: ComposerState = { draft: { text: '', caret: 0 }, sending: false, sent: null, notice: null }
+  const listeners = new Set<() => void>()
+  return {
+    get: () => state,
+    update(patch: Partial<ComposerState>) {
+      state = { ...state, ...patch }
+      for (const listener of listeners) listener()
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+}
+
+export interface AgentMessageSession {
+  readonly editor?: ReturnType<typeof createAgentMessageDraft>
   /** Resolved target: unique name, or the stable id when ambiguous. */
   readonly target: AgentComposeTarget
   /** The channel's message control (`subagentControl.message`); the wiring
    *  already proved the member exists. */
   readonly control: AgentMessageControl
+}
+
+export interface AgentMessageComposerProps extends AgentMessageSession {
   /** The durable feed for this child — later facts about our intents. */
   readonly messages: readonly AgentMessageView[]
   /** Keyboard focus; the scene yields plain typing here while true. */
   readonly focused: boolean
-  onFocusChange(focused: boolean): void
-  /** Side-panel form: the panel's own key handler forwards keys through
-   *  this ref instead of the composer listening with useInput. The panel
-   *  host swallows every plain key before a later-mounted listener sees it,
-   *  so a direct listener would never get the typing, and one left active
-   *  after focus moves back to chat would pick up the chat's keystrokes. */
-  readonly keyHandlerRef?: React.MutableRefObject<ComposerKeyHandler | null>
+  onBlur(): void
+  /** The scene routes keys, including focus changes within one stdin batch. */
+  readonly keyHandlerRef: React.MutableRefObject<ComposerKeyHandler | null>
 }
 
 /** Ink's key flags as the composer reads them (the panel dispatcher passes
@@ -83,6 +99,20 @@ type ComposerKey = {
 /** true = the composer consumed the key. */
 export type ComposerKeyHandler = (input: string, key: ComposerKey) => boolean
 
+/** Paint focus from React state, but route each key against the preceding
+ *  key's decision, even if React hasn't committed a frame in between. */
+export function useAgentSceneFocus(hasComposer: boolean, initial: 'scene' | 'composer') {
+  const [focus, setFocus] = React.useState<'scene' | 'composer' | 'rail'>(initial)
+  const focusRef = React.useRef(focus)
+  const composerKeys = React.useRef<ComposerKeyHandler | null>(null)
+  const focusOn = (next: typeof focus): void => {
+    focusRef.current = next
+    setFocus(next)
+  }
+  const editsText = React.useCallback(() => hasComposer && focusRef.current === 'composer', [hasComposer])
+  return { focus, focusRef, focusOn, editsText, composerKeys }
+}
+
 /** Caret steps over whole code points, so an emoji is never split. */
 export function previousCodePoint(text: string, caret: number): number {
   if (caret <= 0) return 0
@@ -102,26 +132,14 @@ export function nextCodePoint(text: string, caret: number): number {
  * AgentMessageControl (Claude: relayed by the parent; DSH: a direct prompt
  * to a continuable child). A failure keeps the draft and says why.
  */
-export function AgentMessageComposer({ target, control, messages, focused, onFocusChange, keyHandlerRef }: AgentMessageComposerProps): React.ReactNode {
-  // The draft lives in a ref as well as in state: keys can arrive faster
-  // than React re-renders, and a handler reading a render-time copy would
-  // overwrite the previous keystroke (or submit twice on a double Enter).
-  const draftRef = React.useRef({ text: '', caret: 0 })
-  const [draft, setDraftState] = React.useState(draftRef.current)
-  const setDraft = (next: { text: string; caret: number }): void => {
-    draftRef.current = next
-    setDraftState(next)
-  }
-  const { text, caret } = draft
-  const sendingRef = React.useRef(false)
-  const [sending, setSending] = React.useState(false)
-  const [sent, setSent] = React.useState<SentIntent | null>(null)
-  const [notice, setNotice] = React.useState<{ key: ComposerNoticeKey; failure?: boolean } | null>(null)
+export function AgentMessageComposer({ target, control, editor, messages, focused, onBlur, keyHandlerRef }: AgentMessageComposerProps): React.ReactNode {
+  const store = React.useMemo(() => editor ?? createAgentMessageDraft(), [editor, target.agentId])
+  const { draft: { text, caret }, sending, sent, notice } = React.useSyncExternalStore(store.subscribe, store.get)
+  const setDraft = (draft: ComposerState['draft']): void => store.update({ draft })
 
   // The display name: the unique name, the stable id when ambiguous, or the
   // short id when the backend reports no name at all.
   const shownName = target.ambiguous === true ? target.agentId.slice(0, 8) : target.name ?? target.agentId.slice(0, 8)
-  const canSubmit = target.name !== undefined && !sending
 
   // Later channel facts about our newest intent advance the status line.
   const latestIntentState = React.useMemo<AgentMessageState | undefined>(() => {
@@ -130,37 +148,27 @@ export function AgentMessageComposer({ target, control, messages, focused, onFoc
     return advance?.state ?? sent.state
   }, [messages, sent])
 
-  const submit = (delivery: 'queue' | 'steer'): void => {
-    const submitted = draftRef.current.text
-    if (target.name === undefined || sendingRef.current || submitted.trim() === '') return
-    sendingRef.current = true
-    setSending(true)
-    setNotice(null)
-    const settle = (): void => {
-      sendingRef.current = false
-      setSending(false)
+  const submit = async (delivery: 'queue' | 'steer'): Promise<void> => {
+    const { draft, sending } = store.get()
+    if (target.name === undefined || sending || draft.text.trim() === '') return
+    store.update({ sending: true, notice: null })
+    let outcome: AgentMessageSubmitResult
+    try {
+      // The UI lease or shadow policy can refuse before a promise is returned.
+      outcome = await control.submit({ targetId: target.agentId, targetName: target.name, text: draft.text, delivery })
+    } catch {
+      store.update({ sending: false, notice: 'agent-message-dispatch-failed' })
+      return
     }
-    control.submit({
-      targetId: target.agentId,
-      targetName: target.name,
-      text: submitted,
-      delivery,
-    }).then(outcome => {
-      settle()
-      if (outcome.ok) {
-        // The channel mints the intent id; the receipt state is a FACT the
-        // transport stated (an accepted inbox is 'queued', never more).
-        // Text typed while the submit was in flight stays in the box.
-        if (draftRef.current.text === submitted) setDraft({ text: '', caret: 0 })
-        setSent({ intentId: outcome.intentId, text: submitted, state: outcome.state })
-        return
-      }
-      // Failure keeps the draft verbatim; the notice names the stable
-      // reason, never a raw provider error.
-      setNotice({ key: NOTICE_OF_REASON[outcome.reason], failure: true })
-    }, () => {
-      settle()
-      setNotice({ key: 'agent-message-dispatch-failed', failure: true })
+    if (!outcome.ok) {
+      store.update({ sending: false, notice: NOTICE_OF_REASON[outcome.reason] })
+      return
+    }
+    // Text typed while the submit was in flight stays in the box.
+    store.update({
+      sending: false,
+      sent: { intentId: outcome.intentId, state: outcome.state },
+      ...(store.get().draft.text === draft.text ? { draft: { text: '', caret: 0 } } : {}),
     })
   }
 
@@ -168,21 +176,21 @@ export function AgentMessageComposer({ target, control, messages, focused, onFoc
     // Esc: the editor layer consumes it first — hand focus back to the scene
     // with the draft retained (the next Esc leaves the Agent View).
     if (key.escape === true) {
-      onFocusChange(false)
+      onBlur()
       return true
     }
     const returnKey = key.return === true || key.return_ === true
     if (isPlainReturnInput(input, { ...key, return: returnKey })) {
-      submit('queue')
+      void submit('queue')
       return true
     }
     // Ctrl+Enter steers ONLY under an explicit capability; Claude mediation
     // keeps the followup placement (never interruptAndDeliver).
     if (returnKey && key.ctrl === true) {
-      submit(control.steer === true ? 'steer' : 'queue')
+      void submit(control.steer === true ? 'steer' : 'queue')
       return true
     }
-    const current = draftRef.current
+    const current = store.get().draft
     if (key.backspace === true || key.delete === true) {
       if (current.caret > 0) {
         const at = previousCodePoint(current.text, current.caret)
@@ -207,26 +215,25 @@ export function AgentMessageComposer({ target, control, messages, focused, onFoc
       return true
     }
     if (input !== '' && key.ctrl !== true && key.meta !== true) {
-      setDraft({ text: current.text.slice(0, current.caret) + input + current.text.slice(current.caret), caret: current.caret + input.length })
-      setNotice(null)
+      store.update({
+        draft: { text: current.text.slice(0, current.caret) + input + current.text.slice(current.caret), caret: current.caret + input.length },
+        notice: null,
+      })
       return true
     }
     return false
   }
-  if (keyHandlerRef !== undefined) keyHandlerRef.current = focused ? handleKey : null
-  useInput((input, key, event) => {
-    if (handleKey(input, key)) event.stopImmediatePropagation()
-  }, { isActive: focused && keyHandlerRef === undefined })
+  keyHandlerRef.current = handleKey
 
   const viaLabel = agentMessageViaText(control.via)
   const afterCaret = nextCodePoint(text, caret)
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row">
+      <Text>
         <Text color="accent">{'› '}</Text>
         <Text bold>{t('agent-message-compose-title', { name: shownName })}</Text>
         <Text dimColor>{` · ${viaLabel}`}</Text>
-      </Box>
+      </Text>
       {target.ambiguous === true && (
         <Text dimColor>{t('agent-message-target-ambiguous', { id: target.agentId.slice(0, 8) })}</Text>
       )}
@@ -239,21 +246,20 @@ export function AgentMessageComposer({ target, control, messages, focused, onFoc
         <Text>{text.slice(afterCaret)}</Text>
       </Box>
       {notice !== null && (
-        <Text color={notice.failure === true ? 'error' : undefined}>{`${t(notice.key)}${notice.failure === true ? ` · ${t('agent-message-draft-retained')}` : ''}`}</Text>
+        <Text color="error">{`${t(notice)} · ${t('agent-message-draft-retained')}`}</Text>
       )}
       {latestIntentState !== undefined && sent !== null && (
-        <Box flexDirection="row" gap={1}>
+        <Text>
           <Text dimColor>{`${t('agent-message-submitted')}: `}</Text>
           <Text color={agentMessageStateColor(latestIntentState)}>{agentMessageStateText(latestIntentState)}</Text>
-          <Text dimColor>{` · ${t('agent-message-inbox-note')}`}</Text>
-        </Box>
+          {latestIntentState === 'queued' && <Text dimColor>{` · ${t('agent-message-inbox-note')}`}</Text>}
+        </Text>
       )}
       <Text dimColor>
-        {canSubmit
-          ? (control.steer === true
-              ? t('agent-message-hint-queue-steer')
-              : t('agent-message-hint-queue'))
-          : t('agent-message-hint-nameless')}
+        {sending ? t('agent-message-sending')
+          : target.name === undefined ? t('agent-message-hint-nameless')
+          : control.steer ? t('agent-message-hint-queue-steer')
+          : t('agent-message-hint-queue')}
       </Text>
     </Box>
   )
