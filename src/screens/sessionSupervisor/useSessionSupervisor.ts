@@ -448,7 +448,9 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
   // `channel.cwd` is a dependency, not just a first read: resuming a session
   // from another workspace moves this terminal to that workspace, and the rail
   // follows the session the pane is showing rather than the launch directory.
-  React.useEffect(() => {
+  // Commit the automatic pick before input can act on the newly painted rail.
+  // A passive effect can otherwise overwrite a click with its older default.
+  React.useLayoutEffect(() => {
     if (railEntries.length === 0) {
       if (selectedPath !== undefined && !selectionManual) setSelectedPath(undefined)
       return

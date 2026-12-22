@@ -150,7 +150,7 @@ const interruptChannel = createChannel(ctx, interruptAgent, {
   activity: false,
 })
 check('interruptAndDeliver trims and counts', interruptChannel.interruptAndDeliver(['插话一', '   ', '插话二']) === 2)
-check('interruptAndDeliver cancels without keepInbox', interruptCalls.length === 1 && interruptCalls[0].options === undefined, JSON.stringify(interruptCalls))
+check('interruptAndDeliver preserves unrelated inbox copies', interruptCalls.length === 1 && interruptCalls[0].options?.keepInbox === true, JSON.stringify(interruptCalls))
 check('re-queued without waiting for idle (all texts)', await settled(() => interruptFollowups.length === 2 && interruptChannel.pending.length === 2), JSON.stringify(interruptFollowups.map(m => m.content?.[0]?.text)))
 check('re-queued as followup', interruptChannel.pending.every(p => p.placement === 'followup'))
 resolveIdle?.()

@@ -7,7 +7,7 @@
  * itself (DSH) never installs the observer (`ownsSessionFacts`).
  */
 import type { LocalCommand } from '../../../adapter/ports/channel-catalog.js'
-import type { AgentEvent } from '../../../agent/events.js'
+import type { AgentEvent, CommandInfo } from '../../../agent/events.js'
 import type { AgentSession } from '../../../agent/session.js'
 import { BACKEND_CHANNEL_COMMAND, BACKEND_GOAL_COMMAND, BACKEND_PERMISSION_COMMAND, LOCAL_COMMANDS } from '../../../commands.js'
 import { t } from '../../../i18n.js'
@@ -49,17 +49,59 @@ export function createSessionControls(deps: {
   /** The servers of that report (`/mcp reconnect|toggle` completion). */
   let mcpNames: readonly string[] | undefined
 
+  const mapBackendCommands = (list: readonly CommandInfo[]): LocalCommand[] => list
+    .filter(command => command.name.trim() !== '')
+    .map(command => ({
+      name: command.name,
+      description: command.description ?? '',
+      ...(command.argumentHint === undefined || command.argumentHint === '' ? {} : { argumentHint: command.argumentHint }),
+      tag: deps.backendLabel(),
+      skill: true,
+      origin: 'backend' as const,
+    }))
+
   const refreshCommandList = (): void => {
     const state = deps.state()
     // Local names win, served here or not: a typed `/init` is the local
     // command (or its explicit unavailability), never the backend's. A
     // served `/goal` (the typed capability) wins over a same-named backend
     // command the same way. Compare names case-insensitively, as completion does.
+    // A shadowed backend command stays reachable under an `acp:<name>` alias
+    // carrying `backendCommand: <name>`, which the composer strips back to
+    // `/<name>` on submit.
     const served = localCommandsFor(state.backendCapabilities.commands)
-    const local = new Set([...LOCAL_COMMANDS.map(command => command.name), ...(served.includes(BACKEND_GOAL_COMMAND) ? [BACKEND_GOAL_COMMAND.name] : [])])
-    state.commandList = backendCommands.length === 0
-      ? served
-      : [...served, ...backendCommands.filter(command => !local.has(command.name.toLowerCase()))]
+    const local = new Set([
+      ...LOCAL_COMMANDS.map(command => command.name.toLowerCase()),
+      ...(served.includes(BACKEND_GOAL_COMMAND) ? [BACKEND_GOAL_COMMAND.name.toLowerCase()] : []),
+    ])
+    if (backendCommands.length === 0) {
+      state.commandList = served
+      return
+    }
+    const isAcpBackend = state.backendCapabilities.steer === false
+      || state.backendCapabilities.backendId.startsWith('acp-')
+      || state.backendCapabilities.backendId.startsWith('acp:')
+    const merged: LocalCommand[] = [...served]
+    const seen = new Set(served.map(command => command.name.toLowerCase()))
+    for (const command of backendCommands) {
+      const lower = command.name.toLowerCase()
+      if (!local.has(lower) && !seen.has(lower)) {
+        seen.add(lower)
+        merged.push(command)
+        continue
+      }
+      if (!isAcpBackend || lower.startsWith('acp:')) continue
+      const alias = `acp:${command.name}`
+      const aliasLower = alias.toLowerCase()
+      if (seen.has(aliasLower)) continue
+      seen.add(aliasLower)
+      merged.push({
+        ...command,
+        name: alias,
+        backendCommand: command.name,
+      })
+    }
+    state.commandList = merged
   }
 
   const loadBackendCommands = (session: AgentSession, current: () => boolean): void => {
@@ -67,13 +109,7 @@ export function createSessionControls(deps: {
     if (commands === undefined) return
     void commands.list().then(list => {
       if (!current()) return
-      backendCommands = list.map(command => ({
-        name: command.name,
-        description: command.description ?? '',
-        tag: deps.backendLabel(),
-        skill: true,
-        origin: 'backend' as const,
-      }))
+      backendCommands = mapBackendCommands(list)
       refreshCommandList()
       deps.state().emit()
     }).catch(debugFailure('backend commands'))
@@ -195,7 +231,13 @@ export function createSessionControls(deps: {
           break
         }
         case 'commands.changed':
-          loadBackendCommands(session, current)
+          if (session.capabilities.commands !== undefined) {
+            loadBackendCommands(session, current)
+          } else {
+            backendCommands = mapBackendCommands(event.commands)
+            refreshCommandList()
+            changed = true
+          }
           break
         case 'rate-limit':
           deps.state().rateLimit = { windows: event.info.windows }

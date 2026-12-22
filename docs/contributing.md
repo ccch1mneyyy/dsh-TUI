@@ -376,6 +376,7 @@ CI 回归都要跑。窄改动还要跑最近的聚焦脚本：
 | 输入框鼠标选区编辑（拖选/Shift+click/双击选词/删除替换/Esc 分层/Ctrl+C 复制、CJK 宽字符与 fold 侧钳制） | `node --import tsx/esm scripts/verify-input-selection.tsx` |
 | 输入框首行空行向上导航（普通草稿与折叠尾部、inline/fullscreen、列钳制） | `node --import tsx/esm scripts/verify-prompt-leading-empty-line.tsx` |
 | Sixel 编码、worker 缓存、缩略图/预览生命周期 | `node --import tsx/esm scripts/verify-terminal-images-sixel.tsx`、`node --import tsx/esm scripts/verify-sixel-transcript.tsx`, `node --import tsx/esm scripts/verify-sixel-cursor-heal.tsx`；耗时对比 `node --import tsx/esm scripts/bench-sixel-encode.tsx` |
+| 无图形时的图片字符格回退（彩色半块网格、StylePool 回收、渲染器图像状态 `useTerminalImageStatus`） | `node --import tsx/esm scripts/verify-image-text-fallback.tsx`、`node --import tsx/esm scripts/verify-transcript-images.tsx` |
 | Markdown 独立节点（表格、mermaid 图、公式块）、LaTeX 公式与流式分块间距 | `pnpm verify:table-layout`、`pnpm verify:mermaid-diagram`、`pnpm verify:latex-math`、`node --import tsx/esm scripts/verify-streaming-markdown-spacing.tsx` |
 | 跨进程会话占用账本（失败行为、严格读、锁回收、预约） | `pnpm verify:session-mounts` |
 | 未发送草稿的跨屏交接（快照、光标、图片绑定、归属） | `pnpm verify:composer-draft-handoff`；端到端换屏另见 `node scripts/verify-session-browser.mjs` |
@@ -397,12 +398,15 @@ TypeScript 源的脚本在头部声明 `node --import tsx/esm <script>` 形式�
   `scripts/fixed-window.baseline.json`：任一文件增加即失败，旧债减少不能抵消。
 - 清掉一处后用 `--write-baseline` 重写基线并一起提交。新代码不得使用。
 
-挂输入框的脚本（import `PromptInput`）必须自带一次性 HOME：在任何组件
+挂输入框的脚本（import `PromptInput` 或 `screens/Chat`）必须自带一次性 HOME：在任何仓库模块
 import 之前 `import './lib/fake-home.mjs'`。`DATA_DIR` 在 import 时由
 `os.homedir()` 定死，而提交的文本会写进 `~/.dsh-tui/history.jsonl`——直跑
 未隔离的脚本会把 fixture 混进开发者真实的 ↑ 历史（#1788）。`verify:script-home-isolation`
-门禁扫描 `scripts/`，缺隔离或隔离晚于组件 import 即失败。挂
-`src/screens/Chat.tsx` 的脚本走另外两条写入路径，见 #1790。
+门禁扫描 `scripts/`，同时覆盖源码与编译镜像的两个入口，在接管 HOME 前执行本地
+模块导入也会失败。两个入口各有覆盖数量下限，防止匹配失效而假绿。`Chat` 的对话和
+落地页提交同样会写历史（#1790），CI 外直跑脚本也必须隔离。显式启用的
+`verify-claude-headless` 在临时 HOME 下加载 TUI、固定历史路径后，恢复原环境以便 CLI
+找到原有可执行文件、登录和会话目录。
 
 部分脚本是取证/交互工具而非有界测试：堆/泄漏脚本、PTY 探针、回放捕获、
 性能探针与 `scripts/run.ts` 可能依赖特定 OS、终端、原生依赖、DSH 检出或长时

@@ -34,7 +34,7 @@ import {
   shiftRows,
   type CellRun,
 } from './screen.js'
-import { stringWidth } from './stringWidth.js'
+import { graphemeGridWidth, stringWidth } from './stringWidth.js'
 import { expandTabs } from './tabstops.js'
 import type { DOMElement } from './dom.js'
 import {
@@ -52,7 +52,8 @@ import { widestLine } from './widest-line.js'
  * is just property reads + setCellAt — no stringWidth, no style interning,
  * no hyperlink extraction per frame.
  *
- * styleId is safe to cache: StylePool is session-lived (never reset).
+ * styleId is cached until StylePool.compact() bumps StylePool.generation, at
+ * which point Output drops charCache, packedLines and streamingSlot.
  * hyperlink is stored as a string (not interned ID) since hyperlinkPool
  * resets every 5 min; setCellAt interns it per-frame (cheap Map.get).
  */
@@ -161,6 +162,12 @@ export class CharCache {
     }
     this.map.set(detachString(line), characters)
     this.chars += line.length
+  }
+
+  /** Drop all cached entries (e.g. after StylePool compaction). */
+  clear(): void {
+    this.map.clear()
+    this.chars = 0
   }
 
   /** Retained-key character total, exposed for diagnostics/tests. */
@@ -635,6 +642,7 @@ export default class Output {
   /** Screen height in rows. */
   height: number
   private readonly stylePool: StylePool
+  private stylePoolGeneration: number
   private screen: Screen
   terminalImagesEnabled: boolean
   opaqueImageBacking: boolean
@@ -703,6 +711,7 @@ export default class Output {
     this.width = width
     this.height = height
     this.stylePool = stylePool
+    this.stylePoolGeneration = stylePool.generation
     this.screen = screen
     this.terminalImagesEnabled = options.terminalImages ?? false
     this.opaqueImageBacking = options.opaqueImageBacking ?? false
@@ -747,10 +756,20 @@ export default class Output {
     this.imageBackingEnds.clear()
     this.imageClips.length = 0
     this.imageDecodedBytes = 0
+    this.syncStylePoolGeneration()
     resetScreen(screen, width, height)
     // Bounds are enforced at insertion time (CharCache.set); nothing to
     // do here. The cache intentionally survives frames — most lines don't
     // change between renders, so tokenize + clustering becomes a hit.
+  }
+
+  private syncStylePoolGeneration(): void {
+    if (this.stylePool.generation === this.stylePoolGeneration) return
+    this.charCache.clear()
+    this.packedLines.clear()
+    this.packedChars = 0
+    this.streamingSlot.current = null
+    this.stylePoolGeneration = this.stylePool.generation
   }
 
   /**
@@ -1103,6 +1122,7 @@ export default class Output {
    * @returns the rendered screen, diffable against the previous frame.
    */
   get(): Screen {
+    this.syncStylePoolGeneration()
     const screen = this.screen
     const paneWrap = (row: number, x: number, end: number, wrap: number): void => {
       for (const rows of screen.selectionPanes?.values() ?? []) {
@@ -1508,9 +1528,23 @@ function flushBuffer(
   const styleId = stylePool.intern(filteredStyles)
 
   for (const { segment: grapheme } of getGraphemeSegmenter().segment(buffer)) {
+    const width = graphemeGridWidth(grapheme)
+    // Store each occupied cell so a subsequent sparse update clears its old value.
+    if (width > 2) {
+      let cell: ClusteredChar | undefined
+      for (const point of grapheme) {
+        const pointWidth = stringWidth(point)
+        if (pointWidth === 0 && cell !== undefined) cell.value += point
+        else {
+          cell = { value: point, width: pointWidth, styleId, hyperlink }
+          out.push(cell)
+        }
+      }
+      continue
+    }
     out.push({
       value: grapheme,
-      width: stringWidth(grapheme),
+      width,
       styleId,
       hyperlink,
     })

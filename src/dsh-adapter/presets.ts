@@ -22,11 +22,13 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { recordedModelRoute, type ModelRoute } from '../modelRoute.js'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
 import { readPersistedSession, type SessionReader } from './compat/persistence.js'
+import { queuePresetDeprecationNotice } from '../preset-deprecation.js'
 import {
   resolveCompatiblePreset,
   resolveRecordedPreset,
   rosterOf,
 } from './preset-resolution.js'
+import { awaitBundledPresetsReady } from './bundled-presets.js'
 import { WORKTREE_TOOL } from './worktree-tool.js'
 
 const ASK_USER_TOOL = 'ask_user_question'
@@ -98,6 +100,7 @@ export interface PresetComposition {
 export async function composePreset(ctx: Context, requested?: string): Promise<PresetComposition> {
   const presets = rosterOf(ctx)
   if (presets === undefined) return {}
+  await awaitBundledPresetsReady(ctx, requested ?? presets.defaultId)
   let resolvedId: string
   try {
     resolvedId = (await resolveCompatiblePreset(presets, requested)).id
@@ -108,11 +111,45 @@ export async function composePreset(ctx: Context, requested?: string): Promise<P
     )
     return {}
   }
-  return {
+  const composition: PresetComposition = {
     agentPreset: resolvedId,
     setup: async (agentCtx: Context) => {
       await presets.mount(agentCtx, resolvedId)
+      // 0.21 deprecation: record the hit only once mount actually succeeds.
+      // Queuing before create/resume/mount would leak a stale notice onto a
+      // later unrelated session when a writer lock or broken preset fails.
+      queuePresetDeprecationNotice(requested, resolvedId)
     },
+  }
+  return composition
+}
+
+/** Persisted preset and model route extracted in a single log read. */
+export interface PersistedSessionMetadata {
+  readonly preset?: string
+  readonly route?: ModelRoute
+}
+
+/**
+ * Read a persisted session log once and extract both its active preset and
+ * last recorded model route so `--resume` does not parse the same JSONL twice.
+ */
+export async function resolvePersistedSessionMetadata(
+  ctx: Context,
+  sessionId: SessionId,
+): Promise<PersistedSessionMetadata> {
+  const persistence = ctx.get('sessionPersistence') as SessionReader | undefined
+  if (persistence === undefined) return {}
+  try {
+    const { meta, events } = await readPersistedSession(persistence, sessionId)
+    return {
+      preset: resolveRecordedPreset({ header: meta, events }),
+      route: recordedModelRoute(events),
+    }
+  } catch {
+    // A missing/corrupt artifact leaves resume itself to report the failure;
+    // metadata lookups must not mask it with a second, misleading error.
+    return {}
   }
 }
 
@@ -127,16 +164,7 @@ export async function composePreset(ctx: Context, requested?: string): Promise<P
  * @returns The running preset id, or undefined when unrecorded/unreadable.
  */
 export async function resolvePersistedPreset(ctx: Context, sessionId: SessionId): Promise<string | undefined> {
-  const persistence = ctx.get('sessionPersistence') as SessionReader | undefined
-  if (persistence === undefined) return undefined
-  try {
-    const { meta, events } = await readPersistedSession(persistence, sessionId)
-    return resolveRecordedPreset({ header: meta, events })
-  } catch {
-    // A missing/corrupt artifact leaves resume itself to report the failure;
-    // the preset lookup must not mask it with a second, misleading error.
-    return undefined
-  }
+  return (await resolvePersistedSessionMetadata(ctx, sessionId)).preset
 }
 
 /**
@@ -169,16 +197,7 @@ export function runningPresetOf(session: unknown): string | undefined {
  * @returns The recorded model route, or undefined when unrecorded/unreadable.
  */
 export async function resolvePersistedRoute(ctx: Context, sessionId: SessionId): Promise<ModelRoute | undefined> {
-  const persistence = ctx.get('sessionPersistence') as SessionReader | undefined
-  if (persistence === undefined) return undefined
-  try {
-    const { events } = await readPersistedSession(persistence, sessionId)
-    return recordedModelRoute(events)
-  } catch {
-    // A missing/corrupt artifact leaves resume itself to report the failure;
-    // the route lookup must not mask it with a second, misleading error.
-    return undefined
-  }
+  return (await resolvePersistedSessionMetadata(ctx, sessionId)).route
 }
 
 /**

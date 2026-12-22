@@ -15,6 +15,7 @@
  */
 import { accessSync, constants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
+import { isActiveVitePlusPackage } from './dsh-adapter/vite-plus-install.js'
 import gt from 'semver/functions/gt.js'
 import prerelease from 'semver/functions/prerelease.js'
 import valid from 'semver/functions/valid.js'
@@ -22,7 +23,7 @@ import valid from 'semver/functions/valid.js'
 /** `DSH_TUI_DSH_PM=npm|pnpm` forces the package-manager classification. */
 export const DSH_PM_ENV = 'DSH_TUI_DSH_PM'
 
-export type HostInstaller = 'npm' | 'pnpm' | 'volta' | 'unknown'
+export type HostInstaller = 'npm' | 'pnpm' | 'volta' | 'vite-plus' | 'unknown'
 
 /** A detected global `dsh` install and the way this machine updates it. */
 export interface HostInstall {
@@ -65,6 +66,11 @@ export type HostNoneReason =
 export type HostUnavailableReason =
   | 'offline'
   | 'no-version'
+  /**
+   * Releases inside the line are published, but every one needs a Node range
+   * this Node is outside (`node`): no release is pending, Node must move.
+   */
+  | 'node-unsupported'
   | 'no-installer'
   | 'not-writable'
   /**
@@ -113,6 +119,12 @@ export type HostStep =
     readonly from?: string
     readonly to?: string
     readonly manual: readonly string[]
+    /**
+     * The Node range every candidate engine needs and this Node is outside
+     * (`node-unsupported`, or an offline lookup with no repair target):
+     * `manual` is empty then, since no install would start.
+     */
+    readonly node?: string
   }
 
 export type HostTargetSelection =
@@ -422,6 +434,11 @@ export function detectHostInstall(
   if (isVoltaImage(dir, env)) {
     return { packageDir: dir, version, installer: 'volta', writable: false }
   }
+  // A Vite+ package lives in an npm-shaped private prefix. Only its owning
+  // dispatcher may update the active registration and package together.
+  if (isActiveVitePlusPackage(dir)) {
+    return { packageDir: dir, version, installer: 'vite-plus', writable: false }
+  }
   // Legacy globals put node_modules directly under the numbered slot; pnpm
   // 11/12 isolated groups insert an entity/hash directory before node_modules.
   // Capture that whole group, not its slot: its manifest proves membership.
@@ -586,6 +603,7 @@ export function hostManualCommands(
         : { ...PNPM_RELEASE_AGE_ENV, PNPM_HOME: install.pnpmHome }
       return [`${shellEnvPrefix(env, platform)}pnpm add -g ${spec}`]
     }
+    case 'vite-plus': return [`In the owning Vite+ environment, run: vp install -g ${spec}`]
     case 'volta': return [`volta install ${spec}`]
     case 'npm': {
       // A prefix with spaces must survive copy-paste as one argument.
@@ -654,13 +672,19 @@ export function hostSatisfiesLine(input: {
  * Build the engine step of a plan.
  *
  * @param input - Current version, the target TUI's enumerated peer range, the
- *   registry's available versions (undefined = lookup failed), the detected
- *   install, the package name and the `DSH_TUI_UPDATE_ENGINE=0` switch.
+ *   registry's available versions this Node can run (undefined = lookup
+ *   failed), the versions known to need another Node with that range, the
+ *   detected install, the package name and the `DSH_TUI_UPDATE_ENGINE=0` switch.
  */
 export function planHostStep(input: {
   readonly current: string | undefined
   readonly range: string | undefined
   readonly available: readonly string[] | undefined
+  /**
+   * Versions whose `engines.node` excludes this Node, mapped to that range:
+   * the registry's when online, the contract's mirror when offline.
+   */
+  readonly nodeBound?: Readonly<Record<string, string>>
   readonly install: HostInstall | undefined
   readonly packageName: string
   readonly disabled?: boolean
@@ -669,15 +693,19 @@ export function planHostStep(input: {
   if (input.range === undefined) return { kind: 'none', reason: 'unknown-range' }
   const allowed = parseHostLineRange(input.range)
   if (allowed.length === 0) return { kind: 'none', reason: 'unknown-range' }
-  // A failed lookup still knows the range's highest target: the manual repair
-  // command names it, so a refusal is always actionable (§10 of the plan).
   const manualVersion = newestVersion(allowed) ?? 'latest'
   if (input.available === undefined) {
+    // A failed lookup still knows the range: the manual repair command names
+    // its highest version this Node can start, so a refusal is always
+    // actionable (§10 of the plan) and never an engine that refuses to boot.
+    // When none can, the step names the Node range instead of a command.
+    const repair = newestVersion(allowed.filter(version => input.nodeBound?.[version] === undefined))
     return {
       kind: 'unavailable',
       reason: 'offline',
       from: input.current,
-      manual: hostManualCommands(input.packageName, manualVersion, input.install),
+      manual: repair === undefined ? [] : hostManualCommands(input.packageName, repair, input.install),
+      ...(repair === undefined ? { node: input.nodeBound?.[manualVersion] } : {}),
     }
   }
   const selection = selectHostTarget({ current: input.current, allowed, available: input.available })
@@ -697,6 +725,19 @@ export function planHostStep(input: {
     }
   }
   if (selection.kind === 'unavailable') {
+    // Published inside the line but only for another Node: waiting for a
+    // release cannot help, so report the Node range and print no install.
+    const nodeBound = newestVersion(allowed.filter(version => input.nodeBound?.[version] !== undefined))
+    if (nodeBound !== undefined) {
+      return {
+        kind: 'unavailable',
+        reason: 'node-unsupported',
+        from: input.current,
+        to: nodeBound,
+        manual: [],
+        node: input.nodeBound![nodeBound],
+      }
+    }
     return {
       kind: 'unavailable',
       reason: 'no-version',

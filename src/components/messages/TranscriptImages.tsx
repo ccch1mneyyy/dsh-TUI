@@ -1,5 +1,5 @@
 import React from 'react'
-import { Box, Image, Text, useTerminalImages, useTerminalSize } from '../../ui.js'
+import { Box, Image, Text, useTerminalImages, useTerminalImageStatus, useTerminalSize } from '../../ui.js'
 import type { TerminalImageSource } from '../../ink/terminal-image.js'
 import { TERMINAL_IMAGE_PREVIEW_MAX_EDGE, TERMINAL_IMAGE_PREVIEW_MAX_BYTES } from '../../ink/terminal-image.js'
 import type { TranscriptImage } from '../../dsh-adapter/transcript-images.js'
@@ -7,7 +7,9 @@ import { makeDecodeTier } from './transcriptImageDecode.js'
 import { cleanRenderText } from '../../dsh-adapter/sanitize.js'
 import { getLang, subscribeLang, t } from '../../i18n.js'
 import { useTerminalBackground } from '../design-system/ThemeProvider.js'
-import { getImageBacking, subscribeImageBacking } from '../../tuiDisplayPrefs.js'
+import { getImageBacking, getImageTextFallback, subscribeImageBacking, subscribeImageTextFallback } from '../../tuiDisplayPrefs.js'
+import { buildImageTextGrid, imageTextMode, type ImageTextMode } from './imageTextFallback.js'
+import { ImageTextCells } from './ImageTextCells.js'
 
 const thumbnailTier = makeDecodeTier(384, 24)
 // One modal at a time: current + previous suffices for instant reopen.
@@ -44,6 +46,11 @@ export function TranscriptImages({
 }): React.ReactNode {
   const { columns } = useTerminalSize()
   const graphicsAvailable = useTerminalImages(images.length > 0 && !suppressGraphics)
+  const imageStatus = useTerminalImageStatus()
+  const textFallbackSetting = React.useSyncExternalStore(subscribeImageTextFallback, getImageTextFallback)
+  // Where graphics cannot paint for this session, the thumbnail becomes
+  // colored half-block cells instead of a bare label.
+  const textMode: ImageTextMode = imageStatus === 'unsupported' ? imageTextMode(textFallbackSetting) : 'off'
   React.useSyncExternalStore(subscribeLang, getLang)
   if (images.length === 0) return null
   const available = Math.max(1, columns - indent - 3)
@@ -64,6 +71,7 @@ export function TranscriptImages({
             width={width}
             height={height}
             graphicsAvailable={graphicsAvailable}
+            textMode={textMode}
             onPreview={onPreview}
           />
         )
@@ -77,12 +85,14 @@ function TranscriptImagePreview({
   width,
   height,
   graphicsAvailable,
+  textMode,
   onPreview,
 }: {
   readonly image: TranscriptImage
   readonly width: number
   readonly height: number
   readonly graphicsAvailable: boolean
+  readonly textMode: ImageTextMode
   readonly onPreview?: (image: TranscriptImage) => void
 }): React.ReactNode {
   const [state, setState] = React.useState<
@@ -91,8 +101,9 @@ function TranscriptImagePreview({
     | { readonly kind: 'failed' }
   >({ kind: 'loading' })
 
+  const decode = graphicsAvailable || textMode !== 'off'
   React.useEffect(() => {
-    if (!graphicsAvailable) return
+    if (!decode) return
     let live = true
     const controller = new AbortController()
     setState({ kind: 'loading' })
@@ -101,7 +112,7 @@ function TranscriptImagePreview({
       () => { if (live) setState({ kind: 'failed' }) },
     )
     return () => { live = false; controller.abort() }
-  }, [image, graphicsAvailable])
+  }, [image, decode])
 
   // What sits behind the raster follows `dsh-tui.imageBacking`: photos
   // may float transparent like formulas (the wallpaper shows at
@@ -111,15 +122,31 @@ function TranscriptImagePreview({
   const backing = React.useSyncExternalStore(subscribeImageBacking, getImageBacking)
   const composited = backing === 'terminal'
   const terminalBackground = useTerminalBackground()
+  const readySource = state.kind === 'ready' ? state.source : undefined
+  const grid = React.useMemo(
+    () => textMode === 'off' || readySource === undefined
+      ? undefined
+      : buildImageTextGrid(readySource, width, height),
+    [textMode, readySource, width, height],
+  )
   const label = transcriptImageLabel(image)
-  const fallback = !graphicsAvailable
+  const fallback = !decode
     ? t('transcript-image-ready', { name: label })
     : state.kind === 'failed'
       ? t('transcript-image-unavailable', { name: label })
       : state.kind === 'loading'
         ? t('transcript-image-loading', { name: label })
         : t('transcript-image-ready', { name: label })
-  const preview = (
+  const preview = textMode !== 'off' ? (
+    // The label moves under the cells: they fill the box, and the name must
+    // stay readable (and copyable) next to pixels that are not text.
+    <Box flexDirection="column" width={width}>
+      <Image presentation="transcript" width={width} height={height} alt={label}>
+        {grid === undefined ? <Box width={width} height={height} /> : <ImageTextCells grid={grid} />}
+      </Image>
+      <Text dimColor wrap="truncate">[{fallback}]</Text>
+    </Box>
+  ) : (
     <Box backgroundColor={composited ? terminalBackground : undefined}>
       <Image
         {...(composited ? {} : { transparent: true })}
@@ -159,7 +186,8 @@ function previewSize(
     const width = Math.max(1, Math.min(10, available))
     return [width, Math.max(1, Math.round(width / 2))]
   }
-  const ratio = Math.max(0.25, Math.min(4, image.width / image.height))
+  // Unknown dimensions are metadata, not a request for zero/NaN layout.
+  const ratio = image.width > 0 && image.height > 0 ? Math.max(0.25, Math.min(4, image.width / image.height)) : 1
   const maxWidth = Math.max(1, Math.min(24, available))
   const maxHeight = 12
   let width = maxWidth

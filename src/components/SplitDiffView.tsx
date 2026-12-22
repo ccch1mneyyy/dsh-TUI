@@ -16,7 +16,7 @@ import { getTheme } from '../theme.js'
 import { t } from '../i18n.js'
 import { useTheme } from './design-system/ThemeProvider.js'
 import type { ToolBackground } from '../tuiDisplayPrefs.js'
-import { revealLinesOf } from './smoothReveal.js'
+import { revealLinesOf, type RevealKey } from './smoothReveal.js'
 import { getGraphemeSegmenter } from '../utils/intl.js'
 import { primaryComboString } from '../utils/keymap.js'
 import { isPatchDiff, parseFilePatch, patchHeader, patchHeaderText, type ParsedPatch, type PatchLine } from './diffPatch.js'
@@ -577,7 +577,7 @@ export function SplitDiffView({
    * lines` fold hint stays rendered throughout — it describes the cap, not
    * the reveal.
    */
-  readonly reveal?: { readonly key: string }
+  readonly reveal?: { readonly key: RevealKey }
 }): React.ReactNode {
   const paneId = React.useId()
   const [hl, setHl] = React.useState<CliHighlight | null>(null)

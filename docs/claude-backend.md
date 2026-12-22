@@ -22,7 +22,7 @@ dsh-TUI 可以把会话跑在 Claude Agent 后端上，而不是 DeepSeek Harnes
   执行一次：
 
   ```sh
-  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.287
+  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.346
   ```
 
   SDK 以全平台可选依赖分发（每个平台一个原生包，解包约 230MB）。profile 的
@@ -57,8 +57,10 @@ dsh-TUI 可以把会话跑在 Claude Agent 后端上，而不是 DeepSeek Harnes
 按以下顺序选用凭据，`/login` 会显示当前会话用的是哪一种：
 
 1. `/channel` 里激活的渠道（见[渠道档案](interaction.md#渠道档案channel仅-claude)）。
+   渠道连接下，`/login` 说明当前来源并引导到 `/channel`，不打开账号 OAuth；账号状态
+   只报告渠道来源，不展示本机账号的订阅信息。指向官方 API 的 Key 渠道也遵循这一规则。
 2. dsh-auth 的 `anthropic` 订阅登录，即 `/provider` 里的同一套 OAuth。在 Claude
-   会话里执行 `/login` 会直接打开它，登录后重连会话（回合进行中则等回合结束）。使用它时
+   账号会话里执行 `/login` 会直接打开它，登录后重连会话（回合进行中则等回合结束）。使用它时
    不把环境里的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` 交给 CLI，免得旧的 key
    盖过你刚做的登录。
 3. 环境里的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`，或云厂商路由的环境变量。
@@ -92,7 +94,7 @@ IDE 选区、状态栏的 git 分支、`/clear`（只清屏，Claude 保留上�
 | Claude 自己的斜杠命令 | 出现在补全里，原样发给 Claude；与 dsh-TUI 内置命令同名的，以内置命令为准 |
 | `/channel` | 仅 Claude：中转渠道的模型名与连接，见[渠道档案](interaction.md#渠道档案channel仅-claude) |
 
-`/init` 委托 Claude 原生初始化命令。`/logout` 只清理 dsh-auth 保存的 Anthropic 登录，不调用 Claude 原生登出；已有进程缓存的托管令牌在正常重启后停止使用。
+`/init` 委托 Claude 原生初始化命令。账号会话的 `/logout` 只清理 dsh-auth 保存的 Anthropic 登录，不调用 Claude 原生登出；已有进程缓存的托管令牌在正常重启后停止使用。渠道会话不操作账号登录，渠道 Key 在 `/channel` 管理。
 
 不可用（不出现在补全里，直接输入会提示不可用，不会发给模型）：`/tree`、`/agentview`、
 `/bg`、`/home`、`/workspace`、`/preset`、`/provider`、`/balance`、`/config`、

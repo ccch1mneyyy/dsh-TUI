@@ -30,6 +30,9 @@ export interface CodexAuthRuntime {
   /** External auth failed after injection; this hub is not verified native. */
   readonly managedFailed: boolean
   start(): Promise<void>
+  /** True only when Codex itself reports no credential for a plain default
+   *  OpenAI setup in `cwd`; any doubt or failed observation answers false. */
+  requiresLogin(cwd: string): Promise<boolean>
   reconnect(): Promise<void>
   status(): Promise<SessionAuthView>
   account(): Promise<AccountView>
@@ -119,10 +122,22 @@ export function createCodexAuth(deps: CodexAuthDeps): CodexAuthRuntime {
     finally { clock.clearTimeout(timer) }
   }
 
-  const readOwnAccount = async (): Promise<void> => {
-    if (deps.channel !== undefined) { ownSource = 'channel'; source = 'channel'; return }
+  // A provider definition or a profile may authenticate outside the native
+  // account, so only a plain first-party default counts.
+  const defaultOpenai = (value: Rec | undefined): boolean => {
+    const profiles = rec(value?.profiles)
+    return codexAuthRoute(value, env, deps.channel !== undefined).firstParty
+      && rec(value?.model_providers)?.openai === undefined && value?.profile == null
+      && (value?.profiles == null || (profiles !== undefined && Object.keys(profiles).length === 0))
+  }
+
+  const readOwnAccount = async (): Promise<boolean> => {
+    if (deps.channel !== undefined) { ownSource = 'channel'; source = 'channel'; return false }
+    const version = epoch
+    const generation = hub.generation
     try {
       const result = rec(await hub.call(CLIENT.accountRead, { refreshToken: false }))
+      if (epoch !== version || hub.generation !== generation) return false
       const account = rec(result?.account)
       if (account?.type === 'apiKey') ownSource = 'api-key'
       else if (account?.type === 'chatgpt') ownSource = 'codex-login'
@@ -132,7 +147,8 @@ export function createCodexAuth(deps: CodexAuthDeps): CodexAuthRuntime {
         source = ownSource
         subscription = str(account?.planType)
       }
-    } catch { debug('codex auth: account/read failed') }
+      return result?.account === null && result.requiresOpenaiAuth === true
+    } catch { debug('codex auth: account/read failed'); return false }
   }
 
   const refresh = async (request: HubServerRequest): Promise<void> => {
@@ -204,6 +220,23 @@ export function createCodexAuth(deps: CodexAuthDeps): CodexAuthRuntime {
         starting = select()
       }
       return starting
+    },
+    async requiresLogin(cwd) {
+      if (source !== 'missing' || !defaultOpenai(config)) return false
+      const version = epoch
+      const generation = hub.generation
+      try {
+        await runtime.start()
+        const latest = rec(rec(await hub.call(CLIENT.configRead, { includeLayers: false, cwd }))?.config)
+        if (!defaultOpenai(latest) || !await readOwnAccount()) return false
+        const status = rec(await hub.call(CLIENT.getAuthStatus, { includeToken: false, refreshToken: false }))
+        // A login, reconnect or account update meanwhile outdates this answer.
+        return epoch === version && hub.generation === generation && source === 'missing'
+          && status?.authMethod === null && status.requiresOpenaiAuth === true
+      } catch {
+        debug('codex auth: login requirement could not be confirmed')
+        return false
+      }
     },
     async reconnect() {
       skipStoredCredential = false

@@ -105,6 +105,8 @@ export const CHANNEL_UI_EFFECTS = Object.freeze({
   'backendModes': 'read-only',
   'backendMcp': 'read-only',
   'backendGoals': 'read-only',
+  // Writes timeline records and posts the matching message to the session.
+  'editTimeline': 'mutate',
   'backendInit': 'read-only',
   'settingsHost': 'read-only',
   'settingsSections': 'read-only',
@@ -207,6 +209,8 @@ export const CHANNEL_UI_PROPERTIES = [
   'contextOccupancy',
   'contextBreakdown',
   'team',
+  'timeline',
+  'executionHost',
   'tps',
   'tpsSamples',
   'activityFrames',

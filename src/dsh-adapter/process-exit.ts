@@ -1,9 +1,9 @@
 /**
  * Signals and exit in this package's entry go through the TUI's exit funnel
  * (./plugin.ts) when it is up, else the entry disposes the root, bounded. A
- * termination signal ends the process by that signal, not `runProfile`'s 0 /
- * 130 (the launcher reads non-zero as a crash, 0 hides it from `timeout`,
- * tmux and service managers); a second signal forces the exit at once.
+ * termination signal ends the process by that signal on POSIX, or with code
+ * 1 on Windows, not `runProfile`'s 0 / 130 (0 hides it from `timeout`, tmux
+ * and service managers); a second signal forces the exit at once.
  */
 
 export type TerminationSignal = 'SIGTERM' | 'SIGHUP' | 'SIGINT'
@@ -31,6 +31,25 @@ const BACKSTOP_MS = PROCESS_SHUTDOWN_TIMEOUT_MS + 2000
 const RERAISE_GRACE_MS = 500
 
 const installed = new Map<TerminationSignal, () => void>()
+const suppressed = new Map<TerminationSignal, number>()
+
+/**
+ * Temporarily suppress an installed entry signal handler (for example,
+ * `'SIGINT'` while an interactive terminal handoff owns the foreground TTY).
+ * Reference-counted across overlapping callers; each returned releaser is
+ * idempotent.
+ */
+export function suppressEntrySignal(signal: TerminationSignal): () => void {
+  suppressed.set(signal, (suppressed.get(signal) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const next = (suppressed.get(signal) ?? 0) - 1
+    if (next <= 0) suppressed.delete(signal)
+    else suppressed.set(signal, next)
+  }
+}
 
 /**
  * End the process by `signal`. Only the entry's own listeners come off, so the
@@ -40,6 +59,13 @@ const installed = new Map<TerminationSignal, () => void>()
 export function dieBySignal(signal: TerminationSignal): void {
   for (const [name, listener] of installed) process.removeListener(name, listener)
   installed.clear()
+  // Windows receives SIGHUP when its console closes, but cannot send it with
+  // process.kill(). Finish after the funnel's cleanup with a nonzero status;
+  // process.exit still runs the renderer's synchronous exit hooks.
+  if (process.platform === 'win32') {
+    process.exit(1)
+    return
+  }
   setTimeout(() => {
     process.removeAllListeners(signal)
     process.kill(process.pid, signal)
@@ -59,6 +85,7 @@ export interface EntrySignalOptions {
 export function installEntrySignals(options: EntrySignalOptions): void {
   let first: TerminationSignal | undefined
   const onSignal = (signal: TerminationSignal): void => {
+    if ((suppressed.get(signal) ?? 0) > 0) return
     if (first !== undefined) {
       options.log?.('signal: second signal, forcing the exit', { first, signal })
       dieBySignal(signal)

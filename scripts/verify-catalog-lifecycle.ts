@@ -121,6 +121,7 @@ const makeCatalog = (options: { throwSecondListener?: boolean } = {}) => {
     setCommands: () => { published += 1 }, commandDescriptions: () => undefined,
     working: () => false,
     deliverUserText: () => { delivered += 1 },
+    bindAdmittedImages: (_text, attachments) => ({ images: [], unbound: attachments }),
   })
   return {
     owner, handlers, commandService, catalog, setAgent(agent: typeof agentA) { currentAgent = agent }, setSkillTool(value: boolean) { hasSkillTool = value },

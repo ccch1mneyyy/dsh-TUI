@@ -2,13 +2,26 @@
 
 [文档索引](README.md) · [English](getting-started.en.md)
 
+## Windows 首次使用
+
+1. 打开 [Releases](https://github.com/ccch1mneyyy/dsh-TUI/releases)，从同一版本的附件下载。优先选 `dsh-tui-setup-win-x64.exe`：双击安装，完成页启动，无需预装 Node、pnpm 或 DSH。
+2. 如果该版本还没有 EXE，下载 `dsh-tui-setup.zip`，右键“全部解压”，再双击文件夹里的 `install.bat`。这是联网安装：缺少 Node.js 时，脚本会尝试通过 `winget` 安装；如果没有 `winget`，需先手动安装 [Node.js](https://nodejs.org/zh-cn)。当前官方 DSH CLI（npm `latest`）需要 Node.js `^24.22.3 || >=26.13.1`；已有版本不满足时，需升级后重跑。不要直接在压缩包预览窗口里运行。
+3. 脚本安装时可粘贴 DeepSeek API Key（输入隐藏，保存后本次启动即可使用），也可直接回车跳过。安装完成按 Enter 启动，输入 N 则稍后再开。
+4. 进入界面后，用 `/provider` 添加模型提供方，或 `/login` 登录支持的账号，再用 `/model` 选择可用模型。输入“你好，请简单介绍一下你能做什么”，收到回复后即完成第一次使用。登录与模型请求需要网络和相应账号。
+5. EXE 安装后使用所创建的快捷方式；脚本整合包请保留解压后的文件夹，以后双击 `启动 dsh-tui.bat`，它会使用本次安装的版本。要让 Agent 在某个项目中工作，可在该项目文件夹打开 PowerShell，运行此启动文件的完整路径，例如 `& 'C:\Tools\dsh-tui-setup\启动 dsh-tui.bat'`（替换为实际解压路径）。
+
+**窗口里出现错误时**，先保留报错。尚未进入界面可在 PowerShell 执行 `dsh-tui.cmd doctor`；脚本整合包请使用安装窗口给出的完整命令路径，避免选到旧版本。`/doctor` 是进入 TUI 后的命令。脚本会在安装校验或首次启动失败时停止并保留错误，不会继续宣称启动成功。
+
+下列前置条件用于命令行安装。EXE 自带运行环境；ZIP 安装脚本在上述 Node.js 条件满足后安装 pnpm、DSH 与 TUI。
+
 ## 前置条件
 
-- Node.js `^22.19 || >=24`。CI 使用 Node 24。
+- 主验证线 DSH `0.3.0-rc.2`（npm `latest` / `next` 标签）需要 Node.js `^24.22.3 || >=26.13.1`；仍受支持的 `0.2.2` 线需要 Node.js `>=24.9.0`，`/update` 不会把引擎升到当前 Node 跑不了的版本。CI 使用 Node 24；TUI 包自身保留 `^22.19 || >=24`，用于更早的受支持宿主。
 - 官方 DeepSeek Harness CLI：`@deepseek-ai/dsh`。
 - `pnpm` **10 或更高**（CI 使用 11）。`dsh plugin` 把 profile 内的包安装
   交给 pnpm；pnpm 9 的传递依赖提升行为不同，会让 `dsh-working-activity`
   解析不到，表现为启动后立刻退出且几乎无报错（issue #60，见下方常见问题）。
+  `doctor` 会标记过旧或无法识别的版本；首次自举和 `install.sh` 会在安装前拒绝它们，并提示升级。已安装 profile 的启动及 help/version 不依赖 pnpm。
 - 支持交互输入的终端 TTY。`dsh-tui` 不支持把 stdout 重定向后启动。
 - `deepseek-official` 模型路由需要 `DEEPSEEK_API_KEY`；DSH 0.2.0-rc.1+ 的标准 profile 也可通过 `/auth login deepseek-account` 登录独立的 DeepSeek 账号路由。其他支持的账号可用 `/provider` 或 `/auth` 登录。自定义兼容端点还可设置 `DEEPSEEK_BASE_URL`。
 
@@ -193,6 +206,8 @@ dsh 意外结束时，安全模式提供只读的环境诊断、profile 插件�
 - **Herdr**：直接在 [Herdr](https://herdr.dev) 窗格中运行 `dsh-tui`，无需额外
   配置；dsh-TUI 经 Herdr 本地集成 API 报告 `idle` / `working` / `blocked`
   （问卷与工具审批记为 `blocked`），在 Herdr 之外不做任何事。
+  macOS 下会在窗格内默认协商扩展键盘模式；⌘ 组合键还需要外层终端与
+  Herdr 按键绑定放行。
 - **任意终端**：dsh-TUI 经 pty 用
   [OSC 7501（Program Status Protocol）](https://www.superlogical.com/rex/docs/build/program-status)
   报告 `idle` / `working` / `blocked` / `done` / `error`，实现了该协议的终端或
@@ -212,8 +227,11 @@ dsh 意外结束时，安全模式提供只读的环境诊断、profile 插件�
    自动安装：单包 `pnpm add -g` 会替换整组并移除同组其他命令，所以多成员组、
    共享 store 或无法确定所属 home 的安装保持原样，只打印 `pnpm list -g --depth 0`
    的检查与保留指引。
-3. **全局 `dsh-tui` 启动器**：npm 布局逐文件原子替换（`bin/dsh-tui.js` 与
-   `package.json` 各一次 rename，两次之间失败就只换了前一个文件），pnpm 布局仅在
+3. **全局 `dsh-tui` 启动器**：npm 布局逐文件原子替换（依次替换 `bin/dsh-tui.js`、
+   `dsh.bundle.patch` 声明的 `cordis.patch.yml`，最后替换 `package.json`；中途
+   失败时 `package.json` 保持旧版本，可重试；同版本下只有启动器文件缺失或比
+   profile 旧时才自动补齐，启动器更新时只提示重装 profile、不覆盖；普通启动
+   也做同样的启动器侧自愈，受 `DSH_TUI_UPDATE_LAUNCHER=0` 控制），pnpm 布局仅在
    确认组内只有启动器时走 `pnpm add -g`，多成员组或无法确定的组保持原样（细节见下）。
 
 执行顺序固定为 TUI → 引擎 → 启动器：TUI 安装失败时引擎原样未动，旧组合通常仍
@@ -265,11 +283,11 @@ pnpm 轮换全局安装组后，直接 DSH 启动路径会重新解析并探测�
 ```sh
 # 只对齐 TUI
 dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest
-# 对齐引擎
-npm install -g @deepseek-ai/dsh@0.2.2-rc.5
+# 对齐引擎（Node 不满足 ^24.22.3 || >=26.13.1 时改装仍受支持的 0.2.2-rc.5）
+npm install -g @deepseek-ai/dsh@0.3.0-rc.2
 # 或（pnpm 全局布局；先确认 dsh 所在全局组只有它自己，
 # 否则单包安装会替换整组并移除同组其他命令）
-pnpm add -g @deepseek-ai/dsh@0.2.2-rc.5
+pnpm add -g @deepseek-ai/dsh@0.3.0-rc.2
 # 对齐全局启动器
 npm install -g --legacy-peer-deps @deepseek-harness-tui/dsh-tui@latest
 # 或（确认 pnpm 全局组内只有本包时；刚发布的版本见下面「pnpm 延迟」一条）
@@ -277,9 +295,13 @@ pnpm add -g --config.auto-install-peers=false @deepseek-harness-tui/dsh-tui@late
 ```
 
 通过全局 `dsh-tui` 命令启动时，Launcher 会在 `/update` 成功后自动对齐，且只操作
-可证明的全局安装：npm 布局逐文件原子替换（`bin/dsh-tui.js` 与 `package.json` 各
-一次 rename，两次之间失败就只换了前一个文件，启动器步骤按失败报告；引擎已推进时
-拒绝重启，未推进时仍可重启），并且需要匹配的全局 bin 链接或 shim——项目内 npm/npx 安装不会被覆写。
+可证明的全局安装：npm 布局逐文件原子替换（依次 rename `bin/dsh-tui.js`、声明的
+`cordis.patch.yml`，最后 rename `package.json`；中途失败则保持旧 `package.json`
+以便重试，启动器步骤按失败报告；引擎已推进时拒绝重启，未推进时仍可重启；若历史更新
+留下了版本号相同但 `cordis.patch.yml` 滞后的半更新状态，`dsh-tui doctor` 会标出
+差异，`/update`、`dsh-tui update` 与普通启动都会在启动器文件缺失或较旧时自动
+补齐；启动器更新或无法判断哪一侧更新时只提示，不覆盖。该启动期自愈同样受
+`DSH_TUI_UPDATE_LAUNCHER=0` 控制），并且需要匹配的全局 bin 链接或 shim——项目内 npm/npx 安装不会被覆写。
 pnpm 布局仅在确认组内只有启动器时走 `pnpm add -g`，不穿过 store 的符号链接。
 pnpm 11+ 把一起安装的包隔离成组；重建多成员组可能丢失其他工具的必需 peer，
 即使它们的直接版本没有变化，因此多成员组或无法确定的组保持原样，只打印检查与
@@ -290,7 +312,8 @@ pnpm 11+ 把一起安装的包隔离成组；重建多成员组可能丢失其�
 
 逃生开关：`DSH_TUI_UPDATE_ENGINE=0` 跳过引擎自动安装（钉死引擎时，若新 TUI
 不再支持当前引擎，升级仍会被拒绝）；`DSH_TUI_UPDATE_LAUNCHER=0` 跳过启动器
-对齐；`DSH_TUI_DSH_PM=npm|pnpm` 覆盖包管理器判定（诊断异常前缀用）。
+对齐（含普通启动时的同版本自愈）；`DSH_TUI_DSH_PM=npm|pnpm` 覆盖包管理器判定
+（诊断异常前缀用）。
 
 - 不带 `@latest` 时 pnpm 会按 profile `package.json` 里已记录的版本范围
   （如 `^0.1.4`）就地解析，可能停留在旧的主线上——这是"重复执行安装命令

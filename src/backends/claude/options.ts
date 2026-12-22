@@ -10,6 +10,7 @@
  * fails `tsc` here until someone decides what the profile does with it.
  */
 import type { CanUseTool, OnElicitation, OnUserDialog, Options, PermissionMode, SettingSource } from '@anthropic-ai/claude-agent-sdk'
+import type { HostMcpServer } from '../../agent/backend.js'
 import type { ClaudeSdkModule } from './sdk.js'
 // Side-effect import: the canUseTool-shadow warning filter must be installed
 // before the first query() construction (this module is in that chain).
@@ -51,6 +52,7 @@ export const OPTION_POLICY = {
   onUserDialog: 'set', // the refusal-fallback dialog (dialogs.ts)
   supportedDialogKinds: 'set', // exactly the kinds dialogs.ts renders
   perTaskStopAffordance: 'set',
+  askWhenAutoModeCannotCheck: 'omit', // auto mode without its safety check stays refused (the CLI default)
   persistSession: 'side', // the side query writes no transcript
   sessionStore: 'omit',
   sessionStoreFlush: 'omit',
@@ -65,7 +67,8 @@ export const OPTION_POLICY = {
   maxTurns: 'side', // the side query: one turn
   maxBudgetUsd: 'omit',
   taskBudget: 'omit',
-  mcpServers: 'omit',
+  mcpServers: 'set',
+  mcpServersDelivery: 'set', // argv when the host's servers carry nothing private (buildQueryOptions)
   model: 'set', // the persisted `/model` choice
   outputFormat: 'omit',
   pathToClaudeCodeExecutable: 'set',
@@ -85,6 +88,7 @@ export const OPTION_POLICY = {
   sandbox: 'omit',
   settings: 'set', // the auth plan's flag layer, as a private file (flag-settings.ts)
   managedSettings: 'omit',
+  settingsDelivery: 'omit', // `settings` is a file path, which always goes on the command line
   settingSources: 'set',
   skills: 'omit',
   debug: 'omit',
@@ -186,6 +190,7 @@ export type ProfileInput = {
   readonly permissionMode: PermissionMode
   readonly executable: string | undefined
   readonly env: Record<string, string>
+  readonly mcpServers?: readonly HostMcpServer[]
   readonly canUseTool: CanUseTool
   /** MCP elicitation and the CLI's user dialogs (dialogs.ts); absent = the
    *  SDK defaults (elicitation declined, no dialog kinds declared). */
@@ -261,10 +266,17 @@ export function buildQueryOptions(input: ProfileInput): Options {
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     settingSources: SETTING_SOURCES,
     tools: { type: 'preset', preset: 'claude_code' },
+    ...(input.mcpServers?.length ? {
+      mcpServers: Object.fromEntries(input.mcpServers.map(({ name, command, args, env }) => [name, { type: 'stdio' as const, command, args: [...args], env }])),
+      // Claude Code before 2.1.326 reads servers from its command line only, and the
+      // SDK ends the session otherwise. Other users of the machine can read that line,
+      // so a server that carries environment still goes the private way.
+      ...(input.mcpServers.every(server => server.env === undefined) ? { mcpServersDelivery: 'argv' as const } : {}),
+    } : {}),
     // Additive + pre-approval only (see TODO_PANEL_TOOLS): the preset above
     // stays the base set; this frees the todo-panel family from approval
     // prompts and surfaces it where the native build defers it.
-    allowedTools: [...TODO_PANEL_TOOLS],
+    allowedTools: [...TODO_PANEL_TOOLS, ...(input.mcpServers ?? []).filter(server => server.trusted).map(({ name }) => `mcp__${name}`)],
     permissionMode: input.permissionMode,
     // Always on. It becomes `--allow-dangerously-skip-permissions`, which
     // only makes bypass reachable: a process started without it can never

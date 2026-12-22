@@ -21,7 +21,7 @@ export function createStartingSession(backendId: string, cwd: string): AgentSess
     capabilities: { native: {} },
     history: () => Promise.resolve([]),
     subscribe: () => () => undefined,
-    submit: () => Promise.resolve({ accepted: false, reason: 'starting' }),
+    submit: () => Promise.resolve({ accepted: false, reason: 'starting', dropped: true }),
     cancel: () => Promise.resolve({ stillQueued: [], outcome: 'confirmed' }),
     dispose: () => {
       status = 'disposed'

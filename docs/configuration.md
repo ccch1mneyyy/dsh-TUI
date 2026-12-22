@@ -61,8 +61,9 @@ Profile 启动按顺序叠加：
 ```
 
 TUI 沿用 DSH 的工具、鉴权、取消和结果持久化，不额外发起模型请求；旧宿主或未加载
-API 插件的组合不显示这些新增设置。官方 `deepseek-official` / `deepseek-account`
-路由的 `DeepSeek-V4.1-Flash` 在模型列表中显示 `1017` 标记，路由 ID 不变。
+API 插件的组合不显示这些新增设置。模型列表按宿主报告的模型 `badge` 文本追加展示
+标记（例如 `DeepSeek-V4.1-Flash` 当前显示 `1214`）；宿主未提供 `badge` 时不加后缀，
+路由 ID 不变。
 
 ## 官方请求元数据与反馈上报
 
@@ -104,7 +105,7 @@ TUI bundle 继承已安装 DSH 官方组合的上报配置；上游未提供的�
 ## TUI 配置
 
 `/settings` 的 `dsh-tui` 分区存放在 TUI 自己的 `~/.dsh-tui/settings.json`，所有内核
-（DSH、Claude、Codex）共用这一份。第一次启动时，若该文件不存在，会从当前 profile 的
+（DSH、Claude、Codex、ACP）共用这一份。第一次启动时，若该文件不存在，会从当前 profile 的
 `cordis.patch.yml` 里 `dsh-tui` 行的 `config` 一次性导入可编辑字段（只读，不改 profile；
 `!!js` 表达式不导入），之后不再重复导入。旧版 host 存在 `~/.dsh/settings.yaml` 里的
 `dsh-tui` 分区同时导入：尚未被 DSH 迁走的文件优先于补丁行；DSH 已迁入补丁、改名为
@@ -143,10 +144,10 @@ TUI bundle 继承已安装 DSH 官方组合的上报配置；上游未提供的�
 | `workspace` | 未设置 | 启动工作区目标；可用本地路径、`file://` URI 或插件提供的 URI，设置后优先于 `cwd` |
 | `effort` | 配置层通常为 `max` | 每个请求实际生效的推理等级（按运行时模型档位校验，不支持的偏好向下回落到可用档位，否则回到模型默认，并给出提示；兼作顶栏启动显示）。优先级：/settings 的 `effortDefault`（`auto` 时让位）> `/effort` 持久化选择（`~/.dsh-tui/effort.json`，上次实际运行的档位）> 本字段（部署默认值）> 模型默认 |
 | `effortDefault` | 未设置 | 默认推理强度（`/settings` 用户层）。DSH 显式值优先于持久化 `/effort`；`auto` 让位给持久化选择与 `effort`。Claude/Codex 通过自身控制接口和后端偏好应用修改；启动采用自动模式或恢复会话时保留后端偏好，在设置中主动选择自动会重置为模型默认。`/settings` 使用当前后端/模型的实际档位目录，包括自定义 ID；未支持的已存值仍显示并保留，加载中或失败时仅可选自动。明确修改作用于下一请求；恢复会话保留会话自己的强度 |
-| `whale` / `whaleIdle` | `true` / `true` | 标题鲸鱼与欢迎页鲸鱼闲置动画 |
+| `whale` / `whaleIdle` | `true` / `true` | 在 `/settings` 中关闭标题图案后，聊天页的文字标题仍可播放开场动画。`whaleIdle` 控制标题区鲸鱼或吉祥物的闲置动画。要隐藏整个标题区，可开启下方的 `minimal`。 |
 | `splashFont` | `daily` | 开屏大字字体：`daily` 按本地日期轮换（默认），其余取字体 id（`bold` / `square` / `bevel` / `wide` / `dot` / `stencil` / `classic` / `slab`）pin 住那一款；非法值回落 `daily`。也可经 `/settings` 修改 |
 | `whaleGirl` | `false` | 女仆娘立绘开关：DeepSeek 品牌下，宠物皮肤 deepy 或 whaleGirl 会占据开屏艺术槽；选 whale 并开启「女仆娘立绘」才会显示女仆娘。Claude 使用自己的图案，Codex 使用自己的真图或女仆娘字符画回退；这两个品牌的开屏图案不受宠物皮肤和女仆娘开关影响。这里「宠物皮肤」即 `companion.skin`；立绘生效时优先走终端图像协议（Kitty/Sixel）的真图，终端不支持则回落字符画版女仆娘。见下方的优先级小表 |
-| `minimal` | `false` | 极简界面（Minimal UI）：精简标题装饰与配色。**这是界面显示开关**，与下面 `preset` 里的内核「极简模式」预设完全是两件事（那个才决定模型能用哪些工具） |
+| `minimal` | `false` | 极简界面（Minimal UI）会跳过启动落地页，隐藏整个聊天标题区，并精简配色和底栏。下方 `preset` 里的内核「极简模式」预设决定模型能用哪些工具。 |
 | `sidePanel.splitEnabled` | `true`（布尔） | 分栏总开关：开启时 `Ctrl+B` 与 `/panel` 在聊天右侧展开侧栏；关闭时两者都不再分栏，`/jobs` 等仍走整屏面板。立即生效 |
 | `sidePanel.open` | `false`（布尔） | 启动时侧栏是否已展开；默认关闭，升级后布局与原来一致。会话内的 `Ctrl+B` / `/panel toggle` 不写回这里。立即生效 |
 | `sidePanel.ratio` | `0.68`（数值，0.1–0.95） | 聊天列占内容宽度的比例；侧栏有焦点时 `+`/`-` 在当前会话内实时微调（不写回）。立即生效 |
@@ -166,7 +167,7 @@ TUI bundle 继承已安装 DSH 官方组合的上报配置；上游未提供的�
 | `terminalImages` | `true` | 允许在支持的终端预览图片；`false` 保留文字信息，跳过图片探测与预览解码。修改后重启生效 |
 | `preset` | 名册默认 `standard` | 新会话 Agent preset；优先级：`DSH_TUI_PRESET`（本次运行）> `/preset` 持久化选择 > 本字段（部署默认值）> 名册默认 |
 | `sessionId` | 未设置 | 要恢复的会话 ID，通常由 Windows `--resume` 启动器注入 |
-| `backend` | 未设置（`/kernel` 记住的选择，否则 `dsh`） | 会话后端：内置 `dsh`，或已装的后端（实验性的 `claude` / `codex`，以及插件后端；不区分大小写）。**未安装或未知的取值一律按 `dsh` 启动并告警**，不会崩。profile 行读取 `DSH_TUI_BACKEND`，`dsh-tui --backend <id>` 会设置它。profile 自己的补丁里若把它写成 `!!js` 表达式（只转发 `DSH_TUI_BACKEND` 的写法除外，例如随包行的 `process.env.DSH_TUI_BACKEND \|\| undefined`），本次启动改走 `dsh --profile`（只有 profile 的 Loader 能求值），`/kernel` 切换除外。见 [Claude 后端](claude-backend.md) |
+| `backend` | 未设置（`/kernel` 记住的选择，否则 `dsh`） | 会话后端：内置 `dsh`，或已装的后端（实验性的 `claude` / `codex`、`acp-agy` / `acp-opencode` / `acp-gemini` / `acp-qwen` / `acp-pi`，以及插件后端；不区分大小写）。**未知或未注册的 ID 在未请求恢复时按 `dsh` 启动并告警**。已注册 ACP 后端缺少外部 CLI 时，`/kernel` 不允许选择；显式指定该后端会报启动错误，不自动改用 DSH。profile 行读取 `DSH_TUI_BACKEND`，`dsh-tui --backend <id>` 会设置它。profile 自己的补丁里若把它写成 `!!js` 表达式（只转发 `DSH_TUI_BACKEND` 的写法除外，例如随包行的 `process.env.DSH_TUI_BACKEND \|\| undefined`），本次启动改走 `dsh --profile`（只有 profile 的 Loader 能求值），`/kernel` 切换除外。见 [Claude 后端](claude-backend.md) |
 
 DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与「女仆娘立绘」（`whaleGirl`）按下表决定开屏艺术槽：
 
@@ -234,7 +235,7 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 | `ptc`（0.1.2）/ `code`（旧 0.1.1） | PTC 模式 | 标准能力，加 PTC SDK 呈现工具，可用 TypeScript 组合多步操作；两个名字可跨版本兼容解析 |
 | `minimal` | 极简模式 | 内核 Agent 预设：只暴露一个持久 shell 工具（POSIX 为 bash，Windows 为 pwsh），不带 compaction、计划模式与运行时上下文。`str_replace_editor` 自 0.1.3-alpha.2 起是 opt-in，该预设不含它。代价也如实说：没有压缩、也不剪枝工具结果（长会话可能撞上下文上限，超长工具输出整段留在上下文里），`/compact` 与问卷在该预设下不可用——Help 与 `/` 补全标注「不可用」，进入/恢复该预设时提示一次 |
 | `cordis` | 创造模式 | 标准能力，加运行时检查与插件实验工具 |
-| `liangshen` | 梁神模式 | 主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定 |
+| `liangshen` | 梁神模式（已弃用，0.22.0 移除） | 主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定 |
 
 > ⚠️ 别把这里的「极简模式」和 `/settings → 外观与布局 → 极简界面`（Minimal UI，配置键 `dsh-tui.minimal`）搞混：
 > 本节的 preset 是**内核 Agent 预设**，改变的是模型能看到、能调用的工具；
@@ -247,8 +248,10 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - `/preset <id>` 直接选择；`/preset status` 查看当前状态。
 - 选择器显示的名称与描述取自 registry 声明（旧版取自 `preset.yml`）。
 - 界面语言为 `en`（`/lang en`）时，内置 preset 显示本地化的英文名称与描述。
-- 内置 preset：`standard` / `minimal` / `ptc`（旧版 `code`）/ `cordis` / `liangshen`；
-  自定义 preset 原样显示。
+- 内置 preset：`standard` / `minimal` / `ptc`（旧版 `code`）/ `cordis`；`liangshen`
+  仍随包提供但已弃用，将在 0.22.0 移除。自定义 preset 原样显示。
+- 名册不再提供 `liangshen` 时，旧偏好、`DSH_TUI_PRESET` 与旧会话日志都回落到
+  `standard`（名册仍有该 id 时精确命中，行为不变）；会话日志本身不改写。
 - 空白会话可以原地切换。已产生对话的会话遵循官方 blank-only 规则：选择只
   保存为新默认值，在 `/new` 或下一次启动时生效。
 
@@ -262,6 +265,18 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - 恢复旧会话时，以该会话日志记录的 preset 为准，不读取当前默认值覆盖它。
 
 ### 梁神模式
+
+> ⚠️ **弃用通知**：梁神模式（`liangshen`）自 0.21.0 起弃用，将在 **0.22.0 移除**。
+> 新会话请改用 `standard`（完整能力）或 `minimal`（省上下文）；名册不再提供它时，
+> 旧偏好、`DSH_TUI_PRESET` 与旧会话日志都会回落到 `standard`，日志本身不改写。
+> 想继续使用：在 0.22.0 前先把 `presets/liangshen/` 复制到包外目录——在 0.1.7+
+> 宿主上通过 profile 声明 `@deepseek-ai/dsh-agent-preset`（指向复制出的
+> `agent.cordis.yml`，见下文「自定义 preset」；建议使用新 id，0.21 期间沿用
+> `liangshen` id 仍会显示弃用提示），在旧版目录宿主（`< 0.1.7`）上放到
+> `~/.dsh/.agent-presets/<自己的名字>/`（目录名即 preset id，marker 可删；旧版
+> 托管副本计划在 0.22.0 升级时备份到 `~/.dsh/.dsh-tui-retired-presets/`）。
+> 移除条件可判定：`package.json` 达到 0.22.0 且包内仍注册 `liangshen` 时
+> `pnpm verify:preset-deprecation` 直接失败。
 
 - 梁神模式随 dsh-tui 包发布，0.1.7 启动时注册到官方 registry，已有同名 profile 声明优先。
 - 旧版安装到用户 preset 根目录；已有非托管目录不会被覆盖。
@@ -369,14 +384,15 @@ Profile 模式不再使用旧的 `DSH_TUI_COMPACT_RATIO`、`DSH_TUI_COMPACT_RETA
 | `DSH_TUI_DISABLE_TERMINAL_IMAGES` | 设为 `1` 时强制关闭 Kitty/Sixel 探测、预览读取/解码与终端图片渲染，优先于 config 和 /settings；保留文字信息 |
 | `DSH_TUI_FORCE_EXTENDED_KEYS` | 设为 `1`（或 `true`/`yes`/`on`）时让不在内建白名单里的终端也发送扩展键开启序列（`CSI >1u` / `CSI >4;2m`）。只对确实实现了协议的终端有意义：忽略该序列的终端行为不变，而响应了开启序列却发出解析器不认识的码位的终端会让按键变成未绑定形式——试过不对就关掉 |
 | `DSH_TUI_DISABLE_EXTENDED_KEYS` | 设为 `1`（或 `true`/`yes`/`on`）时对白名单内的终端也停用扩展键，用于 SSH、嵌套 xterm.js 等会重写输入的场合；与 `DSH_TUI_FORCE_EXTENDED_KEYS` 同时设置时以本项为准 |
-| `DSH_TUI_IMAGE_PROTOCOL` | `auto`（默认）、`kitty`、`sixel` 或 `none`；覆盖协议选择，但不绕过图片预览偏好、禁用开关、非全屏、无障碍和多路复用器限制 |
+| `DSH_TUI_IMAGE_PROTOCOL` | `auto`（默认）、`kitty`、`sixel` 或 `none`；覆盖协议选择。在 tmux 中，当 tmux 和外层终端都支持 Sixel 时，仅显式 `sixel` 可启用预览（`kitty` 仍被禁用）；不绕过图片预览偏好、禁用开关、非全屏、无障碍和 GNU screen 限制 |
+| `DSH_TUI_IMAGE_TEXT_FALLBACK` | 设为 `0`（或 `false`/`no`/`off`）时强制关闭无图形协议下的彩色半块字符缩略图回退，只显示 `[Image · name]` 占位符且不解码像素，优先于 `/settings` 的 `imageTextFallback`；无色彩支持的终端（`FORCE_COLOR=0`、`TERM=dumb`）始终直接回退为文字占位符 |
 | `DSH_TUI_RESUME_SESSION` | 启动时恢复指定会话，通常由启动器设置 |
 | `DSH_TUI_RESUME_BACKEND` | `DSH_TUI_RESUME_SESSION` 的来源后端，只在启动器**派生**恢复目标时（裸 `--resume` 读该后端的上次会话、安全模式重试按最后运行记录）设置；boot 若落在别的后端（未装的 id 回落 `dsh`、没给 `DSH_TUI_BACKEND` 时跟随记住的内核），该目标一律**明确报错并非零退出**——不跨后端恢复、不静默冷启动、不新建会话（安全模式重试是唯一例外，降级为告警 + 冷启动）。用户显式给出的 id 不带此标记、原样透传 |
 | `DSH_TUI_RESUME_RETRY` | 一次性标记：本次启动是安全模式的「重试正常启动」。重试的目标派生自最后运行记录，记录里的内核可能已经不在注册表里，所以带此标记的那次启动在恢复目标被撤销时降级为告警 + 冷启动，而不是报错退出。boot 读到即从 `process.env` 删除 |
 | `DSH_TUI_HELD_INPUTS` | `/restart` 交给替身进程的排队消息文件（`~/.dsh-tui/held-inputs-<pid>-<random>.json`），替身启动时把其中的文字和图片作为暂存消息放回、启动时从 `process.env` 移除，放回为暂存消息后删除文件（就绪前退出则文件保留）；重启卡住或启动失败时会出现在打印的恢复命令里（Windows 上是 PowerShell 形式 `$env:DSH_TUI_HELD_INPUTS='…'; …`），超过 7 天没人恢复的文件会在之后某次启动时清理 |
-| `DSH_TUI_BACKEND` | 会话后端（内置 `dsh` / `claude` / `codex`，或已装的插件后端），通常由 `dsh-tui --backend` 设置；未安装或写错的 id 按 `dsh` 启动并告警（若同时带了 `--resume` 请求则改为报错退出，见上） |
+| `DSH_TUI_BACKEND` | 会话后端（内置 `dsh` / `claude` / `codex` / `acp-agy` / `acp-opencode` / `acp-gemini` / `acp-qwen` / `acp-pi`，或已装的插件后端），通常由 `dsh-tui --backend` 设置；未知或未注册的 ID 按 `dsh` 启动并告警（若同时带了 `--resume` 请求则报错退出，见上）；显式选择已注册 ACP 后端但缺少外部 CLI 时，启动报错 |
 | `DSH_TUI_HOST_ENTRY` | 设为 `0` 时两个内核都经 `dsh --profile` 启动（默认两个内核都从本包入口启动）。入口用不了已安装的 dsh（`PATH` 上的 `dsh` 不是 `@deepseek-ai/dsh`、启动脚本跟不进去、所需模块或导出缺失）时，DSH 启动自动回退到 `dsh --profile`，并在终端与界面里说明原因 |
-| `DSH_TUI_UPDATE_LAUNCHER` | 设为 `0` 时 `/update` 与 `dsh-tui update` 跳过全局启动器对齐（钉住启动器、或排查对齐失败时用）；默认开启 |
+| `DSH_TUI_UPDATE_LAUNCHER` | 设为 `0` 时 `/update`、`dsh-tui update` 与普通启动期自愈都跳过全局启动器对齐（钉住启动器、或排查对齐失败时用）；默认开启 |
 | `DSH_TUI_UPDATE_ENGINE` | 设为 `0` 时 `/update` 与 `dsh-tui update` 跳过全局 dsh 引擎的自动安装与升级（钉住引擎时用）；若新 TUI 的 peer 范围不支持当前引擎，升级仍会被拒绝：当前引擎**低于**范围且安装可自动执行时附引擎升级命令（安装不可自动执行时给修复指引），**高于**范围时只提示等声明支持该引擎的 dsh-tui 发布（不降级、不打印安装命令） |
 | `DSH_TUI_DSH_PM` | `npm` 或 `pnpm`，覆盖 dsh 全局安装形态的判定（异常前缀、诊断时用）；无法识别的布局仍不会被猜着写入。pnpm 布局还要求能证明所属安装组只含 `dsh`，否则只给 `pnpm list -g --depth 0` 检查指引，不用单包命令替换整组 |
 | `DSH_TUI_CLAUDE_PERMISSION_MODE` | Claude 后端的起始权限模式（`default`/`acceptEdits`/`plan`/`dontAsk`/`bypassPermissions`），优先于 `/permission` 记住的选择 |
@@ -430,8 +446,8 @@ Profile 模式不再使用旧的 `DSH_TUI_COMPACT_RATIO`、`DSH_TUI_COMPACT_RETA
 `dsh-auth` 插件包**。`/provider` 的添加分支提供 ChatGPT/Codex（`openai-codex`）、
 Claude（`anthropic`）、Grok（`xai`）订阅账号登录。宿主 pi-ai catalog 提供相应流程
 时还可使用 OpenAI 直连 ChatGPT 登录（`openai`，使用 OpenAI API 而非旧版 Codex
-后端）和 Meta Muse（`meta`）。当前主验证线 DSH `0.2.2-rc.5` 的开发依赖解析到 pi-ai
-`1.2.0`，包含 Meta Muse 与 OpenAI 直连登录。`/auth status`、`/auth login [provider]`、
+后端）和 Meta Muse（`meta`）。当前主验证线 DSH `0.3.0-rc.2` 的开发依赖解析到 pi-ai
+`1.9.0`，包含 Meta Muse 与 OpenAI 直连登录。`/auth status`、`/auth login [provider]`、
 `/auth logout <provider>` 对这些 pi-ai 路由操作同一套凭据。浏览器授权会尝试自动打开页面，并在同一
 问卷中提供授权链接与手动粘贴回调 URL/代码的输入；设备码流程在轮询期间显示可复制的
 短码。无交互问卷服务的宿主会明确拒绝登录。
@@ -488,6 +504,19 @@ DeepSeek 流程必须经回调完成，**没有**手动粘贴授权码的回退�
 登录会明确报错，其他 pi-ai OAuth 路由不受影响。
 
 ## 组合约束
+
+在仅使用 TUI 的 profile 中，可在其 `cordis.patch.yml` 配置已有设置行来指定子代理可选模型。provider 和 model 填自己配置中的 ID。
+
+```yaml
+- id: dsh-tui-subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: deepseek-official
+        model: deepseek-flash
+```
+
+在同一 Host 服务隔离域内，也可以在 profile 中插入官方 `subagent-model-selection-settings` 行。该行启用时提供设置。移除官方行或让其 `disabled` 条件为真后，宿主恢复使用上述作用域行的当前配置。宿主在创建 Agent 时记录策略，保留会话中已有的策略事件。
 
 - `user-interaction` 服务通常由 `dsh-base` 提供。本插件会在裸装时兜底创建，
   但 profile patch 不应重复插入。

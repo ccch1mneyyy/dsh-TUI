@@ -25,6 +25,7 @@
  *
  * Run: node --import tsx/esm scripts/verify-claude-controls.tsx
  */
+import './lib/fake-home.mjs' // must stay first: DATA_DIR resolves at import time
 import assert from 'node:assert/strict'
 import instances from '../src/ink/instances.js'
 
@@ -106,7 +107,8 @@ const USAGE = {
 const permissionModeCalls: string[] = []
 const controls = {
   setModel: () => undefined,
-  setPermissionMode: (mode: string) => { permissionModeCalls.push(mode) },
+  // `dontAsk` stands for a pick the CLI answers with another mode in effect.
+  setPermissionMode: (mode: string) => { permissionModeCalls.push(mode); return mode === 'dontAsk' ? { mode: 'default' } : undefined },
   applyFlagSettings: () => undefined,
   supportedModels: () => MODELS,
   supportedCommands: () => COMMANDS,
@@ -165,6 +167,10 @@ const init = { type: 'system', subtype: 'init', session_id: 's', cwd: '/fixture/
   // mode is restored afterwards so the readouts below stay comparable.
   const entered = await caps.modes!.set('bypassPermissions').then(() => true, (error: unknown) => error instanceof Error ? error.message : String(error))
   check('modes: bypassPermissions is selectable at runtime', entered === true && query.calls.some(call => call.method === 'setPermissionMode' && call.args[0] === 'bypassPermissions') && caps.modes!.current() === 'bypassPermissions', entered)
+  await caps.modes!.set('acceptEdits')
+  const beforeAnswered = events.length
+  await caps.modes!.set('dontAsk')
+  check('modes: the mode the CLI answers with is the one recorded, not the pick', caps.modes!.current() === 'default' && prefs.data.permissionMode === 'default' && events.slice(beforeAnswered).some(event => event.type === 'mode.changed' && event.modeId === 'default') && !events.slice(beforeAnswered).some(event => event.type === 'mode.changed' && event.modeId === 'dontAsk'))
   await caps.modes!.set('acceptEdits')
   const roster = caps.modes!.list()
   check('modes: every roster row explains itself (non-empty, never the bare label)', roster.every(mode => typeof mode.description === 'string' && mode.description.trim() !== '' && mode.description !== mode.label), roster.map(mode => [mode.id, mode.label, mode.description]))

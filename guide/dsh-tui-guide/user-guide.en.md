@@ -30,7 +30,7 @@ dsh-tui
 - `dsh-tui safe`: safe mode — read-only environment view, lists profile plugins, suggests fixes, and can create a clean rescue profile (see §5.5).
 - `dsh --profile dsh-tui`: manual launch, equivalent to `dsh-tui` (`/update` only works this way).
 - The `deepseek-official` route needs `DEEPSEEK_API_KEY`; on DSH 0.2.0-rc.1+ the standard profile can use the separate `deepseek-account` browser-authorization route. Other supported subscriptions use built-in OAuth sign-in. Run `/doctor` to check the environment.
-- Primary verified dsh engine version: `0.2.2-rc.5`. See `ADAPTER.md` for compatibility lines; versions outside that list show a drift note and the command to align on the logo page.
+- Primary verified dsh engine version: `0.3.0-rc.2` (npm `latest` / `next` tags; needs Node.js `^24.22.3 || >=26.13.1`; `0.2.2-rc.5` stays supported). See `ADAPTER.md` for compatibility lines; versions outside that list show a drift note and the command to align on the logo page.
 - If the logo page shows a ⚠ version-drift warning, align the dsh engine:
   `npm i -g @deepseek-ai/dsh@<版本>`
 
@@ -185,7 +185,7 @@ Unrecognized keys are ignored, `Esc` does nothing, clear with `Ctrl+C`/`dd`.
 | wheel | scroll the message list (±3 rows/notch); **with a text selection, pan the selection with the content** |
 | in the input box | drag / Shift+click / double-click build a selection; `Backspace`/`Delete` delete it, typing replaces, `←/→` collapse, `Esc` clears only the selection, `Ctrl+C` copies it |
 | `Esc` | clear the selection (no copy) |
-| single-click | message row = expand/collapse · hyperlink = open browser · 「加载更早消息」/StickyHeader/「↓ N new」= load/jump |
+| single-click | message row = expand/collapse · web links open in the browser when the TUI handles the click · for file paths see [Remote file links](interaction.en.md#remote-file-links) · 「加载更早消息」/StickyHeader/「↓ N new」= load/jump |
 | hover truncated content | hover ~600 ms to show full content in a popover; no popover while dragging a selection |
 | keyboard selection extend | with a selection, `Shift+←/→/↑/↓/Home/End` extends/shrinks (wraps across lines) |
 
@@ -230,7 +230,7 @@ A "History only" row offers edit and new here; rename and remove apply only to r
 - `←/→` previous / next; bottom-button zoom: `适应`/`100%`/`200%`/`400%`/`800%`;
   drag or wheel to pan.
 - `Esc`/`Ctrl+C`/`Enter` or click outside to close.
-- The bottom 「打开原图」opens the original file in the system viewer.
+- Press `o` or click the bottom "Open original" row to open the original file in the system viewer. When terminal graphics are unavailable, the preview stays compact with the local path and `o` shortcut.
 
 **IDE selection** (VS Code companion extension `dsh-tui-vscode`, needs ≥ 0.7.0)
 
@@ -309,6 +309,20 @@ one-column seam between the two surfaces.
   `trajectory` (the session's wake band + ledger + inspector: ↑/↓ select, Enter expands, Tab
   switches to the hotspot view — ←/→ always stay the host's panel-cycling keys), `workspace`
   (working-directory overview; Enter opens the full workspace home), `btw` (follow-up threads, also opened by `/btw`).
+- **Task timeline** (`task-timeline`, DSH only): appears while the session has a plan from the experimental
+  `@deepseek-ai/dsh-timeline` plugin (enable it in the `plugins` panel or `/plugin`) and goes away with it; a
+  successful `/timeline` opens it. Header: plan selector (◆ the plan the agent is using, `t`/`T` switch plans),
+  weighted progress bar (done / active / blocked / pending) with leaves done, `Tasks · Reports n` tabs (`Tab`).
+  Tasks: `○` pending, `●` active, `‖` paused, `⊘` blocked, `✓` done, with own priority and percent; `Enter` shows
+  steps, weight, time left, inherited priority, the latest note, details, the last pause/resume request and
+  discussions. Actions (sent to the plugin's own service, results as notifications): `p` then `0`–`3`/`x`
+  priority, `Space` asks the agent to pause or continue the task (on "Whole plan": the plan), `a` leaves a note
+  (also on a report; up to 4000 characters, `Ctrl+V` pastes; the editor stays open until the note is saved),
+  `d` twice removes the plan (only while the agent is idle, like importing one with `/timeline @file`).
+  `PgUp`/`PgDn` page through a long focused task or report before moving on. Reports group by level with
+  progress, open questions and things you can do. Without the panel on screen (narrow terminal, inline mode,
+  another panel active) a one-row progress strip sits above the input. With an explicit `sidePanel.panels`
+  list, tick `task-timeline` to show it.
 - **Pet (companion) details**: the pet sits at the BOTTOM of the panel with a status area above
   it (mood · subagent/session counts · current animation). Interactions: clicking its left/right
   half pokes it (poke-left/right), three rapid clicks tickle it, **holding and dragging walks it
@@ -333,7 +347,7 @@ one-column seam between the two surfaces.
 | `/panel toggle` | Really open / really close (closing returns focus to the chat) |
 | `/panel focus` | Open and focus the panel |
 | `/panel zoom` | Open and zoom the active panel |
-| `/panel <id>` | Open a panel by id: `todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion` (completion lists the enabled ids) |
+| `/panel <id>` | Open a panel by id: `todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion`, plus `task-timeline` while a timeline exists (completion lists the enabled ids) |
 
 - Views that used to be full-screen-only now also live in the sidebar: with the split up and the
   matching panel enabled, `Ctrl+T` / `/trace` open the trajectory panel and `/home` opens the
@@ -370,6 +384,7 @@ The command menu = built-in commands (aliases included) + DSH registry commands 
 | `/clear` | none | clear the current session view (reset expand/selection state) |
 | `/compact` | none | compact session history (prompts when nothing to compact) |
 | `/export` | none | export the session as Markdown to the project the session opened in (an Agent `working_directory` cd does not move it) |
+| `/copy` | `[N]` | copy the latest assistant reply (raw Markdown) to the clipboard; `N` = Nth-latest reply (1 = latest, default 1); refused while the reply is still streaming, and asks for `/export` when a folded reply cannot be restored |
 | `/btw` | `<问题>` | side question: single turn, no tools, doesn't interrupt the main turn, not written to history |
 | `/trace` | none | open the trace scene (same as `Ctrl+T`) |
 | `/rewind` | none | rewind selector (same as double-press Esc on empty input); **a running turn is cancelled first** |
@@ -404,7 +419,7 @@ The command menu = built-in commands (aliases included) + DSH registry commands 
 | `/thinking` | none | extended-thinking display toggle (thinking expands item by item while streaming) |
 | `/tokens` | none | three separate figures, never two different quantities side by side: **this request**'s upload (input + cache read + cache write — the harness's four buckets are disjoint), the **session totals** (uncached input / output / cache read / cache write), and **context occupancy** |
 | `/activity` | `frames <名>` / `status` | working-status animation: no-arg selector, `frames <名>` sets directly (includes `random`), default `moon8`. Persisted to `~/.dsh-tui/working-activity.json` |
-| `/preset` | `<id>` / `status` | agent preset: `standard` / `ptc` (old 0.1.1 name `code`) / `minimal` / `cordis` / **Liangshen mode `liangshen`**; **cannot switch an already-started session**. Persisted to `~/.dsh-tui/agent-preset.json` |
+| `/preset` | `<id>` / `status` | agent preset: `standard` / `ptc` (old 0.1.1 name `code`) / `minimal` / `cordis` / **`liangshen` (Liangshen mode, deprecated, removed in 0.22.0)**; **cannot switch an already-started session**. Persisted to `~/.dsh-tui/agent-preset.json` |
 | `/theme` | `<名字>` / `status` | theme: no-arg selector; `<名字>` switch directly; `status` current theme (auto appends the OSC 11 result). Persisted to `~/.dsh-tui/theme.json` |
 | `/color` | no-arg / `<名>` / `status` / `reset` | session accent color: no-arg opens the palette (`↑/↓` pick, `Enter` apply); `<名>` set directly; `reset` back to default. Colors `red/orange/yellow/green/blue/purple/pink/cyan`, saved per session |
 | `/lang` | `en` / `zh` / `status` | hot-switch UI language. Priority: `DSH_TUI_LANG` > profile config (legacy: settings.yaml user layer > cordis.yml) > persisted |
@@ -510,7 +525,9 @@ Switching within a session requires DSH `0.1.2-alpha.3` or later; older versions
 - DSH provider tabs start with **Recently used**, and `Tab` / `Shift+Tab` switch providers; Codex and Claude show their catalogs directly without these tabs. All backends use `↑/↓` to select a model, `←/→` to adjust its effort, `Enter` to apply both, and `Esc` to cancel the draft. Click the available tabs, models, effort levels, or select/cancel hints; clicking an effort level immediately applies the focused model and that effort and closes the picker. The wheel moves model focus.
 - Switching is rejected mid-turn.
 - `/preset` options: `standard` (default full features), `ptc`, `minimal` (the kernel's Minimal preset: one persistent-shell tool only, no compaction, no plan mode — and therefore no compaction and no tool-result pruning, so a long session can hit the context limit and `/compact` plus questions are unavailable; Help and `/` completion mark the command, and entering the preset says so once),
-  `cordis`, `liangshen` (Liangshen mode).
+  `cordis`, `liangshen` (Liangshen mode, deprecated and removed in 0.22.0; at
+  that point a stored preference, `DSH_TUI_PRESET` and old session logs fall
+  back to `standard`).
   **A session that already has messages can't switch** (blank-only): the choice only becomes the default for the next `/new`.
   This is a **kernel agent preset** deciding which tools the model can use; `/settings → Minimal UI` (极简界面) on the display side is unrelated.
 - Cycle session mode with `Shift+Tab`: default (workspace-write + approval) → plan (read-only) →
@@ -561,7 +578,7 @@ Keys are in §2.7. Key points:
 
 An empty session shows the whale logo area at the top (scrolls away with the conversation):
 
-- **Intro animation** (~3.4 s, three picked each launch, `/deepseek` egg re-rolls): classic / heart / sleep.
+- The chat title can **shimmer during its intro** even with header artwork off. When the pixel whale is visible, it plays a randomly chosen classic, heart or sleep animation. Use `/deepseek` to replay the intro in a chat where the intro is enabled.
 - **Welcome idle animation** (`whaleIdle`, default on): fin, blink, tail wag, sleeps with Z after 10 s idle; **click to show a heart and wake it**.
 - **Maid portrait** (`whaleGirl`, default off): under the DeepSeek brand, enable it with Companion skin set to `whale` to show the author-drawn maid — a **real raster** through Kitty/Sixel when available, with character-art fallback. **When the raster portrait is displayed, click her** to show the happy portrait for a few seconds; the first agent task freezes her reactions. Character-art fallback stays static. The `deepy` and `whaleGirl` skins take the slot instead; Claude uses its own artwork; Codex uses its own raster portrait or the maid character-art fallback. Both brands ignore these settings for splash artwork. See the [precedence table](configuration.en.md).
 - After the first agent task, it freezes to a static frame (`/new` re-enters the welcome period).
@@ -617,13 +634,14 @@ An empty session shows the whale logo area at the top (scrolls away with the con
   warning read, sourced from the harness's own `contextPressure` projection — `projectedTokens ??
   pressureTokens`, i.e. what the NEXT request would occupy, so a compaction or a rejected request shows
   up immediately instead of waiting for one successful request; a bare `cordis.yml` composition without
-  the meter falls back to the last request's billed usage) → cache hit rate → tokens (`1.2k→340` input→output) →
+  the meter falls back to the last request's billed usage) → cache hit rate (request/session by default) → tokens (`1.2k→340` input→output) →
   cost (`≈¥0.05 谷`, **a session estimate** that includes subagent usage, priced per
   each agent's model × peak/idle × cache components; hover splits main ¥ / subagent ¥ / unpriced N tok;
   unofficial or unlisted models show tokens only and are marked unpriced;
   **the platform bill is authoritative**)
 - right group: git branch (**follows the workspace HEAD** — a checkout elsewhere reaches it within about a second, and a detached HEAD clears it) → working directory (compact mode shows the project name until the session moves, then `project›relative` for an in-project move and `project→path` for a move outside) → session title → short session ID (`#` + first 8 chars, for `--resume`)
 - `statusBar.compact` merges the two sides into one row.
+- **Cache scope**: `/settings → Status bar → Cache scope` (`statusBar.cacheScope`) selects `request`, `session`, or `both` (default). The pair `99.9%/85.6%` puts the latest usage sample first and session totals second. Some backends update the latest sample with post-compaction context usage. Each rate is cache-read tokens divided by input + cache-read + cache-write tokens; the session rate uses the accumulated buckets, not an average of request percentages. Below 80 available footer columns, `both` shows only the session rate. Page margins and the side panel reduce that width; with the default margin and no side panel, a terminal needs 84 columns for the pair. The info panel keeps the configured scope at any width. Hover details keep both scopes on the existing detail row when both are available. A zero total has no rate; a real cache miss still displays `0.0%`.
 - **Plugin footer fields**: plugins may contribute fields via `ctx.tuiStatus.setField` (three slots: left group's tail / right group's head / right group's tail, with optional hover detail and fullscreen click); `statusBar.pluginFields` (default on) hides every plugin field at once without uninstalling anything.
 - **Per-field control and order**: `/settings → Status bar → Plugin field list` (`statusBar.pluginFieldsOrder`) lists the fields in their three slot groups for individual ticking, with an `Advanced` row at the bottom for ordering. The value looks like `build,ci;git;pet` — exactly three `;`-separated groups, group index = slot, order inside a group = display order; a listed key follows its group (overriding the plugin-declared slot). Empty = show none; `*` (default) = all of them (future registrations included, in their declared slots and registration order). Entering the advanced row from `*` pre-fills the three-group skeleton, and saving it untouched keeps the mode; once a list is fixed, newly registered fields stay hidden until ticked.
 - Default on: compact, model, thinking, cwd, contextUsage, cache, cost, goal, contextBar, pluginFields.
@@ -652,8 +670,9 @@ Common items below, full list on the /settings screen. Most topics (**Appearance
 | minimal | Minimal UI (default off): hide the header splash, emoji glyphs and decorative colors, and trim the footer to model + cwd; code highlight and tool colors stay. **An interface switch** with no effect on model capability — do not confuse it with the kernel Minimal agent preset in `/preset` |
 | terminalImages | terminal image preview (default on, needs terminal support); takes effect after `/restart`. Off shows text only and skips preview decode, sending images to the model is unaffected |
 | imageBacking | image backing (default `transparent`, same **Rendering** topic as the row above): what sits behind chat photos and illustrations. Transparent paints only the pixels of the image itself — the terminal background or wallpaper shows at anti-aliased edges and transparent corners; Terminal colour composites onto the terminal background for smooth soft edges. Applies immediately |
+| imageTextFallback | character-cell image thumbnails (default on, same **Rendering** topic): render transcript thumbnails as colored half-block characters when terminal graphics are unavailable (default tmux, inline layout, or terminals without Kitty/Sixel). Off shows only `[Image · name]` without decoding pixels; colorless terminals stay label-only and `DSH_TUI_IMAGE_TEXT_FALLBACK=0` forces it off. Applies immediately |
 | codeFrameStyle | code-frame shape (default `light`): `light` uses an open left rail; `full` adds a continuous right wall and bottom edge. Very narrow terminals show a plain code fence. Applies immediately |
-| whale | pixel whale header (default on); three intro animations picked per launch (classic/heart/sleep), `/deepseek` egg re-rolls |
+| whale | Header artwork (default on). With the artwork off, the chat title can still animate. To hide the whole header, enable `minimal` above. |
 | whaleIdle | whale welcome idle animation (default on): fin/tail/blink, sleeps with Z after 10 s idle; click for a heart. Freezes after the first task |
 | splashFont | big-text face on the header splash: Daily rotation (default, changes with the local date) / bold / square / bevel / wide / dot matrix / stencil / thin (classic) / slab. Picking a face pins it; picking Daily rotation restores the rotation. Applies immediately |
 | whaleGirl | maid portrait (default off): under the DeepSeek brand, enable with `companion.skin=whale`; the `deepy` and `whaleGirl` skins override it. Claude uses its own artwork; Codex uses its own raster portrait or the maid character-art fallback. Both brands ignore these settings for splash artwork. Real raster (Kitty/Sixel), with character-art fallback. See the [precedence table](configuration.en.md) |
@@ -675,7 +694,8 @@ Common items below, full list on the /settings screen. Most topics (**Appearance
 | pageMargin | page margin: inset from all four terminal edges. Presets none / slim / normal (default) / roomy, or custom `NxM` (details below). Applies immediately |
 | foldTerminalCommand | fold terminal commands (default off): multi-line commands on terminal cards (Bash/PowerShell) fold to first line + count; `Ctrl+O` or click to expand |
 | expandEditor | full-screen draft editor (default on): `⛶` at the input line end or `Ctrl+Shift+E` expands to a full-screen editor; `Ctrl+Enter` send, `Esc` collapse (draft kept); off hides both entries |
-| statusBar.* | all status-bar toggles above (compact/model/thinking/cwd/contextUsage/cache/tokens/cost/tps/gitBranch/sessionTitle/sessionId/mode/contextBar/activity/trajectory/pluginFields/pluginFieldsOrder; statusBar.sessionId is the bottom-bar display toggle, unrelated to cordis startup sessionId; pluginFieldsOrder is the plugin field list: `''`=none, `*`=all, `a,b;c;d`=three groups and three slots) |
+| statusBar.cacheScope | cache hit rate: `request` / `session` / `both` (default, request/session); `both` uses session only below 80 available footer columns. Independent of the `statusBar.cache` visibility toggle |
+| statusBar.* | all status-bar preferences above (compact/model/thinking/cwd/contextUsage/cache/cacheScope/tokens/cost/tps/gitBranch/sessionTitle/sessionId/mode/contextBar/activity/trajectory/pluginFields/pluginFieldsOrder; statusBar.sessionId is the bottom-bar display toggle, unrelated to cordis startup sessionId; pluginFieldsOrder is the plugin field list: `''`=none, `*`=all, `a,b;c;d`=three groups and three slots) |
 | jumpBack | jump back from notifications (Windows, default off; completion, waiting approval, waiting question and plan review): the pane title gains a `[dsh-tui:<16 hex>]` suffix; clicking this session's completion, waiting-approval, waiting-question or plan-review toast jumps per host: Windows Terminal returns to exactly that pane, ready to type; the VS Code integrated terminal only brings its window to the front (restored first if minimized), without selecting a terminal — the terminal inside the window is left as it was; other hosts (conhost, JetBrains, Orca and so on) get a plain toast that does nothing. Targets it cannot verify fall back to a plain toast. The first toast that can promise a jump registers a per-user HKCU protocol key. Applies immediately |
 
 **effortDefault**: when the model lacks that level, choose the nearest lower offered tier or the model default and show a notice. On DSH, priority is settings user layer > the last `/effort`
@@ -697,15 +717,17 @@ plus the startup-level `effort` key.
 ### 5.4 Terminal requirements
 
 - Interactive TTY required; Windows Terminal recommended (≥110 columns, monospace, TrueColor).
-- macOS `⌘` modifier needs the extended keyboard protocol (iTerm2 / kitty / WezTerm / ghostty / rio / Orca / tmux); a terminal outside that list can opt in with `DSH_TUI_FORCE_EXTENDED_KEYS=1`.
+- macOS `⌘` modifier needs the extended keyboard protocol (iTerm2 / kitty / WezTerm / ghostty / rio / Orca / Herdr / tmux); a terminal outside that list can opt in with `DSH_TUI_FORCE_EXTENDED_KEYS=1`.
 - rio 0.5.x enables the protocol by default, so no extra configuration is needed; only older rio versions that turned it off need `use-kitty-keyboard-protocol` in the `[keyboard]` section of `~/.config/rio/config.toml`. dsh-tui only sends the enable sequence; it does not write terminal config.
 - Terminal.app: use Ctrl.
 - VS Code: install the companion extension `dsh-tui-vscode` (gets the **IDE selection channel**, needs ≥ 0.7.0).
 - Or run `dsh-tui` directly in the integrated terminal.
-- **Images**: thumbnails and full preview need Kitty graphics or Sixel (auto-detected, Kitty preferred).
+- **Images**: thumbnails and full preview use Kitty graphics or Sixel (auto-detected, Kitty preferred).
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` overrides the protocol.
-- `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces preview off.
-  - tmux/screen, non-TTY, and accessibility mode show text only; sending images to the model is unaffected.
+  - In color terminals where graphics cannot paint (default tmux, GNU screen, the inline layout, terminals without Kitty/Sixel, or `DSH_TUI_IMAGE_PROTOCOL=none`), transcript thumbnails render as colored half-block cells (`▀`, two pixels per cell) with the image name below; colorless terminals (`FORCE_COLOR=0`, `TERM=dumb`) keep the plain `[Image · name]` label without decoding pixels. The modal preview card stays compact with the path and an `o` shortcut to open in the system viewer. Turn off via `/settings` (`imageTextFallback`) or force off with `DSH_TUI_IMAGE_TEXT_FALLBACK=0`.
+  - If both tmux and the outer terminal support Sixel, set `DSH_TUI_IMAGE_PROTOCOL=sixel` to enable Sixel previews.
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` forces previews off, half-block cells included.
+  - Non-TTY sessions and accessibility mode show text only; sending images to the model is unaffected.
 - **Pasting clipboard images (Ctrl+V / Alt+V)**: on Linux one of `wl-paste` (wl-clipboard), `xclip` or `xsel` is required.
   - WSL: WSLg exposes a Windows bitmap as `image/bmp`; dsh-tui converts it to PNG before attaching.
   - When those tools find nothing, it falls back to `powershell.exe` (needs Windows interop) to read the
@@ -734,7 +756,7 @@ When dsh exits unexpectedly, safe mode gives a **read-only** environment diagnos
 |---|---|---|
 | Model | `/model` | selector; **switch within the same session** (ID and history kept; subsequent requests use the new route); persisted to `~/.dsh-tui/model.json` and reused on restart and `/new` (a resumed session keeps its last recorded request route) — it OUTRANKS a `provider`/`model` pair written in cordis.yml/profile (that pair is only the first-run deployment default). Never chosen → the configured pair, else the harness default (currently `deepseek-flash`) |
 | Reasoning effort | `/effort` | slider (`←/→` live) or `/effort <id>`; `/effort status` for current; new-session default in /settings → default reasoning effort |
-| Agent preset | `/preset` | `standard` / `ptc` (old 0.1.1 name `code`) / `minimal` / `cordis` / **Liangshen mode `liangshen`**; **can't switch an already-started session** |
+| Agent preset | `/preset` | `standard` / `ptc` (old 0.1.1 name `code`) / `minimal` / `cordis` / **`liangshen` (Liangshen mode, deprecated, removed in 0.22.0)**; **can't switch an already-started session** |
 | Theme | `/theme` | `auto` (OSC 11 follows terminal background) / `light` / `dark` / `dark-ansi` / `pink-day` / `pink-night` / `pink-ansi`; `/theme <名>` direct; `/theme status` for the result |
 | Custom theme | manual | `~/.dsh-tui/themes/<名>.json`, `{base, colors}` format, hot-swap on select; naming it `auto` gets shadowed by the built-in |
 | Language | `/lang` | `en` / `zh` hot switch; priority `DSH_TUI_LANG` > profile config (legacy: settings.yaml user layer > cordis.yml) > persisted |
@@ -750,7 +772,7 @@ When dsh exits unexpectedly, safe mode gives a **read-only** environment diagnos
 **Common environment variables**:
 
 - `DSH_TUI_LANG`, `DSH_TUI_THEME`, `DSH_TUI_PRESET`, `DSH_TUI_PERSONA`
-- `DSH_TUI_DISABLE_MOUSE`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`, `DSH_TUI_IMAGE_PROTOCOL`,
+- `DSH_TUI_DISABLE_MOUSE`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`, `DSH_TUI_IMAGE_PROTOCOL`, `DSH_TUI_IMAGE_TEXT_FALLBACK`,
   `DSH_TUI_ACCESSIBILITY` (accessibility: no animation/graphics preview)
 - `DSH_TUI_RESUME_SESSION`, `DSH_TUI_WORKSPACE_TARGET`, `DSH_TUI_SESSION_ROOT`, `DSH_TUI_DEBUG`,
   `DSH_TUI_RENDER_LOG` (frame capture)

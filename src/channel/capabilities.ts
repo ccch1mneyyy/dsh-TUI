@@ -22,6 +22,9 @@ export function channelCapabilities(input: {
   readonly resume?: boolean
   /** The backend catalog's optional, non-destructive removal semantics. */
   readonly deleteAction?: 'archive'
+  /** Input concurrency reported by the bound session (`'serial'` disables
+   *  mid-turn steer and enables synchronous channel-side pending retraction). */
+  readonly inputConcurrency?: 'concurrent' | 'serial'
 }): ChannelCapabilities {
   const caps = input.capabilities
   const flags = {
@@ -73,7 +76,8 @@ export function channelCapabilities(input: {
       // (BACKEND_GOAL_COMMAND); DSH keeps its registry-row command.
       ...(input.dsh || caps.goals === undefined ? [] : ['goal']),
     ]),
-    retractPending: caps.pendingRetraction !== undefined,
+    retractPending: caps.pendingRetraction !== undefined || (!input.dsh && input.inputConcurrency === 'serial'),
+    steer: input.dsh || input.inputConcurrency !== 'serial',
     ...flags,
   })
 }

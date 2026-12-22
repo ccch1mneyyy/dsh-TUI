@@ -6,6 +6,7 @@
  */
 import './lib/fake-home.mjs'
 import type { ComponentProps } from 'react'
+import { Context } from '@deepseek-ai/cordis'
 process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_LANG = 'zh'
 
@@ -218,18 +219,19 @@ let adapter: { resolveModel(provider: string, model: string): Promise<{
   context?: { contextWindow: number }; defaultMaxTokens?: number; inputModalities?: readonly string[];
   reasoning?: { efforts: readonly { id: string }[] };
 }> } | undefined
-upstream.apply({
-  fiber: { entry: { options: { id: 'llm-pi-ai' } } }, inject() {}, on() {}, get() {},
-  llm: {
-    registerConfigurableProviders: () => ({ replace() {} }), registerModelDiscovery() {},
-    registerAdapter(_routes: unknown, value: typeof adapter) { adapter = value; return { replace() {} } },
-  },
-} as never, { providers: { get: () => ({ 'capability-test': {
+// A real Context: from 0.2.3 the plugin builds Cordis services of its own.
+const upstreamHost = new Context()
+upstreamHost.provide('llm', {
+  registerConfigurableProviders: () => ({ replace() {} }), registerModelDiscovery() {},
+  registerAdapter(_routes: unknown, value: typeof adapter) { adapter = value; return { replace() {} } },
+} as never)
+await upstreamHost.plugin(upstream as never, { providers: { 'capability-test': {
   api: 'openai-completions', baseURL: 'http://127.0.0.1:1/v1', models: [saved],
-} }) } } as never)
+} } } as never)
 const info = await adapter!.resolveModel('capability-test', 'model-a')
 assert.equal(info.context?.contextWindow, 200000)
 assert.equal(info.defaultMaxTokens, 8192)
 assert.deepEqual(info.inputModalities, ['text', 'image'])
 assert.deepEqual(info.reasoning?.efforts.map(level => level.id), ['off', 'low', 'high', 'max'])
+await upstreamHost.fiber.dispose()
 console.log('PASS: upstream resolves edited context, output limit, reasoning tiers and image input')

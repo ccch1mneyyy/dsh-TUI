@@ -9,7 +9,8 @@ import { setImmediate } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { createSession, sessionLayer } from './lib/dsh-runtime.mjs'
 import Registry from '@deepseek-ai/dsh-session-projection'
 import { UPSTREAM_VALIDATED_VERSION } from '../src/dsh-adapter/contract.js'
 import {
@@ -100,48 +101,67 @@ assert.equal(applySessionListMetadata(spoken, human), spoken)
 for (const one of unchanged) assert.equal(applySessionListMetadata(spoken, one), spoken)
 assert.throws(() => applySessionListMetadata(initial, sourceLess), TypeError)
 const events = [turn, { ...human, seq: 1 } as SessionEvent]
-const session = Session.create(SessionId('11111111-0000-4000-8000-000000000042'), events)
+const session = createSession(SessionId('11111111-0000-4000-8000-000000000042'), events)
 console.log('PASS fold values, monotonic blank state and unchanged reference identity')
 
-for (const order of ['tui-first', 'host-first'] as const) {
+// The registry generation: 0.2.2 checkpoints cells itself; from 0.2.3 the
+// state lives in the `sessionData` the Session binds and reads through it.
+type RegistryLike = {
+  register(definition: never): Promise<{ dispose(): Promise<void> }>
+  getProjections?(session: Session, keys: never): { values: Record<string, unknown> }
+  snapshot(session: Session, keys: never): { values: Record<string, unknown> }
+  checkpoint?(session: Session): Record<string, { val?: unknown } | undefined>
+  restore?(rows: unknown, events: readonly SessionEvent[], seq: never, header: unknown, inherited: never): { checkpoint: Record<string, { val?: unknown } | undefined> }
+}
+async function composition(): Promise<{ ctx: Context; registry: RegistryLike; session: Session }> {
   const ctx = new Context()
+  for (const plugin of [...sessionLayer(), Registry]) await ctx.plugin(plugin)
+  const sessionData = (ctx as unknown as { get(name: string): object | undefined }).get('sessionData')
+  return { ctx, registry: ctx.get('sessionProjections')! as unknown as RegistryLike, session: createSession(session.id, events, undefined, undefined, sessionData) }
+}
+const cellOf = (registry: RegistryLike, subject: Session): unknown => registry.checkpoint === undefined
+  ? subject.readonlyView().getState(definition.key)?.value
+  : registry.checkpoint(subject)[definition.key]?.val
+const liveOf = (registry: RegistryLike, subject: Session): unknown =>
+  (registry.getProjections ?? registry.snapshot).call(registry, subject, [definition.key] as never).values[definition.key]
+
+for (const order of ['tui-first', 'host-first'] as const) {
+  const { ctx, registry, session: bound } = await composition()
   try {
-    await ctx.plugin(Registry)
-    const registry = ctx.get('sessionProjections')!
     const releases: Array<{ dispose(): Promise<void> }> = []
     if (order === 'host-first') releases.push(await registry.register({ ...definition } as never))
     attachSessionListMetadata(ctx)
     await setImmediate()
     if (order === 'tui-first') releases.push(await registry.register({ ...definition } as never))
-    const rows = registry.checkpoint(session)
-    assert.deepEqual(rows[definition.key]?.val, spoken)
-    assert.deepEqual(registry.snapshot(session, [definition.key] as never).values[definition.key], spoken)
-    const restored = registry.restore(rows, events, 0 as never, session.header, 0 as never)
-    assert.deepEqual(restored.checkpoint[definition.key]?.val, spoken)
-    // Mismatched versions refold instead of accepting an incompatible row.
-    const refolded = registry.restore({ [definition.key]: { ver: 2, seq: -1, val: {} } }, events, 0 as never, session.header, 0 as never)
-    assert.deepEqual(refolded.checkpoint[definition.key]?.val, spoken)
+    assert.deepEqual(cellOf(registry, bound), spoken)
+    assert.deepEqual(liveOf(registry, bound), spoken)
+    if (registry.restore !== undefined && registry.checkpoint !== undefined) {
+      const rows = registry.checkpoint(bound)
+      const restored = registry.restore(rows, events, 0 as never, bound.header, 0 as never)
+      assert.deepEqual(restored.checkpoint[definition.key]?.val, spoken)
+      // Mismatched versions refold instead of accepting an incompatible row.
+      const refolded = registry.restore({ [definition.key]: { ver: 2, seq: -1, val: {} } }, events, 0 as never, bound.header, 0 as never)
+      assert.deepEqual(refolded.checkpoint[definition.key]?.val, spoken)
+    }
     await assert.rejects(async () => {
       await registry.register({ ...definition, stateVersion: 2 } as never)
     }, /already registered at stateVersion/)
     await releases[0]!.dispose()
     await setImmediate()
-    assert.deepEqual(registry.checkpoint(session)[definition.key]?.val, spoken, 'the second registration keeps the key alive')
+    assert.deepEqual(cellOf(registry, bound), spoken, 'the second registration keeps the key alive')
   } finally { await ctx.fiber.dispose() }
 }
-const refs = new Context()
-try {
-  await refs.plugin(Registry)
-  const registry = refs.get('sessionProjections')!
-  const handle = await registry.register(definition as never)
-  const checkpoint = registry.checkpoint(session)[definition.key]
-  assert.deepEqual(checkpoint?.val, spoken)
-  await handle.dispose()
-  assert.equal(registry.snapshot(session, [definition.key] as never).values[definition.key], undefined,
-    'released units leave live snapshots')
-  assert.deepEqual(registry.checkpoint(session)[definition.key], checkpoint,
-    'released units retain their last checkpoint cell')
-} finally { await refs.fiber.dispose() }
+{
+  const { ctx: refs, registry, session: bound } = await composition()
+  try {
+    const handle = await registry.register(definition as never)
+    const checkpoint = cellOf(registry, bound)
+    assert.deepEqual(checkpoint, spoken)
+    await handle.dispose()
+    assert.equal(liveOf(registry, bound), undefined, 'released units leave live snapshots')
+    assert.deepEqual(cellOf(registry, bound), checkpoint, 'released units retain their last cell')
+  } finally { await refs.fiber.dispose() }
+}
 assert.doesNotThrow(() => attach(undefined))
 assert.doesNotThrow(() => attach({}))
 const debug: string[] = []
@@ -160,10 +180,11 @@ try {
 const late = new Context()
 try {
   attachSessionListMetadata(late)
-  await late.plugin(Registry)
+  for (const plugin of [...sessionLayer(), Registry]) await late.plugin(plugin)
   await setImmediate()
-  const empty = Session.create(SessionId('11111111-0000-4000-8000-000000000043'))
-  assert.deepEqual(late.get('sessionProjections')!.checkpoint(empty)[definition.key]?.val, initial,
+  const sessionData = (late as unknown as { get(name: string): object | undefined }).get('sessionData')
+  const empty = createSession(SessionId('11111111-0000-4000-8000-000000000043'), undefined, undefined, undefined, sessionData)
+  assert.deepEqual(cellOf(late.get('sessionProjections')! as unknown as RegistryLike, empty), initial,
     'a registry composed after the entry still supplies the first session checkpoint')
 } finally { await late.fiber.dispose() }
 console.log('PASS real registry wire/checkpoint/restore, registration order, release and degradation')
@@ -190,19 +211,27 @@ if (controller !== undefined) {
     inject() {},
   }, 1)
   await list.initialize()
+  if (!captured.some(value => value.key === definition.key)) {
+    // From 0.2.3 the definition moved into dsh-session-query: SessionQueryEngine registers it at init.
+    const query = await import(pathToFileURL(createRequire(controller).resolve('@deepseek-ai/dsh-session-query')).href)
+    const { Service } = await import('@deepseek-ai/cordis')
+    const init = query.SessionQueryEngine.prototype[Service.init] as (this: unknown) => Promise<void>
+    await init.call({ ctx: { sessionProjections: { async register(value: Definition) { captured.push(value); return {} } } } })
+  }
   const hostDefinition = captured.find(value => value.key === definition.key)!
+  const hostApply = (host.applySessionListMetadata ?? hostDefinition.apply) as typeof applySessionListMetadata
   assert.ok(hostDefinition, 'the real host initializes the mirrored projection')
   assert.equal(hostDefinition.stateVersion, definition.stateVersion)
   for (const state of values) {
     assert.deepEqual(hostDefinition.stateSchema.parse(state), state)
     for (const one of [turn, human, ...unchanged]) {
       const ours = applySessionListMetadata(state, one)
-      const theirs = host.applySessionListMetadata(state, one)
+      const theirs = hostApply(state, one)
       assert.deepEqual(ours, theirs)
       assert.equal(ours === state, theirs === state)
     }
   }
-  assert.throws(() => host.applySessionListMetadata(initial, sourceLess), TypeError)
+  assert.throws(() => hostApply(initial, sourceLess), TypeError)
   console.log(`PASS installed host parity (${UPSTREAM_VALIDATED_VERSION})`)
 }
 

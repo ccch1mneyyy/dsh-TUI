@@ -495,6 +495,7 @@ change, also run the closest focused script:
 | Prompt-input mouse selection editing (drag/Shift+click/double-click word select, delete/replace, layered Esc, Ctrl+C copy, CJK wide cells, fold-side clamping) | `node --import tsx/esm scripts/verify-input-selection.tsx` |
 | Prompt leading-empty-line Up navigation (ordinary drafts and folded tails, inline/fullscreen, column clamping) | `node --import tsx/esm scripts/verify-prompt-leading-empty-line.tsx` |
 | Sixel encoding, worker cache, thumbnail/preview lifecycle | `node --import tsx/esm scripts/verify-terminal-images-sixel.tsx`, `node --import tsx/esm scripts/verify-sixel-transcript.tsx`, `node --import tsx/esm scripts/verify-sixel-cursor-heal.tsx`; timing comparison `node --import tsx/esm scripts/bench-sixel-encode.tsx` |
+| Character-cell image fallback without graphics (colored half-block grid, StylePool compaction, renderer image status `useTerminalImageStatus`) | `node --import tsx/esm scripts/verify-image-text-fallback.tsx`, `node --import tsx/esm scripts/verify-transcript-images.tsx` |
 | Standalone Markdown nodes (tables, mermaid diagrams) and streaming block spacing | `pnpm verify:table-layout`, `pnpm verify:mermaid-diagram`, `node --import tsx/esm scripts/verify-streaming-markdown-spacing.tsx` |
 | Cross-process session mount ledger (failure behavior, strict reads, lock recovery, reservations) | `pnpm verify:session-mounts` |
 | Unsent-draft handoff across screens (snapshot, cursor, image bindings, ownership) | `pnpm verify:composer-draft-handoff`; end-to-end screen switching also `node scripts/verify-session-browser.mjs` |
@@ -524,14 +525,18 @@ Regression scripts take their wait primitives from `scripts/lib/term-test.mjs`:
 - After clearing a site, run `--write-baseline` and commit the rewritten
   baseline alongside. It must not appear in new code.
 
-A script that mounts the composer (imports `PromptInput`) must own a throwaway
-HOME: `import './lib/fake-home.mjs'` before any component import. `DATA_DIR` is
+A script that mounts the composer (imports `PromptInput` or `screens/Chat`) must own a throwaway
+HOME: `import './lib/fake-home.mjs'` before any repository module import. `DATA_DIR` is
 bound from `os.homedir()` at import time, and submitted text lands in
 `~/.dsh-tui/history.jsonl` — running an unisolated script by hand mixes its
 fixtures into the developer's real ↑ history (#1788). The
 `verify:script-home-isolation` gate scans `scripts/` and fails when the isolation
-is missing or lands after the component import. Scripts that mount
-`src/screens/Chat.tsx` reach two other write paths; see #1790.
+is missing or a local module loads before HOME is set, for either entry in source or
+compiled form. Each entry has its own coverage floor to catch a broken matcher.
+Chat and launchpad submissions also write history (#1790), so direct script
+execution outside CI must be isolated too. The opt-in `verify-claude-headless`
+loads the TUI with a throwaway HOME to bind its history path, then restores the
+original environment so the CLI can find its executable, login and sessions.
 
 Some scripts are forensic or interactive tools, not bounded tests. In
 particular, heap/leak scripts, PTY probes, replay capture, performance probes,

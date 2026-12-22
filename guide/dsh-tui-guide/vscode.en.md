@@ -73,11 +73,26 @@ file 0600).
   whose workspace covers the session directory are ever dialed. With no
   match the integration stays silently disabled and a foreign project is
   never connected.
+- **Connect-phase retry**: before the first connection is established, the
+  TUI makes up to five attempts, with chained delays of 0.5s / 1.5s / 3s / 6s
+  after failed attempts. Each attempt shares a 300 ms handshake budget across
+  its candidates. Exhaustion normally takes about 11–12.5 seconds; event-loop
+  delays can extend it. Retries continue in the background without blocking
+  the TUI. Once connected, a later drop still degrades
+  silently by design and is **not** reconnected automatically — rediscovery
+  happens when you switch sessions or change the working directory.
 
 Afterwards:
 
 - Selecting code in the editor instantly shows a `⧉ N lines selected` badge
   under the TUI prompt (it disappears when the selection clears);
+- **The launchpad shows it too**: the same badge sits at the right edge of
+  the blank line under the param row, so the selection is confirmed before
+  the first message is sent. The badge only fills that line's existing
+  whitespace (no extra row, no width taken from the param row), so a
+  selection coming or going never moves what is below it; that blank line is
+  dropped stage by stage on short terminals, and where it is absent the badge
+  goes with it instead of moving elsewhere;
 - Submitting a message attaches only the selected lines to the model
   context, with a `⧉ Selected N lines from <relative path>` indicator above
   the user bubble (resuming after a restart still rebuilds that indicator);
@@ -88,6 +103,8 @@ Afterwards:
   impact on the rest of the TUI.
 
 ![IDE selection channel: live footer badge and transcript indicator](../screenshots/ide-selection-badge.png)
+
+When several windows cover the same directory equally, discovery stops and the TUI shows how to select the intended window. Start a new session from that window’s extension. An explicit connection and a unique, more-specific workspace take priority.
 
 **Protocol & versions**:
 
@@ -177,8 +194,9 @@ appears; clicking it starts a new session (`dsh-tui-vscode.open`).
 - The connection speaks protocol v2: the TUI sends `ide/hello`, the
   extension answers `ide/hello_ack`, then `selection_changed` pushes
   selections.
-- Without an IDE or on disconnect, everything degrades silently with zero
-  impact on the rest of the TUI.
+- Until the first connection is established, the client makes at most five
+  attempts with backoff; without an IDE, or after a drop once connected,
+  everything degrades silently with zero impact on the rest of the TUI.
 
 ### Configuration
 
@@ -278,9 +296,14 @@ The TUI's `Ctrl+G` uses `$VISUAL`/`$EDITOR`. To edit in VS Code, export
 | Capability | Behavior in the integrated terminal |
 | --- | --- |
 | Mouse wheel / drag selection | Handled by the integrated terminal; "copy on release" surfaces as OS-level copy behavior |
-| Extended keyboard protocol | modifyOtherKeys / win32-input-mode behavior is decided by xterm.js and may differ from kitty / WezTerm |
+| Extended keyboard protocol | Stable VS Code 1.112+ receives the extended-key request for Shift+Enter newlines and Ctrl+Enter submission in the expanded editor; native Windows still prefers win32-input-mode |
 | OSC 52 clipboard | First use triggers VS Code's own permission prompt |
 | Image protocol | Portraits/images can stay **permanently blank**: dsh-tui prefers the Kitty graphics protocol over Sixel, while VS Code's `@xterm/addon-image` answers the Kitty query with an `OK` that was never verified against an actual draw, so the image is erased and never redrawn. Fix: turn on `terminal.integrated.enableImages` (off by default) in VS Code settings and **reload the window** (the image addon only loads on the WebGL renderer, so it does nothing when `terminal.integrated.gpuAcceleration` is `off` or the legacy `canvas`); if needed, set `DSH_TUI_IMAGE_PROTOCOL=sixel` (needs dsh-tui ≥ 0.10.0) — the companion extension `dsh-tui-vscode` ≥ 0.7.5 injects that variable automatically, so no manual setup is required |
+
+Keep VS Code's `terminal.integrated.enableKittyKeyboardProtocol` setting enabled; Remote-WSL, Remote-SSH, and local non-ConPTY routes (where `TERM_PROGRAM=vscode` and a stable `1.x` `TERM_PROGRAM_VERSION` reach the process) request reporting automatically to distinguish modified Enter keys. Plain `ssh` or `wsl.exe` without forwarded env vars does not receive `TERM_PROGRAM*`, so opt in manually with `DSH_TUI_FORCE_EXTENDED_KEYS=1`.
+Older versions, Insiders, nested editors (`NVIM` / `VIM_TERMINAL`), and embeddings without an application version retain the previous behavior: use `Ctrl+J` for a newline (`Alt+Enter` / `Option+Enter` also works, though macOS requires `terminal.integrated.macOptionIsMeta: true`), or close the expanded draft with `Esc` and press `Enter` to send.
+After verifying terminal support, `DSH_TUI_FORCE_EXTENDED_KEYS=1` opts in manually; `DSH_TUI_DISABLE_EXTENDED_KEYS=1` opts out and takes precedence.
+The conservative version floor avoids early Kitty implementation issues ([upstream default enablement](https://github.com/microsoft/vscode/pull/294651), [1.112 fixes](https://code.visualstudio.com/updates/v1_112)).
 
 For the full protocol behavior of a standalone terminal (e.g. complex mouse
 semantics), use an external terminal window (Windows Terminal / kitty /

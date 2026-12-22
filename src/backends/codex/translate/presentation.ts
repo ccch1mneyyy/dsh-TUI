@@ -236,6 +236,7 @@ export function toolResultOf(item: Rec, cwd: string, words: ResultWords): CodexT
       return { isError: false, text: '', content: [], presentation }
     }
     case 'mcpToolCall': {
+      const presentation: ToolResultPresentation = { card: 'generic', title: `${str(item.server) ?? 'mcp'} › ${str(item.tool) ?? 'tool'}` }
       const result = rec(item.result)
       const error = str(rec(item.error)?.message)
       const content: ContentBlockView[] = arr(result?.content).flatMap(raw => {
@@ -247,8 +248,8 @@ export function toolResultOf(item: Rec, cwd: string, words: ResultWords): CodexT
       const text = content.flatMap(block => block.type === 'text' && block.text !== undefined ? [block.text] : []).join('\n')
       const failed = error !== undefined || status === 'failed'
       return failed
-        ? { isError: true, text: '', content, errorText: error ?? words.failed }
-        : { isError: false, text, content, ...(result?.structuredContent === undefined || result.structuredContent === null ? {} : { structured: result.structuredContent }) }
+        ? { isError: true, text: '', content, errorText: error ?? words.failed, presentation }
+        : { isError: false, text, content, presentation, ...(result?.structuredContent === undefined || result.structuredContent === null ? {} : { structured: result.structuredContent }) }
     }
     case 'dynamicToolCall': {
       const content: ContentBlockView[] = arr(item.contentItems).flatMap(raw => {

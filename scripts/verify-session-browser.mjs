@@ -654,7 +654,9 @@ writeSessionPins([])
   in5.write('\u001b') // Esc closes the scene and re-mounts the composer
   check('coming back from the scene restores the draft',
     await settled(() => draftRef.current?.text?.() === DRAFT5), String(draftRef.current?.text?.()))
-  check('and the transcript is back with it', /❯/.test(screen5()), flat(screen5()).slice(0, 200))
+  // The draft ref can recover before the throttled frame reaches xterm's buffer.
+  check('and the transcript is back with it',
+    await settled(() => /❯/.test(screen5())), flat(screen5()).slice(0, 200))
   app5.unmount()
 }
 

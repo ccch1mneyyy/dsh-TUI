@@ -8,11 +8,21 @@
  * screen reports it.
  */
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
-import { parse } from 'yaml'
 import { DATA_DIR } from './utils/paths.js'
 import { dshHomeDir } from './utils/credentials.js'
 import { isRecord } from './backends/shared/jsonl.js'
+
+type YamlModule = typeof import('yaml')
+
+let cachedYamlParse: YamlModule['parse'] | undefined
+function getYamlParse(): YamlModule['parse'] {
+  // Lazy CJS load keeps yaml (~68 files) off Stage 1 and steady-state boot
+  // whenever cordis.patch.yml does not need parsing.
+  cachedYamlParse ??= (createRequire(import.meta.url)('yaml') as YamlModule).parse
+  return cachedYamlParse
+}
 
 export interface TuiSettingsDocument {
   readonly version: 1
@@ -118,7 +128,7 @@ export function profilePatchPath(profile: string): string {
 export function readProfileTuiSettings(path: string, keys: readonly string[], expressions?: Map<string, string>): Record<string, unknown> | undefined {
   let rows: unknown
   try {
-    rows = parse(readFileSync(path, 'utf8'), {
+    rows = getYamlParse()(readFileSync(path, 'utf8'), {
       // `!!js` is the YAML core-schema prefix form of this tag. Never warn:
       // the TUI may be painting the terminal.
       customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (source: string) => new Skipped(source) }],
@@ -150,7 +160,7 @@ export function readLegacyTuiSettings(ns: string, keys: readonly string[]): { re
   for (const [from, pending] of [[document, true], [`${document}.imported`, false]] as const) {
     let root: unknown
     try {
-      root = parse(readFileSync(from, 'utf8'), { logLevel: 'silent' })
+      root = getYamlParse()(readFileSync(from, 'utf8'), { logLevel: 'silent' })
     } catch {
       continue
     }

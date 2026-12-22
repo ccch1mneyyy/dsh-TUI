@@ -220,6 +220,12 @@ function ScrollBox({
       const el = domRef.current;
       if (!el) return;
       const dyFloor = Math.floor(dy);
+      // At the top there is nothing to reveal upward. Keep sticky chrome
+      // unchanged, but allow an up-notch to cancel pending input or an
+      // in-flight anchor seek before the next frame commits its position.
+      if (dyFloor < 0 && (el.scrollTop ?? 0) <= 0 && (el.pendingScrollDelta ?? 0) <= 0 && !el.scrollAnchor) {
+        return;
+      }
       // Wheel-down / scroll-down while the view is already AT the bottom is
       // pure overscroll: nothing left to reveal. Ignore it entirely — no
       // sticky clear, no pending delta, no dirty mark, no subscriber
@@ -289,7 +295,18 @@ function ScrollBox({
       forceRender(n => n + 1);
     },
     getScrollTop() {
-      return domRef.current?.scrollTop ?? 0;
+      const el = domRef.current;
+      if (!el) return 0;
+      // Reflect an unconsumed scrollToElement seek target so virtualized
+      // children (MessageList) re-rendering before the throttled paint frame
+      // keep the target row mounted instead of pruning it against the old
+      // scrollTop and stranding the anchor on a freed Yoga node.
+      const anchor = el.scrollAnchor;
+      if (anchor !== undefined) {
+        const anchorTop = anchor.el.yogaNode?.getComputedTop();
+        if (anchorTop != null) return Math.max(0, Math.floor(anchorTop + anchor.offset));
+      }
+      return el.scrollTop ?? 0;
     },
     getPendingDelta() {
       // Accumulated-but-not-yet-drained delta. useVirtualScroll needs

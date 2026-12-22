@@ -35,6 +35,34 @@ type ApprovalStore = {
   subscribe(listener: () => void): () => void
 }
 
+type QuestionStore = {
+  pendingAgentIds(): readonly string[]
+  subscribe(listener: () => void): () => void
+}
+
+/**
+ * Find parent sessions with unsettled direct children in one roster pass.
+ *
+ * A child parked on an approval or a question counts as waiting even while
+ * its Agent still reads `running`, so waiting is checked first. External
+ * executions own no local Session and are absent here; only a host-published
+ * activity record can report those.
+ */
+function unsettledParentSessions(
+  roster: readonly Agent[],
+  waiting: (agentId: string) => boolean,
+): ReadonlySet<string> {
+  const parents = new Set<string>()
+  for (const agent of roster) {
+    const header = agent.session.header
+    if (header.origin !== 'subagent') continue
+    const parent = header.parentSession
+    if (parent === undefined) continue
+    if (waiting(String(agent.id)) || agent.status === 'running') parents.add(String(parent))
+  }
+  return parents
+}
+
 /** Owns detached background handles and the agent-view projection. */
 export function createAgentViewProjection(
   ctx: Context,
@@ -49,6 +77,8 @@ export function createAgentViewProjection(
     model: string
     notify(text: string, options?: { color?: 'error' | 'warning'; timeoutMs?: number }): unknown
     listPersisted(): Promise<readonly SessionSummary[]>
+    /** Skip the eager read in `start()` when the channel's post-bind preload feeds `setPersisted`. */
+    deferInitialPersisted?: boolean
     createDetached(create: () => Promise<AgentHandle>): Promise<{ handle: AgentHandle; transfer(): void; release(): Promise<void> }>
     sessionSwitchVetoed(kind: 'agent-view', targetSessionId?: string): Promise<boolean>
     adoptLive(target: Agent): Promise<ResumeResult>
@@ -61,6 +91,7 @@ export function createAgentViewProjection(
 ) {
   const backgroundHandles = deps.backgroundHandles ?? new Map<string, AgentHandle>()
   let approvalStore: ApprovalStore | undefined
+  let questionStore: QuestionStore | undefined
   const listeners = new Set<() => void>()
   let rowsCache: readonly AgentViewRow[] | undefined
   let refreshTimer: NodeJS.Timeout | undefined
@@ -82,7 +113,7 @@ export function createAgentViewProjection(
   }
   const refreshPersisted = (): void => {
     void deps.listPersisted().then(rows => {
-      if (disposed || !deps.owner.current()) return
+      if (disposed || !deps.owner.current() || persistedRows === rows) return
       persistedRows = rows
       notify()
     }).catch(() => undefined)
@@ -123,14 +154,17 @@ export function createAgentViewProjection(
       backgroundHandles.delete(String(agent.id ?? ''))
       notify()
     })
-    refreshPersisted()
+    if (deps.deferInitialPersisted !== true) refreshPersisted()
   }
 
   const rows = (): readonly AgentViewRow[] => {
     if (rowsCache !== undefined) return rowsCache
     const pending = new Set(approvalStore?.pendingAgentIds() ?? [])
+    const asking = new Set(questionStore?.pendingAgentIds() ?? [])
+    const roster = agents()?.list?.() ?? []
+    const unsettledParents = unsettledParentSessions(roster, agentId => pending.has(agentId) || asking.has(agentId))
     const live: AgentViewRow[] = []
-    for (const agent of agents()?.list?.() ?? []) {
+    for (const agent of roster) {
       if (agent.session.header.origin === 'subagent') continue
       const fold = foldOf(agent)
       const id = String(agent.id)
@@ -142,7 +176,7 @@ export function createAgentViewProjection(
         title: fold.title.length > 0 ? fold.title : sessionTitleFallback(fold, agent.session.header.cwd),
         cwd: agent.session.header.cwd ?? deps.cwd(),
         summary: ask !== undefined ? oneLine(ask.reason ?? ask.command ?? ask.toolName ?? '') : fold.summaryKind === 'prompt' ? '' : fold.summary,
-        status: agentViewStatusOf(agent.status, fold, ask !== undefined),
+        status: agentViewStatusOf(agent.status, fold, ask !== undefined || asking.has(id), unsettledParents.has(String(agent.session.id))),
         live: true,
         current,
         createdAt: agent.session.header.createdAt,
@@ -290,6 +324,12 @@ export function createAgentViewProjection(
     deps.owner.own(unsubscribe)
     notify()
   }
+  const bindQuestionStore = (store: QuestionStore): void => {
+    questionStore = store
+    const unsubscribe = store.subscribe(notify)
+    deps.owner.own(unsubscribe)
+    notify()
+  }
   const dispose = (): void => {
     disposed = true
     const failures: unknown[] = []
@@ -313,11 +353,15 @@ export function createAgentViewProjection(
   }
   deps.owner.own(dispose)
   return {
-    start, backgroundHandles, notify, schedule, refreshPersisted, bindApprovalStore, rows,
+    start, backgroundHandles, notify, schedule, refreshPersisted, bindApprovalStore, bindQuestionStore, rows,
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener) },
     dispatch, stop, attach, peek, reply,
     backgroundCurrent: () => deps.backgroundCurrent?.() ?? Promise.resolve({ ok: false }),
-    setPersisted(rows: readonly SessionSummary[]) { persistedRows = rows; notify() },
+    setPersisted(rows: readonly SessionSummary[]) {
+      if (persistedRows === rows) return
+      persistedRows = rows
+      notify()
+    },
     // Forgetting persisted metadata must not discard an in-process handle:
     // stop and owner teardown continue to own the live background session.
     forget(sessionId: string) { folds.delete(sessionId); forgetAgentViewSession(sessionId); notify() },

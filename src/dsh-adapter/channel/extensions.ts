@@ -41,10 +41,10 @@ import { createDshTranslator, dshPricingWindow } from '../backend/translate.js'
 import { concreteService } from '../host-access.js'
 import { teamServiceActive, withTeamCommandVisibility } from '../team-mode.js'
 import { getHostMessageObserver, type TuiMessageObserverRuntime } from '../message-observer.js'
-import { createForeignBrowser } from '../migrate/browse.js'
 import { createPluginCompletionCatalog } from '../plugin-completions.js'
 import type { JobsRuntime } from '../jobs.js'
-import { listSummaries, noteBranch, type SessionSource, type SessionSummary } from '../sessions/index.js'
+import { awaitBundledPresetsReady } from '../bundled-presets.js'
+import { noteBranch } from '../sessions/index.js'
 import type { ChannelActionDelegates } from './action-readiness.js'
 import { createAgentViewProjection } from './agent-view-projection.js'
 import { createBackgroundCurrentAction } from './background-action.js'
@@ -57,7 +57,6 @@ import type { CoreChannel } from './core/compose.js'
 import { createExternalCommandInvoker } from './external-commands.js'
 import { createJobProjection } from './job-projection.js'
 import { createDetachedHandleFactory } from './lifetime-resources.js'
-import { createLoadedContextRefresher } from './loaded-context.js'
 import { createLocalActions } from './local-actions.js'
 import { mentionAttachments } from './mentions.js'
 import { createModelSelection } from './model-selection.js'
@@ -94,16 +93,6 @@ import { createWorkspaceActions } from './workspace-actions.js'
 type CoreServedAction =
   | 'commandCompletions' | 'runLocalCommand' | 'loadOlder' | 'newSession' | 'clear'
   | 'setActivityFrames' | 'pushLocal' | 'listFileCandidates' | 'listFiles'
-
-/**
- * Read the persistence backend's full session list (empty without one). The
- * agent view's "stopped" rows come from this snapshot.
- */
-async function listSessionsSnapshot(ctx: Context): Promise<readonly SessionSummary[]> {
-  const persistence = ctx.get('sessionPersistence') as SessionSource | undefined
-  if (!persistence) return []
-  return listSummaries(persistence)
-}
 
 /**
  * Attach the DSH specialists to a core whose bound session is a DSH session.
@@ -442,6 +431,8 @@ export function attachDshExtensions(
 
   // Agent-view is activated after the complete state/action surface exists:
   // no roster callback or persistence continuation can observe an unbound UI.
+  // Share `state.listSessions` (single-flight `createSessionListing`) so startup
+  // does not run a second full `listSummaries()` scan beside session preload.
   agentView = createAgentViewProjection(ctx, {
     owner, binding, cwd: () => state.cwd,
     configuredPreset: options.configuredPreset,
@@ -449,7 +440,8 @@ export function attachDshExtensions(
     configuredModel: options.configuredModel,
     provider: options.provider, model: options.model,
     notify,
-    listPersisted: () => listSessionsSnapshot(ctx),
+    listPersisted: () => state.listSessions(),
+    deferInitialPersisted: true,
     createDetached: createDetachedHandle,
     sessionSwitchVetoed: (kind, sessionId) => core.sessionSwitch.sessionSwitchVetoed(kind, sessionId),
     adoptLive: target => adoptLiveAgent(target),
@@ -488,10 +480,14 @@ export function attachDshExtensions(
     // boundary) instead of degrading into a turn-end followup (issue #1072).
     working: () => state.working,
     // Attached-context pass-through: the skill catalog never loses the
-    // FIFO/decision fence.
-    deliverUserText: (text, placement, attach) => core.input.deliverUserText(text, placement, [], attach),
+    // FIFO/decision fence. The handler binds admitted blocks to the tokens
+    // this invocation submitted; the channel just carries those capabilities.
+    deliverUserText: (text, placement, attach, images) => {
+      core.input.deliverUserText(text, placement, images ?? [], attach)
+    },
+    bindAdmittedImages: (text, attachments) => core.composer.bindAdmittedImages(text, attachments),
   })
-  const { viewOptions: skillViewOptions, registryFor: skillRegistryFor, refreshCommands: refreshCommandList, refreshSkillCommands } = skillCatalog
+  const { viewOptions: skillViewOptions, registryFor: skillRegistryFor, sharedRegistryFor: sharedSkillRegistryFor, refreshCommands: refreshCommandList, refreshSkillCommands } = skillCatalog
   // Each helper captures binding/cwd at invocation, rather than receiving a
   // root-state bag. Its late completions are rejected by owner + binding.
   const reportActions = createReportActions(ctx, {
@@ -506,7 +502,20 @@ export function attachDshExtensions(
     runtime: adapterRuntime,
     grantStore: host.currentGrantStore,
   })
-  const foreignBrowser = createForeignBrowser(() => ctx.get('sessionPersistence'), owner.signal)
+  // Lazy-load the 23 migration modules only when the user actually browses
+  // foreign agent sessions (`/resume` tabs / `/migrate`).
+  let foreignBrowserPromise: Promise<ReturnType<typeof import('../migrate/browse.js').createForeignBrowser>> | undefined
+  const loadForeignBrowser = () => (foreignBrowserPromise ??= import('../migrate/browse.js')
+    .then(({ createForeignBrowser }) => createForeignBrowser(() => ctx.get('sessionPersistence'), owner.signal))
+    .catch(error => {
+      foreignBrowserPromise = undefined
+      throw error
+    }))
+  const foreignBrowser = {
+    listSources: () => loadForeignBrowser().then(browser => browser.listSources()),
+    listSessions: (agentId: string) => loadForeignBrowser().then(browser => browser.listSessions(agentId)),
+    importSession: (agentId: string, key: string) => loadForeignBrowser().then(browser => browser.importSession(agentId, key)),
+  }
   // `/plugin info <name>` reads the same host service the report does (an
   // absent service answers an empty popup, never a throw).
   const pluginCompletions = createPluginCompletionCatalog(ctx, { owner, emit: () => state.emit() })
@@ -525,15 +534,26 @@ export function attachDshExtensions(
     skillRegistryFor,
     skillViewOptions,
   })
-  const loadedContext = createLoadedContextRefresher(ctx, {
-    owner,
-    agent: () => binding.agent,
-    cwd: () => sessionWorkingDirectory(state),
-    skillRegistryFor,
-    skillViewOptions,
-    publish(context) { state.loadedContext = context; state.emit() },
-  })
-  const refreshLoadedContext = loadedContext.refresh
+  // Lazy-load `loaded-context.ts` (pulls dsh-agent-instructions & dsh-system-prompt)
+  // and reuse skillCatalog's shared snapshot so startup never runs a 3rd scan.
+  let loadedContextPromise: Promise<{ refresh(): Promise<void> }> | undefined
+  const refreshLoadedContext = (): Promise<void> => {
+    if (!owner.current()) return Promise.resolve()
+    return (loadedContextPromise ??= import('./loaded-context.js')
+      .then(({ createLoadedContextRefresher }) => createLoadedContextRefresher(ctx, {
+        owner,
+        agent: () => binding.agent,
+        cwd: () => sessionWorkingDirectory(state),
+        skillRegistryFor: sharedSkillRegistryFor,
+        skillViewOptions,
+        publish(context) { state.loadedContext = context; state.emit() },
+      }))
+      .catch(error => {
+        loadedContextPromise = undefined
+        throw error
+      }))
+      .then(refresher => refresher.refresh())
+  }
 
   // Replay the durable transcript first, then follow live events. The same
   // seed re-populates the subagent dashboard's durable discovery facts
@@ -546,13 +566,18 @@ export function attachDshExtensions(
     projector.apply(dshNative().translateReplay(events), { replay: true })
     subagentProjection.bootstrapFromLog(events)
   }
-  replaySessionSeed(initialNative.rawHistory())
+  const initialHistory = initialNative.rawHistory()
+  replaySessionSeed(initialHistory)
   projector.settleStreaming()
-  // Attached to an idle agent: any replayed turn/start belongs to a previous
-  // session run, so the spinner must not come up on boot.
-  state.working = false
-  state.cancelPending = false
   state.status = binding.agent.status
+  // A returning profile row may borrow a live agent mid-turn. Keep the
+  // replayed turn boundary while its driver is running.
+  if (state.status !== 'running') state.working = false
+  else if (state.working) {
+    const start = initialHistory.findLast(event => event.type === 'turn/start')
+    if (start !== undefined) state.turnStart = start.time
+  }
+  state.cancelPending = false
   state.emit()
 
   // Track all existing and newly published agent scopes, not only the screen's
@@ -626,6 +651,10 @@ export function attachDshExtensions(
     seedActivity: options.seedActivity,
     seedContextOccupancy: options.seedContextOccupancy,
     seedTeam: options.seedTeam,
+    seedProjections: session => {
+      options.timeline?.seed(session)
+      options.executionHost?.seed(session)
+    },
     onBind: agent => toolScope.apply(agent),
     inputConvergence: core.inputConvergence,
     modelSelection,
@@ -806,7 +835,10 @@ export function attachDshExtensions(
     setEffort: modelActions.setEffort,
     setDefaultEffort: modelActions.setDefaultEffort,
     cycleMode: modeActions.cycleMode,
-    listPresets: modelActions.listPresets,
+    listPresets: async () => {
+      await awaitBundledPresetsReady(ctx)
+      return await modelActions.listPresets()
+    },
     switchPreset: modelActions.switchPreset,
     listModels: modelActions.listModels,
     listProviders: modelActions.listProviders,
@@ -822,6 +854,7 @@ export function attachDshExtensions(
     listForeignSessions: foreignBrowser.listSessions,
     importForeignSession: foreignBrowser.importSession,
     bindApprovalStore: agentView.bindApprovalStore,
+    bindQuestionStore: agentView.bindQuestionStore,
     agentViewRows: agentView.rows,
     subscribeAgentView: agentView.subscribe,
     dispatchBackgroundAgent: agentView.dispatch,
@@ -856,6 +889,8 @@ export function attachDshExtensions(
     listSubagents: dshLocal.listSubagents,
   } satisfies Omit<ChannelActionDelegates, CoreServedAction>
 
+  let initialPersistedStarted = false
+
   core.extend({
     completions: { workspaceCommands: () => workspaceService.commands(), model: modelActions, plugin: pluginCompletions },
     bind: {
@@ -866,6 +901,15 @@ export function attachDshExtensions(
       afterBind: () => {
         jobProjection.reanchor()
         manualCompaction.restore()
+        // Trigger the single shared persisted-session scan right after the
+        // first bind (so `generation` is already settled and `listedFrom` is
+        // recorded before `scheduleSessionPreload()` runs, keeping 2 -> 1
+        // startup dedup while preserving synchronous initiation during
+        // `createChannel()` for callers like `buildSessionTree()`).
+        if (!initialPersistedStarted) {
+          initialPersistedStarted = true
+          agentView.refreshPersisted()
+        }
       },
       ownsCompactionProgress: manualCompaction.ownsProgress,
       resetTranslation: () => { binding.session.capabilities.native.dsh?.resetTranslation() },
@@ -896,7 +940,17 @@ export function attachDshExtensions(
       after() {
         startJobs()
         skillCatalog.start()
-        void refreshLoadedContext()
+        // Keep `loaded-context.ts` off the immediate adoption burst on interactive
+        // startup while still populating the `/context` + Ctrl+P snapshot quickly.
+        if (options.startup !== undefined) {
+          const timer = setTimeout(() => {
+            if (owner.current()) void refreshLoadedContext()
+          }, 350)
+          timer.unref?.()
+          owner.own(() => clearTimeout(timer))
+        } else {
+          void refreshLoadedContext()
+        }
       },
     },
   })

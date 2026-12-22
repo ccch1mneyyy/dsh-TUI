@@ -148,6 +148,40 @@ const init = {
   }
 }
 
+// Mapping edits go through the public controls capability: omitted fields
+// keep their mappings, {} clears them.
+{
+  const store = memoryClaudeChannels()
+  const channels = createClaudeControls({
+    query: () => { throw new Error('mapping edits must not call the SDK') },
+    emit: () => undefined, submitText: async () => undefined,
+    currentModel: () => 'm', currentMode: () => 'default', noteModel: () => [], noteMode: () => [],
+    prefs: memoryClaudePrefs(), channels: store, debug: () => undefined,
+  }).capabilities.channels
+  const steps: readonly {
+    label: string
+    input: Pick<Parameters<typeof channels.save>[0], 'models' | 'tiers'>
+    models: Record<string, string>
+    tiers: Record<string, string>
+  }[] = [
+    { label: 'first save', input: { models: { alias: 'model-a', old: 'old-model' }, tiers: { opus: 'tier-a', haiku: 'old-tier' } }, models: { alias: 'model-a', old: 'old-model' }, tiers: { opus: 'tier-a', haiku: 'old-tier' } },
+    { label: 'replacement', input: { models: { alias: 'model-b' }, tiers: { sonnet: 'tier-b' } }, models: { alias: 'model-b' }, tiers: { sonnet: 'tier-b' } },
+    { label: 'models omitted', input: { tiers: { haiku: 'tier-c' } }, models: { alias: 'model-b' }, tiers: { haiku: 'tier-c' } },
+    { label: 'tiers omitted', input: { models: { alias: 'model-d' } }, models: { alias: 'model-d' }, tiers: { haiku: 'tier-c' } },
+    { label: 'models cleared', input: { models: {} }, models: {}, tiers: { haiku: 'tier-c' } },
+    { label: 'tiers cleared', input: { tiers: {} }, models: {}, tiers: {} },
+  ]
+  for (const step of steps) {
+    const view = channels.save({ id: 'mapping', name: 'Mapping', ...step.input })
+    const expectedView = [Object.entries(step.models).map(([from, to]) => ({ from, to })), Object.entries(step.tiers).map(([tier, to]) => ({ tier, to }))]
+    check(`mapping edits: ${step.label} returns the mappings`,
+      JSON.stringify([view.models, view.tiers]) === JSON.stringify(expectedView), view)
+    const profile = store.read().channels.find(row => row.id === 'mapping')
+    check(`mapping edits: ${step.label} persists the mappings`,
+      profile !== undefined && JSON.stringify([profile.models ?? {}, profile.tiers ?? {}]) === JSON.stringify([step.models, step.tiers]), profile)
+  }
+}
+
 // ---- 2. slug + the settings import ----------------------------------------
 {
   check('slug: lowercases and collapses non-alphanumerics', channelSlug('Open.BigModel~CN') === 'open-bigmodel-cn', channelSlug('Open.BigModel~CN'))
@@ -785,6 +819,35 @@ const init = {
   }
 }
 
+// A refused credential write must not turn into a successful profile edit.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'dshtui-channels-token-write-'))
+  try {
+    const store = fileClaudeChannels(join(dir, 'channels'))
+    store.save({ id: 'existing', name: 'Before', baseUrl: 'https://before.example' })
+    const before = JSON.stringify(store.read())
+    const home = join(dir, 'home')
+    mkdirSync(join(home, '.credentials.yaml'), { recursive: true })
+    const tokens = fileClaudeChannelTokens(home)
+    const channels = createClaudeControls({
+      query: () => { throw new Error('channel storage must not call the SDK') },
+      emit: () => undefined, submitText: async () => undefined,
+      currentModel: () => '', currentMode: () => 'default', noteModel: () => [], noteMode: () => [],
+      prefs: memoryClaudePrefs(), channels: store, tokens, debug: () => undefined,
+      settingsEnv: () => ({ ANTHROPIC_BASE_URL: 'https://import.example', ANTHROPIC_AUTH_TOKEN: 'fixture-token' }),
+    }).capabilities.channels
+    let refused = 0
+    for (const operation of [
+      () => channels.save({ id: 'existing', name: 'After', token: 'fixture-token' }),
+      () => channels.importFromSettings(),
+    ]) {
+      try { operation() } catch { refused++ }
+    }
+    check('manage: failed token writes refuse save and import before changing profiles',
+      refused === 2 && JSON.stringify(store.read()) === before, { refused, data: store.read() })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
 // ---- 12b. tokenRef ownership (rotation reuse, conservative erase) ----------
 {
   const dir = mkdtempSync(join(tmpdir(), 'dshtui-channels-refs-'))
@@ -931,6 +994,45 @@ const wizardHarness = (initial: Parameters<typeof memoryClaudeChannels>[0], init
 }
 
 try {
+// A host owns import outcomes: refused writes must not become "nothing to import".
+{
+  const home = mkdtempSync(join(tmpdir(), 'dshtui-channel-notices-'))
+  try {
+    mkdirSync(join(home, '.credentials.yaml'))
+    let importSettings = true
+    const channels = createClaudeControls({
+      query: () => { throw new Error('channel storage must not call the SDK') },
+      emit: () => undefined, submitText: async () => undefined,
+      currentModel: () => 'm', currentMode: () => 'default', noteModel: () => [], noteMode: () => [],
+      prefs: memoryClaudePrefs(), channels: memoryClaudeChannels({ active: 'existing', channels: [{ id: 'existing', name: 'Existing' }] }),
+      tokens: fileClaudeChannelTokens(home), debug: () => undefined,
+      settingsEnv: () => importSettings ? { ANTHROPIC_BASE_URL: 'https://import.example', ANTHROPIC_AUTH_TOKEN: 'fixture-token' } : {},
+    }).capabilities.channels
+    const channel = channelsChannel({ ...channels,
+      setActive: () => { throw new Error('activation fixture rejected') },
+    })
+    const host = channel.backendChannels()!
+    let before = channel.notifications.length
+    const imported = host.importFromSettings()
+    let notices = channel.notifications.slice(before)
+    check('host: refused import reports its actual error once', imported === undefined && notices.length === 1
+      && notices[0]?.color === 'error' && notices[0]?.text.includes(claudeText('claude-channel-token-write-failed')), notices)
+    importSettings = false
+    before = channel.notifications.length
+    const absent = host.importFromSettings()
+    notices = channel.notifications.slice(before)
+    check('host: a normal empty import reports only the no-items outcome', absent === undefined && notices.length === 1
+      && notices[0]?.color === 'warning' && notices[0]?.text === t('channel-import-none'), notices)
+    before = channel.notifications.length
+    let activated: { ok: boolean; restart: boolean } | undefined
+    let escaped = false
+    try { activated = host.activate('existing') } catch { escaped = true }
+    notices = channel.notifications.slice(before)
+    check('host: activation errors return failure with one reason', !escaped && activated?.ok === false && activated.restart === false
+      && notices.length === 1 && notices[0]?.text.includes('activation fixture rejected'), { activated, escaped, notices })
+  } finally { rmSync(home, { recursive: true, force: true }) }
+}
+
 // ---- 13. same connection vs restart ----------------------------------------
 {
   const conn = (fingerprint: string, baseUrl?: string) => ({ baseUrl, hasToken: true, envKeys: [] as string[], fingerprint })
@@ -1302,9 +1404,9 @@ try {
 // credential sentinel on one of the three keys (plus an old base URL, the
 // cc-switch shape), the active channel points at a 127.0.0.1 listener, and
 // no outbound request may carry the old sentinel: with a token, only the
-// channel sentinel travels; tokenless, the requests are anonymous
-// (production refuses to spawn that shape at all; the pin must hold even
-// for it). One control cell runs first: the same settings with the
+// channel sentinel travels; tokenless, the requests are anonymous, or
+// absent on a CLI that refuses to send without a credential (production
+// refuses to spawn that shape at all; the pin must hold even for it). One control cell runs first: the same settings with the
 // listener URL and no channel, where the sentinel must arrive. That shows
 // both that the CLI applies the user settings env over the child env (the
 // leak being guarded) and that the listener detects sentinels (otherwise
@@ -1448,7 +1550,10 @@ try {
             requests > 0 && seenOld && !seenChannel, { requests })
           return
         }
-        check(`loopback ${label}: no outbound request carries the OLD settings sentinel`, requests > 0 && !seenOld, { requests })
+        // Tokenless, CLI 2.1.346 stops at "Not logged in" before any request
+        // (2.1.287 still sent anonymous ones): no request is then the pin
+        // holding, since the old credential would have reached the listener.
+        check(`loopback ${label}: no outbound request carries the OLD settings sentinel`, (requests > 0 || mode.token === undefined) && !seenOld, { requests })
         if (mode.token !== undefined) check(`loopback ${label}: the channel token is the credential that travels`, seenChannel)
         const settingsArg = argv[argv.indexOf('--settings') + 1] ?? ''
         if (inline) {

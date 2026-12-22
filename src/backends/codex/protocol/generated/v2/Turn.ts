@@ -12,6 +12,16 @@ export type Turn = {
  */
 id: string,
 /**
+ * Opaque identifier supplied by the caller when starting this turn, if any.
+ */
+clientTurnId: string | null,
+/**
+ * ID of the first turn in the chain of work that led to this turn.
+ * Pass this as `rootTurnId` when starting work on behalf of this turn.
+ * May be null in older history or a `review/start` response.
+ */
+rootTurnId: string | null,
+/**
  * Thread items currently included in this turn payload.
  */
 items: Array<ThreadItem>,

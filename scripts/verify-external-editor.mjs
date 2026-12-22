@@ -164,11 +164,14 @@ if (mode === 'ensure-newline') {
 if (mode === 'fail') process.exit(3)
 `)
 
+// Each runner measures only the prompt directories its editor can create.
+const tempKey = process.platform === 'win32' ? 'TEMP' : 'TMPDIR'
 const savedEnv = {
   VISUAL: process.env.VISUAL,
   EDITOR: process.env.EDITOR,
-  TMPDIR: process.env.TMPDIR,
+  [tempKey]: process.env[tempKey],
 }
+process.env[tempKey] = scratch
 function useEditor(spec) {
   delete process.env.VISUAL
   process.env.EDITOR = spec
@@ -284,7 +287,7 @@ if (process.platform !== 'win32') {
   )
 
   // mkdtemp 失败必须映射为 failed 结果而不是未处理拒绝。
-  process.env.TMPDIR = '/nonexistent-tmpdir-dsh-tui-xyz'
+  process.env.TMPDIR = join(scratch, 'nonexistent-tmpdir')
   useEditor(`${base} noop`)
   const fsFailed = await editInExternalEditor('draft')
   check(
@@ -292,8 +295,7 @@ if (process.platform !== 'win32') {
     fsFailed.kind === 'failed' && fsFailed.message.includes('nonexistent-tmpdir'),
     JSON.stringify(fsFailed),
   )
-  process.env.TMPDIR = savedEnv.TMPDIR ?? tmpdir()
-  if (savedEnv.TMPDIR === undefined) delete process.env.TMPDIR
+  process.env.TMPDIR = scratch
 }
 
 // ── 终端移交契约（假 Ink 实例）─────────────────────────────────────────

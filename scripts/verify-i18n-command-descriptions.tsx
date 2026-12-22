@@ -131,7 +131,32 @@ console.log('HelpMenu 随 /lang 切换:')
   await writeParsed(term, '')
 }
 
-// --- 3. 窄终端中文截断不劈字 --------------------------------------------------
+// --- 3. copy 浮窗提示 /copy N 用法 --------------------------------------------
+
+console.log('copy 浮窗提示 /copy N 用法:')
+
+{
+  const COLS = 80
+  const ROWS = 8
+  const { term, stdout } = makeTerm(COLS, ROWS)
+  const copy = LOCAL_COMMANDS.filter(c => c.name === 'copy')
+  const app = await render(
+    React.createElement(CommandSuggestions, { commands: copy, selectedIndex: 0, columns: COLS }),
+    { stdout, exitOnCtrlC: false, patchConsole: false },
+  )
+  await settle(() => screenText(term, ROWS).includes('copy'))
+  setLang('zh')
+  app.rerender(React.createElement(CommandSuggestions, { commands: copy, selectedIndex: 0, columns: COLS }))
+  assert(await settled(() => screenText(term, ROWS).includes('/copy N')), 'zh：浮窗 copy 描述提示 /copy N 用法')
+  setLang('en')
+  app.rerender(React.createElement(CommandSuggestions, { commands: copy, selectedIndex: 0, columns: COLS }))
+  assert(await settled(() => screenText(term, ROWS).includes('/copy N')), 'en：浮窗 copy 描述提示 /copy N 用法')
+  setLang('zh')
+  app.unmount()
+  await writeParsed(term, '')
+}
+
+// --- 4. 窄终端中文截断不劈字 --------------------------------------------------
 
 console.log('窄终端中文描述截断:')
 

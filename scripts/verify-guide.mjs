@@ -14,9 +14,9 @@
  *
  * 运行：node scripts/verify-guide.mjs
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { GUIDE_DIR, GUIDE_INDEX, GUIDE_ROOT, GUIDE_SKILL, guideDrift, guideFiles, repoRoot } from './guide-sources.mjs'
+import { GUIDE_DIR, GUIDE_DOCS, GUIDE_INDEX, GUIDE_README, GUIDE_ROOT, GUIDE_SKILL, guideDrift, guideFiles, repoRoot } from './guide-sources.mjs'
 
 let failures = 0
 const check = (name, ok, detail) => {
@@ -30,6 +30,26 @@ check('copies match docs/ byte-for-byte', drift.missingCopy.length === 0 && drif
   `missing [${drift.missingCopy.join(', ')}] differing [${drift.differing.join(', ')}]`)
 check('every source doc exists', drift.missingSource.length === 0, drift.missingSource.join(', '))
 check('no stray files in the skill bundle', drift.extra.length === 0, drift.extra.join(', '))
+
+// 这页的固定结构是一个标题和一个双语表格。围栏、注释中的链接不能成为读者入口。
+const readme = join(repoRoot, GUIDE_DIR, GUIDE_README)
+const [title, blank, header, rule, ...rows] = (existsSync(readme) ? readFileSync(readme, 'utf8') : '')
+  .trimEnd().split(/\r?\n/u)
+const visibleTable = /^# [^<>`]+$/u.test(title) && blank === '' &&
+  header === '| 中文 | English |' && rule === '| --- | --- |'
+const chapterPairs = rows.map(row => {
+  const cells = row.split('|')
+  if (cells.length !== 4 || cells[0] !== '' || cells[3] !== '') return []
+  return cells.slice(1, 3).map(cell => {
+    const link = /^\[([^\[\]\\<>`]+)\]\(([\w.-]+\.md)\)$/u.exec(cell.trim())
+    return link?.[1].trim() ? link[2] : undefined
+  })
+})
+const missingPairs = GUIDE_DOCS.filter(name => !chapterPairs.some(links =>
+  links.length === 2 && links[0] === `${name}.md` && links[1] === `${name}.en.md`))
+check('reader index pairs every bundled chapter with its English edition',
+  visibleTable && missingPairs.length === 0 && chapterPairs.length === GUIDE_DOCS.length,
+  `${GUIDE_README}: ${chapterPairs.length} rows, missing [${missingPairs.join(', ')}]`)
 
 // --- 2. SKILL.md 是内核认的技能 ------------------------------------------------
 const index = readFileSync(join(repoRoot, GUIDE_DIR, GUIDE_INDEX), 'utf8')

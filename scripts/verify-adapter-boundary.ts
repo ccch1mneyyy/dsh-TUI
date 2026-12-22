@@ -93,7 +93,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { BackendManifest } from '../src/agent/backend-manifest.js'
+import type { BackendManifest, BackendManifestSource } from '../src/agent/backend-manifest.js'
 
 const SRC = resolve(import.meta.dirname, '..', 'src')
 const ALLOWLIST_FILE = join(import.meta.dirname, 'adapter-boundary.allowlist.json')
@@ -213,12 +213,13 @@ async function readManifests(): Promise<readonly { readonly name: string; readon
       }
     }
     const module: unknown = await import(pathToFileURL(manifestFile).href)
-    const manifest = (module as { manifest?: BackendManifest }).manifest
-    if (manifest === undefined || typeof manifest !== 'object') {
+    const source = (module as { manifest?: BackendManifestSource }).manifest
+    const manifests: readonly BackendManifest[] = Array.isArray(source) ? source : [source as BackendManifest]
+    if (manifests.length === 0 || manifests.some(manifest => manifest === null || typeof manifest !== 'object' || Array.isArray(manifest))) {
       console.error(`Adapter boundary violated:\n  - ${path} must export \`manifest\`; the gate derives its rules from it`)
       process.exit(1)
     }
-    found.push({ name: entry.name, manifest })
+    for (const manifest of manifests) found.push({ name: entry.name, manifest })
   }
   return found
 }

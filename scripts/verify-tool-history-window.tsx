@@ -118,6 +118,38 @@ for (const fullscreen of [true, false]) {
   }
 }
 
+// A seek across a long transcript temporarily measures more rows than the
+// height cache can retain. Completing the seek must release that window.
+{
+  const rows: ChatRow[] = Array.from({ length: 5_006 }, (_, id) => ({ id, kind: 'user', text: `row ${id}` }))
+  const mounted = new Set<number>()
+  const expandedRows = new Set<number>()
+  const noop = () => {}
+  const track = (id: number, el: DOMElement | null) => {
+    if (el) mounted.add(id)
+    else mounted.delete(id)
+  }
+  const list = (target: number | null) => <AlternateScreen>
+    <MessageList rows={rows} model="test" expanded={false} expandedRows={expandedRows}
+      selectedId={null} onToggleRow={noop} showAll onToggleAll={noop} fullscreen
+      historyPaintEnabled={false} registerRowRef={track} forceMountRowId={target} />
+  </AlternateScreen>
+  const app = await render(list(0), {
+    stdout: new Sink() as unknown as NodeJS.WriteStream,
+    stdin: new Input() as unknown as NodeJS.ReadStream,
+    stderr: new Sink() as unknown as NodeJS.WriteStream,
+    exitOnCtrlC: false, patchConsole: false,
+  })
+  try {
+    assert.ok(await settled(() => mounted.has(0) && mounted.has(rows.length - 1)), 'the seek mounted both ends')
+    app.rerender(list(null))
+    assert.ok(await settled(() => mounted.has(rows.length - 1) && mounted.size < 50),
+      `clearing the seek kept ${mounted.size} transcript rows mounted`)
+  } finally {
+    await app.unmount()
+  }
+}
+
 // Exercise the real Chat -> MessageList prop chain as well. Unstable open
 // callbacks used to invalidate EVERY MemoRow on each channel version,
 // re-reading even collapsed settled tool results while only the tail grew.

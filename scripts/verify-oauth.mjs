@@ -1153,8 +1153,9 @@ try {
       apply(ctx) { accountContext = ctx },
     })
     try {
+      // A browser callback carries no Peer: 0.2.3+ routes default to required auth.
       const releaseRoute = accountContext.get('webServer').register({
-        kind: 'exact', path: '/oauth/callback',
+        kind: 'exact', path: '/oauth/callback', auth: 'anonymous',
         handler: (_request, response) => { response.writeHead(204); response.end() },
       })
       try {

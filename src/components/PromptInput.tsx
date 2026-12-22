@@ -38,7 +38,7 @@ import type {
 import type { TranscriptImage } from '../dsh-adapter/transcript-images.js'
 import type { TuiMentionHost } from '../dsh-adapter/mention-providers.js'
 import type { AttachedContext } from '../adapter/ports/channel-view.js'
-import { isBootSafeCommand, isHiddenCommandName, isLocalCommandName, isUnavailableLocalCommand, parseCommandName, workingHoldOf } from '../commands.js'
+import { isBootSafeCommand, isHiddenCommandName, isLocalCommandName, isUnavailableLocalCommand, parseCommandName, resolveBackendCommandLine, workingHoldOf } from '../commands.js'
 import { appendHistory, HISTORY_LIMIT, historyProjectKey, loadHistoryOldestFirst } from '../history.js'
 import { mentionAtCaret } from '../utils/mentions.js'
 import {
@@ -1198,7 +1198,9 @@ export function PromptInput({
   React.useEffect(() => {
     if (!channel.cancelPending) interruptRequeuedRef.current = false
   }, [channel.cancelPending])
-  React.useEffect(() => {
+  // Complete the handoff before parent layout effects may replace the binding.
+  // A passive cleanup could otherwise label old text with the new generation.
+  React.useLayoutEffect(() => {
     return () => {
       if (escTimerRef.current) clearTimeout(escTimerRef.current)
       if (hoverLeaveTimerRef.current) clearTimeout(hoverLeaveTimerRef.current)
@@ -1815,11 +1817,12 @@ export function PromptInput({
   const submitText = (text: string, notice?: string) => {
     const trimmed = text.trim()
     if (!trimmed) return
+    const wireText = resolveBackendCommandLine(trimmed, channel.commandList)
     const images = imageRefsFor(trimmed)
     if (shellImagesUnsupported(trimmed, images)) return
     rememberHistory(trimmed, images)
     try {
-      channel.submit(trimmed, images)
+      channel.submit(wireText, images)
     } catch (error) {
       reportSendFailure(error)
       return
@@ -1842,10 +1845,11 @@ export function PromptInput({
   const steerSend = (text: string) => {
     const trimmed = text.trim()
     if (!trimmed) return
+    const wireText = resolveBackendCommandLine(trimmed, channel.commandList)
     const images = imageRefsFor(trimmed)
     rememberHistory(trimmed, images)
     try {
-      channel.steer(trimmed, images)
+      channel.steer(wireText, images)
     } catch (error) {
       reportSendFailure(error)
       return
@@ -1868,11 +1872,12 @@ export function PromptInput({
   const queueSend = (text: string) => {
     const trimmed = text.trim()
     if (!trimmed) return
+    const wireText = resolveBackendCommandLine(trimmed, channel.commandList)
     const images = imageRefsFor(trimmed)
     if (shellImagesUnsupported(trimmed, images)) return
     rememberHistory(trimmed, images)
     try {
-      channel.submit(trimmed, images)
+      channel.submit(wireText, images)
     } catch (error) {
       reportSendFailure(error)
       return
@@ -2071,9 +2076,9 @@ export function PromptInput({
     const includePending = !interruptWasPending || !interruptRequeuedRef.current
     const queued: ComposerSubmission[] = [
       ...(includePending
-        ? channel.pending.filter(item => item.docked !== true).map(item => ({ text: item.text, images: item.images ?? [] }))
+        ? channel.pending.filter(item => item.docked !== true).map(item => ({ pendingId: item.id, text: item.text, images: item.images ?? [], contexts: item.contexts }))
         : []),
-      { text: value, images },
+      { text: resolveBackendCommandLine(value, channel.commandList), images },
     ]
     const count = (() => {
       try {
@@ -2223,9 +2228,13 @@ export function PromptInput({
     // while a turn runs; a piped whole line keeps the legacy direct submit
     // (nobody is watching a steer notice there).
     if (placement === 'steer' && channel.working) {
-      // Same placement as a typed line; the notice is kept because the UI
-      // cannot tell a self-answering command from a real skill here.
-      steerSend(line)
+      // Same placement as a typed line; serial-concurrency backends (`steer === false`)
+      // queue follow-ups instead of steering mid-turn.
+      if ((channel.backendCapabilities as Channel['backendCapabilities'] | undefined)?.steer === false) {
+        queueSend(line)
+      } else {
+        steerSend(line)
+      }
       return
     }
     submitText(line)
@@ -2292,9 +2301,14 @@ export function PromptInput({
       // with or without arguments, with the completion overlay open or closed,
       // from the inline prompt or the fullscreen editor (issue #1072). Each
       // command's own gate decides whether it can run mid-turn and says why;
-      // steering is reserved for input that is NOT a command.
+      // steering is reserved for input that is NOT a command (and serial
+      // backends with `steer === false` queue follow-ups instead).
       if (tryRunCommand(value)) return
-      steerSend(value)
+      if ((channel.backendCapabilities as Channel['backendCapabilities'] | undefined)?.steer === false) {
+        queueSend(value)
+      } else {
+        steerSend(value)
+      }
       return
     }
     if (!tryRunCommand(value)) submitText(value)
@@ -4053,14 +4067,12 @@ export function PromptInput({
     prevContentRowsRef.current = contentRows
   }, [contentRows])
 
-  const lastNotification =
-    channel.notifications[channel.notifications.length - 1]
-  // The pet panel can "say" a notice with its speech bubble instead: while
-  // that panel is the ACTIVE one the host suppresses the duplicate toast
-  // here (errors always toast — they may need action). Same render, same
-  // commit, so the swap cannot flash one frame of toast first.
-  const toastVisible =
-    lastNotification !== undefined && (toastSuppressed?.(lastNotification) ?? false) !== true
+  const newestNotification = channel.notifications.at(-1)
+  // When the pet speaks the newest notice, keep showing an older parked
+  // status until its owner removes it. Errors still take the newest slot.
+  const toast = newestNotification && toastSuppressed?.(newestNotification)
+    ? channel.notifications.findLast(item => item.timeoutMs === 0 && !toastSuppressed(item))
+    : newestNotification
 
   // Park the native terminal cursor at the input caret (via the renderer's
   // cursor-declaration mechanism). Terminal emulators render IME preedit
@@ -4681,7 +4693,7 @@ export function PromptInput({
           ))}
         </Box>
       )}
-      {lastNotification && toastVisible && (
+      {toast && (
         // position=absolute takes zero layout height so the transcript never
         // shifts when a notification appears/disappears; the layer floats one
         // row above the prompt border, right-aligned.
@@ -4698,11 +4710,11 @@ export function PromptInput({
         >
           <Box justifyContent="flex-end">
             <Text
-              color={lastNotification.color}
-              dimColor={!lastNotification.color}
+              color={toast.color}
+              dimColor={!toast.color}
               wrap="truncate"
             >
-              {lastNotification.text}
+              {toast.text}
             </Text>
           </Box>
         </Box>

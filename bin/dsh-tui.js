@@ -20,17 +20,21 @@
  * `pnpm run dev` 源码运行都会折叠成同一物理目录 → 走完整逻辑，不会
  * 自己委托自己形成循环。
  *
- * 本文件必须保持零 lib/ 依赖：/update 的启动器迁移只覆写这一个文件
- * （外加 package.json 的版本号），旧全局安装里不存在新 lib 助手时同样
- * 可用。shellQuote 等小工具在此内联。
+ * 本文件必须保持零 lib/ 依赖：/update 的 npm 全局启动器迁移会覆写本文件、
+ * 声明的 bundle patch（cordis.patch.yml）与 package.json（最后落盘），旧全局
+ * 安装里不存在新 lib 助手时同样可用。shellQuote 等小工具在此内联。
  *
- * 面向用户的消息走 MSG 双语表：与 TUI 的语言契约一致——
- * `DSH_TUI_LANG` 显式指定时从其值，否则默认中文（同 src/i18n.ts 的缺省）。
+ * 面向用户的消息走 MSG 双语表：判定顺序与 src/i18n.ts 的
+ * resolveStartupLang() 完全一致——`DSH_TUI_LANG` → 已持久化的 `/lang`
+ * 选择（~/.dsh-tui/lang.json）→ 系统 locale 猜测 → 中文。此前只认
+ * `DSH_TUI_LANG`，于是 `/lang en` 与非中文 locale 用户的 `--help` 仍是
+ * 整屏中文（TUI 本体两条都认，只有启动器漏了）。内联是因为本文件必须
+ * 零 lib/ 依赖；改 lang 判定时两边一起改。
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 // 进程名（issue #1831）：Linux 的 ps/top/桌面进程监视器显示的是主线程名
@@ -77,6 +81,8 @@ const ownPackage = readJson(join(ownDir, 'package.json'))
 const ownVersion = ownPackage?.name === '@deepseek-harness-tui/dsh-tui' ? ownPackage.version : undefined
 const PACKAGE = '@deepseek-harness-tui/dsh-tui'
 const PROFILE = 'dsh-tui'
+// Consumer install contract (docs/getting-started), not the development pin.
+const MIN_INSTALL_PNPM_MAJOR = 10
 // Kept local so the launcher also works without compiled modules.
 /** 内置内核：只用于文案（"内置 dsh / claude / codex"）与 rescue/safe 提示。
  *  **不是校验来源**——插件后端由各自 profile 提供，启动器看不到，所以
@@ -91,10 +97,19 @@ const isBackendIdSyntax = value => typeof value === 'string' && BACKEND_ID_PATTE
 // dsh-skill-filesystem 的随包技能根（rank 600 的 bundledSkillDir 默认取这个
 // 环境变量）。会话里模型常驻只多一行技能目录，用户真问到 dsh-tui 时才按需
 // 读手册。用户自己设过就不覆盖；包里没有 guide/（旧安装/裁剪包）时保持原样。
-const withGuideSkillDir = env => {
+const withGuideSkillDir = (env, pkgDir = ownDir) => {
   if (env.DSH_BUNDLED_SKILL_DIR !== undefined) return env
-  const guideDir = join(ownDir, 'guide')
-  return existsSync(guideDir) ? { ...env, DSH_BUNDLED_SKILL_DIR: guideDir } : env
+  const guideDir = join(pkgDir, 'guide')
+  if (existsSync(guideDir)) return { ...env, DSH_BUNDLED_SKILL_DIR: guideDir }
+  if (pkgDir !== ownDir) {
+    const fallbackGuideDir = join(ownDir, 'guide')
+    if (existsSync(fallbackGuideDir)) return { ...env, DSH_BUNDLED_SKILL_DIR: fallbackGuideDir }
+  }
+  return env
+}
+const resolvePkgEntry = (pkgDir, relPath) => {
+  const bundled = join(pkgDir, 'lib', 'bundle', relPath)
+  return existsSync(bundled) ? bundled : join(pkgDir, 'lib', 'types', relPath)
 }
 // 救援 profile（最小可用）：同 home 下的空白 profile（仅 base+TUI，无第三方
 // 插件），是主 profile 装炸时的干净启动通道——创建走官方 dsh plugin add
@@ -133,7 +148,7 @@ const shellOpt = isWin ? { shell: true } : {}
 const cmd = (command, args) =>
   isWin ? [`${command} ${shellQuote(args).join(' ')}`, []] : [command, args]
 
-// dsh CLI 预检（`dsh --version`），异步起、不占关键路径：本包入口不需要 dsh CLI，
+// dsh CLI 按需预检（`dsh --version`）：本包入口不需要额外的 CLI 探测，
 // 只有 `dsh --profile` 出口（`requireDsh()`）与入口失败后的提示判定才消费结果。
 // **不能** unref：`requireDsh()` await 它时若这是唯一活跃句柄，Node 会把顶层 await
 // 判成永不结算、以 exit 13 终止启动器。
@@ -209,7 +224,29 @@ const supportsNode = (version, range) => {
 const nodeRange = ownPackage?.name === PACKAGE ? ownPackage.engines?.node : undefined
 const nodeSupported = supportsNode(process.versions.node, nodeRange)
 
-const lang = process.env.DSH_TUI_LANG === 'en' ? 'en' : 'zh'
+// 语言判定：与 src/i18n.ts resolveStartupLang() 同一套顺序（env → /lang
+// 持久化 → locale 猜测 → zh），两边改动同步。locale 猜测的语义照抄
+// detectLocaleLang()：空值 = 没选 locale（Windows 常态）→ 保持中文缺省；
+// zh* → 中文；其余任何已声明的 locale（en/fr/de/ja/…）→ 英文，德语用户
+// 不该拿到中文界面。
+const resolveLauncherLang = () => {
+  const envLang = process.env.DSH_TUI_LANG
+  if (envLang === 'en' || envLang === 'zh') return envLang
+  try {
+    // 与 src/utils/paths.ts homeDir() 同源：homedir() 为空时用
+    // USERPROFILE/HOME 兜底，否则读不到已存的偏好。
+    const home = homedir() || process.env.USERPROFILE || process.env.HOME || ''
+    const saved = JSON.parse(readFileSync(join(home, '.dsh-tui', 'lang.json'), 'utf8'))?.lang
+    if (saved === 'en' || saved === 'zh') return saved
+  } catch {
+    // 没有已存选择（文件缺失、非法 JSON、只读 home）：继续往下猜。
+  }
+  const raw = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || ''
+  const locale = raw.split('.')[0]?.toLowerCase() ?? ''
+  if (locale === '') return 'zh'
+  return locale.startsWith('zh') ? 'zh' : 'en'
+}
+const lang = resolveLauncherLang()
 const MSG = {
   nodeUnsupported: {
     en: `[dsh-tui] Node ${process.version} is unsupported (required: ${nodeRange}). Install a supported Node release from https://nodejs.org/en/download and reopen this terminal.`,
@@ -222,10 +259,6 @@ const MSG = {
   noDsh: {
     en: '[dsh-tui] dsh CLI not found. Install the official client first:\n  npm install -g @deepseek-ai/dsh',
     zh: '[dsh-tui] 未检测到 dsh CLI。请先安装官方客户端：\n  npm install -g @deepseek-ai/dsh',
-  },
-  noPnpm: {
-    en: '[dsh-tui] The first-time setup needs pnpm (dsh plugin delegates installs to it):\n  npm install -g pnpm   (or via corepack: corepack enable pnpm)',
-    zh: '[dsh-tui] 首次安装需要 pnpm（dsh plugin 会把安装转发给它）：\n  npm install -g pnpm   （或启用 corepack：corepack enable pnpm）',
   },
   bootstrapStart: {
     en: `[dsh-tui] First run — initializing the ${PROFILE} profile (${PACKAGE}@${installVersion})…`,
@@ -491,10 +524,20 @@ const MSG = {
     en: {
       dshMissing: 'not found — install it first:  npm install -g @deepseek-ai/dsh',
       pnpmMissing: 'not found — needed for install/update:  npm install -g pnpm',
+      pnpmUnsupported: v => `${v} is unsupported for installation; pnpm ${MIN_INSTALL_PNPM_MAJOR}+ is required:  npm install -g pnpm`,
+      pnpmUnknown: `cannot determine the pnpm version — installation needs pnpm ${MIN_INSTALL_PNPM_MAJOR}+:  npm install -g pnpm`,
       profileMissing: 'not installed — run `dsh-tui` once to bootstrap it',
       aligned: 'aligned',
       profileNewer: v => `profile is newer — align the launcher:  npm install -g ${PACKAGE}@${v}`,
       profileOlder: v => `profile is older — align it:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      launcherFilesOutOfSync: (file, v, pm) =>
+        `launcher file ${file} is out of sync — run \`dsh-tui update\` (or \`${launchInstallCommand(pm, v)}\`)`,
+      profileFileMissing: (file, v) =>
+        `profile file ${file} is missing — align it:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      profileFileStale: (file, v) =>
+        `profile file ${file} is older than the launcher copy — reinstall the profile:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      filesDifferUnknown: (file, v) =>
+        `launcher and profile file ${file} differ and neither is provably newer — reinstall the profile:  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}  (or \`dsh-tui update\`)`,
       keySet: 'set',
       keySetEnv: 'set (environment)',
       keySetStore: 'set (DSH credential store)',
@@ -504,10 +547,20 @@ const MSG = {
     zh: {
       dshMissing: '未找到——请先安装：  npm install -g @deepseek-ai/dsh',
       pnpmMissing: '未找到——安装/升级需要它：  npm install -g pnpm',
+      pnpmUnsupported: v => `${v} 不支持安装；需要 pnpm ${MIN_INSTALL_PNPM_MAJOR}+：  npm install -g pnpm`,
+      pnpmUnknown: `无法判断 pnpm 版本——安装需要 pnpm ${MIN_INSTALL_PNPM_MAJOR}+：  npm install -g pnpm`,
       profileMissing: '未安装——运行一次 `dsh-tui` 即可自举',
       aligned: '已对齐',
       profileNewer: v => `profile 较新——对齐启动器：  npm install -g ${PACKAGE}@${v}`,
       profileOlder: v => `profile 较旧——对齐它：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      launcherFilesOutOfSync: (file, v, pm) =>
+        `启动器文件 ${file} 未同步——运行 \`dsh-tui update\`（或 \`${launchInstallCommand(pm, v)}\`）`,
+      profileFileMissing: (file, v) =>
+        `profile 文件 ${file} 缺失——修复它：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      profileFileStale: (file, v) =>
+        `profile 文件 ${file} 比启动器副本旧——重装 profile：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}`,
+      filesDifferUnknown: (file, v) =>
+        `启动器与 profile 的文件 ${file} 不一致，且无法证明哪一侧更新——请重装 profile：  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${v}（或 \`dsh-tui update\`）`,
       keySet: '已设置',
       keySetEnv: '已设置（环境变量）',
       keySetStore: '已设置（DSH 凭据库）',
@@ -535,6 +588,32 @@ const MSG = {
     en: reason => `[dsh-tui] \`migrate\` could not run: ${reason}`,
     zh: reason => `[dsh-tui] \`migrate\` 无法运行：${reason}`,
   },
+  updateHelpText: {
+    en:
+      `Usage: dsh-tui|dst update [help|--help|-h]
+
+` +
+      `Align the TUI profile, dsh engine, and global launcher as one set.
+
+` +
+      `Options:
+` +
+      `  -h, --help             Show this help without modifying the installation`,
+    zh:
+      `用法：dsh-tui|dst update [help|--help|-h]
+
+` +
+      `一次对齐 TUI profile、dsh 引擎与全局启动器。
+
+` +
+      `选项：
+` +
+      `  -h, --help             显示本帮助（不修改当前安装）`,
+  },
+  updateUnknownArg: {
+    en: arg => `[dsh-tui] \`update\` does not accept \`${arg}\`. Run \`dsh-tui update --help\` for usage.`,
+    zh: arg => `[dsh-tui] \`update\` 不接受参数 \`${arg}\`。运行 \`dsh-tui update --help\` 查看用法。`,
+  },
   helpText: {
     en:
       `Usage: dsh-tui|dst [command] [options] [path|url]\n\n` +
@@ -552,8 +631,10 @@ const MSG = {
       `Options:\n` +
       `  --resume [id]          Resume the last (or the given) session\n` +
       `  -c, --continue         Same as --resume\n` +
-      `  --backend <id>         Agent backend: dsh | claude | codex, or an installed plugin backend\n` +
-      `                         (claude, codex and plugin backends: experimental)\n` +
+      `  --backend <id>         Agent backend: dsh | claude | codex, built-in ACP presets\n` +
+      `                         (acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi),\n` +
+      `                         custom ACP (~/.dsh-tui/acp-backends.json), or an installed plugin backend\n` +
+      `                         (non-dsh backends: experimental)\n` +
       `  -- <prompt...>        Treat the remaining arguments as literal prompt text\n` +
       `  <path|url>             Open with the given workspace target\n\n` +
       `Leading DSH options (e.g. --dump-config, --patch <path>) are forwarded unchanged.\n` +
@@ -574,8 +655,10 @@ const MSG = {
       `选项：\n` +
       `  --resume [id]          恢复上次（或指定 id 的）会话\n` +
       `  -c, --continue         同 --resume\n` +
-      `  --backend <id>         Agent 后端：dsh | claude | codex，或已安装的插件后端\n` +
-      `                         （claude、codex 与插件后端均为实验性）\n` +
+      `  --backend <id>         Agent 后端：dsh | claude | codex、内置 ACP 预设\n` +
+      `                         （acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi）、\n` +
+      `                         自定义 ACP（~/.dsh-tui/acp-backends.json）或已安装的插件后端\n` +
+      `                         （非 dsh 后端均为实验性）\n` +
       `  -- <提示词...>         将剩余参数作为字面提示词\n` +
       `  <路径|URL>             以指定工作区目标启动\n\n` +
       `前置 DSH 选项（如 --dump-config、--patch <路径>）原样转发。\n` +
@@ -650,6 +733,19 @@ if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
   console.log(msg('helpText'))
   process.exit(0)
 }
+// update 的参数判定先于自举、dsh 预检与 cliUpdate：求助与非法参数都不能
+// 触发安装变更或开始升级（issue #2201）。
+if (subcommand === 'update') {
+  const updateArgs = process.argv.slice(3)
+  if (updateArgs.some(arg => arg === 'help' || arg === '--help' || arg === '-h')) {
+    console.log(msg('updateHelpText'))
+    process.exit(0)
+  }
+  if (updateArgs.length > 0) {
+    console.error(msg('updateUnknownArg')(updateArgs[0]))
+    process.exit(2)
+  }
+}
 // Help/version stay readable. Unknown engines in migrated/profile manifests
 // are allowed; doctor exposes the uncertainty without breaking delegation.
 if (subcommand !== 'doctor' && nodeSupported === false) {
@@ -709,11 +805,132 @@ const credentialRefDeclared = (home, name) => {
   return false
 }
 
+const probeVersion = command => {
+  const probe = spawnSync(...cmd(command, ['--version']), { stdio: 'pipe', encoding: 'utf8', ...shellOpt })
+  if (probe.error || probe.status !== 0) return undefined
+  // Only a version-shaped first line may be echoed; wrappers can print secrets.
+  const output = String(probe.stdout ?? '')
+  // The standalone POSIX installer accepts the same ASCII whitespace.
+  const line = command === 'pnpm'
+    ? output.replace(/^[\t-\r ]+|[\t-\r ]+$/g, '').split(/[\r\n]/, 1)[0]
+    : output.trim().split('\n', 1)[0]
+  return /^v?\d[\w.+-]*$/.test(line) ? line : '(version unreadable)'
+}
+const readPnpmStatus = () => {
+  const version = probeVersion('pnpm')
+  const parsed = /^v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version ?? '')
+  const supported = parsed !== null && Number(parsed[1]) >= MIN_INSTALL_PNPM_MAJOR
+  const L = msg('doctorLabels')
+  const detail = supported ? version : version === undefined ? L.pnpmMissing
+    : parsed === null ? L.pnpmUnknown : L.pnpmUnsupported(version)
+  return { supported, detail }
+}
+
+const launchInstallCommand = (pm, v) => pm === 'pnpm'
+  ? `pnpm add -g --config.auto-install-peers=false ${PACKAGE}@${v}`
+  : `npm install -g --legacy-peer-deps ${PACKAGE}@${v}`
+const launcherPackageManager = root => /[\\/]global[\\/](?:v?\d+)[\\/]/u.test(root) ? 'pnpm' : 'npm'
+const isInstalledLauncher = root => /[\\/]node_modules[\\/]/u.test(root)
+const declaredBundlePatches = (pkgRoot, pkg) => {
+  const raw = pkg?.dsh?.bundle?.patch
+  if (raw === undefined) return []
+  const list = typeof raw === 'string'
+    ? [raw]
+    : Array.isArray(raw) && raw.every(entry => typeof entry === 'string')
+      ? raw
+      : undefined
+  if (list === undefined) return undefined
+  const rootResolved = resolve(pkgRoot)
+  const rootPrefix = rootResolved.endsWith(sep) ? rootResolved : `${rootResolved}${sep}`
+  const seen = new Set()
+  const paths = []
+  for (const entry of list) {
+    const trimmed = entry.trim()
+    if (trimmed === '' || isAbsolute(trimmed)) return undefined
+    const resolved = resolve(rootResolved, trimmed)
+    if (!resolved.startsWith(rootPrefix)) return undefined
+    const rel = relative(rootResolved, resolved)
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined
+    if (!seen.has(rel)) {
+      seen.add(rel)
+      paths.push(rel)
+    }
+  }
+  return paths
+}
+const readFileInfo = file => {
+  try {
+    return { bytes: readFileSync(file), mtimeMs: statSync(file).mtimeMs }
+  } catch {
+    return undefined
+  }
+}
+/**
+ * Compare launcher and profile files when both manifests report the same
+ * version: an older npm `/update` replaced only `bin/dsh-tui.js` and
+ * `package.json`, leaving `cordis.patch.yml` stale (issue #2218).
+ *
+ * Equal versions do not prove which copy is stale. Only report the launcher
+ * as the stale side when its file is missing or older; a newer/equal launcher
+ * file is reported as a profile-side issue so the startup bridge never
+ * overwrites a current global copy with a stale profile one.
+ *
+ * @param {string} ownRoot - Launcher package root.
+ * @param {any} ownPkg - Parsed launcher package.json.
+ * @param {string} profileRoot - Profile package root.
+ * @param {any} profilePkg - Parsed profile package.json.
+ * @param {{ checkBin?: boolean }} [options] - Whether to compare bin/dsh-tui.js.
+ * @returns {{ side: 'launcher' | 'profile', reason: 'missing' | 'stale' | 'unknown', file: string } | undefined}
+ */
+const findLauncherSyncIssue = (ownRoot, ownPkg, profileRoot, profilePkg, { checkBin = true } = {}) => {
+  const profilePatches = declaredBundlePatches(profileRoot, profilePkg)
+  const ownPatches = declaredBundlePatches(ownRoot, ownPkg)
+  const patchList = profilePatches !== undefined && profilePatches.length > 0
+    ? profilePatches
+    : existsSync(join(profileRoot, 'cordis.patch.yml'))
+      ? ['cordis.patch.yml']
+      : []
+  for (const rel of patchList) {
+    const file = rel.replaceAll('\\', '/')
+    const profile = readFileInfo(join(profileRoot, rel))
+    if (profile === undefined || profile.bytes.length === 0) {
+      return { side: 'profile', reason: 'missing', file }
+    }
+    const own = readFileInfo(join(ownRoot, rel))
+    if (own === undefined || own.bytes.length === 0) return { side: 'launcher', reason: 'missing', file }
+    if (own.bytes.equals(profile.bytes)) continue
+    if (own.mtimeMs > profile.mtimeMs) return { side: 'profile', reason: 'stale', file }
+    if (own.mtimeMs < profile.mtimeMs) return { side: 'launcher', reason: 'stale', file }
+    return { side: 'profile', reason: 'unknown', file }
+  }
+  if (ownPatches !== undefined) {
+    for (const rel of ownPatches) {
+      const own = readFileInfo(join(ownRoot, rel))
+      if (own === undefined || own.bytes.length === 0) {
+        return { side: 'launcher', reason: 'missing', file: rel.replaceAll('\\', '/') }
+      }
+    }
+  }
+  if (checkBin) {
+    const file = 'bin/dsh-tui.js'
+    const profile = readFileInfo(join(profileRoot, file))
+    if (profile !== undefined) {
+      if (profile.bytes.length === 0) return { side: 'profile', reason: 'missing', file }
+      const own = readFileInfo(join(ownRoot, file))
+      if (own === undefined || own.bytes.length === 0) return { side: 'launcher', reason: 'missing', file }
+      if (!own.bytes.equals(profile.bytes)) {
+        if (own.mtimeMs > profile.mtimeMs) return { side: 'profile', reason: 'stale', file }
+        if (own.mtimeMs < profile.mtimeMs) return { side: 'launcher', reason: 'stale', file }
+        return { side: 'profile', reason: 'unknown', file }
+      }
+    }
+  }
+  return undefined
+}
+
 // ─── doctor 检查逻辑（doctor 子命令与 safe 会话共用）──────────────────────────
-// 输出与退出语义与单命令时代逐字一致：版本探针白名单回显、密钥只报
-// truthiness（env 或凭据库 ref 任一命中即视为已设置）、仅 dsh 缺失为硬
-// 失败。safe 复用同一函数——两个入口的 diagnostics 不许分叉（对齐 doctor
-// 与 TUI 内 /doctor 的既有契约）。
+// 版本探针白名单回显、密钥只报状态；Node/dsh 的硬失败语义保持。
+// pnpm 行报告安装能力，不能阻止已安装的会话运行。safe 复用同一检查。
 const runDoctorChecks = () => {
   const L = msg('doctorLabels')
   const lines = []
@@ -724,15 +941,6 @@ const runDoctorChecks = () => {
     ? `${process.version} · ${process.platform} ${process.arch}`
     : msg(nodeSupported === false ? 'nodeUnsupported' : 'nodeUnknown'))
   if (nodeSupported !== true) hardFailure = true
-  const probeVersion = command => {
-    const probe = spawnSync(...cmd(command, ['--version']), { stdio: 'pipe', encoding: 'utf8', ...shellOpt })
-    if (probe.error || probe.status !== 0) return undefined
-    // 白名单校验：只回显版本号形状的首行。诊断输出的红线是绝不泄露密钥，
-    // 而 PATH 上的 wrapper 理论上可以把任意环境变量 echo 进 --version——
-    // 不匹配版本形状的输出一律不转印。
-    const line = String(probe.stdout ?? '').trim().split('\n')[0] ?? ''
-    return /^v?\d[\w.+-]*$/.test(line) ? line : '(version unreadable)'
-  }
   const dshVersion = probeVersion('dsh')
   if (dshVersion === undefined) {
     hardFailure = true
@@ -740,16 +948,33 @@ const runDoctorChecks = () => {
   } else {
     report(true, 'dsh', dshVersion)
   }
-  const pnpmVersion = probeVersion('pnpm')
-  report(pnpmVersion !== undefined, 'pnpm', pnpmVersion ?? L.pnpmMissing)
-  const profileVersion = readJson(installedPkgPath)?.version
+  const pnpm = readPnpmStatus()
+  report(pnpm.supported, 'pnpm', pnpm.detail)
+  const profilePkg = readJson(installedPkgPath)
+  const profileVersion = profilePkg?.version
   if (profileVersion === undefined) {
     report(false, 'profile', `${L.profileMissing}  (${profileDir})`)
   } else {
     report(true, 'profile', `${profileVersion}  (${profileDir})`)
     if (ownVersion !== undefined && !runningInsideProfile) {
       if (profileVersion === ownVersion) {
-        report(true, 'launcher ↔ profile', L.aligned)
+        if (!isInstalledLauncher(ownDir)) {
+          report(true, 'launcher ↔ profile', L.aligned)
+        } else {
+          const syncIssue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, profilePkg)
+          if (syncIssue === undefined) {
+            report(true, 'launcher ↔ profile', L.aligned)
+          } else if (syncIssue.side === 'profile') {
+            report(false, 'launcher ↔ profile', syncIssue.reason === 'missing'
+              ? L.profileFileMissing(syncIssue.file, profileVersion)
+              : syncIssue.reason === 'stale'
+                ? L.profileFileStale(syncIssue.file, profileVersion)
+                : L.filesDifferUnknown(syncIssue.file, profileVersion))
+          } else {
+            report(false, 'launcher ↔ profile', L.launcherFilesOutOfSync(
+              syncIssue.file, profileVersion, launcherPackageManager(ownDir)))
+          }
+        }
       } else if (isVersionNewer(profileVersion, ownVersion)) {
         report(false, 'launcher ↔ profile', L.profileNewer(profileVersion))
       } else {
@@ -871,8 +1096,9 @@ const forwardExit = child => {
 // 或 safe 菜单）。Windows 经 cmd()/shell:true 启动（见 cmd 注释），壳层
 // 观察到的 signal 不保证等同内部 dsh 的中断语义：判定一律只看数值 code，
 // Do not infer a signal from the numeric exit code.
-const startDshSession = (dshArgs, profile = PROFILE, env = process.env) =>
+const startDshSession = (dshArgs, profile = PROFILE, baseEnv = process.env, pkgDir = ownDir) =>
   new Promise(resolve => {
+    const env = withCompileCache(pkgDir === ownDir ? baseEnv : withGuideSkillDir(baseEnv, pkgDir))
     const child = spawn(...cmd('dsh', ['--profile', profile, ...dshArgs]), {
       stdio: 'inherit',
       env: withGuideSkillDir(env),
@@ -1039,9 +1265,9 @@ const isInteractive = () => Boolean(process.stdin.isTTY && process.stdout.isTTY)
 
 // 子进程异常退出后终端可能停在脏状态（alt-screen/鼠标/隐藏光标——清理
 // 责任在 TUI 的 ink 退出路径，不保证完成）。进入询问/菜单前做最小恢复，
-// Reset the screen and mouse modes before prompting after a child exit.
+// Reset the screen, mouse, focus reporting and bracketed paste before readline.
 const restoreTerminalMinimal = () => {
-  process.stdout.write('\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?25h')
+  process.stdout.write('\x1b[?1049l\x1b[?1000l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?25h')
 }
 
 const askSafeEntry = async pendingExitCode => {
@@ -1390,9 +1616,9 @@ const bootstrapProfile = () => {
     console.error(msg('noDsh'))
     process.exit(1)
   }
-  const pnpmProbe = spawnSync(...cmd('pnpm', ['--version']), { stdio: 'pipe', ...shellOpt })
-  if (pnpmProbe.error || pnpmProbe.status !== 0) {
-    console.error(msg('noPnpm'))
+  const pnpm = readPnpmStatus()
+  if (!pnpm.supported) {
+    console.error(`[dsh-tui] ${pnpm.detail}`)
     process.exit(1)
   }
   console.log(msg('bootstrapStart'))
@@ -1442,8 +1668,50 @@ const profileVersion = () => {
  * is itself the profile copy and can no longer see the outer launcher.
  * @param installedVersion - The profile copy's version.
  */
-const checkProfileAlignment = installedVersion => {
-  if (installedVersion === undefined || ownVersion === undefined || installedVersion === ownVersion) return
+const repairLauncherBundlePatch = async () => {
+  if (process.env.DSH_TUI_UPDATE_LAUNCHER === '0') return false
+  try {
+    const { migrateGlobalLauncher } = await import(pathToFileURL(resolvePkgEntry(profilePkgDir, 'update.js')).href)
+    if (typeof migrateGlobalLauncher !== 'function') return false
+    const target = process.argv[1] !== undefined && process.argv[1] !== '' ? resolve(process.argv[1]) : ownDir
+    return migrateGlobalLauncher(target) === true
+  } catch {
+    return false
+  }
+}
+
+const checkProfileAlignment = async installedVersion => {
+  if (installedVersion === undefined || ownVersion === undefined) return
+  if (installedVersion === ownVersion) {
+    // A source checkout is not an installed launcher; comparing its files
+    // with the profile would only produce a misleading repair command.
+    if (!isInstalledLauncher(ownDir)) return
+    const installedPkg = readJson(installedPkgPath)
+    const pm = launcherPackageManager(ownDir)
+    let issue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, installedPkg, { checkBin: false })
+    if (issue === undefined) return
+    if (issue.side === 'launcher' && await repairLauncherBundlePatch()) {
+      issue = findLauncherSyncIssue(ownDir, ownPackage, profilePkgDir, installedPkg, { checkBin: false })
+      if (issue === undefined) return
+    }
+    if (issue.side === 'profile') {
+      const command = `dsh plugin --profile ${PROFILE} add ${PACKAGE}@${installedVersion}`
+      console.error(
+        issue.reason === 'missing'
+          ? `[dsh-tui] note: profile file ${issue.file} is missing for v${installedVersion}.\n  ${command}`
+          : issue.reason === 'stale'
+            ? `[dsh-tui] note: profile file ${issue.file} is older than the launcher copy for v${installedVersion}.\n  ${command}`
+            : `[dsh-tui] note: launcher and profile file ${issue.file} differ for v${installedVersion} and neither is provably newer.\n  ${command}`,
+      )
+    } else {
+      console.error(
+        `[dsh-tui] note: launcher file ${issue.file} is out of sync with profile v${installedVersion}.\n` +
+          `  dsh-tui update\n` +
+          `  (or: ${launchInstallCommand(pm, installedVersion)})`,
+      )
+    }
+    return
+  }
   const majorMinor = v => v.split('-')[0].split('.').slice(0, 2).map(Number)
   const [installedMajor, installedMinor] = majorMinor(installedVersion)
   const [ownMajor, ownMinor] = majorMinor(ownVersion)
@@ -1533,7 +1801,7 @@ if (subcommand === 'update') {
   }
   let cliUpdate
   try {
-    ;({ cliUpdate } = await import(pathToFileURL(join(profilePkgDir, 'lib', 'types', 'update.js')).href))
+    ;({ cliUpdate } = await import(pathToFileURL(resolvePkgEntry(profilePkgDir, 'update.js')).href))
   } catch {
     cliUpdate = undefined
   }
@@ -1541,27 +1809,26 @@ if (subcommand === 'update') {
     console.error(msg('updateUnavailable'))
     process.exit(1)
   }
-  process.exit(await cliUpdate(PROFILE))
-}
-
-// ─── 子命令：migrate ─────────────────────────────────────────────────────────
-// 跨代理会话迁移（claude-code / codex / omp → DSH sessions）。与 update 同
-// 一条委托路径：动态 import **profile 的**编译产物（瘦壳零 lib 依赖不变），
-// 落盘走上游官方 JsonlSessionPersistence（见 src/dsh-adapter/migrate/）。
-// profile 未初始化时先自举；产物缺失或旧版无 cliMigrate 导出给升级指引。
-if (subcommand === 'migrate') {
+  // Let registry I/O drain on Windows. An older profile updater may leave a
+  // response open, so give it one registry timeout without keeping Node alive.
+  process.exitCode = await cliUpdate(PROFILE)
+  setTimeout(() => process.exit(), 4_000).unref()
+} else if (subcommand === 'migrate') {
+  // 跨代理会话迁移（claude-code / codex / omp → DSH sessions）。与 update 同
+  // 一条委托路径：动态 import **profile 的**编译产物（瘦壳零 lib 依赖不变），
+  // 落盘走上游官方 JsonlSessionPersistence（见 src/dsh-adapter/migrate/）。
+  // profile 未初始化时先自举；产物缺失或旧版无 cliMigrate 导出给升级指引。
   if (!profileReady()) bootstrapProfile()
-  const migrateDir = join(profilePkgDir, 'lib', 'types', 'dsh-adapter', 'migrate')
-  const cli = join(migrateDir, 'cli.js')
-  if (!existsSync(cli)) {
-    console.error(msg('migrateUnavailable'))
-    process.exit(1)
-  }
   // entry.js installs the host resolver for cold profiles; profiles built before
   // it existed only have cli.js and always ran it directly. Upgrading the
   // launcher must not make those profiles demand an update first.
-  const entry = join(migrateDir, 'entry.js')
-  const target = existsSync(entry) ? entry : cli
+  const migrateEntry = resolvePkgEntry(profilePkgDir, join('dsh-adapter', 'migrate', 'entry.js'))
+  const migrateCli = resolvePkgEntry(profilePkgDir, join('dsh-adapter', 'migrate', 'cli.js'))
+  const target = existsSync(migrateEntry) ? migrateEntry : existsSync(migrateCli) ? migrateCli : undefined
+  if (target === undefined) {
+    console.error(msg('migrateUnavailable'))
+    process.exit(1)
+  }
   try {
     const { cliMigrate } = await import(pathToFileURL(target).href)
     if (typeof cliMigrate !== 'function') {
@@ -1576,63 +1843,72 @@ if (subcommand === 'migrate') {
     console.error(msg('migrateFailed')(reason))
     process.exit(1)
   }
-}
-
-// ─── 全局副本：瘦壳角色 ───────────────────────────────────────────────────────
-// DSH_TUI_NO_DELEGATE=1 是测试/调试逃生口：强制走完整逻辑（verify-launcher
-// 的沙箱用它直接驱动全量路径；现场排查委托链时同样可用）。
-if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
-  if (!profileReady()) bootstrapProfile()
-  // Refuse to delegate into a profile from an older release line: the profile
-  // copy would launch `dsh --profile dsh-tui` against a composition built from
-  // this launcher's patch surface and fail inside the loader.
-  checkProfileAlignment(profileVersion())
-  // 委托 profile 内副本执行全部启动逻辑。外层代际通过
-  // DSH_TUI_LAUNCHER_VERSION 交代（/update 的对齐诊断沿用该契约）。
-  try {
-    readFileSync(profileBin, 'utf8')
-  } catch {
-    console.error(msg('delegateFailed')(profileBin))
-    process.exit(1)
-  }
-  process.env.DSH_TUI_LAUNCHER_VERSION = ownVersion
-  // 启动器自己的 bin 路径：TUI 进程里的 argv[1] 是 profile 副本，/update
-  // 只能靠这个标记找到要覆写的全局安装（#1844）。与 VERSION 同一处交代。
-  const launcherSelf = process.argv[1]
-  if (launcherSelf !== undefined && launcherSelf !== '') {
-    process.env.DSH_TUI_LAUNCHER_PATH = resolve(launcherSelf)
-  }
-  const child = spawn(process.execPath, [profileBin, ...process.argv.slice(2)], {
-    stdio: 'inherit',
-    env: process.env,
-  })
-  forwardExit(child)
 } else {
-  // ─── profile 副本（或源码运行）：完整启动逻辑 ─────────────────────────────
-  // dsh CLI 预检：异步起，结果在要起 dsh 的出口才消费（见 probeDsh）。
-  void probeDsh()
-
-  let installedVersion
-  try {
-    installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
-  } catch {
-    installedVersion = undefined
-  }
-  // 残骸/未初始化 profile：与旧启动器一致地就地自举（add 固定到本包版
-  // 本，成功后版本天然对齐），而不是拒绝启动。
-  if (installedVersion === undefined) {
-    bootstrapProfile()
+  // 全局副本默认扮演瘦壳角色；当 global 与 profile 版本对齐且未显式要求委托
+  // （DSH_TUI_FORCE_DELEGATE=1）时，直接在本进程内沿用 profile 包的入口，跳过
+  // 中间一层 Node 进程（启动更快且少常驻一层进程）；版本错位时仍委托 profile
+  // 副本的 bin/dsh-tui.js，保持升级后的新启动器接管语义。
+  let runtimePkgDir = ownDir
+  let delegateToProfileBin = false
+  let alignedFastPath = false
+  if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
+    if (!profileReady()) bootstrapProfile()
+    const installed = profileVersion()
+    // Refuse to delegate into a profile from an older release line: the profile
+    // copy would launch `dsh --profile dsh-tui` against a composition built from
+    // this launcher's patch surface and fail inside the loader.
+    await checkProfileAlignment(installed)
+    // 保持既有契约：profile 的 bin 不可读时（半损坏安装）必须显式给出重装指引。
     try {
-      installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
+      accessSync(profileBin, constants.R_OK)
     } catch {
-      installedVersion = undefined
+      console.error(msg('delegateFailed')(profileBin))
+      process.exit(1)
+    }
+    process.env.DSH_TUI_LAUNCHER_VERSION = ownVersion
+    // 启动器自己的 bin 路径：TUI 进程里的 argv[1] 是 profile 副本或入口，/update
+    // 只能靠这个标记找到要覆写的全局安装（#1844）。与 VERSION 同一处交代。
+    const launcherSelf = process.argv[1]
+    if (launcherSelf !== undefined && launcherSelf !== '') {
+      process.env.DSH_TUI_LAUNCHER_PATH = resolve(launcherSelf)
+    }
+    if (installed !== ownVersion || process.env.DSH_TUI_FORCE_DELEGATE === '1') {
+      delegateToProfileBin = true
+      const child = spawn(process.execPath, [profileBin, ...process.argv.slice(2)], {
+        stdio: 'inherit',
+        env: process.env,
+      })
+      forwardExit(child)
+    } else {
+      runtimePkgDir = profilePkgDir
+      alignedFastPath = true
     }
   }
-  // 版本错位诊断与瘦壳委托路径共用同一实现（见 checkProfileAlignment）。
-  // `!runningInsideProfile` 只在 DSH_TUI_NO_DELEGATE=1 的调试口下成立，因此
-  // 该判定不能只留在这里——委派出去的子进程就是 profile 副本，看不到外层
-  // 启动器版本。
-  if (!runningInsideProfile) checkProfileAlignment(installedVersion)
+  if (!delegateToProfileBin) {
+    // ─── profile 副本（或版本对齐直达快路径 / 源码运行）：完整启动逻辑 ───────
+    if (!alignedFastPath) {
+      let installedVersion
+      try {
+        installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
+      } catch {
+        installedVersion = undefined
+      }
+      // 残骸/未初始化 profile：与旧启动器一致地就地自举（add 固定到本包版
+      // 本，成功后版本天然对齐），而不是拒绝启动。
+      if (installedVersion === undefined) {
+        bootstrapProfile()
+        try {
+          installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
+        } catch {
+          installedVersion = undefined
+        }
+      }
+      // 版本错位诊断与瘦壳委托路径共用同一实现（见 checkProfileAlignment）。
+      // `!runningInsideProfile` 只在 DSH_TUI_NO_DELEGATE=1 的调试口下成立，因此
+      // 该判定不能只留在这里——委派出去的子进程就是 profile 副本，看不到外层
+      // 启动器版本。
+      if (!runningInsideProfile) await checkProfileAlignment(installedVersion)
+    }
 
   // --resume / 工作区目标拦截（launcher 契约，见 src/sessionHistory.ts）。
   // sourceBackend 只在**派生**目标时给出（读的是那个内核的上次会话）；显式敲的
@@ -1777,7 +2053,7 @@ if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_
   // 内核分流（docs/standalone-host-design.md）：默认所有内核都走本包入口，由入口
   // 判定内核（src/hostEntryRoute.ts）。DSH_TUI_HOST_ENTRY=0 让所有内核回到
   // `dsh --profile`；dsh 自己的 hostArgs（--version、--dump-config* 等）始终交给 dsh。
-  const hostEntry = join(ownDir, 'lib', 'types', 'dsh-adapter', 'host-entry.js')
+  const hostEntry = resolvePkgEntry(runtimePkgDir, join('dsh-adapter', 'host-entry.js'))
   const hostEntryEnabled = process.env.DSH_TUI_HOST_ENTRY !== '0' && existsSync(hostEntry)
   // 必须在首次 spawn 之前：本次启动的 TUI 写的记录都晚于这个时刻。
   noteLaunchChain()
@@ -1787,7 +2063,7 @@ if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_
     process.env.DSH_TUI_HOST_ENTRY_PATH = hostEntry
     process.env.DSH_TUI_PROFILE ??= PROFILE
     // The in-process DSH kernel reads the bundled guide skills like `dsh` does.
-    const result = await startEntrySession(hostEntry, args, withGuideSkillDir(process.env))
+    const result = await startEntrySession(hostEntry, args, withGuideSkillDir(process.env, runtimePkgDir))
     // 没有 dsh CLI：安全模式与排查提示都指向不存在的 `dsh --profile`（DSH 内核下
     // 入口已打印 noDsh），原样退出。
     if (result.kind === 'exit' && result.code !== 0 && !(await probeDsh())) process.exit(result.code)
@@ -1795,6 +2071,7 @@ if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_
   } else {
     // `dsh --profile` 出口：hostArgs，或入口被关闭的非默认路径。
     await requireDsh()
-    settleFirstResult(await startDshSession(firstArgs), firstArgs)
+    settleFirstResult(await startDshSession(firstArgs, PROFILE, process.env, runtimePkgDir), firstArgs)
+  }
   }
 }

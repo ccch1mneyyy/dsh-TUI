@@ -5,11 +5,12 @@
  * Never writes to stdout: before the mount host warnings go to stderr, the
  * composition takes the caller's sink.
  */
-import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { basename, delimiter, dirname, join, posix, win32 } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, delimiter, dirname, isAbsolute, join, posix, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
@@ -20,6 +21,7 @@ import type * as HttpProxy from '@deepseek-ai/dsh-http-proxy'
 import type * as LaunchEnvironment from '@deepseek-ai/dsh-launch-environment'
 import { compareVersions, parseUpstreamVersion } from './contract.js'
 import { HOST_MODULES, HOST_PACKAGE } from './host-contract.js'
+import { activeVitePlusPackage } from './vite-plus-install.js'
 import { LITE_PROFILE_EXCLUDED_BUNDLES, liteProfilePlan } from './lite-profile.js'
 import { PROCESS_SHUTDOWN_TIMEOUT_MS, type ProcessExitSeam } from './process-exit.js'
 
@@ -27,6 +29,16 @@ import { PROCESS_SHUTDOWN_TIMEOUT_MS, type ProcessExitSeam } from './process-exi
 const BIN_NAME = 'dsh'
 /** Cordis fiber state "active" (dsh-app-boot FIBER_ACTIVE). */
 const FIBER_ACTIVE = 2
+/** Cordis proxy target symbol (matches host-access.ts without importing cordis). */
+const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+/** Default time-slice budget during initial profile composition (#2197). */
+const COMPOSE_SLICE_BUDGET_MS = 18
+/** Default wave size for initial root-include entry creation (#2197). */
+const COMPOSE_INITIAL_WAVE_SIZE = 8
+/** Auto-detachment window for the one-shot initial HMR guard (#2196). */
+const INITIAL_HMR_GUARD_TIMEOUT_MS = 5000
+/** On-disk cache schema version for `findHostDsh`. */
+const HOST_DSH_CACHE_VERSION = 1
 
 type Warn = (line: string) => void
 
@@ -66,30 +78,176 @@ export interface HostDsh {
 
 /** Where the host came from, or why there is none (shown to the user). */
 export type HostDshLocation =
-  | { readonly packageDir: string; readonly via: 'link' | 'shim' | 'beside' | 'volta' }
+  | { readonly packageDir: string; readonly via: 'link' | 'shim' | 'beside' | 'volta' | 'vite-plus' }
   | { readonly reason: string }
 
 /** `findHostDsh`'s reason when PATH has no `dsh` at all. */
 export const NO_DSH_ON_PATH = 'no dsh on PATH'
 
+function windowsDshNames(env: NodeJS.ProcessEnv): Set<string> {
+  const names = new Set<string>()
+  for (const entry of (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')) {
+    const extension = entry.trim().toLowerCase()
+    if (/^\.[a-z0-9]+$/u.test(extension)) names.add('dsh' + extension)
+  }
+  // Also recognize the PowerShell and extensionless shims published by npm.
+  names.add('dsh.ps1')
+  names.add('dsh')
+  return names
+}
+
+interface HostDshCacheEntry {
+  readonly version: typeof HOST_DSH_CACHE_VERSION
+  readonly platform: NodeJS.Platform
+  readonly pathHash: string
+  readonly dirIndex: number
+  readonly dirMtimes: readonly (number | null)[]
+  readonly candidatePath: string
+  readonly candidateMtimeMs: number
+  readonly manifestMtimeMs: number
+  readonly packageDir: string
+  readonly via: 'link' | 'shim' | 'beside'
+}
+
+function hostDshCachePath(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.DSH_TUI_DISABLE_HOST_CACHE === '1') return undefined
+  const home = env.HOME ?? env.USERPROFILE ?? (env === process.env ? homedir() : undefined)
+  if (home === undefined || home === '') return undefined
+  return join(home, '.dsh-tui', 'host-dsh-cache.json')
+}
+
+function hostPathHash(rawPath: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  const pathext = platform === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD') : ''
+  return createHash('sha256').update(platform).update('\0').update(rawPath).update('\0').update(pathext).digest('hex')
+}
+
+function statMtimeMs(path: string): number | null {
+  try {
+    return statSync(path).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+function readCachedHostDsh(
+  cachePath: string,
+  dirs: readonly string[],
+  pathHash: string,
+  platform: NodeJS.Platform,
+): Extract<HostDshLocation, { readonly packageDir: string }> | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(cachePath, 'utf8'))
+  } catch {
+    return undefined
+  }
+  if (parsed === null || typeof parsed !== 'object') return undefined
+  const entry = parsed as Partial<HostDshCacheEntry>
+  if (
+    entry.version !== HOST_DSH_CACHE_VERSION
+    || entry.platform !== platform
+    || entry.pathHash !== pathHash
+    || typeof entry.dirIndex !== 'number'
+    || !Number.isInteger(entry.dirIndex)
+    || entry.dirIndex < 0
+    || entry.dirIndex >= dirs.length
+    || !Array.isArray(entry.dirMtimes)
+    || entry.dirMtimes.length !== entry.dirIndex + 1
+    || typeof entry.candidatePath !== 'string'
+    || typeof entry.candidateMtimeMs !== 'number'
+    || typeof entry.manifestMtimeMs !== 'number'
+    || typeof entry.packageDir !== 'string'
+    || (entry.via !== 'link' && entry.via !== 'shim' && entry.via !== 'beside')
+  ) {
+    return undefined
+  }
+  for (let index = 0; index <= entry.dirIndex; index += 1) {
+    const dir = dirs[index]
+    const expected = entry.dirMtimes[index]
+    if (dir === undefined || dir === '') {
+      if (expected !== null) return undefined
+      continue
+    }
+    if (statMtimeMs(dir) !== expected) return undefined
+  }
+  if (statMtimeMs(entry.candidatePath) !== entry.candidateMtimeMs) return undefined
+  if (statMtimeMs(join(entry.packageDir, 'package.json')) !== entry.manifestMtimeMs) return undefined
+  if (!isHostPackage(entry.packageDir)) return undefined
+  return { packageDir: entry.packageDir, via: entry.via }
+}
+
+function writeCachedHostDsh(
+  cachePath: string,
+  dirs: readonly string[],
+  dirIndex: number,
+  pathHash: string,
+  platform: NodeJS.Platform,
+  candidatePath: string,
+  found: Extract<HostDshLocation, { readonly packageDir: string }>,
+): void {
+  if (found.via !== 'link' && found.via !== 'shim' && found.via !== 'beside') return
+  const candidateMtimeMs = statMtimeMs(candidatePath)
+  const manifestMtimeMs = statMtimeMs(join(found.packageDir, 'package.json'))
+  if (candidateMtimeMs === null || manifestMtimeMs === null) return
+  const dirMtimes: (number | null)[] = []
+  for (let index = 0; index <= dirIndex; index += 1) {
+    const dir = dirs[index]
+    dirMtimes.push(dir === undefined || dir === '' ? null : statMtimeMs(dir))
+  }
+  const payload: HostDshCacheEntry = {
+    version: HOST_DSH_CACHE_VERSION,
+    platform,
+    pathHash,
+    dirIndex,
+    dirMtimes,
+    candidatePath,
+    candidateMtimeMs,
+    manifestMtimeMs,
+    packageDir: found.packageDir,
+    via: found.via,
+  }
+  const tmpPath = `${cachePath}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    mkdirSync(dirname(cachePath), { recursive: true })
+    writeFileSync(tmpPath, JSON.stringify(payload) + '\n', 'utf8')
+    renameSync(tmpPath, cachePath)
+  } catch {
+    try { unlinkSync(tmpPath) } catch { /* ignore cleanup failure */ }
+  }
+}
+
 /**
  * Find the installed host package from the first `dsh` on PATH, following
  * what a launch would run: a link (npm on Unix) by its realpath, an npm /
  * pnpm / yarn launcher script (sh, `.cmd`, `.ps1`) by the script path it
- * starts, a volta shim through volta's package image. A launcher that
+ * starts, a volta shim through volta's package image, or a Vite+ dispatcher
+ * through its active-install metadata. A launcher that
  * cannot be followed is no host: the reason says what was found.
  */
 export function findHostDsh(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): HostDshLocation {
-  const names = platform === 'win32' ? ['dsh.cmd', 'dsh.ps1', 'dsh'] : ['dsh']
-  for (const dir of (env.PATH ?? env.Path ?? '').split(delimiter)) {
+  const rawPath = env.PATH ?? env.Path ?? ''
+  const dirs = rawPath.split(delimiter)
+  const cachePath = hostDshCachePath(env)
+  const pathHash = cachePath === undefined ? '' : hostPathHash(rawPath, env, platform)
+  if (cachePath !== undefined) {
+    const cached = readCachedHostDsh(cachePath, dirs, pathHash, platform)
+    if (cached !== undefined) return cached
+  }
+  const names = platform === 'win32' ? windowsDshNames(env) : ['dsh']
+  for (let dirIndex = 0; dirIndex < dirs.length; dirIndex += 1) {
+    const dir = dirs[dirIndex]!
     if (dir === '') continue
     for (const name of names) {
       const candidate = join(dir, name)
       if (!existsSync(candidate)) continue
       // npm's Windows shims sit beside the global node_modules.
-      if (platform === 'win32') {
+      if (platform === 'win32' && ['dsh.cmd', 'dsh.ps1', 'dsh'].includes(name)) {
         const beside = join(dir, 'node_modules', '@deepseek-ai', 'dsh')
-        if (isHostPackage(beside)) return { packageDir: beside, via: 'beside' }
+        if (isHostPackage(beside)) {
+          const found: Extract<HostDshLocation, { readonly packageDir: string }> = { packageDir: beside, via: 'beside' }
+          if (cachePath !== undefined) writeCachedHostDsh(cachePath, dirs, dirIndex, pathHash, platform, candidate, found)
+          return found
+        }
       }
       // The first `dsh` on PATH is the one a launch would run: it is the host
       // or there is none.
@@ -100,8 +258,16 @@ export function findHostDsh(env: NodeJS.ProcessEnv = process.env, platform: Node
         return { reason: `${candidate} cannot be resolved (${error instanceof Error ? error.message : String(error)})` }
       }
       const linked = hostPackageAbove(real)
-      if (linked !== undefined) return { packageDir: linked, via: 'link' }
-      return followLauncher(candidate, real, env, platform)
+      if (linked !== undefined) {
+        const found: Extract<HostDshLocation, { readonly packageDir: string }> = { packageDir: linked, via: 'link' }
+        if (cachePath !== undefined) writeCachedHostDsh(cachePath, dirs, dirIndex, pathHash, platform, candidate, found)
+        return found
+      }
+      const resolved = followLauncher(candidate, real, env, platform)
+      if ('packageDir' in resolved && cachePath !== undefined) {
+        writeCachedHostDsh(cachePath, dirs, dirIndex, pathHash, platform, candidate, resolved)
+      }
+      return resolved
     }
   }
   return { reason: NO_DSH_ON_PATH }
@@ -130,13 +296,14 @@ function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv,
     }
     return { reason: `${candidate} is a volta shim and volta's image has no @deepseek-ai/dsh under ${image}` }
   }
-  let text: string
+  const vitePlus = followVitePlus(candidate, real, env, platform)
+  if (vitePlus !== undefined) return { packageDir: vitePlus, via: 'vite-plus' }
+  let text: string | undefined
   try {
-    const content = readFileSync(real)
-    if (content.length > LAUNCHER_SCRIPT_MAX || content.subarray(0, 4096).includes(0)) {
+    text = readLauncherText(real)
+    if (text === undefined) {
       return { reason: `${candidate} is neither a link into @deepseek-ai/dsh nor a launcher script` }
     }
-    text = content.toString('utf8')
   } catch (error) {
     return { reason: `${candidate} cannot be read (${error instanceof Error ? error.message : String(error)})` }
   }
@@ -154,6 +321,126 @@ function followLauncher(candidate: string, real: string, env: NodeJS.ProcessEnv,
     if (packageDir !== undefined) return { packageDir, via: 'shim' }
   }
   return { reason: `${candidate} is a launcher script that starts no @deepseek-ai/dsh script found on disk` }
+}
+
+/** Read a regular launcher within its text budget, even if it grows during discovery. */
+function readLauncherText(path: string): string | undefined {
+  const info = statSync(path)
+  if (!info.isFile() || info.size > LAUNCHER_SCRIPT_MAX) return undefined
+  // One extra byte detects growth after stat without increasing the read
+  // budget to the size of a replacement file.
+  const bytes = Buffer.allocUnsafe(info.size + 1)
+  const fd = openSync(path, 'r')
+  try {
+    let length = 0
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null)
+      if (count === 0) break
+      length += count
+    }
+    if (length !== info.size || bytes.subarray(0, Math.min(length, 4096)).includes(0)) return undefined
+    return bytes.toString('utf8', 0, length)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Vite+ dispatches the same binary by name; follow its two active registries,
+ * not a directory scan that could choose an obsolete copy of the same version.
+ */
+function followVitePlus(candidate: string, real: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+  const trampolineRoot = vitePlusTrampolineRoot(candidate)
+  try {
+    const bin = dirname(candidate)
+    const root = trampolineRoot ?? (platform === 'win32'
+      ? (basename(bin) === 'bin' ? dirname(bin) : undefined)
+      : vitePlusUnixRoot(candidate, env))
+    if (root === undefined) return undefined
+    if (trampolineRoot === undefined) {
+      const own = statSync(real, { bigint: true })
+      // POSIX symlinks and older hardlinks must identify this root's vp.
+      const dispatcher = ['vp', 'vp.exe'].some(name => {
+        for (const path of [join(root, 'current', 'bin', name), join(root, 'bin', name)]) {
+          try {
+            if (realpathSync(path) === real) return true
+            const vp = statSync(path, { bigint: true })
+            if (own.ino !== 0n && own.ino === vp.ino && own.dev === vp.dev) return true
+          } catch { /* This layout need not provide both dispatcher names. */ }
+        }
+        return false
+      })
+      if (!dispatcher) return undefined
+    }
+    return activeVitePlusPackage(root)
+  } catch {
+    return undefined
+  }
+}
+
+/** Vite+ gives a pinned home and a previous single-root install precedence
+ * over the explicit split layout. Split overrides are valid only as a trio.
+ */
+function vitePlusUnixRoot(candidate: string, env: NodeJS.ProcessEnv): string | undefined {
+  const bin = dirname(candidate)
+  const legacy = env.HOME && join(env.HOME, '.vite-plus')
+  const pinned = env.VP_HOME && isAbsolute(env.VP_HOME)
+    ? env.VP_HOME
+    : legacy && existsSync(join(legacy, 'current')) ? legacy : undefined
+  if (pinned !== undefined) {
+    return isAbsolute(pinned) && realpathSync(join(pinned, 'bin')) === realpathSync(bin) ? pinned : undefined
+  }
+  const { VP_BIN_DIR, VP_DATA_DIR, VP_CACHE_DIR } = env
+  // Runtime ignores an incomplete or relative group and tries the default
+  // layout. A valid explicit group still selects its own bin and data pair.
+  if (VP_BIN_DIR && VP_DATA_DIR && VP_CACHE_DIR
+    && isAbsolute(VP_BIN_DIR) && isAbsolute(VP_DATA_DIR) && isAbsolute(VP_CACHE_DIR)) {
+    return realpathSync(VP_BIN_DIR) === realpathSync(bin) ? VP_DATA_DIR : undefined
+  }
+  return basename(bin) === 'bin' ? dirname(bin) : undefined
+}
+
+/** Windows installs a COPY of vp-shim.exe, with a versioned sidecar naming
+ * the data root. Prove both the sidecar's bin and the copied program bytes;
+ * a marker next to an unrelated executable must not select a host.
+ */
+function vitePlusTrampolineRoot(candidate: string): string | undefined {
+  if (!/\.exe$/iu.test(candidate)) return undefined
+  try {
+    const pointer = candidate.slice(0, -4) + '.shim'
+    const info = statSync(pointer)
+    if (!info.isFile() || info.size > LAUNCHER_SCRIPT_MAX) return undefined
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(pointer)).trim()
+    const [header, ...lines] = text.split(/\r?\n/u)
+    if (header !== 'vite-plus-shim-v1') return undefined
+    const fields = new Map<string, string>()
+    for (const line of lines) {
+      const at = line.indexOf('=')
+      const key = line.slice(0, at)
+      if (at < 1 || fields.has(key) || !['layout', 'data', 'cache', 'bin'].includes(key)) return undefined
+      fields.set(key, line.slice(at + 1))
+    }
+    const data = fields.get('data')
+    // Older Vite+ sidecars name only data and cache; their bin is the executable's directory.
+    const candidateBin = realpathSync(dirname(candidate))
+    const bin = fields.get('bin') ?? candidateBin
+    const cache = fields.get('cache')
+    const layout = fields.get('layout')
+    if (data === undefined || cache === undefined
+      || !isAbsolute(data) || !isAbsolute(bin) || !isAbsolute(cache)
+      || (layout !== 'single-root' && layout !== 'split')) return undefined
+    if (realpathSync(bin) !== candidateBin) return undefined
+    if (layout === 'single-root' && (candidateBin !== realpathSync(join(data, 'bin'))
+      || realpathSync(cache) !== realpathSync(join(data, 'cache')))) return undefined
+    const original = join(data, 'current', 'bin', 'vp-shim.exe')
+    const copyInfo = statSync(candidate)
+    const originalInfo = statSync(original)
+    if (!copyInfo.isFile() || !originalInfo.isFile() || copyInfo.size !== originalInfo.size
+      || copyInfo.size > LAUNCHER_SCRIPT_MAX || !statSync(join(data, 'current', 'bin', 'vp.exe')).isFile()) return undefined
+    if (!readFileSync(candidate).equals(readFileSync(original))) return undefined
+    return realpathSync(data)
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -328,6 +615,235 @@ function kernelBefore(host: HostDsh, minimum: string): boolean {
   return installed !== undefined && floor !== undefined && compareVersions(installed, floor) < 0
 }
 
+interface EntryGroupLike {
+  data: unknown[]
+  ctx: { logger: { error(error: unknown): void } }
+  create(options: unknown): Promise<unknown>
+  update(config: unknown[]): Promise<void>
+}
+
+interface IncludeInstanceLike {
+  root?: EntryGroupLike
+  import(name: string, getOuterStack?: () => string[]): Promise<unknown>
+}
+
+type IncludeConstructorLike = new (...args: unknown[]) => IncludeInstanceLike
+
+interface LoaderWithBuiltins {
+  builtins?: Record<string, unknown>
+}
+
+function unwrapCordisService<T extends object>(value: T): T {
+  const original = (value as Record<PropertyKey, unknown>)[CORDIS_ORIGINAL]
+  return original !== null && (typeof original === 'object' || typeof original === 'function')
+    ? (original as T)
+    : value
+}
+
+/**
+ * Snapshot the small profile config files watched by `dsh-hmr`. Missing files
+ * are recorded as `null`; any unexpected read failure returns `undefined` so
+ * the guard fails open and lets HMR run normally.
+ * @internal
+ */
+export function snapshotProfileConfigFiles(paths: readonly string[]): string | undefined {
+  const contents: (string | null)[] = []
+  for (const path of paths) {
+    try {
+      contents.push(readFileSync(path, 'utf8'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        contents.push(null)
+        continue
+      }
+      return undefined
+    }
+  }
+  return JSON.stringify(contents)
+}
+
+/**
+ * Guard the one-shot post-`appReady` `reconcileProfile()` triggered by
+ * `dsh-hmr`'s `ignoreInitial: false` + uninitialized `lastInputs` (#2196).
+ * When the watched files are byte-identical to what composition just mounted,
+ * skip the redundant second `recomposeProfile`/`createRuntimeResolution` while
+ * letting upstream commit `lastInputs`; any real edit or explicit `requiredIds`
+ * delegates straight to the original method, and the guard auto-detaches once
+ * triggered or after `timeoutMs`.
+ * @internal
+ */
+export function installInitialHmrGuard(
+  ctx: Pick<Context, 'get'> & { effect?(callback: () => () => void, label?: string): unknown },
+  initialSnapshot: string,
+  readSnapshot: () => string | undefined,
+  timeoutMs = INITIAL_HMR_GUARD_TIMEOUT_MS,
+): () => void {
+  const rawHmr = ctx.get('hmr' as never) as unknown
+  if (rawHmr === null || (typeof rawHmr !== 'object' && typeof rawHmr !== 'function')) return () => undefined
+  const hmr = unwrapCordisService(rawHmr as Record<string, unknown>) as {
+    reconcileProfile?: (options?: { readonly requiredIds?: readonly string[] }) => Promise<unknown>
+  }
+  if (typeof hmr.reconcileProfile !== 'function') return () => undefined
+  const original = hmr.reconcileProfile
+  const hadOwn = Object.prototype.hasOwnProperty.call(hmr, 'reconcileProfile')
+  let armed = true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const restore = (): void => {
+    if (!armed) return
+    armed = false
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    if (hmr.reconcileProfile === guarded) {
+      if (hadOwn) hmr.reconcileProfile = original
+      else delete hmr.reconcileProfile
+    }
+  }
+  const guarded = async function (
+    this: unknown,
+    options?: { readonly requiredIds?: readonly string[] },
+  ): Promise<unknown> {
+    restore()
+    if (options?.requiredIds !== undefined && options.requiredIds.length > 0) {
+      return await original.call(this, options)
+    }
+    const currentSnapshot = readSnapshot()
+    if (currentSnapshot !== undefined && currentSnapshot === initialSnapshot) {
+      return { warnings: [], pending: [] }
+    }
+    return await original.call(this, options)
+  }
+  hmr.reconcileProfile = guarded
+  timer = setTimeout(restore, timeoutMs)
+  timer.unref?.()
+  if (typeof ctx.effect === 'function') {
+    try {
+      ctx.effect(() => restore, 'dsh-tui initial hmr guard')
+    } catch {
+      // Standalone/mock contexts without a fiber rely on the one-shot call or timer.
+    }
+  }
+  return restore
+}
+
+/**
+ * Intercept `loader.builtins.include` during initial profile composition so
+ * `EntryGroup.update()` dispatches in bounded waves and `Include.import()`
+ * yields to the event loop once a CPU time-slice budget is exceeded (#2197).
+ * Restores the unwrapped `include` builtin immediately on cleanup so runtime
+ * HMR pays zero wrapper overhead.
+ * @internal
+ */
+export function installTimeSlicedInclude(
+  loader: LoaderWithBuiltins | undefined,
+  options: {
+    readonly budgetMs?: number
+    readonly waveSize?: number
+    readonly stopping?: () => boolean
+    readonly onYield?: () => void
+  } = {},
+): () => void {
+  const builtins = loader?.builtins
+  if (builtins === undefined) return () => undefined
+  const budgetMs = options.budgetMs ?? COMPOSE_SLICE_BUDGET_MS
+  const waveSize = Math.max(1, options.waveSize ?? COMPOSE_INITIAL_WAVE_SIZE)
+  const stopping = options.stopping ?? (() => false)
+  const onYield = options.onYield
+  const state = { active: true, sliceStart: performance.now() }
+
+  const yieldSlice = (): Promise<void> => new Promise(resolve => {
+    onYield?.()
+    setImmediate(() => {
+      state.sliceStart = performance.now()
+      resolve()
+    })
+  })
+  const maybeYield = (): Promise<void> | undefined => {
+    if (!state.active || stopping()) return undefined
+    if (performance.now() - state.sliceStart < budgetMs) return undefined
+    return yieldSlice()
+  }
+
+  const wrapInclude = (BaseInclude: IncludeConstructorLike): IncludeConstructorLike => class TimeSlicedInclude extends BaseInclude {
+    constructor(...args: unknown[]) {
+      super(...args)
+      const root = this.root
+      if (root === undefined || typeof root.update !== 'function') return
+      const originalUpdate = root.update.bind(root)
+      root.update = async (config: unknown[]) => {
+        // Only wave-chunk the initial empty -> N composition; later updates (HMR) run unmodified.
+        if (!state.active || stopping() || !Array.isArray(config) || root.data.length > 0 || config.length <= waveSize) {
+          return await originalUpdate(config)
+        }
+        delete (root as { update?: unknown }).update
+        root.data = config
+        const tasks: Promise<unknown>[] = []
+        for (let offset = 0; offset < config.length; offset += waveSize) {
+          if (stopping()) break
+          if (offset > 0) await yieldSlice()
+          if (stopping()) break
+          const wave = config.slice(offset, offset + waveSize)
+          for (const item of wave) {
+            if (stopping()) break
+            tasks.push(root.create(item).catch(error => {
+              root.ctx.logger.error(error)
+            }))
+          }
+        }
+        await Promise.all(tasks)
+      }
+    }
+
+    override async import(name: string, getOuterStack?: () => string[]): Promise<unknown> {
+      const pre = maybeYield()
+      if (pre !== undefined) await pre
+      const loaded = await super.import(name, getOuterStack)
+      const post = maybeYield()
+      if (post !== undefined) await post
+      return loaded
+    }
+  }
+
+  const hadOriginal = Object.prototype.hasOwnProperty.call(builtins, 'include')
+  const originalDescriptor = hadOriginal ? Object.getOwnPropertyDescriptor(builtins, 'include') : undefined
+  let rawInclude: unknown = builtins.include
+  let wrappedInclude: unknown = typeof rawInclude === 'function' ? wrapInclude(rawInclude as IncludeConstructorLike) : rawInclude
+  let restored = false
+
+  Object.defineProperty(builtins, 'include', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return state.active ? wrappedInclude : rawInclude
+    },
+    set(value: unknown) {
+      rawInclude = value
+      wrappedInclude = state.active && typeof value === 'function'
+        ? wrapInclude(value as IncludeConstructorLike)
+        : value
+    },
+  })
+
+  return () => {
+    if (restored) return
+    restored = true
+    state.active = false
+    if (rawInclude !== undefined) {
+      Object.defineProperty(builtins, 'include', {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: rawInclude,
+      })
+    } else if (originalDescriptor !== undefined) {
+      Object.defineProperty(builtins, 'include', originalDescriptor)
+    } else {
+      delete builtins.include
+    }
+  }
+}
+
 export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOptions): Promise<HostRoot> {
   const { appBoot, profileBoot } = host
   // bin.js: the `.env` layers fill unset variables before anything reads them
@@ -336,6 +852,10 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   // 1–2. composeProfile (no `--patch` overlays from the launcher).
   const profile = profileBoot.prepareProfile(options.profile, true, undefined)
   const resolution = await appBoot.createRuntimeResolution({ installAnchor: profileBoot.INSTALL_ANCHOR, profile })
+  // 0.2.3+ composeProfile reports bundle rows whose declared package the
+  // resolution could not select; older hosts have no such report.
+  const reportBundlePluginWarnings = (appBoot as { reportBundlePluginWarnings?: (binName: string, resolution: unknown) => void }).reportBundlePluginWarnings
+  if (typeof reportBundlePluginWarnings === 'function') reportBundlePluginWarnings(BIN_NAME, resolution)
   const rootConfig = join(profile.dir, profileBoot.PROFILE_ROOT_FILENAME)
   // Build the neutral Loader root first: discovery needs its resolver before
   // the final kernel can decide whether DSH-only preparation is appropriate.
@@ -344,6 +864,9 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   // `dshHomePath` and resolve bare package names against `baseUrl`.
   ;(ctx as Context & { baseUrl?: string }).baseUrl = pathToFileURL(dirname(rootConfig)).href + '/'
   ctx.provide('dshHomePath', host.homePaths.dshHomePath)
+  // 0.2.3+ boot() also provides the category path resolver to `!!js` configs.
+  const dshPath = (host.homePaths as { dshPath?: unknown }).dshPath
+  if (typeof dshPath === 'function') ctx.provide('dshPath', dshPath)
   // `boot` registered this hook until 0.2.1: a live profile reload's failures
   // were swallowed instead of escaping into the TUI. 0.2.2 dropped it when the
   // waterfall became `(resolvedConfig, next)` and started awaiting the restart
@@ -359,7 +882,12 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   const appReady = createAppReady()
   let uninstallFailLoud = (): void => undefined
   // `startedBundles` names what is really composed.
+  // `overlays` (parsed patches, up to 0.2.2) became `overlayPaths` (files
+  // read on every composition, 0.2.3+); the launcher passes none, so both stay
+  // empty and each host line reads the key it knows.
+  const legacyOverlays = { overlays: [] as const }
   const profileContextFor = (startedBundles: readonly string[]): AppBoot.ProfileContext => ({
+    ...legacyOverlays,
     name: options.profile,
     dir: profile.dir,
     patchPath: profile.patchPath,
@@ -367,7 +895,7 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
     startedBundles: [...startedBundles],
     cwd: process.cwd(),
     home: host.homePaths.resolveDshHome(),
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED,
   })
   let profileContext: AppBoot.ProfileContext | undefined
@@ -414,7 +942,12 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
       throw error
     }
   }
-  const mountAndAudit = async (patches: ReturnType<typeof appBoot.readProfilePatches>, warn: Warn, stopping: () => boolean): Promise<void> => {
+  const mountAndAudit = async (
+    patches: ReturnType<typeof appBoot.readProfilePatches>,
+    warn: Warn,
+    stopping: () => boolean,
+    hmrGuard?: { readonly initialSnapshot: string; readonly readSnapshot: () => string | undefined },
+  ): Promise<void> => {
     // boot(): warnings and errors logged while the tree starts, for the startup report.
     const startupLogs: unknown[] = []
     const diagnostics = new host.Context() as Context & { logger: { exporter(exporter: unknown): unknown } }
@@ -425,6 +958,7 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
         if (type === 'warn' || type === 'error') startupLogs.push({ ts, name, type, args })
       },
     })
+    const restoreInclude = installTimeSlicedInclude(ctx.get('loader' as never) as LoaderWithBuiltins | undefined, { stopping })
     try {
       await appBoot.mountRootInclude(ctx, rootConfig, patches, undefined, BIN_NAME)
       const loader = (): { await(): Promise<unknown> } | undefined => ctx.get('loader' as never) as { await(): Promise<unknown> } | undefined
@@ -433,7 +967,12 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
       // its profile refresh on a dying tree).
       if (loader() === undefined || stopping()) return
       await appBoot.auditStartupEntries(ctx, BIN_NAME, warn)
-      if (ctx.fiber.state === FIBER_ACTIVE && loader() !== undefined && !stopping()) appReady.commit()
+      if (ctx.fiber.state === FIBER_ACTIVE && loader() !== undefined && !stopping()) {
+        if (hmrGuard !== undefined) {
+          installInitialHmrGuard(ctx, hmrGuard.initialSnapshot, hmrGuard.readSnapshot)
+        }
+        appReady.commit()
+      }
     } catch (error) {
       // Unlike bin.js, a report is saved for every failure (the screen
       // stays up and shows its path).
@@ -448,6 +987,7 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
       })
       throw new HostComposeError(error, logPath)
     } finally {
+      restoreInclude()
       await diagnostics.fiber.dispose().catch(() => undefined)
     }
   }
@@ -459,7 +999,17 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
     async compose(warn, stopping = () => false) {
       if (!kernelSelected) throw new Error('dsh-tui: select the host kernel before composing its profile')
       if (profileContext !== undefined) {
-        await mountAndAudit(appBoot.readProfilePatches(BIN_NAME, profileContext, profile), warn, stopping)
+        const watchedPaths = [
+          join(profile.dir, 'package.json'),
+          profile.patchPath,
+          join(profileContext.home, 'cordis.patch.yml'),
+          rootConfig,
+        ]
+        const initialSnapshot = snapshotProfileConfigFiles(watchedPaths)
+        const hmrGuard = initialSnapshot === undefined
+          ? undefined
+          : { initialSnapshot, readSnapshot: () => snapshotProfileConfigFiles(watchedPaths) }
+        await mountAndAudit(appBoot.readProfilePatches(BIN_NAME, profileContext, profile), warn, stopping, hmrGuard)
         return
       }
       const plan = liteProfilePlan(profile)

@@ -266,11 +266,13 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
         // (options.ts) and the CLI is the authority on what it accepts. A
         // refusal comes back as a rejection and is reported by the channel's
         // guarded setMode, never swallowed here.
-        await deps.query().setPermissionMode(id as never)
+        // The answer names the mode now in effect, which the CLI may have
+        // changed from the pick; an answer without one leaves the pick.
+        const mode = (await deps.query().setPermissionMode(id as never))?.mode ?? id
         // The pick is remembered (prefs.ts): the next session starts where
         // this one ended — the same best-effort write model / effort ride.
-        deps.prefs.write({ permissionMode: id })
-        deps.emit(deps.noteMode(id))
+        deps.prefs.write({ permissionMode: mode })
+        deps.emit(deps.noteMode(mode))
       },
     },
     channels: {
@@ -294,7 +296,10 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
         const profile: ClaudeChannelProfile = token !== undefined && deps.tokens !== undefined
           ? { ...imported, tokenRef: ref }
           : imported
-        if (token !== undefined && deps.tokens !== undefined) deps.tokens.write(ref, token)
+        if (token !== undefined && deps.tokens !== undefined) {
+          deps.tokens.write(ref, token)
+          if (deps.tokens.read(ref) !== token) throw new Error(claudeText('claude-channel-token-write-failed'))
+        }
         deps.channels.save(profile)
         return profileView(profile, deps.tokens)
       },
@@ -319,17 +324,20 @@ export function createClaudeControls(deps: ClaudeControlsDeps) {
           } else {
             const target = storedTokenRef ?? channelTokenRef(input.id)
             deps.tokens.write(target, input.token)
+            if (deps.tokens.read(target) !== input.token) throw new Error(claudeText('claude-channel-token-write-failed'))
             storedTokenRef = target
           }
         }
+        const models = input.models ?? current?.models
+        const tiers = input.tiers ?? current?.tiers
         const profile: ClaudeChannelProfile = {
           id: input.id,
           name: input.name,
           ...(input.baseUrl === undefined ? { ...(current?.baseUrl === undefined ? {} : { baseUrl: current.baseUrl }) } : input.baseUrl === '' ? {} : { baseUrl: input.baseUrl }),
           ...(storedTokenRef === undefined ? {} : { tokenRef: storedTokenRef }),
           ...(input.env === undefined ? { ...(current?.env === undefined ? {} : { env: current.env }) } : Object.keys(input.env).length === 0 ? {} : { env: input.env }),
-          ...(input.models === undefined ? { ...(current?.models === undefined ? {} : { models: current.models }) } : input.models),
-          ...(input.tiers === undefined ? { ...(current?.tiers === undefined ? {} : { tiers: current.tiers }) } : input.tiers),
+          ...(models === undefined ? {} : { models }),
+          ...(tiers === undefined ? {} : { tiers }),
         }
         deps.channels.save(profile)
         return profileView(profile, deps.tokens)

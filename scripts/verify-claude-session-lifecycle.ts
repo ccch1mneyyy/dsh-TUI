@@ -20,6 +20,8 @@
  *  - a consumer error (process death) marks the session disposed, closes the
  *    open turn and says so; unknown message types are ignored;
  *  - a failed handshake throws after tearing the query down;
+ *  - stderr partial lines belong to one query, including callbacks from a
+ *    replaced query after the next one has started;
  *  - every handshake resets the CLI capabilities and picks the user-row
  *    source explicitly: a missing/empty capabilities list (an older CLI
  *    without msg_lifecycle_v1) confirms inputs by their replay echo —
@@ -37,6 +39,7 @@
  *    bypass still downgrades).
  *  - backend.open carries the host data directory into the session: channel
  *    profiles persist across opens and the local model-name cache is read.
+ *    The host's MCP servers reach the SDK as stdio servers.
  *
  * Run: node --import tsx/esm scripts/verify-claude-session-lifecycle.ts
  */
@@ -55,6 +58,7 @@ import { buildClaudeEnv } from '../src/backends/claude/process.js'
 import { openClaudeSession, type ClaudeClock, type ClaudeSessionDeps } from '../src/backends/claude/session.js'
 import { getLang, setLang, t } from '../src/i18n.js'
 import { claudeText } from '../src/backends/claude/text.js'
+import { verifyClaudeChannelRoute } from './lib/claude-channel-route-checks.js'
 
 setLang('en')
 let passed = 0
@@ -64,6 +68,9 @@ const check = (label: string, ok: boolean, detail?: unknown): void => {
   console.log(`PASS ${label}`)
 }
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
+const hostMcpServers: NonNullable<BackendHost['mcpServers']> = [
+  { name: 'dsh', command: 'node', args: ['host bridge.js', '中文'], env: { DSH_MCP_FIXTURE: 'fixture value' } },
+]
 
 /** A manual clock that counts outstanding timers. */
 function manualClock() {
@@ -188,6 +195,37 @@ const collect = (session: AgentSession) => {
   await Promise.all(all.map(query => query.reader))
   check('×50: every input stream ended (stdin EOF)', true)
   check('×50: no timer left behind', outstanding() === 0, outstanding())
+}
+
+// ── stderr lines belong to the query that supplied their chunks ────────
+{
+  const { clock } = manualClock()
+  const fake = fakeSdk()
+  const lines: string[] = []
+  const session = await openClaudeSession(baseDeps(fake.sdk, clock, {
+    host: { locale: getLang, debug: () => undefined, stderr: line => lines.push(line) },
+  }))
+  try {
+    const previous = fake.queries[0]!
+    previous.params.options.stderr!('old-tail🙂')
+    await session.capabilities.auth!.reconnect()
+    const next = fake.queries[1]!
+    next.params.options.stderr!('new-first-line\n')
+    check('stderr: a replacement first line does not inherit the old partial',
+      JSON.stringify(lines) === JSON.stringify(['new-first-line']), lines)
+
+    // Model a retained callback: closing the query is not an assumed
+    // stderr EOF. Its continuation must stay with its own partial.
+    next.params.options.stderr!('new-part')
+    previous.params.options.stderr!('-old-end\nold-late-line\n')
+    check('stderr: late old callbacks complete only the old lines',
+      JSON.stringify(lines) === JSON.stringify(['new-first-line', 'old-tail🙂-old-end', 'old-late-line']), lines)
+    next.params.options.stderr!('ial\n')
+    check('stderr: the replacement partial survives interleaved old callbacks',
+      JSON.stringify(lines) === JSON.stringify(['new-first-line', 'old-tail🙂-old-end', 'old-late-line', 'new-partial']), lines)
+  } finally {
+    await session.dispose()
+  }
 }
 
 // ── submit placements ─────────────────────────────────────────────────
@@ -382,6 +420,29 @@ const collect = (session: AgentSession) => {
   check('a prompt after dispose is denied at once', afterDispose.behavior === 'deny')
 }
 
+// A synchronous answer cannot overtake its request at another subscriber.
+{
+  const { clock } = manualClock()
+  const fake = fakeSdk()
+  const session = await openClaudeSession(baseDeps(fake.sdk, clock))
+  try {
+    const orders: string[][] = [[], []]
+    for (const [index, order] of orders.entries()) session.subscribe(events => {
+      for (const event of events) {
+        if (event.type === 'permission.request') {
+          order.push('request')
+          if (index === 0) session.capabilities.permissions!.respond(event.request.requestId, { kind: 'allow-once' })
+        } else if (event.type === 'permission.settled') order.push('settled')
+      }
+    })
+    const result = await fake.queries[0]!.params.options.canUseTool!('Read', { file_path: '/fixture/project/a.ts' }, {
+      signal: new AbortController().signal, toolUseID: 'sync-tool', requestId: 'sync-request',
+    })
+    check('a synchronous permission answer reaches every subscriber after its request',
+      result.behavior === 'allow' && JSON.stringify(orders) === '[["request","settled"],["request","settled"]]', orders)
+  } finally { await session.dispose() }
+}
+
 // ── process death / handshake failure / backlog ───────────────────────
 {
   const { clock, outstanding } = manualClock()
@@ -452,6 +513,8 @@ const collect = (session: AgentSession) => {
     cwd: '/fixture/project', sessionId: 's', permissionMode: 'default', executable: undefined, env: {}, canUseTool: (() => undefined) as unknown as Options['canUseTool'],
     stderr: () => undefined, abortController: new AbortController(), replayUserMessages: true, model: 'haiku', effort: 'low',
     settingsFile: '/fixture/flag-settings.json',
+    // Without environment they may go on the command line, which sets one option more.
+    mcpServers: hostMcpServers.map(({ name, command, args }) => ({ name, command, args })),
     onElicitation: (() => undefined) as unknown as Options['onElicitation'], onUserDialog: (() => undefined) as unknown as Options['onUserDialog'], supportedDialogKinds: ['refusal_fallback_prompt'],
   })
   const resumed = buildQueryOptions({
@@ -738,19 +801,23 @@ const collect = (session: AgentSession) => {
         : nextResolve(specifier, context)
     },
   })
-  const savedEnv = { CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }
+  const savedEnv = { CLAUDE_CODE_EXECUTABLE: process.env.CLAUDE_CODE_EXECUTABLE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, DSH_HOME: process.env.DSH_HOME }
   process.env.CLAUDE_CODE_EXECUTABLE = process.execPath
   process.env.CLAUDE_CONFIG_DIR = root
+  process.env.DSH_HOME = root
   let session: AgentSession | undefined
   try {
     const { claudeBackend } = await import('../src/backends/claude/backend.js')
-    const host: BackendHost = { cwd: root, dataDir, locale: getLang, debug: () => undefined, warn: () => undefined }
+    const host: BackendHost = { cwd: root, dataDir, mcpServers: hostMcpServers, locale: getLang, debug: () => undefined, warn: () => undefined }
     const channelFile = join(dataDir, 'channels.json')
     writeFileSync(channelFile, JSON.stringify({ active: 'seed', channels: [
       { id: 'seed', name: 'Seed', models: { [model]: 'channel-model' } },
     ] }))
     writeFileSync(join(dataDir, 'model-names.json'), JSON.stringify({ [model]: 'cached-model' }))
     session = await claudeBackend.open({ kind: 'create', cwd: root }, host)
+    const { mcpServers } = fake.queries[0]!.params.options
+    check('backend.open: host MCP servers reach the SDK as stdio servers',
+      JSON.stringify(mcpServers) === JSON.stringify({ dsh: { type: 'stdio', command: 'node', args: ['host bridge.js', '中文'], env: { DSH_MCP_FIXTURE: 'fixture value' } } }), mcpServers)
     check('backend.open: existing channels come from host.dataDir',
       session.capabilities.channels!.list()[0]?.id === 'seed' && session.capabilities.channels!.activeId() === 'seed')
     check('backend.open: the active channel mapping reaches model display', session.capabilities.models!.display!() === 'channel-model')
@@ -764,6 +831,30 @@ const collect = (session: AgentSession) => {
       session.capabilities.channels!.activeId() === 'saved' && session.capabilities.channels!.list().some(row => row.id === 'saved'))
     session.capabilities.channels!.remove!('saved')
     check('backend.open: model display falls back to the host-directory cache', session.capabilities.models!.display!() === 'cached-model')
+
+    const beforeChannel = fake.queries.at(-1)!.params.options.env
+    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', baseUrl: 'https://first.invalid', token: 'fixture-first', env: { ROUTE_MARKER: 'first' } })
+    session.capabilities.channels!.setActive('relay')
+    await session.capabilities.auth!.reconnect()
+    check('backend.open: an account session does not adopt a newly selected channel on reconnect',
+      fake.queries.at(-1)!.params.options.env?.ANTHROPIC_BASE_URL === beforeChannel?.ANTHROPIC_BASE_URL)
+    await session.dispose()
+    session = await claudeBackend.open({ kind: 'create', cwd: root }, host)
+    const firstConnection = fake.queries.at(-1)!.params.options.env!
+    check('backend.open: a new session uses the selected channel',
+      firstConnection.ANTHROPIC_BASE_URL === 'https://first.invalid' && firstConnection.ANTHROPIC_AUTH_TOKEN === 'fixture-first')
+    const pinnedConnection = (): boolean => {
+      const options = fake.queries.at(-1)!.params.options
+      const flags = JSON.parse(readFileSync(options.settings as string, 'utf8')) as { env: Record<string, string> }
+      return ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ROUTE_MARKER'].every(key =>
+        options.env?.[key] === firstConnection[key] && flags.env[key] === firstConnection[key])
+    }
+    session.capabilities.channels!.save!({ id: 'relay', name: 'Relay', baseUrl: 'https://second.invalid', token: 'fixture-rotated', env: { ROUTE_MARKER: 'second' } })
+    await session.capabilities.auth!.reconnect()
+    check('backend.open: reconnect keeps the original endpoint, credential and private env after editing the channel', pinnedConnection())
+    session.capabilities.channels!.remove!('relay')
+    await session.capabilities.auth!.reconnect()
+    check('backend.open: removing the channel does not reroute an existing session', pinnedConnection())
   } finally {
     await session?.dispose()
     hooks.deregister()
@@ -776,5 +867,6 @@ const collect = (session: AgentSession) => {
   }
 }
 
+passed += await verifyClaudeChannelRoute()
 console.log(`\nverify-claude-session-lifecycle OK (${passed} checks)`)
 process.exit(0)

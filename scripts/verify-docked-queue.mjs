@@ -5,9 +5,8 @@
  * until the user sends the dock (⏎ / deliverDocked) or retracts items.
  *
  * Both backends are pinned through the SAME channel core:
- * - DSH fixture: a real createDshSession over a fake agent (keepInbox
- *   belongs to user-cancel only; the interrupt cancel drops the inbox and
- *   the dock survives the kernel's discard events).
+ * - DSH fixture: a real createDshSession over a fake agent (the screen
+ *   withdraws its own ids and interrupts with the rest of the inbox intact).
  * - Claude fixture: a raw AgentSession whose CLI keeps no withdrawal API
  *   (retractPending false) — docked rows still retract locally — and whose
  *   interrupt receipt can answer still_queued (the no-cancelQueued CLI
@@ -77,8 +76,11 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
   check('A1 two queued previews tracked', await settled(() => channel.pending.length === 2), JSON.stringify(channel.pending.map(p => p.text)))
 
   // Esc: dock, not deliver.
+  const dockIds = channel.pending.map(item => item.id)
   check('A2 interruptAndDock counts', channel.interruptAndDock() === 2)
-  check('A2 interrupt cancel drops the inbox (no keepInbox)', cancelCalls.length === 1 && cancelCalls[0]?.options === undefined, JSON.stringify(cancelCalls))
+  check('A2 interrupt withdraws the two requested ids and preserves the remaining inbox',
+    cancelCalls.length === 1 && cancelCalls[0]?.options?.keepInbox === true
+    && JSON.stringify(inboxRemovals) === JSON.stringify(dockIds), { cancelCalls, inboxRemovals })
   check('A2 previews parked as docked', channel.pending.length === 2 && channel.pending.every(item => item.docked === true), JSON.stringify(channel.pending))
 
   // The kernel's discard events (the cancel dropped the inbox) must not
@@ -93,7 +95,7 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
 
   // Retract one docked row: purely local — the agent inbox is never asked.
   const retractedId = channel.pending[0]?.id
-  check('A5 docked retract is local (no inbox.remove)', channel.removePending(retractedId) === true && inboxRemovals.length === 0 && channel.pending.length === 1)
+  check('A5 docked retract is local (no inbox.remove)', channel.removePending(retractedId) === true && inboxRemovals.length === dockIds.length && channel.pending.length === 1)
 
   // Send the dock: exactly once, FIFO.
   check('A6 deliverDocked counts', channel.deliverDocked() === 1)
@@ -126,7 +128,7 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
     && channel.pending.every(item => item.docked !== true),
   ), JSON.stringify(interruptDelta()))
 
-  // User-cancel semantics untouched: keepInbox stays exclusive to 'user'.
+  // A plain user cancel withdraws no previews.
   const userCancelCalls = []
   const userCancelAgent = {
     id: 'a2',
@@ -146,6 +148,163 @@ const launchOptions = { model: 'deepseek-chat', cwd: '/tmp', provider: 'deepseek
   userChannel.cancel()
   check('A7 user cancel keeps the inbox (keepInbox:true)', userCancelCalls.length === 1 && JSON.stringify(userCancelCalls[0]?.options) === '{"keepInbox":true}', JSON.stringify(userCancelCalls))
   check('A7 user cancel keeps the preview undocked', userChannel.pending.length === 1 && userChannel.pending[0]?.docked !== true)
+}
+
+// Two screen generations share a borrowed agent. The first one's queue and
+// an external producer's identical text stay live while the second screen
+// parks its own copy. Later, a claim wins inside a synchronous withdrawal.
+{
+  const inbox = new Map()
+  const submitted = []
+  let cancels = 0
+  const agent = {
+    id: 'borrowed', status: 'running', ctx: stubAgentCtx,
+    session: { id: 'borrowed', seq: 0, events: [] },
+    followup(message) { inbox.set(message.id, message); submitted.push(message) },
+    steer(message) { inbox.set(message.id, message); submitted.push(message) },
+    cancel(_cause, options) {
+      cancels++
+      if (!options?.keepInbox) {
+        for (const message of [...inbox.values()]) agent.inbox.remove(message.id)
+      }
+    },
+    inbox: {
+      remove(id) {
+        if (!inbox.delete(id)) return false
+        handlers.get('agent/inbox/discarded')?.({ agent, message: { id } })
+        if (claimDuringRemoval) {
+          const claimed = claimDuringRemoval
+          claimDuringRemoval = undefined
+          inbox.delete(claimed)
+          handlers.get('agent/inbox/claimed')?.({ agent, message: { id: claimed } })
+        }
+        if (discardDuringRemoval) {
+          const dropped = discardDuringRemoval
+          discardDuringRemoval = undefined
+          inbox.delete(dropped)
+          handlers.get('agent/inbox/discarded')?.({ agent, message: { id: dropped } })
+        }
+        if (duringRemoval) {
+          const callback = duringRemoval
+          duringRemoval = undefined
+          callback()
+        }
+        return true
+      },
+    },
+  }
+  let claimDuringRemoval
+  let discardDuringRemoval
+  let duringRemoval
+  const first = createChannel(ctx, agent, launchOptions)
+  first.submit('same text')
+  await settle(() => first.pending.length === 1)
+  const previousId = first.pending[0].id
+  first.releaseContributions()
+  agent.followup({ id: 'external', content: [{ type: 'text', text: 'same text' }] })
+  const next = createChannel(ctx, agent, launchOptions)
+  next.steer('same text')
+  await settle(() => next.pending.length === 1)
+  const ownedId = next.pending[0].id
+  next.interruptAndDock()
+  check('A10 only the new screen id is docked; old and external ids survive Esc',
+    next.pending.length === 1 && next.pending[0].id === ownedId && next.pending[0].docked
+    && JSON.stringify([...inbox.keys()]) === JSON.stringify([previousId, 'external']))
+
+  // A fresh channel also starts with a fresh cancellation-convergence window.
+  next.releaseContributions()
+  const latest = createChannel(ctx, agent, launchOptions)
+  latest.submit('withdrawn')
+  latest.steer('claimed')
+  await settle(() => latest.pending.length === 2)
+  const inputs = latest.pending.map(item => ({ text: item.text, pendingId: item.id }))
+  latest.steer('outside this interrupt')
+  await settle(() => latest.pending.length === 3)
+  const unselectedId = latest.pending[2].id
+  claimDuringRemoval = inputs[1].pendingId
+  const before = submitted.length
+  latest.interruptAndDeliver([...inputs, 'fresh'])
+  const texts = () => submitted.slice(before).map(message => message.content[0].text)
+  await settle(() => texts().includes('fresh'))
+  check('A11 a reentrant claim cannot be resent by Ctrl+Enter',
+    JSON.stringify(texts()) === JSON.stringify(['withdrawn', 'fresh'])
+    && inbox.has(previousId) && inbox.has('external'), texts())
+  check('A11 a same-screen steer omitted from this batch retains its original id and placement',
+    inbox.has(unselectedId) && latest.pending.some(item => item.id === unselectedId && !item.docked)
+    && !texts().includes('outside this interrupt'))
+  latest.releaseContributions()
+
+  const repeated = createChannel(ctx, agent, launchOptions)
+  repeated.submit('carry')
+  await settle(() => repeated.pending.length === 1)
+  const carriedId = repeated.pending[0].id
+  const repeatedAt = submitted.length
+  repeated.interruptAndDeliver([{ text: 'carry', pendingId: carriedId }, 'old draft'])
+  repeated.interruptAndDeliver(['new draft'])
+  await settle(() => submitted.some(message => message.content[0].text === 'new draft'))
+  check('A12 a superseding Ctrl+Enter keeps withdrawn input and only the last draft',
+    JSON.stringify(submitted.slice(repeatedAt).map(message => message.content[0].text))
+    === JSON.stringify(['carry', 'new draft']))
+  repeated.releaseContributions()
+
+  const concurrent = createChannel(ctx, agent, launchOptions)
+  concurrent.submit('own withdrawal')
+  concurrent.steer('external discard')
+  await settle(() => concurrent.pending.length === 2)
+  discardDuringRemoval = concurrent.pending[1].id
+  concurrent.interruptAndDock()
+  const externalDrop = concurrent.pending.find(item => item.text === 'external discard')
+  check('A13 an independent discard while parking its sibling stays in the orphan dock',
+    concurrent.pending.length === 2 && concurrent.pending.every(item => item.docked)
+    && externalDrop?.orphaned === true && !inbox.has(externalDrop.id))
+  concurrent.releaseContributions()
+
+  const converging = createChannel(ctx, agent, launchOptions)
+  converging.submit('parked before Esc')
+  await settle(() => converging.pending.length === 1)
+  const cancelsBefore = cancels
+  converging.interruptAndDock()
+  converging.submit('selected after Esc')
+  converging.steer('not selected after Esc')
+  await settle(() => converging.pending.length === 3)
+  const lateId = converging.pending.find(item => item.text === 'selected after Esc').id
+  const keptId = converging.pending.find(item => item.text === 'not selected after Esc').id
+  const deliveredAt = submitted.length
+  converging.interruptAndDeliver([{ pendingId: lateId, text: 'selected after Esc' }, 'fresh urgency'])
+  await settle(() => submitted.some(message => message.content[0].text === 'fresh urgency'))
+  const batch = submitted.slice(deliveredAt)
+  check('A14 a selected late followup rejoins the dock FIFO during the same abort',
+    JSON.stringify(batch.map(message => message.content[0].text)) ===
+      JSON.stringify(['parked before Esc', 'selected after Esc', 'fresh urgency'])
+    && !inbox.has(lateId) && inbox.has(keptId) && cancels === cancelsBefore + 1,
+    JSON.stringify({ texts: batch.map(message => message.content[0].text), oldStillQueued: inbox.has(lateId), cancels: cancels - cancelsBefore }))
+  converging.releaseContributions()
+
+  const nested = createChannel(ctx, agent, launchOptions)
+  nested.submit('parked first')
+  await settle(() => nested.pending.length === 1)
+  const nestedCancels = cancels
+  nested.interruptAndDock()
+  nested.submit('outer selection')
+  nested.submit('outer sibling')
+  nested.submit('nested selection')
+  nested.steer('unselected')
+  await settle(() => nested.pending.length === 5)
+  const nestedInputs = nested.pending.map(item => ({ text: item.text, pendingId: item.id }))
+  const nestedAt = submitted.length
+  let outerHeld = false
+  duringRemoval = () => {
+    nested.interruptAndDeliver([nestedInputs[3], 'latest draft'])
+    outerHeld = nested.removePending(nestedInputs[2].pendingId) === false
+  }
+  nested.interruptAndDeliver([nestedInputs[1], nestedInputs[2], 'superseded draft'])
+  await settle(() => submitted.some(message => message.content[0].text === 'latest draft'))
+  const nestedTexts = submitted.slice(nestedAt).map(message => message.content[0].text)
+  check('A15 a synchronous nested interrupt withdraws its selection and keeps the enclosing receipt held',
+    JSON.stringify(nestedTexts) === JSON.stringify(['parked first', 'outer selection', 'outer sibling', 'nested selection', 'latest draft'])
+    && nestedInputs.slice(1, 4).every(item => !inbox.has(item.pendingId)) && inbox.has(nestedInputs[4].pendingId)
+    && outerHeld && cancels === nestedCancels + 1, JSON.stringify({ nestedTexts, outerHeld, cancels: cancels - nestedCancels }))
+  nested.releaseContributions()
 }
 
 // ─────────────────────── Section B: Claude fixture ────────────────────────

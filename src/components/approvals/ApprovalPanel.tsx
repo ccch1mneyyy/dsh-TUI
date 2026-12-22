@@ -33,6 +33,7 @@ import { isPlainReturnInput } from '../../utils/modifiers.js'
 import { Divider } from '../design-system/Divider.js'
 import { POINTER } from '../../terminal-utils/figures.js'
 import { flattenPasteInline } from '../../channel/sanitize.js'
+import { buildApprovalDiffPreview, formatApprovalLocations, type ApprovalDiffLine } from '../approvalDiffLines.js'
 import { clipPreviewRows, pagePreview, type PreviewRowView } from '../previewRows.js'
 import {
   panelOutcomeOf,
@@ -74,6 +75,8 @@ const FEEDBACK_MAX_LINES = 2
  * further on a short terminal.
  */
 const COMMAND_MAX_LINES = 8
+const DIFF_MAX_LINES = 10
+const COMPACT_DIFF_MAX_LINES = 80
 const TITLE_MAX_LINES = 3
 const REASON_MAX_LINES = 3
 
@@ -256,16 +259,24 @@ export function ApprovalPanel({ approval, background = false, onDecide }: Approv
     + (approval.subagentId === undefined ? 0 : 1)
     + (approval.external === true ? 1 : 0)
     + (approval.blockedPath === undefined ? 0 : 1)
+  const locationsLine = formatApprovalLocations(approval.locations, contentCells)
+  const hasDiffs = approval.diffs !== undefined && approval.diffs.length > 0
   // root margin + divider + content margin + warnings + "proceed" + options
   // margin + option rows + the focused row's spacer + hint margin + hint.
   const fixedRows = 8 + warningRows + options.length
   const previewBlockCount = (approval.title === undefined ? 0 : 1)
+    + (locationsLine === undefined ? 0 : 1)
+    + (hasDiffs ? 1 : 0)
     + (approval.command === undefined ? 0 : 1)
     + (approval.reason === undefined ? 0 : 1)
   const hasPreview = previewBlockCount + warningRows > 0
   // Below this floor even one marker per block would hide a decision row.
   // Remove decorative gaps and put all request text in one bounded viewport.
+  // When structured diffs are present and fewer than 4 in-flow rows remain,
+  // also switch to the single compact ScrollBox so colored diff lines remain
+  // readable without ever pushing the decision rows or key hint off screen.
   const compact = rows < fixedRows + previewBlockCount + COMPACT_FOOTER_ROWS
+    || (hasDiffs && rows - fixedRows - CHROME_RESERVED_ROWS < 4)
   const hint = compact && hasPreview
     ? t('approval-hint-preview', { up: effectiveComboDisplay('questionDetailUp'), down: effectiveComboDisplay('questionDetailDown') })
     : acceptsFeedback ? t('approval-hint-feedback') : t('approval-hint')
@@ -275,6 +286,20 @@ export function ApprovalPanel({ approval, background = false, onDecide }: Approv
   const showProceed = !compact || rows >= COMPACT_FOOTER_ROWS + 2 + options.length + hintRows + (hasPreview ? 1 : 0)
   const compactPreviewRows = Math.max(1, rows - COMPACT_FOOTER_ROWS - 1 - (showProceed ? 1 : 0) - options.length - hintRows)
   let previewRowsLeft = Math.max(1, rows - fixedRows - CHROME_RESERVED_ROWS)
+  if (locationsLine !== undefined) {
+    previewRowsLeft = Math.max(0, previewRowsLeft - 1)
+  }
+  const diffView = hasDiffs
+    ? buildApprovalDiffPreview(
+        approval.diffs,
+        contentCells,
+        compact ? COMPACT_DIFF_MAX_LINES : Math.max(1, Math.min(DIFF_MAX_LINES, previewRowsLeft)),
+        count => t('panel-preview-omitted', { count }),
+      )
+    : undefined
+  if (!compact && diffView !== undefined) {
+    previewRowsLeft = Math.max(0, previewRowsLeft - diffView.lines.length)
+  }
   // A present text is never dropped: once the budget is spent it still keeps
   // its omitted marker, overdrawing the chrome reserve by at most one row per
   // block. Silently hiding the asker's reason reads as "there was none".
@@ -289,6 +314,34 @@ export function ApprovalPanel({ approval, background = false, onDecide }: Approv
   const commandView = takePreview(approval.command, commandCells, COMMAND_MAX_LINES)
   const reasonView = takePreview(approval.reason, contentCells, REASON_MAX_LINES)
   const titleView = takePreview(approval.title, contentCells, TITLE_MAX_LINES)
+  const renderDiffLine = (line: ApprovalDiffLine, index: number): React.ReactNode => {
+    if (line.kind === 'add') {
+      return (
+        <Text key={index} color="diffAddedWord" backgroundColor="diffAdded" wrap="truncate-end">
+          {line.text}
+        </Text>
+      )
+    }
+    if (line.kind === 'del') {
+      return (
+        <Text key={index} color="diffRemovedWord" backgroundColor="diffRemoved" wrap="truncate-end">
+          {line.text}
+        </Text>
+      )
+    }
+    if (line.kind === 'header') {
+      return (
+        <Text key={index} color="ide" bold wrap="truncate-end">
+          {line.text}
+        </Text>
+      )
+    }
+    return (
+      <Text key={index} dimColor wrap="truncate-end">
+        {line.text}
+      </Text>
+    )
+  }
   /** Preview rows (already wrapped to one row each) and the omitted marker. */
   const preview = (view: PreviewRowView | undefined, dim = false): React.ReactNode => view === undefined ? null : (
     <>
@@ -319,6 +372,10 @@ export function ApprovalPanel({ approval, background = false, onDecide }: Approv
         <Text color="warning" wrap="wrap">[external] {t('approval-external-hint')}</Text>
       )}
       {compact && approval.title !== undefined ? <Text wrap="wrap">{approval.title}</Text> : preview(titleView)}
+      {locationsLine !== undefined && (
+        <Text color="ide" wrap="truncate-end">{locationsLine}</Text>
+      )}
+      {diffView !== undefined && diffView.lines.map(renderDiffLine)}
       {approval.command !== undefined && (
         <Box flexDirection="column" paddingX={2}>
           {compact ? <Text dimColor wrap="wrap">{approval.command}</Text> : preview(commandView, true)}

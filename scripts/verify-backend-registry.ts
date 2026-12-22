@@ -35,7 +35,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 import { Context } from '@deepseek-ai/cordis'
 import type { AgentBackend, BackendDetection } from '../src/agent/backend.js'
-import type { BackendEntry, BackendManifest } from '../src/agent/backend-manifest.js'
+import type { BackendEntry, BackendManifest, BackendManifestSource } from '../src/agent/backend-manifest.js'
 import type { AgentSession } from '../src/agent/session.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -85,25 +85,37 @@ const manifestFiles = readdirSync(join(ROOT, 'src', 'backends'), { withFileTypes
   .filter(entry => entry.isDirectory() && existsSync(join(ROOT, 'src', 'backends', entry.name, 'manifest.ts')))
   .map(entry => entry.name)
   .sort()
-check('one registered entry per backend manifest (no dir silently skipped)',
-  JSON.stringify(backends.slice(1).map(entry => entry.id)) === JSON.stringify(manifestFiles), manifestFiles)
-
+const declarations: { name: string; manifest: BackendManifest; multiple: boolean }[] = []
 for (const name of manifestFiles) {
   const manifestModule: unknown = await import(pathToFileURL(join(ROOT, 'src', 'backends', name, 'manifest.ts')).href)
-  const manifest = (manifestModule as { manifest: BackendManifest }).manifest
+  const source = (manifestModule as { manifest: BackendManifestSource }).manifest
+  const manifests: readonly BackendManifest[] = Array.isArray(source) ? source : [source as BackendManifest]
+  declarations.push(...manifests.map(manifest => ({ name, manifest, multiple: Array.isArray(source) })))
+}
+const builtinBackends = backends.filter(entry => !entry.custom)
+check('one registered entry per backend declaration (including protocol instances)',
+  JSON.stringify(builtinBackends.slice(1).map(entry => entry.id)) === JSON.stringify(declarations.map(({ manifest }) => manifest.id)))
+check('built-in ACP presets carry acp: true (and not custom); other built-ins leave both unset',
+  builtinBackends.every(entry =>
+    entry.id.startsWith('acp-')
+      ? entry.acp === true && entry.custom === undefined
+      : entry.acp === undefined && entry.custom === undefined,
+  ))
+
+for (const { name, manifest, multiple } of declarations) {
   // The implementation module too: a declared export name that the barrel does not
   // carry is exactly the typo the generator cannot see and `loadBackend` would only
   // hit at the worst moment.
   const implementation = (await import(pathToFileURL(join(ROOT, 'src', 'backends', name, 'index.ts')).href)) as Record<string, unknown>
-  check(`src/backends/${name}: id matches the directory, exports resolve, the recipe is one this host runs`,
-    manifest.id === name && manifest.inTree === true
+  check(`src/backends/${name}/${manifest.id}: id belongs to the directory, exports resolve, the recipe is one this host runs`,
+    (multiple ? manifest.id.startsWith(`${name}-`) : manifest.id === name) && manifest.inTree === true
       && typeof implementation[manifest.backendExport ?? 'backend'] === 'object'
       && (manifest.unloadExport === undefined || typeof implementation[manifest.unloadExport] === 'function')
       // B-1 restates D5-1's invariant on the *derived* fact: declaring a recipe is
       // exactly what makes an entry installable here. A typo in an in-tree
       // executor name would otherwise cost that backend its wizard silently —
       // nothing at runtime could report it.
-      && getBackend(name)?.installable === (manifest.install !== undefined))
+      && getBackend(manifest.id)?.installable === (manifest.install !== undefined))
 }
 check('neither in-tree backend declares a native channel (P0 §6) — claude never did, codex stopped in B-5',
   getBackend('claude')?.manifest.nativeKey === undefined && getBackend('codex')?.manifest.nativeKey === undefined)
@@ -401,7 +413,7 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
   // (`disposeRootSettled`, root-dispose.ts); the fiber tree still goes first and
   // the pools after it either way.
   check('one exit funnel, fiber first: dispose the tree, then close the pools (D4-P2/P3)',
-    /disposeRootSettled\(ctx, \(\) => withHostRootCapability\(\(\) => ctx\.root\.fiber\.dispose\(\)\)\)\.finally\(\(\) => unloadBackends\(\)\)/.test(disposal))
+    /disposeRootSettled\(ctx, \(\) => withHostRootCapability\(\(\) => rootContext\(ctx\)\.fiber\.dispose\(\)\)\)\.finally\(\(\) => unloadBackends\(\)\)/.test(disposal))
 }
 
 // ── 7. The generated index: discovery, order, and fail-loud generation ─────────
@@ -417,14 +429,18 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
   const generatedSource = existsSync(generated) ? readFileSync(generated, 'utf8') : ''
   const staticImports = generatedSource.match(/import \{ manifest as /gu)?.length ?? 0
   const dynamicLoads = generatedSource.match(/load: \(\) => import\('/gu)?.length ?? 0
-  check('the build-time index exists: one static manifest import and one dynamic load per backend, in directory order',
-    staticImports === manifestFiles.length && dynamicLoads === manifestFiles.length
+  check('the build-time index exists: one static import per directory and one lazy load per declaration, in directory order',
+    staticImports === manifestFiles.length && dynamicLoads === declarations.length
       && manifestFiles.every((name, index) => generatedSource.indexOf(`/backends/${name}/manifest.js`) > 0
         && (index === 0 || generatedSource.indexOf(`/backends/${manifestFiles[index - 1]}/manifest.js`) < generatedSource.indexOf(`/backends/${name}/manifest.js`))),
     `imports=${staticImports} loads=${dynamicLoads}`)
 
   const fixture = join(tmp, 'fixture')
   const out = join(tmp, 'out', 'backends.generated.ts')
+  mkdirSync(fixture, { recursive: true })
+  // Match the repo's module type: Node 22 + tsx otherwise hits require(esm)
+  // cycle errors when importing temp `.ts` manifests outside a `type: module` pkg.
+  writeFileSync(join(fixture, 'package.json'), JSON.stringify({ name: 'fixture-probe', type: 'module' }))
   mkdirSync(dirname(out), { recursive: true })
   const writeBackend = (name: string, manifest: string, extra: { readonly index?: string; readonly noManifest?: boolean } = {}): void => {
     mkdirSync(join(fixture, name), { recursive: true })
@@ -461,6 +477,30 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
       && emitted.indexOf("load: () => import('../fixture/aa-agent/index.js')") < emitted.indexOf("load: () => import('../fixture/zz-agent/index.js')")
       && !emitted.includes('.then('),
     emitted.replace(/\n/gu, ' | '))
+
+  const family = `export const manifest = [
+  { id: 'family-one', label: { kind: 'literal', text: 'One' }, shortLabel: 'One', inTree: true, backendExport: 'one' },
+  { id: 'family-two', label: { kind: 'literal', text: 'Two' }, shortLabel: 'Two', inTree: true, backendExport: 'two' },
+]\n`
+  writeBackend('family', family, { index: "throw new Error('implementation must remain lazy')\n" })
+  const expanded = runGenerator(fixture)
+  const familySource = readFileSync(out, 'utf8')
+  check('a protocol family expands each instance without evaluating its implementation',
+    expanded.status === 0 && familySource.includes('manifest: familyManifest[0]!')
+      && familySource.includes('manifest: familyManifest[1]!')
+      && (familySource.match(/load: \(\) => import\('..\/fixture\/family\/index.js'\)/gu)?.length ?? 0) === 2)
+  for (const [label, source, message] of [
+    ['an empty family', 'export const manifest = []\n', 'must export'],
+    ['a family escaping its namespace', family.replace('family-one', 'another-one'), 'directory name'],
+    ['a colon id', family.replace('family-one', 'family:one'), 'invalid backend id'],
+    ['an empty instance name', family.replace('family-one', 'family-'), 'directory name'],
+    ['duplicate instance ids', family.replace('family-two', 'family-one'), 'duplicate backend id'],
+    ['a non-string id', family.replace("'family-one'", '42'), 'invalid backend id'],
+  ] as const) {
+    writeBackend('family', source)
+    const invalid = runGenerator(fixture)
+    check(`family generation refuses ${label}`, invalid.status !== 0 && invalid.stderr.includes(message), invalid.stderr)
+  }
 }
 
 // ── 8. The boundary gate's derived rules still bite (bad baseline must be red) ─
@@ -526,6 +566,17 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
   writeFileSync(manifestFile, readFileSync(join(ROOT, 'src', 'backends', 'claude', 'manifest.ts'), 'utf8'))
   const restored = runGate()
   check('restoring the manifest restores the gate', restored.status === 0, restored.stderr.trim().split('\n').slice(0, 3).join(' '))
+
+  const familyManifestFile = join(tree, 'src', 'backends', 'acp', 'manifest.ts')
+  const familyManifestSource = readFileSync(familyManifestFile, 'utf8')
+  writeFileSync(familyManifestFile, `export const manifest = [
+  { id: 'acp-first', inTree: true },
+  { id: 'acp-second', inTree: true, nativeKey: 'acp-second' },
+]\n`)
+  const familyWidened = runGate()
+  check('bad baseline is red: every family member is checked for boundary widening',
+    familyWidened.status !== 0 && familyWidened.stderr.includes('native'), familyWidened.stderr)
+  writeFileSync(familyManifestFile, familyManifestSource)
 }
 
 console.log(`\nverify-backend-registry OK (${passed} checks)`)

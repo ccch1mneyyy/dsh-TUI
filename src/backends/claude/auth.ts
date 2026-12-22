@@ -100,6 +100,9 @@ export type ClaudeRoute =
 /** What the spawn uses: the source and the full child environment. */
 export interface ClaudeAuthPlan {
   readonly source: ClaudeAuthSource
+  /** A channel connection shaped this plan; later profile edits do not
+   *  decide which login/account surfaces this running session uses. */
+  readonly channel?: true
   /** The cloud provider when `source === 'cloud'` (lower case, as named by
    *  its `CLAUDE_CODE_USE_<PROVIDER>` flag). */
   readonly cloud?: string
@@ -460,7 +463,7 @@ export async function resolveClaudeAuth(
     }
     if (channelRouting !== undefined) for (const key of channelRouting) pinned[key] = ''
     for (const [key, value] of Object.entries(channel.env ?? {})) pinned[key] = value
-    return { source, route, env, settings: { env: pinned } }
+    return { source, channel: true, route, env, settings: { env: pinned } }
   }
   if (route.kind === 'cloud') return { source: 'cloud', cloud: route.provider, route, env }
   if (route.kind === 'first-party') {

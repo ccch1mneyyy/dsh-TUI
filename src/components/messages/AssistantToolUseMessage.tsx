@@ -22,7 +22,8 @@ import { getNerdFontIcons, subscribeNerdFontIcons } from '../../tuiDisplayPrefs.
 import { getTheme, type Theme } from '../../theme.js'
 import type { ClickEvent } from '../../ink/events/click-event.js'
 import type { Color } from '../../ink/styles.js'
-import { revealLinesOf, scopeRevealKey, snapReveal } from '../smoothReveal.js'
+import { transcriptRowIdentity } from '../../adapter/channel/read-view.js'
+import { findRevealKey, revealLinesOf, scopeRevealKey, snapReveal } from '../smoothReveal.js'
 import { useRevealScope } from '../revealScope.js'
 import { useRevealVersion } from '../../hooks/useRevealVersion.js'
 import { primaryComboString } from '../../utils/keymap.js'
@@ -105,6 +106,7 @@ type Props = {
   fresh?: boolean
   /** Reveal version supplied by MessageList to avoid one store subscriber per card. */
   revealVersion?: number
+  revealOwner?: object
   /** The transcript window cap folded this row's source: full args/result
    *  payloads were dropped (the session log retains them) and only previews
    *  remain — the expanded card says so instead of passing the preview off
@@ -131,6 +133,7 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   grep: 'tool-name-grep',
   write: 'tool-name-write',
   edit: 'tool-name-edit',
+  apply_patch: 'tool-name-apply_patch',
   todo_write: 'tool-name-todo_write',
   present: 'tool-name-present',
   subagent: 'tool-name-subagent',
@@ -237,6 +240,7 @@ function sendMessageResumedOf(tool: ToolRow): string | undefined {
 }
 
 function filePathFromTool(tool: ToolRow, view: ToolCallView | ToolResultView | undefined): string | undefined {
+  if (view !== undefined && typeof view.filePath === 'string') return view.filePath
   if (view !== undefined && 'path' in view && typeof view.path === 'string') return view.path
   const parsed = parseJsonArgs(tool.argsFull ?? tool.argsText)
   if (parsed !== null && typeof parsed === 'object') {
@@ -311,8 +315,8 @@ const plain = (text: string): BodyLine => ({ text, tone: 'plain' })
  *  the brand blue, file-mutating tools get the warm gold accent, exec /
  *  terminal tools get mist cyan. Exported for the subagent card, which
  *  mirrors the transcript tool-card name styling. */
-const TOOL_NAME_MUTATE = new Set(['edit', 'write', 'multiedit', 'notebookedit'])
-const TOOL_NAME_EXEC = new Set(['bash', 'bashpersistent', 'sh', 'shell', 'terminal'])
+const TOOL_NAME_MUTATE = new Set(['edit', 'write', 'apply_patch', 'multiedit', 'notebookedit'])
+const TOOL_NAME_EXEC = new Set(['bash', 'bashpersistent', 'sh', 'shell', 'terminal', 'pwsh'])
 export function toolNameColor(raw: string, category?: 'mutate' | 'exec' | 'other'): keyof Theme {
   // A backend-declared colour family wins over the id heuristics below.
   if (category === 'mutate') return 'toolNameMutate'
@@ -874,6 +878,29 @@ function toolCardMetaTooltip(tool: ToolRow, isRunning: boolean, isError: boolean
   return parts.join(' · ')
 }
 
+/** Boundary character immediately before a file path segment in a card header tail. */
+const isHeaderPathBoundary = (ch: string | undefined): boolean => ch === undefined || ch === ' ' || ch === '('
+
+/** Locate `filePath` inside a header's `tail` (everything after the leading
+ *  tool word) without colliding with leading words or earlier path segments. */
+function filePathOffset(tail: string, filePath: string): number {
+  // `Edit /path` / `Read /path (1 - 100)`: path sits right after the leading space.
+  if (tail.startsWith(` ${filePath}`) && (tail.length === filePath.length + 1 || tail[filePath.length + 1] === ' ')) {
+    return 1
+  }
+  // `Patch(stopped) · path`: path sits at the end of the tail.
+  const atEnd = tail.length - filePath.length
+  if (atEnd >= 0 && tail.endsWith(filePath) && isHeaderPathBoundary(tail[atEnd - 1])) {
+    return atEnd
+  }
+  // `Patch(path)` / `Patch(old → new)`: path sits right before the closing `)`.
+  const beforeClose = tail.length - filePath.length - 1
+  if (beforeClose >= 0 && tail.endsWith(`${filePath})`) && isHeaderPathBoundary(tail[beforeClose - 1])) {
+    return beforeClose
+  }
+  return tail.indexOf(filePath)
+}
+
 function HeaderTitle({ name, title, isTerminal, folded, displayArgs, argsLanguage, nameColor, filePath, onOpenFile, metaTooltip, headerTextBudget }: {
   name: string
   title: string | undefined
@@ -971,40 +998,67 @@ function HeaderTitle({ name, title, isTerminal, folded, displayArgs, argsLanguag
       </Box>
     )
   }
-  // Clickable path: when the caller resolved a file path that appears in
-  // the title (`Edit /path (1 - 100)`), render that segment underlined and
-  // clickable. The click stops propagation so the row's fold toggle does
-  // not fire. indexOf keeps the split exact even for paths with regex
-  // metacharacters.
-  if (onOpenFile !== undefined && filePath !== undefined && filePath !== '' && trimmed.includes(filePath)) {
-    const at = trimmed.indexOf(filePath)
-    const before = trimmed.slice(0, at)
-    const after = trimmed.slice(at + filePath.length)
-    return (
-      <Box flexWrap="nowrap" {...headerTooltip}>
-        <Text bold color={nameColor} wrap="truncate-end">{before}</Text>
-        <Box
-          onClick={(event: ClickEvent) => {
-            event.stopImmediatePropagation()
-            onOpenFile(filePath)
-          }}
-        >
-          <Text underline wrap="truncate-end">{filePath}</Text>
-        </Box>
-        {after !== '' && (
-          <Text bold={false} color="text" wrap="truncate-end">{after}</Text>
-        )}
-      </Box>
-    )
-  }
   // The accent covers the leading word only. A title written as `Name(args)`
-  // (the session-search cards, or any presenter that echoes its input the way
-  // the terminal card does) has no space to split on, so the opening paren is
-  // a delimiter too — otherwise the whole header would carry the tool tone.
+  // (the session-search cards, `Patch(...)`, or any presenter that echoes its
+  // input the way the terminal card does) has no space to split on, so the
+  // opening paren is a delimiter too — otherwise the whole header would carry
+  // the tool tone. Split BEFORE locating the clickable path so `(` / `(stopped)
+  // · ` / `old → ` never inherit the tool accent and short paths (`a`, `stop`)
+  // cannot match inside the leading word.
   const cuts = [trimmed.indexOf(' '), trimmed.indexOf('(')].filter(at => at > 0)
   const cut = cuts.length === 0 ? -1 : Math.min(...cuts)
   const head = cut === -1 ? trimmed : trimmed.slice(0, cut)
   const tail = cut === -1 ? '' : trimmed.slice(cut)
+  // Clickable path: when the caller resolved a file path that appears in
+  // the title (`Edit /path (1 - 100)`, `Patch(path)`, `Patch(old → new)`),
+  // render that segment underlined and clickable. The click stops propagation
+  // so the row's fold toggle does not fire.
+  if (onOpenFile !== undefined && filePath !== undefined && filePath !== '') {
+    const matchInTail = cut !== -1 ? filePathOffset(tail, filePath) : -1
+    if (matchInTail >= 0) {
+      const beforePath = tail.slice(0, matchInTail)
+      const afterPath = tail.slice(matchInTail + filePath.length)
+      return (
+        <Box flexWrap="nowrap" {...headerTooltip}>
+          <Box flexShrink={0}>
+            <Text bold color={nameColor} wrap="truncate-end">{head}</Text>
+          </Box>
+          {beforePath !== '' && (
+            <Box flexShrink={stringWidth(beforePath) <= 14 ? 0 : 1}>
+              <Text bold={false} color="text" wrap="truncate-end">{beforePath}</Text>
+            </Box>
+          )}
+          <Box
+            onClick={(event: ClickEvent) => {
+              event.stopImmediatePropagation()
+              onOpenFile(filePath)
+            }}
+          >
+            <Text underline wrap="truncate-end">{filePath}</Text>
+          </Box>
+          {afterPath !== '' && (
+            <Box flexShrink={stringWidth(afterPath) <= 2 ? 0 : 1}>
+              <Text bold={false} color="text" wrap="truncate-end">{afterPath}</Text>
+            </Box>
+          )}
+        </Box>
+      )
+    }
+    if (cut === -1 && trimmed === filePath) {
+      return (
+        <Box flexWrap="nowrap" {...headerTooltip}>
+          <Box
+            onClick={(event: ClickEvent) => {
+              event.stopImmediatePropagation()
+              onOpenFile(filePath)
+            }}
+          >
+            <Text underline wrap="truncate-end">{filePath}</Text>
+          </Box>
+        </Box>
+      )
+    }
+  }
   return (
     <Box flexWrap="nowrap" {...headerTooltip}>
       <Text bold color={nameColor} wrap="truncate-end">
@@ -1038,6 +1092,7 @@ export function AssistantToolUseMessage({
   smoothReveal = false,
   fresh = false,
   revealVersion,
+  revealOwner,
   sourceFolded = false,
   fullscreen = false,
 }: Props): React.ReactNode {
@@ -1050,6 +1105,9 @@ export function AssistantToolUseMessage({
   useRevealVersion(revealVersion === undefined)
   // Per-root keyspace: a recompose can render this card under a new root.
   const revealScope = useRevealScope()
+  // Direct renders reuse the first tool object's token across updates. Keep
+  // only its token so folded args/results can be collected while mounted.
+  const owner = React.useMemo(() => revealOwner ?? transcriptRowIdentity(tool), [revealOwner, tool.callId])
   const isRunning = tool.status === 'running'
   const isError = tool.status === 'error'
   const sendMessage = sendMessageCardOf(tool)
@@ -1263,13 +1321,15 @@ export function AssistantToolUseMessage({
   // paint complete. `snapReveal` on every non-revealable render retires a
   // cursor the moment its card stops qualifying (result arrived, user
   // expanded) — idempotent, safe during render.
-  const revealKey = scopeRevealKey(revealScope, `tool:${tool.callId}`)
   const revealable = smoothReveal && !isError && isRunning && view !== undefined &&
     tool.resultView === undefined && !verbose && !isExpanded && fresh
-  if (!revealable) snapReveal(revealKey)
-  const revealedLineCount = revealable
-    ? revealLinesOf(revealKey, rendered.length, { enabled: true, active: true })
-    : rendered.length
+  let revealedLineCount = rendered.length
+  if (revealable) {
+    revealedLineCount = revealLinesOf(scopeRevealKey(revealScope, owner), rendered.length, { enabled: true, active: true })
+  } else {
+    const key = findRevealKey(revealScope, owner)
+    if (key !== undefined) snapReveal(key)
+  }
   const revealedLines: BodyLine[] =
     revealedLineCount >= rendered.length ? rendered : rendered.slice(0, revealedLineCount)
   // Live output rides OUTSIDE the line cap and the smooth reveal: it is the
@@ -1367,7 +1427,7 @@ export function AssistantToolUseMessage({
               maxRows={DIFF_BODY_MAX_LINES}
               verbose={verbose}
               toolBackground={ordinaryToolBackground}
-              reveal={revealable ? { key: `${revealKey}:split` } : undefined}
+              reveal={revealable ? { key: scopeRevealKey(revealScope, owner, 'split') } : undefined}
             />
           </Box>
         ) : (

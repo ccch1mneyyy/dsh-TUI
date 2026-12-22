@@ -20,12 +20,13 @@
  *   detach and release the hub. Idempotent.
  */
 import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
 import type { AgentEvent, AgentEventMeta } from '../../../agent/events.js'
 import type { AgentSessionRef } from '../../../agent/refs.js'
 import type { AgentInput, AgentSession, AgentSessionStatus, CancelCause, SubmitPlacement } from '../../../agent/session.js'
 import { codexText, installCodexLocale } from '../text.js'
 import { CODEX_BACKEND_ID, codexVersionDrift, compareCodexVersions, MIN_CODEX_BEFORE_TURN_FORK_VERSION, parseCodexVersion, VALIDATED_CODEX_VERSIONS } from '../contract.js'
-import { CODEX_MODE_PARAMS, DEFAULT_CODEX_MODE, isCodexModeId, modeIdOf } from '../modes.js'
+import { DEFAULT_CODEX_MODE, isCodexModeId, modeIdOf } from '../modes.js'
 import { arr, errorText, num, rec, str, text, type Rec } from '../narrow.js'
 import { CLIENT, NOTIFY } from '../protocol/index.js'
 import { REAL_CLOCK, rpcCode, RPC_ERROR } from '../rpc/client.js'
@@ -36,9 +37,11 @@ import { warningNotice } from '../translate/notices.js'
 import { rateLimitOf } from '../translate/usage.js'
 import { resolveCodexStartOptions } from '../prefs.js'
 import { createCodexAuthCapability } from '../auth/status.js'
+import { codexHomeDir } from '../detect.js'
 import { createApprovalBridge } from './approvals.js'
 import { createAsyncQuestions } from './async-questions.js'
 import { createCodexControls } from './controls.js'
+import { createCodexInventory } from './inventory.js'
 import { createCodexCommands } from './commands.js'
 import { createPlanReview, PLAN_IMPLEMENTATION_PROMPT } from './plan-review.js'
 import { PLAN_CLEAR_CONTEXT_PREFIX } from './prompts.js'
@@ -59,7 +62,7 @@ type Listener = (batch: readonly AgentEvent[], meta: AgentEventMeta) => void
 const DEFAULT_FORCE_SETTLE_MS = 15_000
 
 /** The thread facts of a `thread/start` / `thread/resume` answer. */
-export function openedThread(response: Rec, fallbackCwd: string): OpenedThread {
+export function openedThread(response: Rec, fallbackCwd: string, sandboxAvailable?: boolean): OpenedThread {
   const thread = rec(response.thread) ?? {}
   const effort = response.reasoningEffort === null ? null : str(response.reasoningEffort) ?? null
   const name = text(thread.name)
@@ -69,8 +72,8 @@ export function openedThread(response: Rec, fallbackCwd: string): OpenedThread {
     model: str(response.model) ?? str(thread.model) ?? '',
     provider: str(response.modelProvider) ?? str(thread.modelProvider) ?? '',
     effort,
-    modeId: rec(response.collaborationMode)?.mode === 'plan' ? 'plan' : modeIdOf(response.approvalPolicy, response.sandbox),
-    permissionMode: modeIdOf(response.approvalPolicy, response.sandbox),
+    modeId: rec(response.collaborationMode)?.mode === 'plan' ? 'plan' : modeIdOf(response.approvalPolicy, response.sandbox, sandboxAvailable),
+    permissionMode: modeIdOf(response.approvalPolicy, response.sandbox, sandboxAvailable),
     approvalPolicy: response.approvalPolicy,
     sandboxPolicy: response.sandboxPolicy ?? response.sandbox,
     collaborationMode: rec(response.collaborationMode),
@@ -97,10 +100,14 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   // the documented `zh` fallback.
   if (deps.host.locale !== undefined) installCodexLocale(deps.host.locale)
   const { hub } = deps
+  const codexHome = deps.codexHome ?? resolve(deps.cwd, str(hub.info?.codexHome) || codexHomeDir())
   const clock = deps.clock ?? REAL_CLOCK
   const debug = deps.host.debug
+  const channelModels = deps.channelModels ?? {}
+  const actualModel = (id: string): string => Object.hasOwn(channelModels, id) ? channelModels[id] : id
   const prefs = deps.prefs.read()
-  const startOverrides = resolveCodexStartOptions(prefs, deps.config)
+  const startPrefs = prefs.model === undefined ? prefs : { ...prefs, model: actualModel(prefs.model) }
+  const startOverrides = resolveCodexStartOptions(startPrefs, deps.config, deps.host.sandboxAvailable, deps.host.mcpServers)
 
   // Traffic for a resumed thread can arrive before the resume answers; it is
   // held until the replay fixed the numbering.
@@ -137,7 +144,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     deps.release()
     throw new Error(openFailureText(error, deps.target.kind === 'resume' ? deps.target.sessionId : undefined), { cause: error })
   }
-  const opened = openedThread(response, deps.cwd)
+  const opened = openedThread(response, deps.cwd, deps.host.sandboxAvailable)
   if (opened.threadId === '') {
     detach?.()
     deps.release()
@@ -149,19 +156,21 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   const settings: SettingsSnapshot = { model: opened.model, effort: opened.effort, modeId: opened.modeId, permissionMode: opened.permissionMode, approvalPolicy: opened.approvalPolicy, sandboxPolicy: opened.sandboxPolicy, collaborationMode: opened.collaborationMode }
   /** What a resubscribe sends: the same overrides the open sent, as they
    *  stand now (the mode and model the session runs). */
-  const resumeOverrides = (): Rec => ({
-    ...(isCodexModeId(settings.permissionMode) ? CODEX_MODE_PARAMS[settings.permissionMode] : {}),
-    ...(settings.effort === null ? {} : { config: { model_reasoning_effort: settings.effort } }),
+  const resumeOverrides = (): Rec => resolveCodexStartOptions({
+    ...(isCodexModeId(settings.permissionMode) ? { mode: settings.permissionMode } : {}),
+    ...(settings.effort === null ? {} : { effort: settings.effort }),
     ...(settings.model === '' ? {} : { model: settings.model }),
-  })
+  }, undefined, deps.host.sandboxAvailable, deps.host.mcpServers)
   // The replay fixes the numbering before any live event (resume only).
   const historyResponse = deps.target.kind === 'resume' ? response : { initialTurnsPage: { data: [], nextCursor: null } }
   let history = createCodexTranscriptHistory({ hub, get threadId() { return threadId }, cwd: opened.cwd, response: historyResponse, ctx, notice: event => emit([event]) })
   let replayHistory: readonly AgentEvent[] | undefined = history.takeInitial()
-  let live = createLiveTranslator(ctx, settings)
+  let live = createLiveTranslator(ctx, settings, deps.host.sandboxAvailable)
 
   const listeners = new Set<Listener>()
   const backlog: [readonly AgentEvent[], AgentEventMeta][] = []
+  const deliveries: [readonly AgentEvent[], AgentEventMeta, readonly Listener[]][] = []
+  let delivering = false
   let status: AgentSessionStatus = opened.running ? 'running' : 'idle'
   let disposing = false
   let disposePromise: Promise<void> | undefined
@@ -198,6 +207,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   let lastDiff: string | undefined
   let lastPlan: string | undefined
   let bubblewrapWarned = deps.doctor?.bubblewrapMissing === true
+  const usesSandbox = (): boolean => settings.sandboxPolicy !== 'danger-full-access' && rec(settings.sandboxPolicy)?.type !== 'dangerFullAccess'
 
   const emit = (events: readonly AgentEvent[], wake: AgentEventMeta['wake'] = 'sync', duringDispose = false): void => {
     if ((disposing && !duringDispose) || events.length === 0) return
@@ -209,13 +219,21 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       backlog.push([events, meta])
       return
     }
-    for (const listener of [...listeners]) {
-      try {
-        listener(events, meta)
-      } catch (error) {
-        debug(`codex: listener failed (${errorText(error)})`)
+    // Reentrant cancellation waits until every recipient saw the current batch.
+    deliveries.push([events, meta, [...listeners]])
+    if (delivering) return
+    delivering = true
+    for (const [next, nextMeta, recipients] of deliveries) {
+      for (const listener of recipients) {
+        try {
+          listener(next, nextMeta)
+        } catch (error) {
+          debug(`codex: listener failed (${errorText(error)})`)
+        }
       }
     }
+    deliveries.length = 0
+    delivering = false
   }
 
   const input = createInputQueue({
@@ -226,6 +244,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     overrides: () => controls.turnOverrides(),
     startFailed: (error, overrides) => controls.turnFailed(error, overrides),
     closed: () => disposing || permanentlyLost,
+    ended: turnId => seenTurns.get(turnId)?.ended === true,
     forceClose: (turnId, reviewTurnId) => {
       output.flush()
       asyncQuestions.withdraw()
@@ -265,11 +284,11 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     if (!result.accepted) throw new Error(result.reason ?? codexText('codex-turn-start-failed', { err: '' }))
   }
   const controls = createCodexControls({
-    hub, prefs: deps.prefs, ctx, settings, cwd: opened.cwd,
+    hub, prefs: deps.prefs, ctx, settings, cwd: opened.cwd, sandboxAvailable: deps.host.sandboxAvailable,
     threadId: () => threadId, busy: () => input.busy(), emit, submitText, debug,
     ...(deps.auth === undefined ? {} : { account: () => deps.auth!.account() }),
-    mappedModels: () => Object.entries(deps.channels?.active()?.models ?? {}).map(([id, actual]) => ({ id, label: actual })),
-    actualModel: id => deps.channels?.active()?.models?.[id] ?? id,
+    mappedModels: () => Object.entries(channelModels).map(([id, actual]) => ({ id, label: actual })),
+    actualModel,
   })
   const sideQueries = createCodexSideQuery({ hub, settings, cwd: opened.cwd, clock, threadId: () => threadId, closed: () => disposing || permanentlyLost, debug })
   const noteReviewStarted = (id: string): void => {
@@ -277,8 +296,9 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     // late review/start answer; neither may reopen the input wait gate.
     if (seenTurns.get(id)?.ended !== true) input.onReviewStarted(id)
   }
+  const accountUsage = deps.auth?.source !== 'channel'
   const commands = createCodexCommands({
-    hub, ctx, cwd: opened.cwd, threadId: () => threadId, busy: () => input.busy(), emit,
+    hub, ctx, cwd: opened.cwd, accountUsage, threadId: () => threadId, busy: () => input.busy(), emit,
     lastDiff: () => lastDiff, planSupported: () => controls.planSupported,
     setPlan: () => controls.capabilities.modes!.set('plan'),
     exitPlan: async () => {
@@ -306,6 +326,15 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
   })
   const authBridge = deps.auth === undefined ? undefined : createCodexAuthCapability(deps.auth, events => emit(events, 'sync', true))
   const offAuth = deps.auth?.subscribe(notice => emit([{ type: 'notice', ...notice }]))
+  // Resumed threads may keep an older provider route, so only a new OpenAI
+  // thread asks. Inputs sent while one answer is pending share it and keep
+  // their order.
+  let loginCheck: Promise<boolean> | undefined
+  const loginRequired = (): Promise<boolean> => {
+    if (deps.auth === undefined || deps.target.kind !== 'create' || opened.provider !== 'openai') return Promise.resolve(false)
+    loginCheck ??= deps.auth.requiresLogin(opened.cwd).finally(() => { loginCheck = undefined })
+    return loginCheck
+  }
 
   function deliver(events: readonly AgentEvent[], wake: AgentEventMeta['wake']): void {
     const batch: AgentEvent[] = []
@@ -334,7 +363,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
 
   async function clearContext(plan: string): Promise<void> {
     const response = rec(await hub.call(CLIENT.threadStart, { cwd: opened.cwd, ...resumeOverrides() })) ?? {}
-    const next = openedThread(response, opened.cwd)
+    const next = openedThread(response, opened.cwd, deps.host.sandboxAvailable)
     if (next.threadId === '') throw new Error(codexText('codex-open-failed', { err: 'no thread id' }))
     const previous = threadId
     approvals.withdrawAll()
@@ -370,7 +399,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     replayHistory = []
     settings.collaborationMode = rec(next.collaborationMode)
     settings.modeId = next.permissionMode
-    live = createLiveTranslator(ctx, settings)
+    live = createLiveTranslator(ctx, settings, deps.host.sandboxAvailable)
     detach = hub.attach(threadId, sink!)
     deps.prefs.write({ lastSession: threadId })
     deps.prefs.touch(threadId)
@@ -384,7 +413,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     diagnostic(entry): void {
       if (entry.kind === 'stderr' && /bubblewrap/iu.test(entry.message)) {
         bubblewrapWarned = true
-        if (process.platform === 'linux' && settings.permissionMode !== 'full-access') emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
+        if (process.platform === 'linux' && usesSandbox()) emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
       }
     },
     notification(method: string, params: Rec): void {
@@ -480,6 +509,8 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       connected = false
       rejoining = !permanent
       reconnectHeld.length = 0
+      // Deliver received task output before invalidating this connection's cache.
+      tasks.flushOutput()
       tasks.reset()
       sideQueries.reset()
       permanentlyLost = permanent
@@ -609,6 +640,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
     commands.note(method)
     controls.note(method, params)
     if (method === NOTIFY.accountRateLimitsUpdated) {
+      if (!accountUsage) return
       const { view, reached } = rateLimitOf(params)
       const events: AgentEvent[] = []
       if (view !== undefined) events.push({ type: 'rate-limit', info: view })
@@ -620,7 +652,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       const summary = str(params.summary) ?? str(params.message) ?? ''
       if (method === NOTIFY.configWarning && /bubblewrap/iu.test(summary)) {
         bubblewrapWarned = true
-        if (process.platform === 'linux' && settings.permissionMode !== 'full-access') emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
+        if (process.platform === 'linux' && usesSandbox()) emit([{ type: 'notice', level: 'warning', key: 'codex-bwrap', text: codexText('codex-bwrap-warning') }])
         return
       }
       const notice = warningNotice(method, params)
@@ -663,6 +695,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       return status
     },
     capabilities: {
+      inventory: createCodexInventory({ hub, cwd: opened.cwd, codexHome, threadId: () => threadId }),
       native: {},
       ...controls.capabilities,
       commands: commands.capability,
@@ -753,7 +786,7 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
           codexText('codex-doctor-thread', { id: threadId, provider: opened.provider === '' ? codexText('doctor-unknown') : opened.provider, model: settings.model === '' ? codexText('doctor-unknown') : settings.model }),
           codexText('codex-doctor-mode', { mode: settings.modeId }),
           ...(connected ? [] : [codexText('codex-connection-lost')]),
-          ...((bubblewrapWarned || hub.bubblewrapMissing || deps.doctor?.bubblewrapMissing === true) && process.platform === 'linux' ? [codexText('codex-doctor-bubblewrap')] : []),
+          ...((bubblewrapWarned || hub.bubblewrapMissing || deps.doctor?.bubblewrapMissing === true) && process.platform === 'linux' && usesSandbox() ? [codexText('codex-doctor-bubblewrap')] : []),
         ],
       },
     },
@@ -776,7 +809,11 @@ export async function openCodexSession(deps: CodexSessionDeps): Promise<AgentSes
       if (disposing) return Promise.reject(new Error(codexText('codex-session-closed')))
       if (permanentlyLost) return Promise.reject(new Error(codexText('codex-connection-failed', { err: '' })))
       planReview.withdraw()
-      return commands.submit(next, placement).then(result => result ?? input.submit(next, placement))
+      return commands.submit(next, placement).then(async result => {
+        if (result !== undefined) return result
+        if (await loginRequired()) return { accepted: false, dropped: true, reason: codexText('codex-auth-login-needed') }
+        return input.submit(next, placement)
+      })
     },
     async cancel(cause: CancelCause) {
       if (disposing) return { stillQueued: [], outcome: 'unknown' }

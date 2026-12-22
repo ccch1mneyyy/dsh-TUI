@@ -84,7 +84,9 @@ class FakeStdin extends PassThrough {
 }
 
 const COLS = 80
-const ROWS = 14
+// 注册表含 dsh / 5 个 ACP 预设 / claude / codex 共 8 项（每项 2 行 + 框架行 + useOverlayListRows 留白），
+// 主画布需 ≥ 32 行才能让 dsh 与 claude 同屏可见并一起校验。
+const ROWS = 32
 
 /** 该行第一个非空格字符的单元格（前缀的两格标记/缩进不参与定位）。 */
 function firstGlyphCell(term: InstanceType<typeof XTerm>, row: number, columns: number) {
@@ -124,6 +126,7 @@ async function mountPicker(options: {
   focusIndex: number
   pinned?: boolean
   pick?: boolean
+  manage?: boolean
   columns?: number
   rows?: number
 }) {
@@ -132,6 +135,7 @@ async function mountPicker(options: {
   const term = new XTerm({ cols: columns, rows, scrollback: 0, allowProposedApi: true })
   const input = new FakeStdin()
   const picked: number[] = []
+  let managed = 0
   const app = await render(
     <AlternateScreen mouseTracking={true}>
       <RawMode />
@@ -140,6 +144,7 @@ async function mountPicker(options: {
         focusIndex={options.focusIndex}
         pinned={options.pinned}
         onPick={options.pick === true ? (index: number) => { picked.push(index) } : undefined}
+        onManageCustomAcp={options.manage === true ? () => { managed += 1 } : undefined}
       />
     </AlternateScreen>,
     {
@@ -181,7 +186,7 @@ async function mountPicker(options: {
     input.write('\u001b[<35;' + at.col + ';' + at.row + 'M')
     await sleep(120) // 固定窗:探针 hover 反馈是「有则变、无则不变」——不可点时必须等一个观察窗再断言零变化
   }
-  return { term, input, picked, lines, rowOf, click, hover, close: () => app.unmount() }
+  return { term, input, picked, managed: () => managed, lines, rowOf, click, hover, close: () => app.unmount() }
 }
 
 const PROBING = buildKernelCatalog({ entries: KERNEL_ENTRIES, current: 'dsh', dshVersion: '0.2.0-rc.2' })
@@ -324,6 +329,48 @@ const POINTER = '\u276f'
     'before=' + before + ' after=' + bgDefault())
   check('18 onPick 缺席：点击不产生任何回调', inert.picked.length === 0, JSON.stringify(inert.picked))
   inert.close()
+}
+
+// ── 7. 就绪 / 未登录状态徽章、聚焦详情与管理自定义 ACP 入口 ─────────────────
+{
+  const acpIndex = KERNEL_ENTRIES.findIndex(entry => entry.id === 'acp-agy')
+  const openCodeIndex = KERNEL_ENTRIES.findIndex(entry => entry.id === 'acp-opencode')
+  const acpStates = buildKernelCatalog({
+    entries: KERNEL_ENTRIES,
+    current: 'dsh',
+    dshVersion: '0.2.0-rc.2',
+    statuses: {
+      'acp-agy': { installed: true, auth: 'missing', loginInSession: true, version: '0.9.1' },
+      'acp-opencode': { installed: false, hint: 'Install OpenCode: npm i -g opencode-ai' },
+      claude: { installed: true, auth: 'ok', version: '2.1.0' },
+    },
+  })
+  const picker = await mountPicker({ options: acpStates, focusIndex: acpIndex, pick: true, manage: true, rows: 34 })
+  const screen = picker.lines().join('\n')
+  check('19 行内清晰区分「已就绪」与「未登录（启动后 /login）」状态',
+    screen.includes(t('kernel-status-ready')) && screen.includes(t('kernel-status-needs-login')), screen)
+  check('20 聚焦 ACP 项时底部展示 ACP 能力边界摘要',
+    screen.includes(t('kernel-acp-capability-hint').slice(0, 12)), screen)
+  check('21 接入 onManageCustomAcp 时展示管理入口与 m 提示',
+    screen.includes(t('kernel-manage-custom-acp')) && screen.includes(t('kernel-picker-hint-manage')), screen)
+  const manageRow = picker.rowOf(t('kernel-manage-custom-acp'))
+  check('22 底部管理自定义 ACP 动作行在视口内可见', manageRow >= 0, `manageRow=${manageRow}`)
+  if (manageRow >= 0) {
+    const line = picker.lines()[manageRow]!
+    const label = t('kernel-manage-custom-acp')
+    const col = stringWidth(line.slice(0, line.indexOf(label))) + 1
+    const seq = `\u001b[<0;${col};${manageRow + 1}`
+    picker.input.write(seq + 'M')
+    picker.input.write(seq + 'm')
+    check('22b 点击管理入口确实调用 onManageCustomAcp', await settled(() => picker.managed() === 1))
+  }
+  picker.close()
+
+  const missingPicker = await mountPicker({ options: acpStates, focusIndex: openCodeIndex, pick: true, rows: 34 })
+  const missingScreen = missingPicker.lines().join('\n')
+  check('23 聚焦未安装项时底部展示简洁安装指引',
+    missingScreen.includes('npm i -g opencode-ai'), missingScreen)
+  missingPicker.close()
 }
 
 if (failures === 0) console.log('\nverify-kernel-picker: all passed')

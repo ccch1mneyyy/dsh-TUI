@@ -91,6 +91,29 @@ function check(name, ok, extra = '') {
   check('undefined config falls back to the default cycle', empty.modes.length === 3 && empty.modes[0].id === 'default')
 }
 
+// ---- runtime ids and stock presentation -----------------------------------
+{
+  const { permissionPresetSnapshotFromService } = await import('../lib/types/dsh-adapter/channel/permissions.js')
+  const { permissionPresetKeys, permissionPresetLabel, permissionPresetDescription } = await import('../lib/types/permissionPresetLabels.js')
+  const entry = { value: 'read-only', name: 'Team policy', description: 'Deployment policy description' }
+  for (const [name, resolve] of [
+    ['stock', () => ({ sandbox: 'read-only', approval: 'ask' })],
+    ['different sandbox', () => ({ sandbox: 'workspace-write', approval: 'ask' })],
+    ['different approval', () => ({ sandbox: 'read-only', approval: 'never' })],
+    ['missing resolver', undefined],
+    ['unavailable resolver', () => { throw new Error('not ready') }],
+  ]) {
+    const service = { names: [entry.value], optionOf: () => entry, current: () => entry.value, resolve }
+    const snapshot = permissionPresetSnapshotFromService(service, {})
+    const choices = [snapshot.options[0], snapshot.current]
+    check(name + ': picker and current keep the appropriate label and description', choices.every(option =>
+      option !== undefined && (name === 'stock'
+        ? permissionPresetKeys(option)?.label === 'permission-preset-readonly'
+        : permissionPresetKeys(option) === undefined
+          && permissionPresetLabel(option) === entry.name && permissionPresetDescription(option) === entry.description)))
+  }
+}
+
 if (failed > 0) {
   console.error(`permission-roster verification failed: ${failed}`)
   process.exitCode = 1

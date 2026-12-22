@@ -7,6 +7,7 @@
  *
  * Run: node --import tsx/esm scripts/verify-backend-chat.tsx
  */
+import './lib/fake-home.mjs' // must stay first: DATA_DIR resolves at import time
 process.env.FORCE_COLOR = '3'
 
 const [{ Writable, PassThrough }, React, { Terminal: XTerm }, ui, { Chat }, { QuestionStore }, { ApprovalStore }, { createChannel }, { setLang, t }, { default: instances }, { findText, settled, sleep, viewportLines }, { kernelEntriesOf }, { listBackends }] =
@@ -946,7 +947,7 @@ for (const route of ['missing', 'ready', 'failed'] as const) {
     stdin.write('\r')
     check('B-1: the wizard is built from THAT row\'s recipe — its version and its target, not a host constant',
       await settled(() => screen().includes(t('sdk-install-title')) && screen().includes(INSTALL_VERSION) && screen().includes(INSTALL_DIR)
-        && !screen().includes('0.3.287')) && asked.join() === 'claude', `${asked.join()} | ${screen()}`)
+        && !screen().includes('0.3.346')) && asked.join() === 'claude', `${asked.join()} | ${screen()}`)
   } finally {
     instance.unmount()
     channel.releaseContributions()
