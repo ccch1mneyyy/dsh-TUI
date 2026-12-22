@@ -277,11 +277,11 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      # deepseek-ai/deepseek-harness tag dsh-v0.3.0-rc.2
+      # deepseek-ai/deepseek-harness tag dsh-v0.3.0-rc.4
       - uses: actions/checkout@v7
         with:
           repository: deepseek-ai/deepseek-harness
-          ref: 3c8592f5417a5cb74e52832ac656260f3a3b58ee
+          ref: 22a53e17f6b4c38096bfa655da76c46f2f9887b3
           path: .upstream/deepseek-harness
           fetch-depth: 1
           persist-credentials: false

@@ -2,7 +2,7 @@
  * Upstream compatibility contract.
  *
  * The TUI is validated against a set of upstream prerelease lines — the
- * current primary (0.3.0-rc.2) plus older lines kept in backward
+ * current primary (0.3.0-rc.4) plus older lines kept in backward
  * compatibility across the 0.3.0 prereleases, 0.2.2, 0.2.1, 0.2.0, 0.1.7, 0.1.5, 0.1.3, 0.1.2,
  * 0.1.1 and 0.1.0 release families.
  * Every official package this adapter touches is blessed here; anything
@@ -19,11 +19,11 @@ import { fileURLToPath } from 'node:url'
 import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES } from './host-contract.js'
 
 /** Primary validated upstream line (newest). */
-export const UPSTREAM_VALIDATED_VERSION = '0.3.0-rc.2'
+export const UPSTREAM_VALIDATED_VERSION = '0.3.0-rc.4'
 
 /**
  * Node range the primary line's host CLI requires: mirrors `engines.node` of
- * `@deepseek-ai/dsh@0.3.0-rc.2`, which refuses to start outside it. Move
+ * `@deepseek-ai/dsh@0.3.0-rc.4`, which refuses to start outside it. Move
  * it with {@link UPSTREAM_VALIDATED_VERSION}.
  */
 export const UPSTREAM_VALIDATED_NODE_RANGE = '^24.22.3 || >=26.13.1'
@@ -78,7 +78,20 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
 /**
  * Explicitly supported upstream prerelease lines, oldest first.
  *
- * 0.3.0-rc.2 = primary continuous-CI line (the second 0.3.0 release
+ * 0.3.0-rc.4 = primary continuous-CI line (a single backport on top of
+ * rc.3: bash `description` becomes optional at execution time while the
+ * model-facing schema still requires it, and the web client's terminal
+ * card model handles description-less calls via recorded cwd; the TUI's
+ * own terminal card already treats description as optional, so no
+ * adapter change beyond the line);
+ * 0.3.0-rc.3 = previous 0.3.0 prerelease (user-questions gains the
+ * Host-side `timeoutMs` request union and the `QuestionDeadline`
+ * mechanism (`QuestionTimeoutEvent`/`QuestionTimeoutId`), whose expiry
+ * rides the provider's abort signal, so the TUI's answerer seam needs
+ * no change; `tool-registry-native` adds an optional `Config.allow`;
+ * `cordis-host-runner`'s api-catalog changes; the vendor release moves
+ * to cordis 4.2.1, schemastery 3.20.1, cosmokit 1.10.1);
+ * 0.3.0-rc.2 = previous 0.3.0 prerelease (the second 0.3.0 release
  * candidate: Computer use moves from the retired `dsh-cua-bundle` into the
  * built-in `ui-cua` profile setting and `app-boot` migrates selected profiles
  * at load; `agent-loop` ignores the deprecated `agents` config, warning only
@@ -162,6 +175,8 @@ export const UPSTREAM_VALIDATED_VERSIONS = [
   '0.3.0-alpha.1',
   '0.3.0-rc.1',
   '0.3.0-rc.2',
+  '0.3.0-rc.3',
+  '0.3.0-rc.4',
 ] as const
 
 /**
