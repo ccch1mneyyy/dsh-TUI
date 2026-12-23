@@ -42,6 +42,7 @@ type KeySummary = {
   super?: boolean
   seq?: string
   isPasted?: boolean
+  isRepeat?: boolean
 }
 
 function summarize(keys: ParsedInput[]): KeySummary[] {
@@ -56,6 +57,7 @@ function summarize(keys: ParsedInput[]): KeySummary[] {
           super: k.super,
           seq: k.sequence,
           isPasted: k.isPasted,
+          ...(k.isRepeat === true ? { isRepeat: true } : {}),
         }
       : { kind: k.kind },
   )
@@ -287,9 +289,37 @@ check('dedicated Insert (ENHANCED_KEY, Uc=0) stays insert', new Feeder().feed(`$
 
 check('Rc=3 expands to three events', new Feeder().feed(`${CSI}88;45;120;1;32;3_`), [
   wchar('x'),
-  wchar('x'),
-  wchar('x'),
+  wchar('x', { isRepeat: true }),
+  wchar('x', { isRepeat: true }),
 ])
+{
+  const down = (vk: number, sc: number, kd: number, rc = 1) => `${CSI}${vk};${sc};0;${kd};0;${rc}_`
+  const feed = (state: KeyParseState, chunk: string): [ParsedInput[], KeyParseState] =>
+    parseMultipleKeypresses(state, chunk)
+  let state: KeyParseState = {
+    ...INITIAL_STATE,
+    win32Capable: true,
+    win32InputMode: true,
+  }
+  let keys: ParsedInput[]
+  ;[keys, state] = feed(state, down(39, 77, 1))
+  checkBoolean('first win32 keydown is a fresh press',
+    keys[0]?.kind === 'key' && keys[0].name === 'right' && keys[0].isRepeat === false,
+    true)
+  ;[keys, state] = feed(state, down(39, 77, 1))
+  checkBoolean('repeat keydown record is marked repeat',
+    keys[0]?.kind === 'key' && keys[0].name === 'right' && keys[0].isRepeat === true,
+    true)
+  ;[keys, state] = feed(state, down(39, 77, 0))
+  check('keyup clears win32 held state and is swallowed', summarize(keys), [])
+  ;[keys, state] = feed(state, down(39, 77, 1))
+  checkBoolean('a new keydown after keyup is fresh again',
+    keys[0]?.kind === 'key' && keys[0].isRepeat === false,
+    true)
+  ;[keys] = feed(state, down(39, 77, 0))
+  check('keyup is still swallowed after the second press', summarize(keys), [])
+  checkBoolean('fresh state does not leak into INITIAL_STATE', INITIAL_STATE.win32HeldKeys === undefined, true)
+}
 check('IME-composed CJK arrives via Uc', new Feeder().feed(`${CSI}65;30;20320;1;32;1_`), [
   wchar('你'),
 ])

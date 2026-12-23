@@ -654,7 +654,7 @@ export default class App extends PureComponent<Props, State> {
 				// attach modifiers to Enter (microsoft/terminal#530), so
 				// Shift+Enter is only visible as a win32 INPUT_RECORD
 				// (issue #147). Elsewhere, write both the kitty stack push
-				// (CSI >1u) and xterm modifyOtherKeys level 2 (CSI >4;2m) —
+				// (CSI >3u) and xterm modifyOtherKeys level 2 (CSI >4;2m) —
 				// terminals honor whichever they implement (tmux only accepts
 				// the latter).
 				if (supportsWin32InputMode()) {
@@ -993,6 +993,9 @@ function processKeysInBatch(
 		}
 		if (sequence === FOCUS_OUT) {
 			app.handleTerminalFocus(false);
+			// Focus loss swallows held-key releases; clear win32 held-key
+			// tracking so the next press is a fresh press, not a phantom repeat.
+			app.keyParseState = { ...app.keyParseState, win32HeldKeys: undefined };
 			// Gesture latch: focus loss means no release event is coming for
 			// a held button (released outside the window or swallowed by the
 			// OS) — clear the held-button set so the health probe may write

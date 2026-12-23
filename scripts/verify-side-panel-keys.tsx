@@ -263,6 +263,85 @@ async function press(session: Session, bytes: string, expectState: string): Prom
   await s.close()
 }
 
+// --- g. auto-repeat never cycles panels; fresh presses still do ------------
+{
+  const s = await openSession(120)
+  await press(s, '\x02', 'split=1 focus=panel zoom=0 active=todo chat=81')
+  // Kitty event types: explicit press switches once; repeat swallowed even
+  // after the page changed.
+  s.stdin.write('\x1b[1;1:1C')
+  check('g: Kitty fresh arrow press switches one panel', await settled(() => s.state().includes('active=jobs')), s.state())
+  s.stdin.write('\x1b[1;1:2C')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  check('g: Kitty arrow repeat does not switch again', s.state().includes('active=jobs'), s.state())
+  s.stdin.write('\x1b[1;1:3C')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  s.stdin.write('\x1b[1;1:1C')
+  check('g: fresh press after release switches immediately',
+    await settled(() => s.state().includes('active=agents')), s.state())
+  s.stdin.write('\x1b[1;1:2C\x1b[1;1:2C')
+  await new Promise(resolve => setTimeout(resolve, 150))
+  check('g: trailing repeats after a fresh switch stay put', s.state().includes('active=agents'), s.state())
+  await s.close()
+}
+{
+  // A repeat that follows a host switch must be swallowed before the newly
+  // active panel can react to it.
+  const s = await openSession(120)
+  await press(s, '\x02', 'split=1 focus=panel zoom=0 active=todo chat=81')
+  let newPanelArrows = 0
+  const dispose = exposedRuntime!.registerInput('jobs', (_input, key) => {
+    if (key.rightArrow === true) { newPanelArrows += 1; return true }
+    return false
+  }, true)
+  s.stdin.write('\x1b[1;1:1C')
+  await settled(() => s.state().includes('active=jobs'))
+  s.stdin.write('\x1b[1;1:2C')
+  await new Promise(resolve => setTimeout(resolve, 120))
+  check('g: held-key repeat is swallowed before the new panel',
+    s.state().includes('active=jobs') && newPanelArrows === 0,
+    s.state() + ' arrows=' + newPanelArrows)
+  dispose()
+  await s.close()
+}
+{
+  // Legacy terminals without event types use the host fallback: a same-tick
+  // burst cycles once; a later same-key press is confirmed then cycles once.
+  const s = await openSession(120)
+  await press(s, '\x02', 'split=1 focus=panel zoom=0 active=todo chat=81')
+  const handled = [
+    exposedHandleKey?.('', { rightArrow: true }) ?? false,
+    exposedHandleKey?.('', { rightArrow: true }) ?? false,
+    exposedHandleKey?.('', { rightArrow: true }) ?? false,
+  ]
+  check('g: legacy arrow hold cycles exactly one panel',
+    await settled(() => s.state().includes('active=jobs')) && handled.every(Boolean),
+    s.state() + ' handled=' + JSON.stringify(handled))
+  const brackets = [
+    exposedHandleKey?.(']', {}) ?? false,
+    exposedHandleKey?.(']', {}) ?? false,
+    exposedHandleKey?.(']', {}) ?? false,
+  ]
+  check('g: legacy ] hold cycles exactly one panel',
+    await settled(() => s.state().includes('active=agents')) && brackets.every(Boolean),
+    s.state() + ' handled=' + JSON.stringify(brackets))
+  await new Promise(resolve => setTimeout(resolve, 250))
+  const deferred = exposedHandleKey?.(']', {}) ?? false
+  const beforeTimer = s.state().includes('active=agents')
+  check('g: ambiguous same-key press waits for confirmation',
+    deferred && beforeTimer && await settled(() => s.state().includes('active=info')),
+    s.state())
+  await new Promise(resolve => setTimeout(resolve, 200))
+  check('g: confirmed press cycles exactly once', s.state().includes('active=info'), s.state())
+  // Explicit fresh presses bypass the fallback timer and cycle every time,
+  // even when sent back-to-back.
+  exposedHandleKey?.('', { rightArrow: true, isRepeat: false })
+  exposedHandleKey?.('', { rightArrow: true, isRepeat: false })
+  check('g: rapid explicit fresh presses each switch one panel',
+    await settled(() => s.state().includes('active=workspace')), s.state())
+  await s.close()
+}
+
 // Text-editing handlers get modified keys first, only while the panel renders.
 {
   const s = await openSession(120)

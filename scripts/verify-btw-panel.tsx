@@ -1026,6 +1026,76 @@ for (const fullscreen of [true, false]) {
   await frame.app.unmount()
 }
 
+// ── P11f: 长按方向键只切一页；输入框长按仍移光标、到边停住 ─────────────
+{
+  const ask = scriptedAsk()
+  const channel = makePanelChannel(ask)
+  const frame = await mountPanel(105, 'todo,btw,agents', true, channel)
+  // Kitty event types: one fresh press switches todo -> btw.
+  frame.stdin.write('\x1b[1;1:1C')
+  await delay(300)
+  check('P11f1. fresh press switches one panel (btw composer visible)',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  frame.stdin.write('\x1b[1;1:2C\x1b[1;1:2C')
+  await delay(200)
+  check('P11f2. held-key repeats do not switch further',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  await keys(frame, ['\r', 'a', 'b', 'c', 'd'])
+  frame.stdin.write('\x1b[H')
+  await delay(200)
+  check('P11f3. composer draft ready with caret moved to start',
+    btwThreads.get('probe-session')?.draft === 'abcd', JSON.stringify(btwThreads.get('probe-session')?.draft))
+  frame.stdin.write('\x1b[1;1:1C' + '\x1b[1;1:2C'.repeat(4))
+  await delay(300)
+  check('P11f4. long-press in composer stays in btw',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  frame.stdin.write('X')
+  await delay(200)
+  check('P11f5. repeated arrows moved caret across the draft',
+    btwThreads.get('probe-session')?.draft === 'abcdX', JSON.stringify(btwThreads.get('probe-session')?.draft))
+  frame.stdin.write('\x1b[1;1:1C')
+  await delay(300)
+  check('P11f6. fresh press at caret edge switches one panel',
+    !frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  frame.stdin.write('\x1b[1;1:2C'.repeat(4))
+  await delay(250)
+  check('P11f7. repeats after the switch stay on the new panel',
+    !frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  frame.stdin.write('\x1b[1;1:1C\x1b[1;1:1C')
+  await delay(300)
+  check('P11f8. rapid fresh presses each switch one panel',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  await frame.app.unmount()
+}
+{
+  // Legacy terminals (no event types) use the host repeat fallback end to
+  // end: read-layer hold cycles once, composer hold still moves the caret.
+  const ask = scriptedAsk()
+  const channel = makePanelChannel(ask)
+  const frame = await mountPanel(105, 'todo,btw,agents', true, channel)
+  frame.stdin.write('\x1b[C'.repeat(3))
+  await delay(300)
+  check('P11g1. legacy burst switches one panel (btw composer visible)',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  await keys(frame, ['\r', 'a', 'b', 'c', 'd'])
+  frame.stdin.write('\x1b[H')
+  await delay(200)
+  frame.stdin.write('\x1b[C'.repeat(5))
+  await delay(300)
+  check('P11g2. legacy composer hold stays in btw',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  frame.stdin.write('X')
+  await delay(200)
+  check('P11g3. legacy composer hold moved caret to the edge',
+    btwThreads.get('probe-session')?.draft === 'abcdX', JSON.stringify(btwThreads.get('probe-session')?.draft))
+  await new Promise(resolve => setTimeout(resolve, 150))
+  frame.stdin.write('\x1b[C')
+  await delay(350)
+  check('P11g4. legacy fresh press at the edge still switches one panel',
+    !frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  await frame.app.unmount()
+}
+
 // ── P12: 点输入框 = 聚焦面板 + 进编辑层（一次点击，不要求先点非输入区）──
 {
   const ask = scriptedAsk()

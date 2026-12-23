@@ -24,6 +24,7 @@ type KeySummary = {
   meta?: boolean
   ctrl?: boolean
   super?: boolean
+  isRepeat?: boolean
   seq?: string
 }
 
@@ -38,6 +39,7 @@ function summarize(keys: ParsedInput[]): KeySummary[] {
           ctrl: k.ctrl,
           super: k.super,
           seq: k.sequence,
+          ...(k.isRepeat === undefined ? {} : { isRepeat: k.isRepeat }),
         }
       : { kind: k.kind },
   )
@@ -158,6 +160,37 @@ check(
 check('CSI-u numpad up with modifiers keeps its name', new Feeder().feed('\x1b[57419;2u'), [
   named('up', '\x1b[57419;2u', { shift: true }),
 ])
+
+// Kitty event types: explicit press/repeat, and release events are dropped
+// before dispatch so they can never duplicate a keypress or leak text.
+check('Kitty arrow press carries explicit press metadata', new Feeder().feed('\x1b[1;1:1C'), [
+  named('right', '\x1b[1;1:1C', { isRepeat: false }),
+])
+check('Kitty arrow repeat is marked repeat', new Feeder().feed('\x1b[1;1:2C'), [
+  named('right', '\x1b[1;1:2C', { isRepeat: true }),
+])
+check('Kitty arrow release is dropped', new Feeder().feed('\x1b[1;1:3C'), [])
+check('Kitty modified arrow repeat keeps modifiers and marks repeat', new Feeder().feed('\x1b[1;5:2D'), [
+  named('left', '\x1b[1;5:2D', { ctrl: true, isRepeat: true }),
+])
+check('Kitty tilde-key repeat is marked repeat', new Feeder().feed('\x1b[5;1:2~'), [
+  named('pageup', '\x1b[5;1:2~', { isRepeat: true }),
+])
+check('Kitty CSI-u press carries explicit press metadata', new Feeder().feed('\x1b[13;1:1u'), [
+  ret({ isRepeat: false }, '\x1b[13;1:1u'),
+])
+check('Kitty CSI-u repeat is marked repeat', new Feeder().feed('\x1b[13;1:2u'), [
+  ret({ isRepeat: true }, '\x1b[13;1:2u'),
+])
+check('Kitty CSI-u release is dropped', new Feeder().feed('\x1b[13;1:3u\x1b[99;5:3u'), [])
+check('Kitty release does not affect adjacent text', new Feeder().feed('a\x1b[1;1:3Cb'), [
+  char('a'), char('b'),
+])
+check(
+  'Kitty event-type subfield keeps text mapping intact',
+  new Feeder().feed('\x1b[97;5:2u'),
+  [named('a', '\x1b[97;5:2u', { ctrl: true, isRepeat: true })],
+)
 
 // The CSI-u text mapping turns a key name into `input`. Navigation names must
 // stay out of it: a handler that only checks part of the flag set (the agent

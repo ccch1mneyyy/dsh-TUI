@@ -15,7 +15,7 @@ const META_KEY_CODE_RE = /^(?:\x1b)([a-zA-Z0-9])$/
 // eslint-disable-next-line no-control-regex
 const FN_KEY_RE =
   // eslint-disable-next-line no-control-regex
-  /^(?:\x1b+)(O|N|\[|\[\[)(?:(\d+)(?:;(\d+))?([~^$])|(?:1;)?(\d+)?([a-zA-Z]))/
+  /^(?:\x1b+)(O|N|\[|\[\[)(?:(\d+)(?:;(\d+)(?::(\d+))?)?([~^$])|(?:1;)?(\d+)?(?::(\d+))?([a-zA-Z]))/
 
 // Complete CSI framing, including sequences outside our keyboard vocabulary.
 // Keep their identity so InputEvent's unknown-code guard suppresses protocol
@@ -23,11 +23,14 @@ const FN_KEY_RE =
 // eslint-disable-next-line no-control-regex
 const COMPLETE_CSI_RE = /^\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]$/
 
-// CSI u (kitty keyboard protocol): ESC [ codepoint [; modifier] u
-// Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers)
-// Modifier is optional - when absent, defaults to 1 (no modifiers)
+// CSI u (kitty keyboard protocol): ESC [ codepoint[:alternates]
+//   [; modifiers[:event-type] [; text]] u
+// Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers),
+// ESC[13;1:2u = repeat Enter, ESC[13;1:3u = release Enter.
+// Modifier is optional - when absent, defaults to 1 (no modifiers).
+// Event type is 1 press (default), 2 repeat, 3 release.
 // eslint-disable-next-line no-control-regex
-const CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+))?u/
+const CSI_U_RE = /^\x1b\[(\d+)(?::[0-9:]*)?(?:;(\d*)(?::(\d+))?(?:;[0-9:]*)?)?u$/
 
 // xterm modifyOtherKeys: ESC [ 27 ; modifier ; keycode ~
 // Example: ESC[27;2;13~ = Shift+Enter. Emitted by Ghostty/tmux/xterm when
@@ -1027,7 +1030,7 @@ function win32TextKey(raw: string, name: string, sequence = name): ParsedKey {
  */
 function parseWin32KeyEvent(
   s: string,
-  ctx: { high?: number; altHigh?: number },
+  ctx: { high?: number; altHigh?: number; held: Set<string> },
 ): { key: ParsedKey; repeat: number } | null | undefined {
   const m = WIN32_INPUT_RE.exec(s)
   if (!m) return undefined
@@ -1038,12 +1041,18 @@ function parseWin32KeyEvent(
     return f === undefined || f === '' ? dflt : parseInt(f, 10)
   }
   const vk = num(0, 0)
+  const sc = num(1, 0)
   const uc = num(2, 0)
   const keydown = num(3, 0) === 1
   const cs = num(4, 0)
   // Rc coalesces auto-repeat; cap it so a corrupt/huge field can't flood the
   // input queue (legitimate bursts arrive as separate records anyway).
   const repeat = Math.max(1, Math.min(num(5, 1) || 1, 64))
+  // Physical key identity for held-key tracking. Synthesized text records
+  // (Vk=0 / VK_PACKET) and UTF-16 surrogate halves have no physical key
+  // transition and are not tracked.
+  const isSurrogate = uc >= 0xd800 && uc <= 0xdfff
+  const keyId = vk !== 0 && vk !== WIN32_VK_PACKET && !isSurrogate ? `${vk}:${sc}` : undefined
 
   // A line editor acts on keypresses only — keyup carries no meaning and
   // would double every key if dispatched. Checked BEFORE settling a pending
@@ -1051,6 +1060,7 @@ function parseWin32KeyEvent(
   // supplementary character legitimately streams as high-down, high-up,
   // low-down — a keyup must never clear the held high half.
   if (!keydown) {
+    if (keyId !== undefined) ctx.held.delete(keyId)
     // Exception: Alt+numpad Unicode input (WindowsInbox's
     // Feature_UseNumpadEventsForClipboardInput). The stream is Alt-down,
     // digit records with no text, then a single Alt KEYUP whose Uc carries
@@ -1083,6 +1093,9 @@ function parseWin32KeyEvent(
     }
     return null
   }
+
+  const wasHeld = keyId !== undefined && ctx.held.has(keyId)
+  if (keyId !== undefined) ctx.held.add(keyId)
 
   // Every keydown settles a pending pair: a high half followed by anything
   // but its low half is dropped, never combined across keys.
@@ -1118,6 +1131,7 @@ function parseWin32KeyEvent(
     super: false,
     raw: s,
     isPasted: false,
+    isRepeat: wasHeld,
   }
 
   // Printable text comes through Uc, already shift/IME-composed by the
@@ -1642,6 +1656,16 @@ function feedWin32Input(
   return inputs
 }
 
+/** Expand a win32 record's coalesced repeat count into press + repeats. */
+function expandWin32Key(win32: { key: ParsedKey; repeat: number }): ParsedKey[] {
+  if (win32.repeat <= 1) return [win32.key]
+  const out = [win32.key]
+  for (let i = 1; i < win32.repeat; i++) {
+    out.push({ ...win32.key, isRepeat: true })
+  }
+  return out
+}
+
 /**
  * Parser state carried between parseMultipleKeypresses calls: paste mode,
  * buffered incomplete input, and the internal tokenizer instance.
@@ -1650,6 +1674,12 @@ export type KeyParseState = {
   mode: 'NORMAL' | 'IN_PASTE'
   incomplete: string
   pasteBuffer: string
+  /**
+   * Physical win32-input-mode keys currently down (`Vk:Sc`), used to mark
+   * auto-repeat keydown records `isRepeat` and cleared by keyup. Absent on
+   * legacy VT input; not mutated on INITIAL_STATE.
+   */
+  win32HeldKeys?: ReadonlySet<string>
   /**
    * Host-injected platform gate: this machine MIGHT run the private win32
    * input mode (`supportsWin32InputMode()`). Read-only — capability alone is
@@ -1998,9 +2028,10 @@ export function parseMultipleKeypresses(
   // local object so prevState is never mutated — callers can seed the parser
   // with the shared INITIAL_STATE singleton, and a pending high surrogate
   // leaking into it would survive into fresh parser instances.
-  const win32Ctx: { high?: number; altHigh?: number } = {
+  const win32Ctx: { high?: number; altHigh?: number; held: Set<string> } = {
     high: prevState.win32HighSurrogate,
     altHigh: prevState.win32AltHighSurrogate,
+    held: new Set(prevState.win32HeldKeys ?? []),
   }
   // Decomposed-paste matcher state rides on a shared mutable object across
   // calls (like _tokenizer). Fresh instances never touch INITIAL_STATE —
@@ -2218,8 +2249,8 @@ export function parseMultipleKeypresses(
             // Keys pass through the decomposed-paste matcher: on classic
             // conhost the bracketed-paste markers themselves arrive as key
             // records and must be reassembled before dispatch.
-            for (let i = 0; i < win32.repeat; i++) {
-              keys.push(...feedWin32Input(win32Paste, win32Protocol, win32.key))
+            for (const key of expandWin32Key(win32)) {
+              keys.push(...feedWin32Input(win32Paste, win32Protocol, key))
             }
           }
         } else {
@@ -2297,8 +2328,8 @@ export function parseMultipleKeypresses(
           const win32 = parseWin32KeyEvent('\x1b' + tail, win32Ctx)
           if (win32 !== undefined) win32InputMode = true
           if (win32 !== undefined && win32 !== null) {
-            for (let i = 0; i < win32.repeat; i++) {
-              keys.push(...feedWin32Input(win32Paste, win32Protocol, win32.key))
+            for (const key of expandWin32Key(win32)) {
+              keys.push(...feedWin32Input(win32Paste, win32Protocol, key))
             }
           }
         }
@@ -2533,13 +2564,20 @@ export function parseMultipleKeypresses(
     terminalResponseHoldAt = undefined
   }
 
+  // Key release events only maintain held-state; they are never dispatched
+  // as ordinary keys (otherwise release would duplicate press actions or
+  // leak protocol bytes into text input).
+  const dispatchableKeys = keys.filter(
+    item => !(item.kind === 'key' && item.isRelease === true),
+  )
+
   // A REAL lone-Escape flush — an Escape emitted as its own key, not the ESC
   // introducer of a buffered sequence. Only this opens the #796 re-attach
   // window; the window alone is not evidence (D1), and a direct caller that
   // never injects the provenance keeps the pre-change behavior.
   const escapeFlushedNow =
     isFlush &&
-    keys.some(
+    dispatchableKeys.some(
       key =>
         key.kind === 'key' &&
         key.name === 'escape' &&
@@ -2576,6 +2614,7 @@ export function parseMultipleKeypresses(
     win32InputMode,
     win32InputStartedAt,
     win32EscFlushedAt,
+    win32HeldKeys: win32Ctx.held,
     win32HighSurrogate: win32Ctx.high,
     win32AltHighSurrogate: win32Ctx.altHigh,
     win32Paste,
@@ -2601,7 +2640,7 @@ export function parseMultipleKeypresses(
     _tokenizer: tokenizer,
   }
 
-  return [keys, newState]
+  return [dispatchableKeys, newState]
 }
 
 const keyName: Record<string, string> = {
@@ -2892,6 +2931,13 @@ export type ParsedKey = {
   code?: string
   isPasted: boolean
   /**
+   * Auto-repeat metadata: true for repeat, false for an explicit press, and
+   * undefined when the input encoding carries no event-type information.
+   */
+  isRepeat?: boolean
+  /** Parser-internal release marker; dropped before dispatch. */
+  isRelease?: boolean
+  /**
    * Pointer column (0-indexed) for wheel keys — SGR/X10 wheel sequences
    * carry the position the wheel event occurred at. Undefined for
    * non-wheel keys.
@@ -3010,8 +3056,10 @@ function parseKeypress(s: string = ''): ParsedKey {
   let match: RegExpExecArray | null
   if ((match = CSI_U_RE.exec(s))) {
     const codepoint = parseInt(match[1]!, 10)
-    // Modifier defaults to 1 (no modifiers) when not present
-    const modifier = match[2] ? parseInt(match[2], 10) : 1
+    // Modifier defaults to 1 (no modifiers) when not present; event type
+    // defaults to 1 (press) when absent.
+    const modifier = match[2] ? parseInt(match[2], 10) || 1 : 1
+    const eventType = match[3] === undefined ? undefined : parseInt(match[3], 10)
     const mods = decodeModifier(modifier)
     const name = keycodeToName(codepoint)
     return {
@@ -3026,6 +3074,13 @@ function parseKeypress(s: string = ''): ParsedKey {
       sequence: s,
       raw: s,
       isPasted: false,
+      ...(eventType === 1
+        ? { isRepeat: false }
+        : eventType === 2
+          ? { isRepeat: true }
+          : eventType === 3
+            ? { isRelease: true }
+            : {}),
     }
   }
 
@@ -3147,11 +3202,13 @@ function parseKeypress(s: string = ''): ParsedKey {
       key.option = true
     }
 
-    const code = [parts[1], parts[2], parts[4], parts[6]]
+    const code = [parts[1], parts[2], parts[5], parts[8]]
       .filter(Boolean)
       .join('')
 
-    const modifier = ((parts[3] || parts[5] || 1) as number) - 1
+    const modifier = ((parts[3] || parts[6] || 1) as number) - 1
+    const eventRaw = parts[4] ?? parts[7]
+    const eventType = eventRaw === undefined ? undefined : parseInt(eventRaw, 10)
 
     key.ctrl = !!(modifier & 4)
     key.meta = !!(modifier & 2)
@@ -3162,6 +3219,9 @@ function parseKeypress(s: string = ''): ParsedKey {
     key.name = keyName[code]
     key.shift = isShiftKey(code) || key.shift
     key.ctrl = isCtrlKey(code) || key.ctrl
+    if (eventType === 1) key.isRepeat = false
+    else if (eventType === 2) key.isRepeat = true
+    else if (eventType === 3) key.isRelease = true
   }
 
   // iTerm in natural text editing mode
