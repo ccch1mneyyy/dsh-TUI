@@ -116,7 +116,12 @@ export async function verifyAcpClose(): Promise<number> {
 
     // The agent stays alive with its input closed: the next write fails, and nothing could ever answer.
     // Windows keeps the child's pipe handle open, so the write never fails there.
-    if (process.platform !== 'win32') {
+    // Node >= 26 bans closing fds 0-2 (libuv asserts in uv__close), so a child
+    // can no longer close its stdin read-end and the parent's write no longer
+    // errors — the stdin 'error' path is unobservable there. Run only where the
+    // closed-input signal is exercisable.
+    const closedInputObservable = process.platform !== 'win32' && Number(process.versions.node.split('.')[0]) < 26
+    if (closedInputObservable) {
       const deaf = connect()
       const closedInput = await deaf.connection.request<{ pid: number }>('close-input', {})
       const stuck = new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('a request to an agent with closed input never settled')), 5000).unref() })
@@ -124,6 +129,8 @@ export async function verifyAcpClose(): Promise<number> {
       await deaf.connection.close()
       assert.ok(gone(closedInput.pid) && deaf.exitCount() === 1, 'an agent that closes its input is stopped and its requests rejected')
       checks += 1
+    } else {
+      console.log('verify:acp-close closed-input NOT_RUN (stdin close unobservable on this runtime)')
     }
 
     for (const [name, launch] of [

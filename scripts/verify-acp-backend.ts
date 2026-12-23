@@ -597,13 +597,18 @@ try {
   ok(presets.length === acpManifests.length, 'the generated index carries every ACP preset exactly once')
   const statuses: Record<string, BackendDetection> = {}
   const savedPath = process.env.PATH
+  // Discovery also scans well-known shim dirs (Homebrew, fnm, …), so an
+  // empty PATH alone does not guarantee "not installed" on a developer
+  // machine. Point every preset at a guaranteed-absent override so the
+  // missing-preset branch is deterministic everywhere.
+  const missingHost: BackendHost = { ...host, executableOverride: join(dir, '__acp_definitely_missing__') }
   try {
     process.env.PATH = dir
     for (const entry of presets) {
       const module = await entry.load!()
       const preset = module[entry.manifest.backendExport!] as AgentBackend
       ok(preset.id === entry.manifest.id && preset.launch !== undefined, 'the lazy handler matches its registered id and supports startup')
-      statuses[preset.id] = await preset.detect(host)
+      statuses[preset.id] = await preset.detect(missingHost)
       ok(!statuses[preset.id]!.installed && Boolean(statuses[preset.id]!.hint), 'a missing preset reports its installation hint')
     }
   } finally {
