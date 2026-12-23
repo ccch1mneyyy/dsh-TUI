@@ -29,6 +29,8 @@ const { digestSession, recoverSessionTitle, HEAD_MAX_FRAMES, HEAD_WINDOW_BYTES }
 const { listSummaries } = await import('../src/dsh-adapter/sessions/list.js')
 const { readIndex } = await import('../src/dsh-adapter/sessions/store.js')
 const { buildView, DEFAULT_FILTERS } = await import('../src/sessions/view.js')
+const { beginListingSnapshot, readListingSnapshot } = await import('../src/sessions/listSnapshot.js')
+const { createSessionMetadataActions } = await import('../src/dsh-adapter/channel/session-metadata.js')
 
 let failures = 0
 async function test(name: string, run: () => Promise<void> | void) {
@@ -56,6 +58,21 @@ const corruptFrame = zstdCompressSync(Buffer.from(JSON.stringify(prompt()) + '\n
   params: { [constants.ZSTD_c_checksumFlag]: 1 },
 })
 corruptFrame[corruptFrame.length - 1] ^= 0xff
+const summaryRow = (id: string) => ({
+  id,
+  kind: { kind: 'root' },
+  title: { text: id, source: 'prompt' },
+  cwd,
+  createdAt: 1,
+  updatedAt: 2,
+  bytes: undefined,
+  hasPrompt: true,
+  agentPreset: undefined,
+  model: undefined,
+  label: undefined,
+  branch: undefined,
+  childCount: 0,
+})
 
 function fixture(id: string, frames: readonly Buffer[]) {
   const header = { type: 'session', version: 0, id, createdAt: 1, cwd }
@@ -167,6 +184,102 @@ try {
     delete cached.entries['bad-cache'].derived.hasPrompt
     writeFileSync(indexFile, JSON.stringify(cached))
     await assertVisible(source)
+  })
+  await test('pending sessions are omitted from history listing until materialized', async () => {
+    const stored = fixture('stored-conversation', [frame([prompt()])])
+    const pending = fixture('pending-session', [frame([prompt()])])
+    let pendingNow = true
+    const storedSnapshot = (await stored.source.listSnapshots())[0]!
+    const pendingSnapshot = (await pending.source.listSnapshots())[0]!
+    const source = {
+      list: async () => [storedSnapshot, pendingSnapshot],
+      locate: (raw: unknown) => (raw as { id: string }).id === 'pending-session'
+        ? pending.source.locate()
+        : stored.source.locate(),
+      hasPendingSession: (id: string) => pendingNow && id === 'pending-session',
+    }
+    const hidden = await listSummaries(source)
+    assert.deepEqual(hidden.map(row => row.id), ['stored-conversation'])
+    assert.equal(readIndex().has('pending-session'), false, 'pending session never enters the session index')
+    pendingNow = false
+    const visible = await listSummaries(source)
+    assert.deepEqual(visible.map(row => row.id).sort(), ['pending-session', 'stored-conversation'])
+    assert.equal(visible.every(row => row.hasPrompt), true)
+  })
+  await test('real JSONL pending session stays out of listSummaries until its first append', async () => {
+    const storeRoot = join(root, 'backend-pending')
+    const ctx = new Context()
+    const plugin = ctx.plugin(JsonlSessionPersistence, { root: storeRoot, compression: 'none' })
+    const id = SessionId('pending-real')
+    const session = createSession(id, [], { ...freshHeader(id), createdAt: 1, cwd })
+    try {
+      assert.ok(await settled(() => ctx.get('sessionPersistence') !== undefined))
+      const service = ctx.get('sessionPersistence') as unknown as Parameters<typeof listSummaries>[0] & {
+        create(header: unknown): Promise<{
+          append(events: readonly unknown[]): Promise<void>
+          flush(): Promise<void>
+          close(): Promise<void>
+        }>
+        list(): Promise<readonly { header: { id: string }; location?: unknown }[]>
+        hasPendingSession?(id: unknown): boolean
+      }
+      const writer = await service.create(session.header)
+      try {
+        assert.equal(service.hasPendingSession?.(id), true, 'the pending probe is reachable through the service proxy')
+        const raw = await service.list()
+        assert.equal(
+          raw.some(row => row.header.id === id && row.location === undefined),
+          true,
+          'DSH list() itself reports the unmaterialized session',
+        )
+        assert.equal((await listSummaries(service)).some(row => row.id === id), false, 'pending session is not history')
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: 'first real prompt' }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+        await writer.append(session.snapshotEvents())
+        await writer.flush()
+        const listed = await listSummaries(service)
+        assert.equal(
+          listed.some(row => row.id === id && row.hasPrompt),
+          true,
+          'after the first append the session becomes a visible conversation',
+        )
+      } finally { await writer.close() }
+    } finally { await plugin.dispose() }
+  })
+  await test('first-paint snapshot hides a pending row and keeps stored rows', async () => {
+    const cacheRoot = join(root, 'cache-root')
+    const key = JSON.stringify(['session-persistence-jsonl', cacheRoot, 'none'])
+    beginListingSnapshot(key)([summaryRow('snapshot-pending'), summaryRow('snapshot-kept')])
+    assert.equal(readListingSnapshot(key)?.length, 2)
+    let pendingNow = true
+    const source = {
+      name: 'session-persistence-jsonl',
+      config: { root: cacheRoot, compression: 'none' },
+      identity: Symbol('snapshot-source'),
+      hasPendingSession: (id: string) => pendingNow && id === 'snapshot-pending',
+    }
+    const metadata = createSessionMetadataActions(
+      { get: (name: string) => name === 'sessionPersistence' ? source : undefined } as never,
+      {
+        owner: { current: () => true, signal: new AbortController().signal, own: () => () => {} },
+        binding: { agent: { id: 'current', session: { id: 'current' } }, capture: () => ({}), isCurrent: () => true } as never,
+        provider: () => 'deepseek',
+        model: () => 'model',
+        emit: () => undefined,
+        sessionTitle: () => '',
+        setSessionTitle: () => undefined,
+        setSessionColor: () => undefined,
+        forgetAgentView: () => undefined,
+        setPersistedSessions: () => undefined,
+        skillRegistryFor: () => undefined,
+        skillViewOptions: () => ({ scope: {} as never, cwd }),
+      },
+    )
+    assert.deepEqual(metadata.cachedSessions()?.map(row => row.id), ['snapshot-kept'])
+    pendingNow = false
+    assert.deepEqual(metadata.cachedSessions()?.map(row => row.id), ['snapshot-pending', 'snapshot-kept'])
   })
   for (const compression of ['zstd', 'none'] as const) {
     await test(`real JSONL ${compression}: persisted conversation survives a fresh backend`, async () => {

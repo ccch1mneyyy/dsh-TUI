@@ -51,12 +51,37 @@ export interface SessionSource {
   readonly config?: unknown
   /** Stable through Context proxies, unlike the service wrapper object. */
   readonly identity?: symbol
+  /**
+   * Whether this process created the session but has not materialized its log
+   * yet. DSH 0.3's JSONL list() reports such pending sessions so same-process
+   * callers see a fresh session before its first append; a history browser
+   * must not treat one as stored conversation history.
+   */
+  hasPendingSession?: (id: string) => boolean
   /** Headers plus per-log change tokens — the contract built for this. */
   listSnapshots?: (signal?: AbortSignal) => Promise<readonly unknown[]>
   /** Headers alone, for a backend or version without snapshots. */
   list?: (signal?: AbortSignal) => Promise<readonly unknown[]>
   /** Absolute artifact path for one header; absent for storeless backends. */
   locate?: (meta: unknown) => unknown
+}
+
+/**
+ * Whether the backend reports a created-but-unmaterialized session.
+ *
+ * Older DSH lines do not expose this probe and never listed pending sessions,
+ * so they remain unfiltered. A probe failure is not evidence of pending.
+ */
+export function isPendingSession(
+  source: Pick<SessionSource, 'hasPendingSession'>,
+  sessionId: string,
+): boolean {
+  if (typeof source.hasPendingSession !== 'function') return false
+  try {
+    return source.hasPendingSession(sessionId) === true
+  } catch {
+    return false
+  }
 }
 
 /** A header paired with the backend's change token, when it offered one. */
@@ -80,6 +105,10 @@ function readSnapshot(value: unknown): Listed | undefined {
 /**
  * Enumerate stored sessions.
  *
+ * Sessions this process has only created in memory (DSH 0.3 pending entries)
+ * are omitted: they have no artifact to digest, so listing one would invent a
+ * conversation summary and let a fresh empty session displace real history.
+ *
  * Prefers `listSnapshots()` because its revision is the backend's own answer
  * to "has this log changed", and falls back to `list()` when the resolved
  * service predates it — in which case the change token is derived from the
@@ -94,7 +123,10 @@ function readSnapshot(value: unknown): Listed | undefined {
 export async function enumerateSessions(source: SessionSource, signal?: AbortSignal): Promise<Listed[]> {
   if (typeof source.listSnapshots === 'function') {
     const snapshots = await source.listSnapshots(signal)
-    return snapshots.map(readSnapshot).filter((entry): entry is Listed => entry !== undefined)
+    return snapshots
+      .map(readSnapshot)
+      .filter((entry): entry is Listed => entry !== undefined)
+      .filter(entry => !isPendingSession(source, entry.header.id))
   }
   if (typeof source.list === 'function') {
     // Handle-based providers take an options object; legacy providers took a
@@ -105,6 +137,7 @@ export async function enumerateSessions(source: SessionSource, signal?: AbortSig
     return headers
       .map((raw): Listed | undefined => readSnapshot(raw) ?? bareListed(raw))
       .filter((entry): entry is Listed => entry !== undefined)
+      .filter(entry => !isPendingSession(source, entry.header.id))
   }
   return []
 }
