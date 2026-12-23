@@ -105,6 +105,8 @@ export interface SidePanelKeyFlags {
   readonly shift?: boolean
   /** Cmd（macOS 平台主修饰键，kitty 键盘协议上报）；paste 的 macOS 别名带它。 */
   readonly super?: boolean
+  /** 终端上报的自动连发标记：true=按住重复，false=明确按下，undefined=终端不支持区分。 */
+  readonly isRepeat?: boolean
 }
 
 /** 返回 true = 已消费（宿主回退键不再触发）。 */

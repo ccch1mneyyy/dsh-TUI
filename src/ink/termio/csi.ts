@@ -396,11 +396,13 @@ export const FOCUS_OUT = csi('O')
 // See: https://sw.kovidgoyal.net/kitty/keyboard-protocol/
 
 /**
- * Enable Kitty keyboard protocol with basic modifier reporting
- * CSI > 1 u - pushes mode with flags=1 (disambiguate escape codes)
- * This makes Shift+Enter send CSI 13;2 u instead of just CR
+ * Enable Kitty keyboard protocol with modifier reporting and event types
+ * CSI > 3 u - pushes mode with flags=1|2 (disambiguate escape codes +
+ * report press/repeat/release events)
+ * This makes Shift+Enter send CSI 13;2 u instead of just CR, and lets held
+ * keys be distinguished from fresh presses.
  */
-export const ENABLE_KITTY_KEYBOARD = csi('>1u')
+export const ENABLE_KITTY_KEYBOARD = csi('>3u')
 
 /**
  * Disable Kitty keyboard protocol
