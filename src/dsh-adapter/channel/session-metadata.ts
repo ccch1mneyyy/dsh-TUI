@@ -7,7 +7,7 @@ import { t } from '../../i18n.js'
 import { appendSessionTitle, deleteSessionLog, userTitleData } from '../compat/index.js'
 import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
 import { collectRecentActivity, parseRecapResponse, RECAP_RECENT_CHARS, wrapRecapPrompt } from '../recap.js'
-import { isPendingSession, listSummaries, locateSession, previewSession, type SessionSource, type SessionSummary } from '../sessions/index.js'
+import { listSummaries, locateSession, previewSession, type SessionSource, type SessionSummary } from '../sessions/index.js'
 import { openStepToolCallIds, runAsSideBranch, runSideQuestion, splitUnresolvedToolCalls, wrapSideQuestion, type InitiatorScope } from '../sideQuestion.js'
 import { beginListingSnapshot, readListingSnapshot } from '../sessions/snapshot.js'
 import type { ChannelOwner } from './owner.js'
@@ -73,11 +73,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     const rows = lastListing?.source === (source.identity ?? source)
       ? lastListing.rows
       : readListingSnapshot(source)
-    // A snapshot written before pending sessions were filtered may still carry
-    // the current fresh session's row; never paint it on the first frame.
-    return rows
-      ?.filter(row => !isPendingSession(source, row.id))
-      .map(archiveProjection())
+    return rows?.map(archiveProjection())
   }
   const listing = createSessionListing({
     owner: deps.owner,

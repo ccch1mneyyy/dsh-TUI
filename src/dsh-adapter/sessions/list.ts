@@ -18,6 +18,7 @@
  * @module @deepseek-harness-tui/dsh-tui/sessions/list
  */
 import { basename } from 'node:path'
+import { isJsonlPersistence } from './jsonl-provider.js'
 import { beginListingSnapshot } from './snapshot.js'
 import {
   digestAppendedSuffix,
@@ -35,6 +36,8 @@ import { normalizeWorkspaceCwd } from '../../sessions/view.js'
 
 /** A late overlapping listing must not write an older index over a newer one. */
 const listingVersions = new WeakMap<object | symbol, number>()
+/** Shared empty set for listings without omitted pending sessions. */
+const EMPTY_PENDING: ReadonlySet<string> = new Set()
 /** Large append batches use bounded windows, then background title recovery. */
 const FOREGROUND_SUFFIX_BYTES = 2 * 1024 * 1024
 
@@ -51,37 +54,12 @@ export interface SessionSource {
   readonly config?: unknown
   /** Stable through Context proxies, unlike the service wrapper object. */
   readonly identity?: symbol
-  /**
-   * Whether this process created the session but has not materialized its log
-   * yet. DSH 0.3's JSONL list() reports such pending sessions so same-process
-   * callers see a fresh session before its first append; a history browser
-   * must not treat one as stored conversation history.
-   */
-  hasPendingSession?: (id: string) => boolean
   /** Headers plus per-log change tokens — the contract built for this. */
   listSnapshots?: (signal?: AbortSignal) => Promise<readonly unknown[]>
   /** Headers alone, for a backend or version without snapshots. */
   list?: (signal?: AbortSignal) => Promise<readonly unknown[]>
   /** Absolute artifact path for one header; absent for storeless backends. */
   locate?: (meta: unknown) => unknown
-}
-
-/**
- * Whether the backend reports a created-but-unmaterialized session.
- *
- * Older DSH lines do not expose this probe and never listed pending sessions,
- * so they remain unfiltered. A probe failure is not evidence of pending.
- */
-export function isPendingSession(
-  source: Pick<SessionSource, 'hasPendingSession'>,
-  sessionId: string,
-): boolean {
-  if (typeof source.hasPendingSession !== 'function') return false
-  try {
-    return source.hasPendingSession(sessionId) === true
-  } catch {
-    return false
-  }
 }
 
 /** A header paired with the backend's change token, when it offered one. */
@@ -91,23 +69,80 @@ interface Listed {
   readonly revision: string | undefined
 }
 
-/** Pull `{ header, revision }` out of one `listSnapshots()` element. */
-function readSnapshot(value: unknown): Listed | undefined {
+interface SnapshotRead {
+  readonly listed: Listed
+  readonly materialized: boolean
+}
+
+interface EnumeratedListing {
+  readonly listed: Listed[]
+  readonly pendingIds: ReadonlySet<string>
+}
+
+/** Pull `{ header, revision }` out of one snapshot element, plus artifact presence. */
+function readSnapshotRecord(value: unknown): SnapshotRead | undefined {
   if (value === null || typeof value !== 'object') return undefined
   const record = value as Record<string, unknown>
   const raw = record['header']
   const header = readHeader(raw)
   if (header === undefined) return undefined
   const revision = record['revision']
-  return { header, raw, revision: typeof revision === 'string' ? revision : undefined }
+  const hasLocation = record['location'] !== null && typeof record['location'] === 'object'
+  const hasSizeBytes = typeof record['sizeBytes'] === 'number' && Number.isFinite(record['sizeBytes'])
+  return {
+    listed: { header, raw, revision: typeof revision === 'string' ? revision : undefined },
+    materialized: hasLocation || hasSizeBytes,
+  }
+}
+
+async function enumerateListing(source: SessionSource, signal?: AbortSignal): Promise<EnumeratedListing> {
+  if (typeof source.listSnapshots === 'function') {
+    const snapshots = await source.listSnapshots(signal)
+    const listed = snapshots
+      .map(value => readSnapshotRecord(value)?.listed)
+      .filter((entry): entry is Listed => entry !== undefined)
+    return { listed, pendingIds: EMPTY_PENDING }
+  }
+  if (typeof source.list === 'function') {
+    // Handle-based providers take an options object; legacy providers took a
+    // bare signal. identity is part of the handle-based service contract.
+    const handleBased = typeof source.identity === 'symbol'
+    const headers = handleBased
+      ? await (source.list as (options?: { signal?: AbortSignal }) => Promise<readonly unknown[]>).call(source, { signal })
+      : await source.list(signal)
+    // Handle-based JSONL `list()` reports this process's created-but-unmaterialized
+    // sessions as bare `{ header, revision }` snapshots without `location` or
+    // `sizeBytes`, whereas every materialized JSONL artifact carries them (public
+    // `SessionPersistenceSnapshot` contract since 0.2.0). Filtering from the
+    // snapshot avoids a TOCTOU leak if the unmaterialized writer closes mid-list().
+    const filterUnmaterializedJsonl = handleBased && isJsonlPersistence(source)
+    const listed: Listed[] = []
+    let pendingIds: Set<string> | undefined
+    for (const raw of headers) {
+      const snapshot = readSnapshotRecord(raw)
+      if (snapshot !== undefined) {
+        if (filterUnmaterializedJsonl && !snapshot.materialized) {
+          ;(pendingIds ??= new Set()).add(snapshot.listed.header.id)
+          continue
+        }
+        listed.push(snapshot.listed)
+        continue
+      }
+      const bare = bareListed(raw)
+      if (bare !== undefined) listed.push(bare)
+    }
+    return { listed, pendingIds: pendingIds ?? EMPTY_PENDING }
+  }
+  return { listed: [], pendingIds: EMPTY_PENDING }
 }
 
 /**
  * Enumerate stored sessions.
  *
- * Sessions this process has only created in memory (DSH 0.3 pending entries)
- * are omitted: they have no artifact to digest, so listing one would invent a
- * conversation summary and let a fresh empty session displace real history.
+ * Unmaterialized in-memory pending entries reported by handle-based JSONL
+ * `list()` (snapshots lacking both `location` and `sizeBytes`) are omitted:
+ * they have no artifact to digest, so listing one would invent a conversation
+ * summary and let a fresh empty session displace real history.
  *
  * Prefers `listSnapshots()` because its revision is the backend's own answer
  * to "has this log changed", and falls back to `list()` when the resolved
@@ -121,25 +156,7 @@ function readSnapshot(value: unknown): Listed | undefined {
  * then as a bare header.
  */
 export async function enumerateSessions(source: SessionSource, signal?: AbortSignal): Promise<Listed[]> {
-  if (typeof source.listSnapshots === 'function') {
-    const snapshots = await source.listSnapshots(signal)
-    return snapshots
-      .map(readSnapshot)
-      .filter((entry): entry is Listed => entry !== undefined)
-      .filter(entry => !isPendingSession(source, entry.header.id))
-  }
-  if (typeof source.list === 'function') {
-    // Handle-based providers take an options object; legacy providers took a
-    // bare signal. identity is part of the handle-based service contract.
-    const headers = typeof source.identity === 'symbol'
-      ? await (source.list as (options?: { signal?: AbortSignal }) => Promise<readonly unknown[]>).call(source, { signal })
-      : await source.list(signal)
-    return headers
-      .map((raw): Listed | undefined => readSnapshot(raw) ?? bareListed(raw))
-      .filter((entry): entry is Listed => entry !== undefined)
-      .filter(entry => !isPendingSession(source, entry.header.id))
-  }
-  return []
+  return (await enumerateListing(source, signal)).listed
 }
 
 /** Pull a bare header out of one pre-0.1.5 `list()` element. */
@@ -204,7 +221,7 @@ export async function listSummaries(
   const saveSnapshot = beginListingSnapshot(source)
   // A failed enumeration is not a successful empty store. Let the screen keep
   // its snapshot beside an error instead of erasing it (including on disk).
-  const listed = await enumerateSessions(source, signal)
+  const { listed, pendingIds } = await enumerateListing(source, signal)
   signal?.throwIfAborted()
 
   // Children are counted from the same listing rather than by walking logs:
@@ -400,6 +417,16 @@ export async function listSummaries(
       await new Promise<void>(resolve => setImmediate(resolve))
       signal?.throwIfAborted()
     }
+  }
+  // Retain pre-materialization branch notes (from `noteBranch()` on startup)
+  // for pending sessions omitted above so the first real prompt inherits its
+  // branch; abandoned sessions leave `list()` on close and are collected next.
+  for (const id of pendingIds) {
+    if (next.has(id)) continue
+    const cached = index.get(id)
+    if (cached?.branch === undefined) continue
+    next.set(id, { derived: undefined, branch: cached.branch })
+    if (cached.derived !== undefined) changed = true
   }
   // Entries for sessions the backend no longer lists are dropped here; that is
   // the whole of the cache's garbage collection, and it runs on every listing.
