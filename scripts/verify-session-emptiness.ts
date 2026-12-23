@@ -27,8 +27,11 @@ const cwd = join(root, 'project')
 const indexFile = join(root, '.dsh-tui', 'session-index.json')
 const { digestSession, recoverSessionTitle, HEAD_MAX_FRAMES, HEAD_WINDOW_BYTES } = await import('../src/dsh-adapter/sessions/digest.js')
 const { listSummaries } = await import('../src/dsh-adapter/sessions/list.js')
-const { readIndex } = await import('../src/dsh-adapter/sessions/store.js')
+const { noteBranch, readIndex } = await import('../src/dsh-adapter/sessions/store.js')
+const { readListingSnapshot } = await import('../src/dsh-adapter/sessions/snapshot.js')
+const { JSONL_PERSISTENCE } = await import('../src/dsh-adapter/sessions/jsonl-provider.js')
 const { buildView, DEFAULT_FILTERS } = await import('../src/sessions/view.js')
+const { createSessionMetadataActions } = await import('../src/dsh-adapter/channel/session-metadata.js')
 
 let failures = 0
 async function test(name: string, run: () => Promise<void> | void) {
@@ -167,6 +170,163 @@ try {
     delete cached.entries['bad-cache'].derived.hasPrompt
     writeFileSync(indexFile, JSON.stringify(cached))
     await assertVisible(source)
+  })
+  await test('handle-based JSONL snapshots omit unmaterialized pending entries while keeping 0.2/0.3 and non-JSONL rows', async () => {
+    const storedV3 = fixture('stored-v3', [frame([prompt()])])
+    const storedV2 = fixture('stored-v2', [frame([prompt()])])
+    const pending = fixture('pending-session', [frame([prompt()])])
+    const v3Snapshot = (await storedV3.source.listSnapshots())[0]!
+    const v2Snapshot = (await storedV2.source.listSnapshots())[0]!
+    const pendingSnapshot = (await pending.source.listSnapshots())[0]!
+    const v3Size = statSync(storedV3.path).size
+    const v2Size = statSync(storedV2.path).size
+    const pendingSize = statSync(pending.path).size
+    let materialized = false
+    const byId = new Map([
+      ['stored-v3', storedV3.source],
+      ['stored-v2', storedV2.source],
+      ['pending-session', pending.source],
+    ])
+    const jsonlSource = {
+      name: JSONL_PERSISTENCE,
+      identity: Symbol('jsonl-source'),
+      list: async () => [
+        { ...v3Snapshot, sizeBytes: v3Size, location: storedV3.source.locate() },
+        { ...v2Snapshot, sizeBytes: v2Size },
+        materialized
+          ? { ...pendingSnapshot, sizeBytes: pendingSize, location: pending.source.locate() }
+          : { header: pendingSnapshot.header, revision: 'memory:session-persistence-jsonl:1' },
+      ],
+      locate: (raw: unknown) => byId.get((raw as { id: string }).id)?.locate(),
+    }
+    const hidden = await listSummaries(jsonlSource)
+    assert.deepEqual(hidden.map(row => row.id).sort(), ['stored-v2', 'stored-v3'])
+    assert.equal(readIndex().has('pending-session'), false, 'pending session never enters the session index')
+    materialized = true
+    const visible = await listSummaries(jsonlSource)
+    assert.deepEqual(visible.map(row => row.id).sort(), ['pending-session', 'stored-v2', 'stored-v3'])
+    assert.equal(visible.every(row => row.hasPrompt), true)
+
+    // Storeless/non-JSONL backends omit location and sizeBytes by contract and remain unfiltered.
+    const storeless = {
+      name: 'session-persistence-sqlite',
+      identity: Symbol('sqlite-source'),
+      list: async () => [{ header: pendingSnapshot.header, revision: 'sqlite:1' }],
+    }
+    const nonJsonlRows = await listSummaries(storeless)
+    assert.deepEqual(nonJsonlRows.map(row => row.id), ['pending-session'])
+  })
+  await test('real JSONL pending session stays hidden, preserves branch until materialized, and GCs abandoned branch on close', async () => {
+    const storeRoot = join(root, 'backend-pending')
+    const ctx = new Context()
+    const plugin = ctx.plugin(JsonlSessionPersistence, { root: storeRoot, compression: 'zstd' })
+    const id = SessionId('pending-real')
+    const abandonedId = SessionId('pending-abandoned')
+    const session = createSession(id, [], { ...freshHeader(id), createdAt: 1, cwd })
+    const abandoned = createSession(abandonedId, [], { ...freshHeader(abandonedId), createdAt: 2, cwd })
+    try {
+      assert.ok(await settled(() => ctx.get('sessionPersistence') !== undefined))
+      const service = ctx.get('sessionPersistence') as unknown as Parameters<typeof listSummaries>[0] & {
+        create(header: unknown): Promise<{
+          append(events: readonly unknown[]): Promise<void>
+          flush(): Promise<void>
+          close(): Promise<void>
+        }>
+        list(): Promise<readonly { header: { id: string }; location?: unknown; sizeBytes?: number }[]>
+      }
+      const writer = await service.create(session.header)
+      const abandonedWriter = await service.create(abandoned.header)
+      let abandonedClosed = false
+      try {
+        const raw = await service.list()
+        assert.equal(
+          raw.some(row => row.header.id === id && row.location === undefined && row.sizeBytes === undefined),
+          true,
+          'DSH list() reports the unmaterialized session without location or sizeBytes',
+        )
+        assert.equal((await listSummaries(service)).some(row => row.id === id), false, 'pending session is not history')
+        assert.equal(readIndex().has(id), false, 'branchless pending session stays out of the session index')
+
+        noteBranch(id, 'feat/pending-branch')
+        noteBranch(abandonedId, 'feat/abandoned-branch')
+        assert.equal((await listSummaries(service)).some(row => row.id === id || row.id === abandonedId), false)
+        assert.equal(readIndex().get(id)?.branch, 'feat/pending-branch', 'pending session retains its branch note')
+
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: 'first real prompt' }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+        await writer.append(session.snapshotEvents())
+        await writer.flush()
+        await abandonedWriter.close()
+        abandonedClosed = true
+
+        const listed = await listSummaries(service)
+        const materializedRow = listed.find(row => row.id === id)
+        assert.equal(materializedRow?.hasPrompt, true, 'after the first append the session becomes a visible conversation')
+        assert.equal(materializedRow?.title.text, 'first real prompt', 'materialized zstd log is digested into its real prompt title')
+        assert.equal(materializedRow?.branch, 'feat/pending-branch', 'materialized session inherits the branch noted while pending')
+        assert.equal(listed.some(row => row.id === abandonedId), false, 'closed unmaterialized session is not listed')
+        assert.equal(readIndex().has(abandonedId), false, 'abandoned pending session branch note is garbage-collected after close')
+      } finally {
+        if (!abandonedClosed) await abandonedWriter.close()
+        await writer.close()
+      }
+    } finally { await plugin.dispose() }
+  })
+  await test('closing an unmaterialized pending session mid-list never leaks into summaries, disk snapshot, or cachedSessions', async () => {
+    const storeRoot = join(root, 'backend-pending-race')
+    const ctx = new Context()
+    const plugin = ctx.plugin(JsonlSessionPersistence, { root: storeRoot, compression: 'zstd' })
+    const storedId = SessionId('stored-before-race')
+    const pendingId = SessionId('pending-closed-mid-list')
+    const stored = createSession(storedId, [], { ...freshHeader(storedId), createdAt: 1000, cwd })
+    const pending = createSession(pendingId, [], { ...freshHeader(pendingId), createdAt: 9999999999, cwd })
+    try {
+      assert.ok(await settled(() => ctx.get('sessionPersistence') !== undefined))
+      const service = ctx.get('sessionPersistence') as unknown as Parameters<typeof listSummaries>[0] & {
+        create(header: unknown): Promise<{
+          append(events: readonly unknown[]): Promise<void>
+          flush(): Promise<void>
+          close(): Promise<void>
+        }>
+      }
+      stored.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'existing conversation' }],
+        source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      const storedWriter = await service.create(stored.header)
+      try {
+        await storedWriter.append(stored.snapshotEvents())
+        await storedWriter.flush()
+      } finally { await storedWriter.close() }
+
+      const pendingWriter = await service.create(pending.header)
+      const listing = listSummaries(service)
+      await pendingWriter.close()
+      const rows = await listing
+      assert.deepEqual(rows.map(row => row.id), [storedId])
+      assert.deepEqual(readListingSnapshot(service)?.map(row => row.id), [storedId])
+
+      const metadata = createSessionMetadataActions(
+        { get: (name: string) => name === 'sessionPersistence' ? service : undefined } as never,
+        {
+          owner: { current: () => true, signal: new AbortController().signal, own: () => () => {} },
+          binding: { agent: { id: storedId, session: { id: storedId } }, capture: () => ({}), isCurrent: () => true } as never,
+          provider: () => 'deepseek',
+          model: () => 'model',
+          emit: () => undefined,
+          sessionTitle: () => '',
+          setSessionTitle: () => undefined,
+          setSessionColor: () => undefined,
+          forgetAgentView: () => undefined,
+          setPersistedSessions: () => undefined,
+          skillRegistryFor: () => undefined,
+          skillViewOptions: () => ({ scope: {} as never, cwd }),
+        },
+      )
+      assert.deepEqual(metadata.cachedSessions()?.map(row => row.id), [storedId])
+    } finally { await plugin.dispose() }
   })
   for (const compression of ['zstd', 'none'] as const) {
     await test(`real JSONL ${compression}: persisted conversation survives a fresh backend`, async () => {
