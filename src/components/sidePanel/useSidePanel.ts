@@ -209,11 +209,36 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
   const chatColumns = geometry?.chat ?? columns
   const panelColumns = geometry?.panel ?? 0
 
-  const focusChat = React.useCallback(() => setFocus('chat'), [])
+  const navHoldRef = React.useRef<PanelNavHold | null>(null)
+  const navTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const navTimerSeqRef = React.useRef(0)
+  const focusRef = React.useRef(focus)
+  focusRef.current = focus
+  const splitRef = React.useRef(split)
+  splitRef.current = split
+
+  const clearNavTimer = React.useCallback(() => {
+    navTimerSeqRef.current += 1
+    if (navTimerRef.current !== null) {
+      clearTimeout(navTimerRef.current)
+      navTimerRef.current = null
+    }
+  }, [])
+
+  const resetNavHold = React.useCallback(() => {
+    clearNavTimer()
+    navHoldRef.current = null
+  }, [clearNavTimer])
+
+  const focusChat = React.useCallback(() => {
+    resetNavHold()
+    setFocus('chat')
+  }, [resetNavHold])
   const focusPanel = React.useCallback(() => setFocus('panel'), [])
 
   const toggleSmart = React.useCallback(() => {
     if (!splitAvailable) return
+    resetNavHold()
     if (!getSidePanelOpen()) {
       applySidePanelOpen(true)
       setFocus('panel')
@@ -225,13 +250,14 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     }
     applySidePanelOpen(false)
     setFocus('chat')
-  }, [splitAvailable, focus])
+  }, [splitAvailable, focus, resetNavHold])
 
   const toggleOpen = React.useCallback(() => {
+    resetNavHold()
     const next = !getSidePanelOpen()
     applySidePanelOpen(next)
     if (!next) setFocus('chat')
-  }, [])
+  }, [resetNavHold])
 
   const toggleZoom = React.useCallback(() => {
     setZoom(previous => !previous)
@@ -252,31 +278,12 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
 
   const openPanel = React.useCallback((id: string, opts?: { readonly focus?: boolean }) => {
     if (!enabledIdsRef.current.includes(id)) return
+    resetNavHold()
+    activeIdRef.current = id
     setActiveIdState(id)
     applySidePanelOpen(true)
     if (opts?.focus !== false) setFocus('panel')
-  }, [])
-
-  const navHoldRef = React.useRef<PanelNavHold | null>(null)
-  const navTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
-  const navTimerSeqRef = React.useRef(0)
-  const focusRef = React.useRef(focus)
-  focusRef.current = focus
-  const splitAvailableRef = React.useRef(splitAvailable)
-  splitAvailableRef.current = splitAvailable
-
-  const clearNavTimer = React.useCallback(() => {
-    navTimerSeqRef.current += 1
-    if (navTimerRef.current !== null) {
-      clearTimeout(navTimerRef.current)
-      navTimerRef.current = null
-    }
-  }, [])
-
-  const resetNavHold = React.useCallback(() => {
-    clearNavTimer()
-    navHoldRef.current = null
-  }, [clearNavTimer])
+  }, [resetNavHold])
 
   const classifyPanelNav = React.useCallback((key: PanelNavKey, isRepeat: boolean | undefined): PanelNavDecision => {
     const now = Date.now()
@@ -335,21 +342,31 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     setActiveIdState(next)
   }, [])
 
-  const schedulePanelNavSwitch = React.useCallback((key: PanelNavKey) => {
+  const scheduleDeferredPanelNav = React.useCallback((
+    key: PanelNavKey,
+    input: string,
+    keyFlags: SidePanelKeyFlags,
+    allowPanelDispatch: boolean,
+  ) => {
     clearNavTimer()
     const seq = navTimerSeqRef.current
     const activeAtSchedule = activeIdRef.current
     navTimerRef.current = setTimeout(() => {
       if (navTimerSeqRef.current !== seq) return
       navTimerRef.current = null
-      if (focusRef.current !== 'panel' || !splitAvailableRef.current) return
+      if (focusRef.current !== 'panel' || !splitRef.current) return
       if (activeIdRef.current !== activeAtSchedule) return
       const hold = navHoldRef.current
       if (hold === null || hold.key !== key) return
-      navHoldRef.current = { ...hold, switched: true, lastAt: Date.now() }
+      if (allowPanelDispatch && activeAtSchedule !== undefined
+        && runtime.dispatchKey(activeAtSchedule, input, keyFlags)) {
+        navHoldRef.current = { ...hold, switched: false }
+        return
+      }
+      navHoldRef.current = { ...hold, switched: true }
       cyclePanel(panelNavDelta(key))
     }, NAV_CONFIRM_MS)
-  }, [clearNavTimer, cyclePanel])
+  }, [clearNavTimer, cyclePanel, runtime])
 
   React.useEffect(() => {
     if (focus !== 'panel' || !split) resetNavHold()
@@ -360,6 +377,7 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     const arg = raw.trim().toLowerCase()
     if (arg === '') {
       if (!splitAvailable) return false
+      resetNavHold()
       applySidePanelOpen(true)
       setFocus('panel')
       return true
@@ -370,55 +388,64 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     }
     if (arg === 'focus') {
       if (!splitAvailable) return false
+      resetNavHold()
       applySidePanelOpen(true)
       setFocus('panel')
       return true
     }
     if (arg === 'zoom') {
       if (!splitAvailable) return false
+      resetNavHold()
       applySidePanelOpen(true)
       setZoom(previous => !previous)
       return true
     }
     if (SIDE_PANEL_ID_PATTERN.test(arg) && enabledIdsRef.current.includes(arg)) {
       if (!splitAvailable) return false
+      resetNavHold()
+      activeIdRef.current = arg
       setActiveIdState(arg)
       applySidePanelOpen(true)
       setFocus('panel')
       return true
     }
     return false
-  }, [splitAvailable, toggleOpen])
+  }, [splitAvailable, toggleOpen, resetNavHold])
 
   const handleKey = React.useCallback((input: string, key: SidePanelKeyFlags, event?: SidePanelKeyEventLike): boolean => {
     const stop = () => event?.stopImmediatePropagation?.()
     if (actionMatches('sidePanel', input, key)) {
       if (!splitAvailable) return false
+      resetNavHold()
       toggleSmart()
       stop()
       return true
     }
     if (actionMatches('sidePanelZoom', input, key)) {
       if (!split) return false
+      resetNavHold()
       toggleZoom()
       stop()
       return true
     }
     if (focus !== 'panel') return false
+    const currentPanelId = activeIdRef.current
     // 分栏渲染时粘贴先给活动 Panel（btw composer 能接），它不接也必须吞掉——否则键继续
     // 漏给仍处于 active 的主输入框（issue #1767）。分栏没渲染时（编辑器
     // 展开 / 窄屏）不拦：PanelHost 已卸载、dispatchKey 必然落空，可见的
     // 输入框只有主输入框/全屏编辑器。
     if (split && actionMatches('paste', input, key)) {
-      if (activePanelId !== undefined) runtime.dispatchKey(activePanelId, input, key)
+      resetNavHold()
+      if (currentPanelId !== undefined) runtime.dispatchKey(currentPanelId, input, key)
       stop()
       return true
     }
     // Only a visible text editor may consume modified keys before Chat's
     // global handlers. Its unhandled interrupt/exit/redraw keys still pass.
     const modified = key.ctrl === true || key.super === true || (key.meta === true && key.escape !== true)
-    if (split && modified && activePanelId !== undefined
-      && runtime.dispatchKey(activePanelId, input, key, true)) {
+    if (split && modified && currentPanelId !== undefined
+      && runtime.dispatchKey(currentPanelId, input, key, true)) {
+      resetNavHold()
       stop()
       return true
     }
@@ -428,22 +455,33 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     // exception: this ink reports a lone ESC as { escape, meta }, so the
     // meta pass-through must NOT claim it — Esc belongs to the panel
     // first (Detail → Dashboard) and then to the host fallback (→ chat).
-    if (key.ctrl === true || (key.meta === true && key.escape !== true)) return false
+    if (key.ctrl === true || (key.meta === true && key.escape !== true)) {
+      resetNavHold()
+      return false
+    }
     const navKey = panelNavKeyOf(input, key)
     const navDecision = navKey === undefined ? undefined : classifyPanelNav(navKey, key.isRepeat)
     if (navKey === undefined) resetNavHold()
-    // After a fresh left/right press already switched the page, swallow the
-    // rest of that hold before it reaches the newly active panel.
-    if (navKey !== undefined && navDecision === 'repeat'
-      && navHoldRef.current !== null && navHoldRef.current.key === navKey
-      && navHoldRef.current.switched) {
-      stop()
-      return true
+    // After a fresh left/right press already switched the page, hold back the
+    // rest of that hold before it reaches the newly active panel. Ambiguous
+    // fallback gaps wait for the confirmation window so an OS initial repeat
+    // neither leaks into the new panel nor clears `switched` before repeat #2.
+    if (navKey !== undefined && navHoldRef.current !== null
+      && navHoldRef.current.key === navKey && navHoldRef.current.switched) {
+      if (navDecision === 'repeat') {
+        stop()
+        return true
+      }
+      if (navDecision === 'defer') {
+        scheduleDeferredPanelNav(navKey, input, key, true)
+        stop()
+        return true
+      }
     }
     // v2.1 第一棒：活动 Panel 的业务键优先（Subagent Detail 的 ←/→ 翻页、
     // Esc 返回 Dashboard 都先由它自己决定）；它没吃才轮到宿主回退键。
     // 重复事件也照常下发，btw 输入框因此仍可长按移动光标。
-    if (activePanelId !== undefined && runtime.dispatchKey(activePanelId, input, key)) {
+    if (currentPanelId !== undefined && runtime.dispatchKey(currentPanelId, input, key)) {
       if (navKey !== undefined && navDecision === 'defer') {
         const hold = navHoldRef.current
         if (hold !== null && hold.key === navKey) {
@@ -464,7 +502,7 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
         navHoldRef.current = {
           key: navKey,
           mode: hold?.mode ?? 'metadata',
-          lastAt: Date.now(),
+          lastAt: hold?.lastAt ?? Date.now(),
           switched: true,
         }
         cyclePanel(panelNavDelta(navKey))
@@ -472,7 +510,7 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
         return true
       }
       if (navDecision === 'defer') {
-        schedulePanelNavSwitch(navKey)
+        scheduleDeferredPanelNav(navKey, input, key, false)
         stop()
         return true
       }
@@ -497,7 +535,10 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     if (input >= '1' && input <= '9') {
       const ids = enabledIdsRef.current
       const target = ids[Number.parseInt(input, 10) - 1]
-      if (target !== undefined) setActiveIdState(target)
+      if (target !== undefined) {
+        activeIdRef.current = target
+        setActiveIdState(target)
+      }
       stop()
       return true
     }
@@ -505,7 +546,7 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     // keyboard while focused (Phase 3 dispatches to the active panel first).
     stop()
     return true
-  }, [splitAvailable, split, focus, activePanelId, runtime, toggleSmart, toggleZoom, cyclePanel, nudge, classifyPanelNav, resetNavHold, schedulePanelNavSwitch])
+  }, [splitAvailable, split, focus, runtime, toggleSmart, toggleZoom, cyclePanel, nudge, classifyPanelNav, resetNavHold, scheduleDeferredPanelNav])
 
   // ctx.tuiPanels 的 UI 通道（设计文档 §18.2）：bridge 只在 Chat 挂载期间
   // 有消费者（open() 无消费者时向插件返回 false）；请求在本地启用集合里

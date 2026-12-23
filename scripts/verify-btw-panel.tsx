@@ -35,7 +35,7 @@ const fixtureHome = mkdtempSync(join(tmpdir(), 'verify-btw-panel-'))
 process.env.HOME = fixtureHome
 process.env.USERPROFILE = fixtureHome
 
-const { settle, settled } = await import('./lib/term-test.mjs')
+const { settle, settled, sleep } = await import('./lib/term-test.mjs')
 
 const [React, { Terminal: XTerm }, ui, { SidePanelLayout }, { SidePanelColumn }, { useSidePanel }, { resolveSplit }, prefs, { setLang, t }, { QuestionStore }, { LOCAL_COMMANDS }, { Chat }, { btwThreads }, { BtwThreadScene }, { BtwPanelFallback }, { panelStore }, { btwComposerKey }, { setBtwClipboardReaderForTest }] = await Promise.all([
   import('react'),
@@ -1033,38 +1033,43 @@ for (const fullscreen of [true, false]) {
   const frame = await mountPanel(105, 'todo,btw,agents', true, channel)
   // Kitty event types: one fresh press switches todo -> btw.
   frame.stdin.write('\x1b[1;1:1C')
-  await delay(300)
   check('P11f1. fresh press switches one panel (btw composer visible)',
-    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+    await settled(() => frame.lines().some(l => l.includes('╭'))), frame.lines()[0])
   frame.stdin.write('\x1b[1;1:2C\x1b[1;1:2C')
-  await delay(200)
+  await sleep(150) // 固定窗:探针 — 确认按住产生的重复事件不会继续切页
   check('P11f2. held-key repeats do not switch further',
     frame.lines().some(l => l.includes('╭')), frame.lines()[0])
   await keys(frame, ['\r', 'a', 'b', 'c', 'd'])
   frame.stdin.write('\x1b[H')
-  await delay(200)
   check('P11f3. composer draft ready with caret moved to start',
-    btwThreads.get('probe-session')?.draft === 'abcd', JSON.stringify(btwThreads.get('probe-session')?.draft))
+    await settled(() => btwThreads.get('probe-session')?.draft === 'abcd'),
+    JSON.stringify(btwThreads.get('probe-session')?.draft))
+  // First prove repeats walk the caret all the way across the draft to the edge.
   frame.stdin.write('\x1b[1;1:1C' + '\x1b[1;1:2C'.repeat(4))
-  await delay(300)
+  await sleep(150) // 固定窗:探针 — 确认输入框长按到边仍停留在 btw
   check('P11f4. long-press in composer stays in btw',
     frame.lines().some(l => l.includes('╭')), frame.lines()[0])
   frame.stdin.write('X')
-  await delay(200)
   check('P11f5. repeated arrows moved caret across the draft',
-    btwThreads.get('probe-session')?.draft === 'abcdX', JSON.stringify(btwThreads.get('probe-session')?.draft))
-  frame.stdin.write('\x1b[1;1:1C')
-  await delay(300)
-  check('P11f6. fresh press at caret edge switches one panel',
-    !frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+    await settled(() => btwThreads.get('probe-session')?.draft === 'abcdX'),
+    JSON.stringify(btwThreads.get('probe-session')?.draft))
+  // Now hold to the edge with NO intervening character before release+fresh
+  // press, using Kitty's real default omitted-`:1` press (`\x1b[C`).
+  frame.stdin.write('\x1b[H')
+  frame.stdin.write('\x1b[C' + '\x1b[1;1:2C'.repeat(6))
+  await sleep(150) // 固定窗:探针 — 确认边缘重复事件停在边上不切页
+  check('P11f6a. default Kitty hold to caret edge stays in btw',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  frame.stdin.write('\x1b[1;1:3C\x1b[C')
+  check('P11f6b. fresh default Kitty press right after edge hold switches one panel',
+    await settled(() => !frame.lines().some(l => l.includes('╭'))), frame.lines()[0])
   frame.stdin.write('\x1b[1;1:2C'.repeat(4))
-  await delay(250)
+  await sleep(150) // 固定窗:探针 — 确认切页后的重复事件停留在新面板
   check('P11f7. repeats after the switch stay on the new panel',
     !frame.lines().some(l => l.includes('╭')), frame.lines()[0])
-  frame.stdin.write('\x1b[1;1:1C\x1b[1;1:1C')
-  await delay(300)
-  check('P11f8. rapid fresh presses each switch one panel',
-    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  frame.stdin.write('\x1b[1;1:3C\x1b[C\x1b[1;1:3C\x1b[C')
+  check('P11f8. rapid default Kitty fresh presses each switch one panel',
+    await settled(() => frame.lines().some(l => l.includes('╭'))), frame.lines()[0])
   await frame.app.unmount()
 }
 {
@@ -1074,25 +1079,31 @@ for (const fullscreen of [true, false]) {
   const channel = makePanelChannel(ask)
   const frame = await mountPanel(105, 'todo,btw,agents', true, channel)
   frame.stdin.write('\x1b[C'.repeat(3))
-  await delay(300)
   check('P11g1. legacy burst switches one panel (btw composer visible)',
-    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+    await settled(() => frame.lines().some(l => l.includes('╭'))), frame.lines()[0])
   await keys(frame, ['\r', 'a', 'b', 'c', 'd'])
   frame.stdin.write('\x1b[H')
-  await delay(200)
+  check('P11g2a. legacy composer draft ready',
+    await settled(() => btwThreads.get('probe-session')?.draft === 'abcd'),
+    JSON.stringify(btwThreads.get('probe-session')?.draft))
   frame.stdin.write('\x1b[C'.repeat(5))
-  await delay(300)
-  check('P11g2. legacy composer hold stays in btw',
+  await sleep(150) // 固定窗:探针 — 确认旧终端输入框长按不切页
+  check('P11g2b. legacy composer hold stays in btw',
     frame.lines().some(l => l.includes('╭')), frame.lines()[0])
   frame.stdin.write('X')
-  await delay(200)
   check('P11g3. legacy composer hold moved caret to the edge',
-    btwThreads.get('probe-session')?.draft === 'abcdX', JSON.stringify(btwThreads.get('probe-session')?.draft))
-  await new Promise(resolve => setTimeout(resolve, 150))
+    await settled(() => btwThreads.get('probe-session')?.draft === 'abcdX'),
+    JSON.stringify(btwThreads.get('probe-session')?.draft))
+  // Hold to the edge with NO intervening character so navHoldRef stays active,
+  // then wait into the 120–700ms defer band and send a fresh press.
+  frame.stdin.write('\x1b[H')
+  frame.stdin.write('\x1b[C'.repeat(7))
+  await sleep(250) // 固定窗:墙钟 — 旧终端等待越过 120ms 连发窗进入待确认区
+  check('P11g4a. legacy edge hold stays in btw before fresh press',
+    frame.lines().some(l => l.includes('╭')), frame.lines()[0])
   frame.stdin.write('\x1b[C')
-  await delay(350)
-  check('P11g4. legacy fresh press at the edge still switches one panel',
-    !frame.lines().some(l => l.includes('╭')), frame.lines()[0])
+  check('P11g4b. legacy fresh press after edge hold switches one panel',
+    await settled(() => !frame.lines().some(l => l.includes('╭'))), frame.lines()[0])
   await frame.app.unmount()
 }
 

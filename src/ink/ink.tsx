@@ -466,6 +466,7 @@ export default class Ink {
     // composer keeps drawing frames while the line discipline echoes every
     // keystroke and delivers nothing until Enter.
     this.app?.reassertRawMode();
+    this.app?.resetTransientKeyState();
 
     this.resetCursorIdle();
 
@@ -1622,7 +1623,7 @@ export default class Ink {
    *
    * Always re-asserts extended key reporting and mouse tracking. Mouse
    * tracking is idempotent (DEC private mode set-when-set is a no-op). The
-     * Kitty keyboard protocol is NOT — CSI >3u is a stack push, so we pop
+   * Kitty keyboard protocol is NOT — CSI >3u is a stack push, so we pop
    * first to keep depth balanced (pop on empty stack is a no-op per spec,
    * so after a terminal reset this still restores depth 0→1). Without the
    * pop, each >5s idle gap adds a stack entry, and the single pop on exit
@@ -2812,6 +2813,7 @@ export default class Ink {
   }> = [];
   private wasRawMode = false;
   suspendStdin(): void {
+    this.app?.resetTransientKeyState();
     const stdin = this.options.stdin;
     if (!stdin.isTTY) {
       return;

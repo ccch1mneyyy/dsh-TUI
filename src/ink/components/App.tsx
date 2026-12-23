@@ -903,6 +903,13 @@ export default class App extends PureComponent<Props, State> {
 		}
 		this.props.stdin.setRawMode(true);
 	};
+
+	/** Clear transient held-key tracking when Ink stops observing the keyboard stream. */
+	resetTransientKeyState = (): void => {
+		if (this.keyParseState.win32HeldKeys !== undefined) {
+			this.keyParseState = { ...this.keyParseState, win32HeldKeys: undefined };
+		}
+	};
 }
 
 // Helper to process all keys within a single discrete update context.
@@ -993,9 +1000,6 @@ function processKeysInBatch(
 		}
 		if (sequence === FOCUS_OUT) {
 			app.handleTerminalFocus(false);
-			// Focus loss swallows held-key releases; clear win32 held-key
-			// tracking so the next press is a fresh press, not a phantom repeat.
-			app.keyParseState = { ...app.keyParseState, win32HeldKeys: undefined };
 			// Gesture latch: focus loss means no release event is coming for
 			// a held button (released outside the window or swallowed by the
 			// OS) — clear the held-button set so the health probe may write

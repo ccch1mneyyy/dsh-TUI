@@ -6,7 +6,7 @@
  */
 import { Buffer } from 'buffer'
 import { fileURLToPath } from 'node:url'
-import { isCSIFinal, isCSIIntermediate, isCSIParam, PASTE_END, PASTE_START } from './termio/csi.js'
+import { FOCUS_OUT, isCSIFinal, isCSIIntermediate, isCSIParam, PASTE_END, PASTE_START } from './termio/csi.js'
 import { createTokenizer, type Tokenizer } from './termio/tokenize.js'
 
 // eslint-disable-next-line no-control-regex
@@ -65,6 +65,18 @@ const WIN32_INPUT_BODY_PREFIX_RE = /^\x1b\[\d*;\d*;\d*;[01]?(?:;\d*){0,2}$/
 // Bound both memory and the time ambiguous digits can be held after ESC.
 const WIN32_INPUT_MAX_LENGTH = 64
 const WIN32_INPUT_GRACE_MS = 1000
+// Kitty CSI event-type framing (CSI >3u): colon sub-parameters are unique to
+// Kitty/CSI extensions (never part of legacy VT, mouse reports, win32 records,
+// or terminal query replies), so a colon-bearing prefix is always protocol
+// bytes in flight. Once Kitty event types have been observed on this stream,
+// numeric `ESC[<digits>[;...]` prefixes before the colon also stay protected
+// across App's 50ms flush so fragmented release sequences cannot leak as text.
+// eslint-disable-next-line no-control-regex
+const KITTY_CSI_PREFIX_RE = /^\x1b\[\d+[0-9:;]*:[0-9:;]*$/
+// eslint-disable-next-line no-control-regex
+const KITTY_CSI_NUMERIC_PREFIX_RE = /^\x1b\[\d+(?:;\d*(?::\d*)?(?:;[0-9:]*)?)?$/
+const KITTY_CSI_MAX_LENGTH = 64
+const KITTY_CSI_GRACE_MS = 1000
 
 // Prefix of a fragmenting SGR mouse report (`[<btn;col;rowM/m`). ConPTY can
 // split one report across multiple stdin reads; when App's 50ms escape timer
@@ -1030,7 +1042,7 @@ function win32TextKey(raw: string, name: string, sequence = name): ParsedKey {
  */
 function parseWin32KeyEvent(
   s: string,
-  ctx: { high?: number; altHigh?: number; held: Set<string> },
+  ctx: { high?: number; altHigh?: number; held?: Set<string> },
 ): { key: ParsedKey; repeat: number } | null | undefined {
   const m = WIN32_INPUT_RE.exec(s)
   if (!m) return undefined
@@ -1060,7 +1072,7 @@ function parseWin32KeyEvent(
   // supplementary character legitimately streams as high-down, high-up,
   // low-down — a keyup must never clear the held high half.
   if (!keydown) {
-    if (keyId !== undefined) ctx.held.delete(keyId)
+    if (keyId !== undefined) ctx.held?.delete(keyId)
     // Exception: Alt+numpad Unicode input (WindowsInbox's
     // Feature_UseNumpadEventsForClipboardInput). The stream is Alt-down,
     // digit records with no text, then a single Alt KEYUP whose Uc carries
@@ -1094,9 +1106,6 @@ function parseWin32KeyEvent(
     return null
   }
 
-  const wasHeld = keyId !== undefined && ctx.held.has(keyId)
-  if (keyId !== undefined) ctx.held.add(keyId)
-
   // Every keydown settles a pending pair: a high half followed by anything
   // but its low half is dropped, never combined across keys.
   const highSurrogate = ctx.high
@@ -1117,6 +1126,12 @@ function parseWin32KeyEvent(
   // Bare modifier transitions: their state rides on the next real key's Cs.
   if (WIN32_VK_MODIFIER.has(vk)) return null
 
+  const wasHeld = keyId !== undefined && ctx.held?.has(keyId) === true
+  if (keyId !== undefined) {
+    ctx.held ??= new Set()
+    ctx.held.add(keyId)
+  }
+
   const shift = (cs & WIN32_CS_SHIFT) !== 0
   let ctrl = (cs & WIN32_CS_CTRL) !== 0
   let meta = (cs & WIN32_CS_ALT) !== 0
@@ -1131,7 +1146,7 @@ function parseWin32KeyEvent(
     super: false,
     raw: s,
     isPasted: false,
-    isRepeat: wasHeld,
+    ...(keyId === undefined ? {} : { isRepeat: wasHeld }),
   }
 
   // Printable text comes through Uc, already shift/IME-composed by the
@@ -1681,6 +1696,16 @@ export type KeyParseState = {
    */
   win32HeldKeys?: ReadonlySet<string>
   /**
+   * Lit once the stream carries an explicit Kitty event-type sub-parameter
+   * (`:1` press, `:2` repeat, or `:3` release). Under `CSI >3u` terminals
+   * omit `:1` on press (e.g. `ESC[C`) and emit `:2`/`:3` on repeat/release;
+   * once lit, untyped CSI/CSI-u functional presses are marked `isRepeat: false`
+   * while unmodified legacy text keys (such as `[` and `]`) stay untyped.
+   */
+  kittyEventTypes?: boolean
+  /** First capture of a buffered Kitty CSI prefix; never renewed by flushes. */
+  kittyCsiHoldAt?: number
+  /**
    * Host-injected platform gate: this machine MIGHT run the private win32
    * input mode (`supportsWin32InputMode()`). Read-only — capability alone is
    * not evidence and never lights anything by itself; only an explicit
@@ -1872,6 +1897,8 @@ export function parseMultipleKeypresses(
   let win32InputMode = prevState.win32InputMode ?? false
   let win32InputStartedAt = prevState.win32InputStartedAt
   let win32EscFlushedAt = prevState.win32EscFlushedAt
+  let kittyEventTypes = prevState.kittyEventTypes ?? false
+  let kittyCsiHoldAt = prevState.kittyCsiHoldAt
   let inPaste = prevState.mode === 'IN_PASTE'
   const now = Date.now()
   // Gate × evidence. The nullish default keeps direct callers that never
@@ -1880,6 +1907,11 @@ export function parseMultipleKeypresses(
   const isRecordPrefix = (value: string): boolean =>
     !inPaste && WIN32_INPUT_PREFIX_RE.test(value) &&
     (WIN32_INPUT_BODY_PREFIX_RE.test(value) || win32HoldAllowed)
+  const isKittyCsiPrefix = (value: string): boolean =>
+    !inPaste && !isRecordPrefix(value) && (
+      KITTY_CSI_PREFIX_RE.test(value) ||
+      (kittyEventTypes && KITTY_CSI_NUMERIC_PREFIX_RE.test(value))
+    )
   // Evidence is the live query lifecycle, not a recency window: the host
   // injects the response types of the queries still awaiting an answer, and
   // a reply is only ever claimed when its shape can complete into one of
@@ -1924,6 +1956,13 @@ export function parseMultipleKeypresses(
     if (isResponsePrefix(tokenizer.buffer())) tokenizer.reset()
     terminalResponseHoldAt = undefined
   }
+  if (
+    kittyCsiHoldAt !== undefined &&
+    now - kittyCsiHoldAt >= KITTY_CSI_GRACE_MS
+  ) {
+    if (isKittyCsiPrefix(tokenizer.buffer())) tokenizer.reset()
+    kittyCsiHoldAt = undefined
+  }
   if (inputString && win32EscFlushedAt !== undefined) {
     // Only the immediate continuation of an actual ESC flush may acquire
     // a missing introducer. Never capture arbitrary '['-led user text.
@@ -1939,8 +1978,8 @@ export function parseMultipleKeypresses(
   }
 
   const pending = tokenizer.buffer()
-  if (isRecordPrefix(pending) && inputString) {
-    const continuation = /^[\d;]*/.exec(inputString)![0]
+  if ((isRecordPrefix(pending) || isKittyCsiPrefix(pending)) && inputString) {
+    const continuation = /^[\d;:]*/.exec(inputString)![0]
     const final = inputString[continuation.length]
     const code = final?.charCodeAt(0)
     // A numeric prefix is not proof of Win32 framing: even four or more
@@ -1954,15 +1993,16 @@ export function parseMultipleKeypresses(
     ) {
       tokenizer.reset()
       win32InputStartedAt = undefined
+      kittyCsiHoldAt = undefined
       if (final === '\x1b') inputString = inputString.slice(continuation.length)
     }
   }
 
-  // Two independent reasons to keep the tokenizer's buffer across a flush:
-  // the #1142 record frame (win32), and an unfinished reply prefix when the
-  // host reports a query in flight (D1 × D2). Each keeps its own bound (D6);
-  // an over-limit buffer is dropped exactly like #1142 drops an oversized
-  // record frame.
+  // Three bounded reasons to keep the tokenizer's buffer across a flush:
+  // the #1142 record frame (win32), an unfinished reply prefix when the
+  // host reports a query in flight (D1 × D2), and a fragmented Kitty CSI
+  // event-type frame (`CSI >3u` releases/repeats). Each keeps its own bound;
+  // an over-limit buffer is dropped rather than leaked into text input.
   const recordPrefix = isRecordPrefix(tokenizer.buffer())
   // Evidence is re-read on every call, never latched: once the host stops
   // reporting a query in flight — or the buffer's shape can no longer
@@ -1973,11 +2013,17 @@ export function parseMultipleKeypresses(
     hasQueryEvidence &&
     isResponsePrefix(tokenizer.buffer()) &&
     expectsResponseType(tokenizer.buffer(), expectedResponseTypes)
-  let deferFlush = isFlush && (recordPrefix || claimsResponsePrefix)
+  const claimsKittyCsiPrefix =
+    !claimsResponsePrefix && isKittyCsiPrefix(tokenizer.buffer())
+  let deferFlush = isFlush && (recordPrefix || claimsResponsePrefix || claimsKittyCsiPrefix)
   if (
     deferFlush &&
     tokenizer.buffer().length >
-      (recordPrefix ? WIN32_INPUT_MAX_LENGTH : TERMINAL_RESPONSE_MAX_LENGTH)
+      (recordPrefix
+        ? WIN32_INPUT_MAX_LENGTH
+        : claimsResponsePrefix
+          ? TERMINAL_RESPONSE_MAX_LENGTH
+          : KITTY_CSI_MAX_LENGTH)
   ) {
     tokenizer.reset()
     deferFlush = false
@@ -1989,6 +2035,7 @@ export function parseMultipleKeypresses(
   // First capture only: later flushes (App re-arms its timer while
   // `incomplete` is set) must not renew the deadline.
   if (deferFlush && claimsResponsePrefix) terminalResponseHoldAt ??= now
+  if (deferFlush && claimsKittyCsiPrefix) kittyCsiHoldAt ??= now
   // A captured hold can lose its authorization before the flush: the host
   // re-injects the pending set on every call, so a query that settles (or a
   // shape that evolves out of the expected types) turns claimsResponsePrefix
@@ -2028,10 +2075,12 @@ export function parseMultipleKeypresses(
   // local object so prevState is never mutated — callers can seed the parser
   // with the shared INITIAL_STATE singleton, and a pending high surrogate
   // leaking into it would survive into fresh parser instances.
-  const win32Ctx: { high?: number; altHigh?: number; held: Set<string> } = {
+  const win32Ctx: { high?: number; altHigh?: number; held?: Set<string> } = {
     high: prevState.win32HighSurrogate,
     altHigh: prevState.win32AltHighSurrogate,
-    held: new Set(prevState.win32HeldKeys ?? []),
+    held: prevState.win32HeldKeys && prevState.win32HeldKeys.size > 0
+      ? new Set(prevState.win32HeldKeys)
+      : undefined,
   }
   // Decomposed-paste matcher state rides on a shared mutable object across
   // calls (like _tokenizer). Fresh instances never touch INITIAL_STATE —
@@ -2308,7 +2357,18 @@ export function parseMultipleKeypresses(
               // ESC protocol start, so a held head's report is dead. F-1:
               // a gated hold is RELEASED in arrival order first.
               releaseHeldMouseHead()
-              keys.push(parseKeypress(token.value))
+              // Focus loss swallows subsequent keyups; clear win32 held-key
+              // state in stream order before later records in the same chunk
+              // are parsed.
+              if (token.value === FOCUS_OUT) win32Ctx.held?.clear()
+              const parsedKey = parseKeypress(token.value, kittyEventTypes)
+              if (
+                !kittyEventTypes &&
+                (parsedKey.isRepeat !== undefined || parsedKey.isRelease === true)
+              ) {
+                kittyEventTypes = true
+              }
+              keys.push(parsedKey)
             }
           }
         }
@@ -2563,6 +2623,9 @@ export function parseMultipleKeypresses(
   if (terminalResponseHoldAt !== undefined && !isResponsePrefix(tokenizer.buffer())) {
     terminalResponseHoldAt = undefined
   }
+  if (kittyCsiHoldAt !== undefined && !isKittyCsiPrefix(tokenizer.buffer())) {
+    kittyCsiHoldAt = undefined
+  }
 
   // Key release events only maintain held-state; they are never dispatched
   // as ordinary keys (otherwise release would duplicate press actions or
@@ -2614,7 +2677,9 @@ export function parseMultipleKeypresses(
     win32InputMode,
     win32InputStartedAt,
     win32EscFlushedAt,
-    win32HeldKeys: win32Ctx.held,
+    win32HeldKeys: win32Ctx.held && win32Ctx.held.size > 0 ? win32Ctx.held : undefined,
+    kittyEventTypes: kittyEventTypes || undefined,
+    kittyCsiHoldAt,
     win32HighSurrogate: win32Ctx.high,
     win32AltHighSurrogate: win32Ctx.altHigh,
     win32Paste,
@@ -3032,7 +3097,7 @@ function parseX10MouseEvent(s: string): ParsedMouse | null {
   }
 }
 
-function parseKeypress(s: string = ''): ParsedKey {
+function parseKeypress(s: string = '', kittyEventTypes = false): ParsedKey {
   let parts
 
   const key: ParsedKey = {
@@ -3080,7 +3145,9 @@ function parseKeypress(s: string = ''): ParsedKey {
           ? { isRepeat: true }
           : eventType === 3
             ? { isRelease: true }
-            : {}),
+            : kittyEventTypes && name !== undefined
+              ? { isRepeat: false }
+              : {}),
     }
   }
 
@@ -3222,6 +3289,7 @@ function parseKeypress(s: string = ''): ParsedKey {
     if (eventType === 1) key.isRepeat = false
     else if (eventType === 2) key.isRepeat = true
     else if (eventType === 3) key.isRelease = true
+    else if (kittyEventTypes && key.name !== undefined) key.isRepeat = false
   }
 
   // iTerm in natural text editing mode
@@ -3235,17 +3303,17 @@ function parseKeypress(s: string = ''): ParsedKey {
 
   switch (s) {
     case '\u001b[1~':
-      return createNavKey(s, 'home', false)
+      return createNavKey(s, 'home', false, kittyEventTypes)
     case '\u001b[4~':
-      return createNavKey(s, 'end', false)
+      return createNavKey(s, 'end', false, kittyEventTypes)
     case '\u001b[5~':
-      return createNavKey(s, 'pageup', false)
+      return createNavKey(s, 'pageup', false, kittyEventTypes)
     case '\u001b[6~':
-      return createNavKey(s, 'pagedown', false)
+      return createNavKey(s, 'pagedown', false, kittyEventTypes)
     case '\u001b[1;5D':
-      return createNavKey(s, 'left', true)
+      return createNavKey(s, 'left', true, kittyEventTypes)
     case '\u001b[1;5C':
-      return createNavKey(s, 'right', true)
+      return createNavKey(s, 'right', true, kittyEventTypes)
   }
 
   if (!key.name && !key.code && COMPLETE_CSI_RE.test(s)) {
@@ -3255,7 +3323,12 @@ function parseKeypress(s: string = ''): ParsedKey {
   return key
 }
 
-function createNavKey(s: string, name: string, ctrl: boolean): ParsedKey {
+function createNavKey(
+  s: string,
+  name: string,
+  ctrl: boolean,
+  kittyEventTypes = false,
+): ParsedKey {
   return {
     kind: 'key',
     name,
@@ -3268,6 +3341,7 @@ function createNavKey(s: string, name: string, ctrl: boolean): ParsedKey {
     sequence: s,
     raw: s,
     isPasted: false,
+    ...(kittyEventTypes ? { isRepeat: false } : {}),
   }
 }
 
