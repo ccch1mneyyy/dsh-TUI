@@ -11,7 +11,7 @@
  */
 import { createChannel } from '../lib/types/dsh-adapter/channel.js'
 import { decisionRegistryOf } from '../lib/types/dsh-adapter/decision-guard.js'
-import { LOCAL_COMMANDS } from '../lib/types/commands.js'
+import { LOCAL_COMMANDS, applySlashTokenCompletion, completeSlashInput, slashTokenAtCaret } from '../lib/types/commands.js'
 import { Context } from '@deepseek-ai/cordis'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { settled, sleep } from './lib/term-test.mjs'
@@ -145,6 +145,21 @@ check(
 check(
   'locals all kept',
   LOCAL_COMMANDS.every(local => names.includes(local.name)),
+)
+check(
+  'second explicit /skill token completes matching skills through the channel',
+  channel.commandCompletions('/i-h /he').map(command => command.name).join(',') === 'helper',
+  JSON.stringify(channel.commandCompletions('/i-h /he').map(command => command.name)),
+)
+check(
+  'mid-message /skill token completes when the draft does not start with /',
+  channel.commandCompletions('run /he', 7).map(command => command.name).join(',') === 'helper',
+  JSON.stringify(channel.commandCompletions('run /he', 7).map(command => command.name)),
+)
+check(
+  'mid-message completion offers skills only (no local/registry commands)',
+  channel.commandCompletions('/i-h /pl').length === 0,
+  JSON.stringify(channel.commandCompletions('/i-h /pl').map(command => command.name)),
 )
 
 // ---- live refresh: skills/change re-reads the catalog
@@ -952,6 +967,45 @@ fire('skills/change')
     'current agent B returns a fresh /skills snapshot',
     freshSkills?.some(skill => skill.name === 'fresh') === true,
   )
+}
+
+// ---- multi-skill gestures: completion, replacement and caret range
+{
+  const roots = [
+    { name: 'grill-me', description: 'Grill', skill: true },
+    { name: 'grill-with-docs', description: 'Grill docs', skill: true },
+    { name: 'firecrawl-search', description: 'Search', skill: true },
+    { name: 'theme', description: 'Local command' },
+    { name: 'plan', description: 'Registry command', external: true },
+  ]
+  const rows = (input, cursor) => completeSlashInput(input, roots, undefined, cursor)
+  const rowNames = (input, cursor) => rows(input, cursor).map(row => row.name)
+  check('line-leading slash completion keeps the full command tree', rowNames('/gr').join(',') === 'grill-me,grill-with-docs')
+  check('second explicit /skill token completes matching skills', rowNames('/grill-me /fir').join(',') === 'firecrawl-search', JSON.stringify(rowNames('/grill-me /fir')))
+  check('mid-message /skill token completes matching skills', rowNames('use /fire now', 9).join(',') === 'firecrawl-search', JSON.stringify(rowNames('use /fire now', 9)))
+  check('mid-message completion offers skills only', rowNames('/grill-me /th').length === 0 && rowNames('/grill-me /pl').length === 0)
+  check('skill completion follows the caret inside the token', rowNames('/grill-me /fir more', 14).join(',') === 'firecrawl-search', JSON.stringify(rowNames('/grill-me /fir more', 14)))
+  check('caret after the token closes skill completion', rowNames('/grill-me /fir more').length === 0)
+  check('path-like tokens are not skill gestures', rowNames('see /usr/bin').length === 0 && slashTokenAtCaret('see /usr/bin', 12) === undefined)
+  const argumentRoots = [...roots, { name: 'plugin', description: 'Plugin manager', external: true }]
+  const argumentChildren = path => path.length === 1 && path[0] === 'plugin'
+    ? [{ name: 'info', description: 'Inspect a plugin' }]
+    : path.length === 2 && path[0] === 'plugin' && path[1] === 'info'
+      ? [{ name: '/path/to/repo', description: 'Example path', example: true }]
+      : []
+  const argumentRows = completeSlashInput('/plugin info /p', argumentRoots, argumentChildren)
+  check('line-leading command argument completion still owns a `/…` argument', argumentRows.length === 1 && argumentRows[0].replacement === '/plugin info /p', JSON.stringify(argumentRows))
+  check('a non-skill command line never offers skill gestures mid-line', completeSlashInput('/plugin info /fir', argumentRoots, argumentChildren).length === 0)
+  check('legacy command-argument rows carry no skill marker', argumentRows[0]?.skill === undefined, JSON.stringify(argumentRows[0]))
+  const token = slashTokenAtCaret('/grill-me /fir', 14)
+  check('slash token carries its in-place range and mid-message flag', token?.start === 10 && token.end === 14 && token.query === 'fir' && token.midMessage === true, JSON.stringify(token))
+  const skillRow = rows('/grill-me /fir')[0]
+  check('mid-message skill row carries the gesture command line and replacement', skillRow?.commandLine === '/firecrawl-search' && skillRow?.replacement === '/firecrawl-search ', JSON.stringify(skillRow))
+  check('mid-message skill row carries the skill marker', skillRow?.skill === true, JSON.stringify(skillRow))
+  const applied = applySlashTokenCompletion('/grill-me /fir do it', { start: 10, end: 14 }, 'firecrawl-search')
+  check('accepting a mid-message skill replaces only its token and keeps one separator', applied.value === '/grill-me /firecrawl-search do it' && applied.cursor === '/grill-me /firecrawl-search '.length, JSON.stringify(applied))
+  const atEnd = applySlashTokenCompletion('/grill-me /fir', { start: 10, end: 14 }, 'firecrawl-search')
+  check('accepting at the end leaves a trailing space for the next skill or instruction', atEnd.value === '/grill-me /firecrawl-search ' && atEnd.cursor === atEnd.value.length, JSON.stringify(atEnd))
 }
 
 console.log(failed === 0 ? 'ALL PASS' : `${failed} FAILED`)

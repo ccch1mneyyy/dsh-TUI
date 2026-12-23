@@ -48,7 +48,7 @@ const { Terminal: XTerm } = xterm
 const [
   { render, Box, ThemeProvider, AlternateScreen },
   { Chat },
-  { LOCAL_COMMANDS, completeCommands },
+  { LOCAL_COMMANDS, completeCommands, completeSlashInput },
   { QuestionStore },
   { setMinimalUiMode },
   { readOnboardingPrefs },
@@ -1236,6 +1236,67 @@ for (const fullscreen of [false, true]) {
       JSON.stringify(chat.calls))
   } finally {
     await chat.unmount()
+  }
+}
+
+// ── N12. 多 skill：消息中间的 `/skill` 手势补全 ───────────────────────────
+{
+  const skillRoots = [
+    { name: 'grill-me', description: 'audit grill skill', skill: true },
+    { name: 'firecrawl-search', description: 'audit fire skill', skill: true },
+    { name: 'theme', description: 'audit local theme' },
+  ]
+  const completions = (input: string, cursor?: number) =>
+    completeSlashInput(input, skillRoots as never, undefined, cursor)
+  {
+    const chat = await mountChat({ launchpadOnBoot: true }, { commandCompletions: completions })
+    try {
+      await settled(() => chat.screen().includes(LAUNCHPAD_MARK))
+      await chat.type('/grill-me /fir')
+      check('N12 启动页第二个 /skill 手势弹出匹配的技能补全', await settled(() =>
+        chat.screen().includes('audit fire skill')
+          && !chat.screen().includes('audit grill skill')
+          && chat.screen().includes('共 1 项')), chat.screen())
+      await chat.send('\t')
+      check('N12b Tab 原位替换第二个 skill token，保留第一个 skill 且不提交', await settled(() =>
+        chat.screen().includes('/grill-me /firecrawl-search')
+          && !chat.screen().includes('audit fire skill')
+          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), chat.screen())
+      await chat.send('\x15')
+      await settled(() => !chat.screen().includes('firecrawl-search'))
+      await chat.type('/grill-me /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\r')
+      check('N12c 第二个 skill 面板上 Enter 也是原位接受，不把 /firecrawl-search 当独立命令发', await settled(() =>
+        chat.screen().includes('/grill-me /firecrawl-search')
+          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), chat.screen())
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('/grill-me /fir')
+      check('N13 聊天页输入第二个 /skill 手势同样弹出匹配的技能补全', await settled(() =>
+        chat.screen().includes('audit fire skill')), chat.screen())
+      await chat.send('\x1b')
+      check('N13a Esc 只收技能补全面板，不丢多 skill 草稿', await settled(() =>
+        controller.current?.text() === '/grill-me /fir'
+          && !chat.screen().includes('audit fire skill')), controller.current?.text() ?? '')
+      await chat.type('e')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\t')
+      check('N13b 聊天页 Tab 原位替换第二个 skill token', await settled(() =>
+        controller.current?.text() === '/grill-me /firecrawl-search '), controller.current?.text() ?? '')
+      await chat.send('\r')
+      check('N13c 补全后提交保留两个显式 skill 手势', await settled(() =>
+        chat.calls.includes('submit:/grill-me /firecrawl-search')), JSON.stringify(chat.calls))
+    } finally {
+      await chat.unmount()
+    }
   }
 }
 

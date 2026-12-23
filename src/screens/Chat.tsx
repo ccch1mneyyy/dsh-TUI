@@ -28,7 +28,7 @@ import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-vie
 import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
-import { isAcpKernelEntry, normalizeAcpBackendTarget, resolveBackendCommandLine, WORKING_GATE_NOTICES } from '../commands.js'
+import { isAcpKernelEntry, normalizeAcpBackendTarget, resolveBackendCommandLine, slashTokenAtCaret, WORKING_GATE_NOTICES } from '../commands.js'
 import { presetDeprecationMessage, takePresetDeprecationNotices } from '../preset-deprecation.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import { sessionCwdMatches, type ChatRow, type ComposerImageRef, type EffortOption, type ExternalCommandOutcome, type PermissionPresetSnapshot, type PresetOption, type SkillInfo } from '../dsh-adapter/channel.js'
@@ -7482,6 +7482,7 @@ export function Chat({
         ? { text: t('status-starting', { backend: channel.backendCapabilities?.backendLabel ?? 'DSH' }), color: 'warning' as const }
         : undefined
       : { text: lastNotification.text, ...(lastNotification.color === undefined ? {} : { color: lastNotification.color }) }
+    const launchpadSlashToken = slashTokenAtCaret(launchpadDraft, launchpadCaret)
     const launchpad = (
       <Launchpad
         query={launchpadDraft}
@@ -7584,8 +7585,10 @@ export function Chat({
             : presetOptions.find(option => option.id === channel.agentPreset)?.name ?? channel.agentPreset
         }
         permission={launchpadPermission}
-        commands={launchpadOverlayUp || !launchpadDraft.startsWith('/') ? undefined : channel.commandCompletions(launchpadDraft)}
-        commandCompletions={text => channel.commandCompletions(text)}
+        commands={launchpadOverlayUp || (!launchpadDraft.startsWith('/') && launchpadSlashToken?.midMessage !== true)
+          ? undefined
+          : channel.commandCompletions(launchpadDraft, launchpadCaret)}
+        commandCompletions={(text, cursor) => channel.commandCompletions(text, cursor)}
         onCommandPick={submitLaunchpad}
         cwd={channel.displayCwd}
         branch={channel.gitBranch}

@@ -548,7 +548,7 @@ Keys are in §2.7. Key points:
 
 ### 4.8 Skills / registry / Goals-Todos
 
-- `/skills` browses the skill catalog; a direct-call skill joins the command menu as `/name` (dsh-TUI ships no generic skills).
+- `/skills` browses the skill catalog; a direct-call skill joins the command menu as `/name` (dsh-TUI ships no generic skills). Any whitespace-bounded `/name` gesture in a message also opens matching skill completion, and `Tab`/`Enter` replaces just that token in place.
 - `/plan` `/goal` `/feedback` `/permission` come from the DSH registry, merged into the `/` menu.
 - **Goals/Todos panel appears automatically**: when the model writes a goal/todo, it renders above the input
   (🎯 goal + phase badge + tree todo), no action needed; with a split it moves to the `todo` panel on the right (see §2.8).

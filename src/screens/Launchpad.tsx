@@ -5,7 +5,7 @@ import { Box, Text, useInput, useTerminalSize, useNativeCursor } from '../ui.js'
 import { SearchBox } from '../components/SearchBox.js'
 import { OverlayAbove } from '../components/OverlayAbove.js'
 import { CommandSuggestions } from '../components/CommandSuggestions.js'
-import type { CommandCompletion } from '../commands.js'
+import { applySlashTokenCompletion, slashTokenAtCaret, type CommandCompletion } from '../commands.js'
 import { LogoV2 } from '../components/LogoV2.js'
 import type { Brand } from '../branding.js'
 import { resolveLaunchpadLayout, type LaunchpadLayout } from '../components/launchpadLayout.js'
@@ -525,17 +525,19 @@ export function Launchpad({
   /** IDE 选区快照，由 Chat 透传 `channel.selection`。 */
   selection?: ChannelSelection | undefined
   /**
-   * 命令补全面板的数据源（第六版 BUG 1）：行首 / 时 Chat 传
-   * `channel.commandCompletions(query)` 的结果——与聊天页 composer 的
-   * 补全**同一个来源、同一个组件**（CommandSuggestions），本屏不另造一套。
+   * 命令补全面板的数据源（第六版 BUG 1）：行首 / 或消息中间空白后的
+   * `/skill` 手势（光标所在 token）时 Chat 传 `channel.commandCompletions`
+   * 的结果——与聊天页 composer 的补全**同一个来源、同一个组件**
+   * （CommandSuggestions），本屏不另造一套。
    */
   commands?: readonly CommandCompletion[] | undefined
   /** Look up an edited draft when a palette key arrives before the next render. */
-  commandCompletions?: ((text: string) => readonly CommandCompletion[]) | undefined
+  commandCompletions?: ((text: string, cursor?: number) => readonly CommandCompletion[]) | undefined
   /**
-   * 补全面板选中一条（Enter/点击）时交给 Chat 的**完整命令行**
+   * 行首补全面板选中一条（Enter/点击）时交给 Chat 的**完整命令行**
    * （如 /setup）。普通命令经 runCommand 执行，模型路由技能作为消息
-   * 提交；拒绝时返回提示并保留草稿。
+   * 提交；拒绝时返回提示并保留草稿。消息中间的 `/skill` token 补全
+   * 改在原位接受（见 acceptMidSlashCompletion），不经过此回调。
    */
   onCommandPick?: ((commandLine: string, clearDraft: () => void, pauseInput: () => void) => string | void) | undefined
   /**
@@ -678,6 +680,21 @@ export function Launchpad({
     // Later keys in this stdin batch should edit from the updated caret.
     blurredCaretRef.current = undefined
     onQueryChange(text, nextCaret)
+  }
+  /**
+   * Accept a completion row for a mid-message `/skill` token in place,
+   * preserving the rest of the draft. Returns false when the caret is not on
+   * such a token so the line-leading command path keeps its Enter/Tab rules.
+   */
+  const acceptMidSlashCompletion = (command: CommandCompletion): boolean => {
+    if (command.skill !== true) return false
+    const current = queryRef.current
+    const token = slashTokenAtCaret(current, caretRef.current)
+    if (token === undefined || !token.midMessage) return false
+    const next = applySlashTokenCompletion(current, token, command.name)
+    selectPaletteIndex(0)
+    changeQuery(next.value, next.cursor)
+    return true
   }
   const clearSubmittedDraft = (): void => {
     changeQuery('', 0)
@@ -1054,7 +1071,10 @@ export function Launchpad({
       // Reuse the painted candidates unless an earlier key edited the draft.
       if (query !== palette.input) {
         palette.input = query
-        palette.commands = query.startsWith('/') ? commandCompletions?.(query) ?? [] : []
+        const token = slashTokenAtCaret(query, caret)
+        palette.commands = query.startsWith('/') || token?.midMessage === true
+          ? commandCompletions?.(query, caret) ?? []
+          : []
       }
       const count = palette.commands.length
       const selectedIndex = Math.min(palette.index, count - 1)
@@ -1064,12 +1084,14 @@ export function Launchpad({
           selectPaletteIndex((selectedIndex + (key.downArrow ? 1 : -1) + count) % count)
         } else if (key.tab) {
           if (!key.shift) {
-            const replacement = selected.replacement
-            selectPaletteIndex(0)
-            changeQuery(replacement, replacement.length)
+            if (!acceptMidSlashCompletion(selected)) {
+              const replacement = selected.replacement
+              selectPaletteIndex(0)
+              changeQuery(replacement, replacement.length)
+            }
           }
         } else if (enter) {
-          pickCommand(selected.commandLine, palette.input)
+          if (!acceptMidSlashCompletion(selected)) pickCommand(selected.commandLine, palette.input)
         } else {
           dismissPaletteFor(query)
         }
@@ -1328,7 +1350,7 @@ export function Launchpad({
                   onPick={(index) => {
                     const command = paletteCommands[index]
                     if (command !== undefined) {
-                      pickCommand(command.commandLine)
+                      if (!acceptMidSlashCompletion(command)) pickCommand(command.commandLine)
                     }
                   }}
                 />

@@ -81,8 +81,9 @@ export function CommandSuggestions({
   const visible = commands.slice(startIndex, startIndex + maxVisible)
   const above = startIndex
   const below = commands.length - (startIndex + visible.length)
-  // 前缀高亮取查询的最后一段 token（`/plan of` 高亮 `of` 命中的段）。
-  const queryToken = query.replace(/^\//, '').match(/[^ \t]*$/)?.[0] ?? ''
+  // 前缀高亮取查询的最后一段 token（`/plan of` 高亮 `of` 命中的段；
+  // 消息中间的 `/skill` 手势同样先去掉前导 `/`）。
+  const queryToken = (query.match(/[^ \t]*$/)?.[0] ?? '').replace(/^\//, '')
 
   const title = `${t('sugg-commands-title')} · ${t('sugg-count', { n: commands.length })}`
   const footer =

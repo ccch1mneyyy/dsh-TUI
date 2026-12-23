@@ -402,8 +402,11 @@ export interface ChannelUi {
    * nothing here; locals win on name collisions.
    */
   readonly commandList: readonly LocalCommand[]
-  /** Context-aware slash completions, including plugin subcommands. */
-  commandCompletions(input: string): readonly CommandCompletion[]
+  /**
+   * Context-aware slash completions, including plugin subcommands and any
+   * whitespace-bounded `/skill` gesture at `cursor` (default: end of input).
+   */
+  commandCompletions(input: string, cursor?: number): readonly CommandCompletion[]
   /**
    * What the CURRENT agent's composition actually serves (compaction, pruning,
    * questionnaire, skills, and the route `/compact` and `/plan` take), with

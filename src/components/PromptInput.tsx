@@ -38,7 +38,7 @@ import type {
 import type { TranscriptImage } from '../dsh-adapter/transcript-images.js'
 import type { TuiMentionHost } from '../dsh-adapter/mention-providers.js'
 import type { AttachedContext } from '../adapter/ports/channel-view.js'
-import { isBootSafeCommand, isHiddenCommandName, isLocalCommandName, isUnavailableLocalCommand, parseCommandName, resolveBackendCommandLine, workingHoldOf } from '../commands.js'
+import { applySlashTokenCompletion, isBootSafeCommand, isHiddenCommandName, isLocalCommandName, isUnavailableLocalCommand, parseCommandName, resolveBackendCommandLine, slashTokenAtCaret, workingHoldOf } from '../commands.js'
 import { appendHistory, HISTORY_LIMIT, historyProjectKey, loadHistoryOldestFirst } from '../history.js'
 import { mentionAtCaret } from '../utils/mentions.js'
 import {
@@ -1289,8 +1289,17 @@ export function PromptInput({
   // index space: `suggestions` stays the only list selection, Enter dispatch and
   // clicks read, and the default selection stays the first normal-region row.
   // The region is marked by colour only — it costs no display row.
+  // A whitespace-bounded `/skill` token anywhere in the message is a DSH skill
+  // gesture: offer the skill catalog for the token under the caret too, not
+  // only the line-leading slash command.
+  const slashToken = slashTokenAtCaret(value, cursor)
+  const slashTokenMid = slashToken !== undefined && slashToken.midMessage
+  const slashEscRef = React.useRef<{ edit: number; start: number } | null>(null)
+  const [, refreshSlashMenu] = React.useState(0)
   const completionInput = value
-  const completions = value.startsWith('/') ? channel.commandCompletions(value) : []
+  const completions = value.startsWith('/') || slashTokenMid
+    ? channel.commandCompletions(value, cursor)
+    : []
   const holdOf = (commandLine: string): boolean =>
     workingHoldOf(commandLine, channel.commandList.find(
       command => command.name === commandLine.replace(/^\//, '').split(/[\t ]/u)[0],
@@ -1305,12 +1314,22 @@ export function PromptInput({
   const suggestions = suggestionsHoldFrom === undefined
     ? completions
     : [...normalCompletions, ...completions.filter(completion => holdOf(completion.commandLine))]
+  // Only the skill-only rows an in-place `/skill` token produces carry the
+  // `skill` marker; line-leading command/argument rows keep the root rules.
+  const midSlashCompletion = slashTokenMid
+    && suggestions.length > 0
+    && suggestions.every(command => command.skill === true)
+  const slashMenuDismissed = slashToken !== undefined
+    && slashToken.midMessage
+    && slashEscRef.current?.edit === inputEditSequenceRef.current
+    && slashEscRef.current.start === slashToken.start
   const overlayOpen =
     suggestions.length > 0 &&
     !expanded &&
     !helpOpen &&
     !selectionActive &&
-    !value.includes('\n')
+    !slashMenuDismissed &&
+    (!value.includes('\n') || midSlashCompletion)
 
   // `@` file completion (issue #15): the trigger is the mention token at the
   // CARET, so `@` works mid-message (`看看 @src/a.ts 这个`), not only when it
@@ -2241,6 +2260,26 @@ export function PromptInput({
   }
 
   /**
+   * Accept a mid-message `/skill` row in place, preserving the rest of the
+   * draft. Returns false when the caret no longer sits on the token the menu
+   * was rendered for (a batched edit or caret move), so the caller never
+   * dispatches a mid-message skill as if it were a line-leading command.
+   */
+  const acceptMidSlashCompletion = (name: string): boolean => {
+    if (slashToken === undefined || !slashToken.midMessage) return false
+    const current = valueRef.current
+    const token = slashTokenAtCaret(current, cursorRef.current)
+    if (token === undefined || !token.midMessage
+      || token.start !== slashToken.start || token.end !== slashToken.end
+      || token.query !== slashToken.query) return false
+    const next = applySlashTokenCompletion(current, token, name)
+    updateFoldBlock(null)
+    setInput(next.value, next.cursor, 'step')
+    setSelectedCommand(0)
+    return true
+  }
+
+  /**
    * The Enter main path, shared by the inline prompt, the expanded
    * editor's Ctrl+Enter, and its Send button:
    * - command menu open → run the SELECTED command (never send `/mo`);
@@ -2271,8 +2310,12 @@ export function PromptInput({
     if (overlayOpen && value === completionInput) {
       const command = suggestions[selectedCommand]
       if (command !== undefined) {
-        dispatchCompletion(command.commandLine)
-        return
+        if (midSlashCompletion) {
+          if (acceptMidSlashCompletion(command.name)) return
+        } else {
+          dispatchCompletion(command.commandLine)
+          return
+        }
       }
     }
     // File-completion overlay open → Enter accepts the selection (same
@@ -2358,6 +2401,18 @@ export function PromptInput({
     // same stdin batch before React has rendered the command menu (#1310).
     const current = valueRef.current
     if (!expandedRef.current && !selectionActive) {
+      const currentSlash = slashTokenAtCaret(current, cursorRef.current)
+      const currentSlashRows = currentSlash !== undefined && currentSlash.midMessage
+        ? channel.commandCompletions(current, cursorRef.current)
+        : []
+      if (currentSlash !== undefined && currentSlash.midMessage
+        && !(slashEscRef.current?.edit === inputEditSequenceRef.current && slashEscRef.current.start === currentSlash.start)
+        && currentSlashRows.length > 0
+        && currentSlashRows.every(row => row.skill === true)) {
+        slashEscRef.current = { edit: inputEditSequenceRef.current, start: currentSlash.start }
+        refreshSlashMenu(tick => tick + 1)
+        return true
+      }
       if (current.startsWith('/') && !current.includes('\n') && channel.commandCompletions(current).length > 0) {
         clearDraftUndoably()
         return true
@@ -2908,7 +2963,7 @@ export function PromptInput({
       const line = (value + input).trim()
       // Not ready: the line becomes the draft first, so a refused command keeps it.
       if (channel.ready === false) setInput(line)
-      if (line.startsWith('/')) {
+      if (line.startsWith('/') && slashTokenAtCaret(line, line.length)?.midMessage !== true) {
         const matches = channel.commandCompletions(line)
         if (matches.length === 1) {
           dispatchCompletion(matches[0]!.commandLine, 'submit')
@@ -3007,8 +3062,12 @@ export function PromptInput({
     if (key.tab && overlayOpen) {
       const command = suggestions[selectedCommand]
       if (command && value === completionInput) {
-        updateFoldBlock(null)
-        setInput(command.replacement, command.replacement.length, 'step')
+        if (midSlashCompletion) {
+          acceptMidSlashCompletion(command.name)
+        } else {
+          updateFoldBlock(null)
+          setInput(command.replacement, command.replacement.length, 'step')
+        }
       }
       return
     }
@@ -4628,6 +4687,10 @@ export function PromptInput({
               // send the half-typed draft to the model.
               if (valueRef.current !== completionInput) {
                 tryRunCommand(valueRef.current)
+                return
+              }
+              if (midSlashCompletion) {
+                acceptMidSlashCompletion(command.name)
                 return
               }
               dispatchCompletion(command.commandLine)

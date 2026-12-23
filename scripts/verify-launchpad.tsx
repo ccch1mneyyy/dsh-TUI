@@ -2426,6 +2426,32 @@ for (const [fullscreen, columns] of [[false, 100], [false, 50], [true, 100]] as 
     }
   }
 }
+{
+  // 行首命令的 `/…` 参数仍是子命令/示例补全：不能被消息中间的 `/skill`
+  // 原位替换规则误当成技能 token（`/plugin info /p` 的 Tab/Enter 行为不变）。
+  const ev: Ev[] = []
+  const s = await openLaunchpad(ev, {
+    query: '/plugin info /p',
+    commands: text => completeCommands(text, LOCAL_COMMANDS, path => {
+      if (path.join(' ') === 'plugin') return [{ name: 'info', description: '' }]
+      if (path.join(' ') === 'plugin info') return [{ name: '/path/to/repo', description: '', example: true }]
+      return []
+    }),
+  })
+  try {
+    await settled(() => s.screen().includes('/plugin info /p'))
+    await s.send('\t')
+    check('K8 行首命令的 /… 参数示例 Tab 保持草稿原样（不按技能 token 重写）',
+      last(ev, 'query')?.value === '/plugin info /p' && last(ev, 'command') === undefined
+        && last(ev, 'submit') === undefined, JSON.stringify(ev))
+    await s.send('\r')
+    check('K8b 行首命令的 /… 参数示例 Enter 仍走原命令候选',
+      last(ev, 'command')?.value === '/plugin info /p' && last(ev, 'submit') === undefined,
+      JSON.stringify(ev))
+  } finally {
+    s.close()
+  }
+}
 for (const batch of [false, true]) {
   for (const [direction, arrow] of [['Up', '\x1b[A'], ['Down', '\x1b[B']]) {
     const ev: Ev[] = []
