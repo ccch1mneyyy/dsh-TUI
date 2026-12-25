@@ -162,7 +162,7 @@ const { applyCompanionSkin } = await import('../src/tuiDisplayPrefs.js')
 applyCompanionSkin('whale')
 async function renderHeader(props: Record<string, unknown>, expect?: (plain: string) => boolean) {
   const stdout = new FakeStdout(typeof props.columns === 'number' ? props.columns as number : 120)
-  const { columns, ...logoProps } = props
+  const { columns, ...logoProps } = { ...props, egg: null }
   const instance = await render(
     React.createElement(ThemeProvider, { theme: 'dark' }, React.createElement(LogoHeader, logoProps)),
     { stdout, stderr: new FakeStderr(), stdin: new FakeStdin(), exitOnCtrlC: false, patchConsole: false },

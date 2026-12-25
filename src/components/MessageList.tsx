@@ -22,6 +22,7 @@ import { getTerminalFlushTick } from '../ink/flush-tick.js'
 import { TurnInterruptedRow } from './TurnInterruptedRow.js'
 import { TurnUsageRow } from './TurnUsageRow.js'
 import { LogoV2 } from './LogoV2.js'
+import type { SplashEgg } from './splashEggs.js'
 import type { Brand } from '../branding.js'
 import { StreamingMarkdown } from './StreamingMarkdown.js'
 import { MessageMetadata } from './messages/MessageMetadata.js'
@@ -2344,6 +2345,7 @@ export function LogoHeader({
   effort,
   cwd,
   fontId,
+  egg,
   whale = true,
   whaleIdle = true,
   whaleGirl = false,
@@ -2359,6 +2361,9 @@ export function LogoHeader({
   /** Big-text face pin (settings `dsh-tui.splashFont`; `undefined` leaves
    *  `LogoV2` on its date rotation). Passed through to LogoV2. */
   fontId?: string | undefined
+  /** Splash holiday word swap (passed through to `LogoV2`); `null` disables
+   *  the date-based egg while `undefined` keeps the production default. */
+  egg?: SplashEgg | null | undefined
   whale?: boolean
   /** Idle whale behaviors + working signal (passed through to LogoV2). */
   whaleIdle?: boolean
@@ -2380,7 +2385,7 @@ export function LogoHeader({
   if (isMinimalUiMode()) return null
   return (
     <Box flexDirection="column" marginBottom={1}>
-      <LogoV2 model={model} effort={effort} cwd={cwd} fontId={fontId} whale={whale} whaleIdle={whaleIdle} whaleGirl={whaleGirl} brand={brand} starred={starred} onStarClick={onStarClick} working={working} skipIntro={skipIntro} />
+      <LogoV2 model={model} effort={effort} cwd={cwd} fontId={fontId} egg={egg} whale={whale} whaleIdle={whaleIdle} whaleGirl={whaleGirl} brand={brand} starred={starred} onStarClick={onStarClick} working={working} skipIntro={skipIntro} />
     </Box>
   )
 }
