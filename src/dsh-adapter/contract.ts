@@ -79,14 +79,10 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
  * Explicitly supported upstream prerelease lines, oldest first.
  *
  * 0.3.0-rc.5 = primary continuous-CI line (the fifth 0.3.0 release
- * candidate: blocking-question deadlines with a Host-owned timeout for
- * blocking asks (used only by profiles with the `ui-cua` client), optional
- * bash/pwsh `description` execution on replay, optional working-directory
- * context and a native tool-root `allow` filter added to the shipped chat
- * presets, CUA first-use notice/approval timeout and pointer overlays, and
- * framework patch releases cordis 4.2.1 / schemastery 3.20.1 / loader 1.2.1
- * / timer 1.3.1 / cosmokit 1.10.1; none of the surfaces this adapter reads
- * move);
+ * candidate: pwsh accepts an omitted `description` for execution and replay
+ * while the model schema still requires it, and the Web terminal card keeps
+ * a shell result moved to a background job generic instead of reporting it
+ * as done; no adapter-facing seam moves);
  * 0.3.0-rc.4 = previous 0.3.0 prerelease (the fourth release candidate:
  * bash accepts an omitted `description` for execution and replay while the
  * model schema still requires it, and the Web terminal card renders the

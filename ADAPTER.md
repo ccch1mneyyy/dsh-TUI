@@ -342,8 +342,9 @@ pi-ai 仍是 `^1.9.0`。相对 rc.2 的适配面：
   `standard`/`ptc`/`minimal`/`cordis` 与自带的 `liangshen` 均未引用 `chat`
   preset，也不重挂这两行，因此 preset 组合不变。
 - **其余**：`dsh-user-questions` 的协议与 Remote 目录、`dsh-tool-bash`/`dsh-tool-pwsh`、
-  `dsh-tool-registry-native`、`dsh-working-directory`、`dsh-working-directory-context`
-  有实现改动；`dsh-cordis-host-runner` 的 API 目录同步新服务/新方法；
+  `dsh-tool-registry-native`、`dsh-working-directory-context` 有实现改动
+  （`dsh-working-directory` 仅更新 JSDoc 注释）；`dsh-cordis-host-runner` 的 API
+  目录同步新服务/新方法；
   `dsh-client-ui-approval`、`dsh-client-ui-user-questions`、`dsh-client-ui-tool`、
   `dsh-cua*`、`dsh-app-cast`、`dsh-timeline`、`dsh-api-remotes` 等属于 Web/Desktop
   客户端或未被 TUI 加载。
