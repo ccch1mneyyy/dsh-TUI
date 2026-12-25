@@ -600,33 +600,59 @@ export function Launchpad({
   // Tab 补全到输入框，Enter/点击执行并清空输入、Esc 只收面板（用户可能只是想
   // 看一眼）。`dismissedFor` 记住"这条 query 被收过"：Esc 之后继续打字
   // （query 变了）面板自然回来，与 PromptInput 的补全行为同源。
+  type PaletteDismissal = { readonly input: string; readonly tokenStart?: number } | null
   const [paletteIndex, setPaletteIndex] = React.useState(0)
-  const [paletteDismissedFor, setPaletteDismissedFor] = React.useState('')
+  const [paletteDismissed, setPaletteDismissed] = React.useState<PaletteDismissal>(null)
   const paletteCommands = inputPaused ? [] : commands ?? []
-  const paletteOpen = inputFocused && query !== paletteDismissedFor && paletteCommands.length > 0 && onCommandPick !== undefined
+  const paletteDismissalStart = (
+    text: string,
+    pos: number,
+    rows: readonly CommandCompletion[],
+  ): number | undefined => {
+    const token = slashTokenAtCaret(text, pos)
+    return token !== undefined
+      && token.midMessage
+      && rows.length > 0
+      && rows.every(command => command.skill === true)
+      ? token.start
+      : undefined
+  }
+  const isPaletteDismissed = (
+    dismissed: PaletteDismissal,
+    text: string,
+    tokenStart: number | undefined,
+  ): boolean =>
+    dismissed !== null
+    && dismissed.input === text
+    && dismissed.tokenStart === tokenStart
+  const activeSlash = slashTokenAtCaret(query, caret)
+  const activeMidSlash = activeSlash?.midMessage === true
+    && paletteCommands.length > 0
+    && paletteCommands.every(command => command.skill === true)
+    ? activeSlash
+    : undefined
+  const paletteOpen = inputFocused
+    && !isPaletteDismissed(paletteDismissed, query, activeMidSlash?.start)
+    && paletteCommands.length > 0
+    && onCommandPick !== undefined
   const paletteSelectedIndex = Math.min(paletteIndex, Math.max(0, paletteCommands.length - 1))
-  const palette = React.useRef({ input: query, cursor: caret, commands: paletteCommands, index: paletteIndex, dismissedFor: paletteDismissedFor }).current
+  const palette = React.useRef({ input: query, cursor: caret, commands: paletteCommands, index: paletteIndex, dismissed: paletteDismissed }).current
   palette.input = query
   palette.cursor = caret
   palette.commands = paletteCommands
   palette.index = paletteIndex
-  palette.dismissedFor = paletteDismissedFor
-  const activeSlash = slashTokenAtCaret(query, caret)
-  const paletteActiveQuery = activeSlash?.midMessage === true
-    && paletteCommands.length > 0
-    && paletteCommands.every(command => command.skill === true)
-    ? activeSlash.query
-    : undefined
+  palette.dismissed = paletteDismissed
+  const paletteActiveQuery = activeMidSlash?.query
   const selectPaletteIndex = (index: number): void => {
     palette.index = index
     setPaletteIndex(index)
   }
-  const dismissPaletteFor = (text: string): void => {
-    palette.dismissedFor = text
-    setPaletteDismissedFor(text)
+  const dismissPaletteFor = (dismissal: PaletteDismissal): void => {
+    palette.dismissed = dismissal
+    setPaletteDismissed(dismissal)
   }
   const pickCommand = (commandLine: string, sourceQuery = query): void => {
-    dismissPaletteFor('')
+    dismissPaletteFor(null)
     selectPaletteIndex(0)
     // Edits earlier in the same stdin batch update the mirror before props
     // and completion rows can render again. A stale row must not replace them.
@@ -682,7 +708,7 @@ export function Launchpad({
   const changeQuery = (text: string, offset: number): void => {
     const nextCaret = snapOffImageToken(boundImageSpans(text), offset,
       offset < caretRef.current ? 'start' : offset > caretRef.current ? 'end' : 'nearest')
-    if (text !== queryRef.current && palette.dismissedFor !== '') dismissPaletteFor('')
+    if (text !== queryRef.current && palette.dismissed !== null) dismissPaletteFor(null)
     queryRef.current = text
     caretRef.current = nextCaret
     // Later keys in this stdin batch should edit from the updated caret.
@@ -703,6 +729,7 @@ export function Launchpad({
     const current = queryRef.current
     const token = slashTokenAtCaret(current, caretRef.current)
     if (token === undefined || !token.midMessage) return false
+    if (isPaletteDismissed(palette.dismissed, current, token.start)) return false
     if (expected !== undefined) {
       if (queryRef.current !== query || caretRef.current !== caret) return false
       if (token.start !== expected.start || token.end !== expected.end || token.query !== expected.query) return false
@@ -1097,7 +1124,8 @@ export function Launchpad({
       const count = palette.commands.length
       const selectedIndex = Math.min(palette.index, count - 1)
       const selected = palette.commands[selectedIndex]
-      if (selected !== undefined && palette.input !== palette.dismissedFor) {
+      const dismissalStart = paletteDismissalStart(palette.input, palette.cursor, palette.commands)
+      if (selected !== undefined && !isPaletteDismissed(palette.dismissed, palette.input, dismissalStart)) {
         if (key.upArrow || key.downArrow) {
           selectPaletteIndex((selectedIndex + (key.downArrow ? 1 : -1) + count) % count)
           event.stopImmediatePropagation()
@@ -1122,7 +1150,7 @@ export function Launchpad({
           }
           // Mid-message `/skill` rows keep Enter's normal send behavior below.
         } else {
-          dismissPaletteFor(query)
+          dismissPaletteFor({ input: query, tokenStart: dismissalStart })
           event.stopImmediatePropagation()
           return
         }

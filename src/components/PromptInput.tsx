@@ -1294,8 +1294,22 @@ export function PromptInput({
   // not only the line-leading slash command. Multiline drafts keep the
   // existing line-leading completion policy (overlay off) so arrow-key and
   // Enter handling stay unambiguous.
+  const slashStateAtCaret = (
+    text: string,
+    pos: number,
+    block: { start: number; end: number } | null,
+  ): { token: ReturnType<typeof slashTokenAtCaret>; blockedByFold: boolean } => {
+    const token = slashTokenAtCaret(text, pos)
+    if (token === undefined) return { token: undefined, blockedByFold: false }
+    // A fold block is atomic: never scan a `/skill` token across its edges,
+    // which would either complete hidden paste text or delete the block.
+    if (block !== null && token.start < block.end && token.end > block.start) {
+      return { token: undefined, blockedByFold: true }
+    }
+    return { token, blockedByFold: false }
+  }
   const singleLine = !value.includes('\n')
-  const slashToken = slashTokenAtCaret(value, cursor)
+  const { token: slashToken, blockedByFold: slashBlockedByFold } = slashStateAtCaret(value, cursor, foldBlock)
   const slashTokenMid = slashToken !== undefined && slashToken.midMessage
   const slashEscRef = React.useRef<{ edit: number; start: number } | null>(null)
   const [, refreshSlashMenu] = React.useState(0)
@@ -1304,7 +1318,7 @@ export function PromptInput({
     && slashEscRef.current?.edit === inputEditSequenceRef.current
     && slashEscRef.current.start === start
   const completionInput = value
-  const completions = singleLine && (value.startsWith('/') || slashTokenMid)
+  const completions = singleLine && !slashBlockedByFold && (value.startsWith('/') || slashTokenMid)
     ? channel.commandCompletions(value, cursor)
     : []
   const holdOf = (commandLine: string): boolean =>
@@ -1534,14 +1548,12 @@ export function PromptInput({
     // offset inside a surrogate pair or combining cluster.
     let offset = normalizeCursorOffset(next, cursorOffset)
     if (block) {
-      // Fold block is atomic: the caret never lands INSIDE [start, end).
-      if (offset > block.start && offset < block.end) {
-        offset = offset - block.start < block.end - offset ? block.start : block.end
-      }
       // Every real edit happens AT the caret, so a block that starts at or
       // after the caret shifts with the value delta; one fully past the
-      // caret is untouched. Whole-value replacements (fill/history/editor)
-      // clear the block explicitly at their call sites.
+      // caret is untouched. Translate the block BEFORE clamping the new caret
+      // so a multi-character insertion before the block (e.g. mid-message
+      // `/skill` completion) does not snap the caret into the old span;
+      // `block` stays untouched for the undo snapshot below.
       const delta = next.length - prev.length
       let start = block.start
       let end = block.end
@@ -1551,8 +1563,13 @@ export function PromptInput({
       }
       start = Math.max(0, Math.min(start, next.length))
       end = Math.max(start, Math.min(end, next.length))
-      if (start >= end) updateFoldBlock(null)
-      else if (start !== block.start || end !== block.end) updateFoldBlock({ start, end })
+      const nextBlock = start >= end ? null : { start, end }
+      if (nextBlock === null) updateFoldBlock(null)
+      else if (start !== block.start || end !== block.end) updateFoldBlock(nextBlock)
+      // Fold block is atomic: the caret never lands INSIDE [start, end).
+      if (nextBlock !== null && offset > nextBlock.start && offset < nextBlock.end) {
+        offset = offset - nextBlock.start < nextBlock.end - offset ? nextBlock.start : nextBlock.end
+      }
     }
     // Staged `[Image #N]` tokens are atomic: a caret that would land inside
     // one continues in its direction of travel (←/word-left/↑ → the token's
@@ -2279,7 +2296,7 @@ export function PromptInput({
     if (slashToken === undefined || !slashToken.midMessage) return false
     const current = valueRef.current
     if (current.includes('\n')) return false
-    const token = slashTokenAtCaret(current, cursorRef.current)
+    const { token } = slashStateAtCaret(current, cursorRef.current, foldBlockRef.current)
     if (token === undefined || !token.midMessage
       || token.start !== slashToken.start || token.end !== slashToken.end
       || token.query !== slashToken.query
@@ -2410,8 +2427,10 @@ export function PromptInput({
     const current = valueRef.current
     if (!expandedRef.current && !selectionActive) {
       const singleLine = !current.includes('\n')
-      const currentSlash = singleLine ? slashTokenAtCaret(current, cursorRef.current) : undefined
-      const slashRows = singleLine && (current.startsWith('/') || currentSlash?.midMessage === true)
+      const { token: currentSlash, blockedByFold } = singleLine
+        ? slashStateAtCaret(current, cursorRef.current, foldBlockRef.current)
+        : { token: undefined, blockedByFold: false }
+      const slashRows = singleLine && !blockedByFold && (current.startsWith('/') || currentSlash?.midMessage === true)
         ? channel.commandCompletions(current, cursorRef.current)
         : []
       const midSlashToken = currentSlash !== undefined
@@ -3154,6 +3173,13 @@ export function PromptInput({
         )
         return
       }
+      if (overlayOpen && historyIndex.current < 0) {
+        setSelectedCommand(index => {
+          const current = Math.max(0, Math.min(index, suggestions.length - 1))
+          return current <= 0 ? Math.max(0, suggestions.length - 1) : current - 1
+        })
+        return
+      }
       // With a fold block the caret in the tail walks the TAIL's lines
       // (the block is one atomic row); the first tail line steps over the
       // block to its head.
@@ -3182,13 +3208,6 @@ export function PromptInput({
           upToLineStart <= 0 ? 0 : value.lastIndexOf('\n', upToLineStart - 1) + 1
         const prevLine = value.slice(prevLineStart, upToLineStart)
         setInput(value, prevLineStart + Math.min(cursorColumn(value, cursor), prevLine.length))
-        return
-      }
-      if (overlayOpen && historyIndex.current < 0) {
-        setSelectedCommand(index => {
-          const current = Math.max(0, Math.min(index, suggestions.length - 1))
-          return current <= 0 ? Math.max(0, suggestions.length - 1) : current - 1
-        })
         return
       }
       // An EMPTY draft while idle with a docked queue takes ↑ into the dock
@@ -3242,6 +3261,13 @@ export function PromptInput({
         )
         return
       }
+      if (overlayOpen && historyIndex.current < 0) {
+        setSelectedCommand(index => {
+          const current = Math.max(0, Math.min(index, suggestions.length - 1))
+          return current >= suggestions.length - 1 ? 0 : current + 1
+        })
+        return
+      }
       // Mirror of the tail-side ↑ walk: with a fold block the caret walks
       // the TAIL's lines; past its last line it falls through to the
       // overlay/history handling below.
@@ -3293,13 +3319,6 @@ export function PromptInput({
           nextLineEnd === -1 ? value.length : nextLineEnd,
         )
         setInput(value, nextLineStart + Math.min(cursorColumn(value, cursor), nextLine.length))
-        return
-      }
-      if (overlayOpen && historyIndex.current < 0) {
-        setSelectedCommand(index => {
-          const current = Math.max(0, Math.min(index, suggestions.length - 1))
-          return current >= suggestions.length - 1 ? 0 : current + 1
-        })
         return
       }
       // A walk cut short by a workspace switch has no position in the new
