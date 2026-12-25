@@ -1290,6 +1290,22 @@ for (const fullscreen of [false, true]) {
       check('N12d 同批 Home+点击中间技能行不会丢弃前文或误提交独立技能', await settled(() =>
         chat.screen().includes('/grill-me /fir')
           && !chat.screen().includes('/firecrawl-search')
+          && !chat.screen().includes('audit fire skill')
+          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), `${chat.screen()}\n${JSON.stringify(chat.calls)}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const chat = await mountChat({ launchpadOnBoot: true }, { commandCompletions: completions })
+    try {
+      await settled(() => chat.screen().includes(LAUNCHPAD_MARK))
+      await chat.type('/grill-me /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.click('audit fire skill')
+      check('N12e 启动页点击中间技能候选项原位替换 token，保留前文且不提交', await settled(() =>
+        chat.screen().includes('/grill-me /firecrawl-search')
+          && !chat.screen().includes('audit fire skill')
           && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), `${chat.screen()}\n${JSON.stringify(chat.calls)}`)
     } finally {
       await chat.unmount()
@@ -1360,6 +1376,41 @@ for (const fullscreen of [false, true]) {
       check('N13h 同批 Esc+Tab 不再接受已收起的技能候选', await settled(() =>
         controller.current?.text() === 'run /fir'
           && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), `${controller.current?.text() ?? ''}\n${JSON.stringify(chat.calls)}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller, fullscreen: true })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('run /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.click('audit fire skill')
+      check('N13i 聊天页点击中间技能候选项原位替换 token 且不提交', await settled(() =>
+        controller.current?.text() === 'run /firecrawl-search '
+          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), `${controller.current?.text() ?? ''}\n${JSON.stringify(chat.calls)}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller, fullscreen: true })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('run /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      const cell = findCell(chat.term, 'audit fire skill')
+      if (cell === null) throw new Error('mid-skill suggestion row not on screen')
+      const before = chat.stdout.frames.length
+      chat.stdin.write(`\x1b[H\u001b[<0;${cell.col};${cell.row}M\u001b[<0;${cell.col};${cell.row}m`)
+      await settle(() => chat.stdout.frames.length > before, { timeoutMs: 400 })
+      check('N13j 聊天页同批 Home+点击中间技能行忽略失效候选并保留草稿', await settled(() =>
+        controller.current?.text() === 'run /fir'
+          && !chat.screen().includes('audit fire skill')
+          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), `${controller.current?.text() ?? ''}\n${chat.screen()}`)
     } finally {
       await chat.unmount()
     }

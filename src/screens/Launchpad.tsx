@@ -5,7 +5,7 @@ import { Box, Text, useInput, useTerminalSize, useNativeCursor } from '../ui.js'
 import { SearchBox } from '../components/SearchBox.js'
 import { OverlayAbove } from '../components/OverlayAbove.js'
 import { CommandSuggestions } from '../components/CommandSuggestions.js'
-import { applySlashTokenCompletion, slashTokenAtCaret, type CommandCompletion } from '../commands.js'
+import { applySlashTokenCompletion, slashTokenAtCaret, type CommandCompletion, type SlashTokenAtCaret } from '../commands.js'
 import { LogoV2 } from '../components/LogoV2.js'
 import type { Brand } from '../branding.js'
 import { resolveLaunchpadLayout, type LaunchpadLayout } from '../components/launchpadLayout.js'
@@ -537,8 +537,8 @@ export function Launchpad({
    * 行首补全面板选中一条（Enter/点击）时交给 Chat 的**完整命令行**
    * （如 /setup）。普通命令经 runCommand 执行，模型路由技能作为消息
    * 提交；拒绝时返回提示并保留草稿。消息中间的 `/skill` token 补全
-   * 仅 Tab 原位接受（见 acceptMidSlashCompletion）；Enter 仍提交整条
-   * 草稿，点击候选不改写草稿，都不经过此回调。
+   * 由 Tab 或点击原位接受（见 acceptMidSlashCompletion）；Enter 仍
+   * 提交整条草稿，都不经过此回调。
    */
   onCommandPick?: ((commandLine: string, clearDraft: () => void, pauseInput: () => void) => string | void) | undefined
   /**
@@ -690,15 +690,23 @@ export function Launchpad({
     onQueryChange(text, nextCaret)
   }
   /**
-   * Accept a completion row for a mid-message `/skill` token in place (Tab
-   * only), preserving the rest of the draft. Returns false when the caret is
-   * not on such a token or the row no longer matches the live token.
+   * Accept a completion row for a mid-message `/skill` token in place (Tab or
+   * click), preserving the rest of the draft. Returns false when the caret is
+   * not on such a token, the row no longer matches the live token, or the
+   * optional rendered-token snapshot no longer matches (stale click).
    */
-  const acceptMidSlashCompletion = (command: CommandCompletion): boolean => {
+  const acceptMidSlashCompletion = (
+    command: CommandCompletion,
+    expected?: Pick<SlashTokenAtCaret, 'start' | 'end' | 'query'>,
+  ): boolean => {
     if (command.skill !== true) return false
     const current = queryRef.current
     const token = slashTokenAtCaret(current, caretRef.current)
     if (token === undefined || !token.midMessage) return false
+    if (expected !== undefined) {
+      if (queryRef.current !== query || caretRef.current !== caret) return false
+      if (token.start !== expected.start || token.end !== expected.end || token.query !== expected.query) return false
+    }
     if (!command.name.toLowerCase().startsWith(token.query.toLowerCase())) return false
     const next = applySlashTokenCompletion(current, token, command.name)
     selectPaletteIndex(0)
@@ -1372,7 +1380,12 @@ export function Launchpad({
                   onPick={(index) => {
                     const command = paletteCommands[index]
                     if (command !== undefined) {
-                      if (command.skill === true) return
+                      if (command.skill === true) {
+                        if (activeSlash?.midMessage === true && queryRef.current === query && caretRef.current === caret) {
+                          acceptMidSlashCompletion(command, activeSlash)
+                        }
+                        return
+                      }
                       pickCommand(command.commandLine)
                     }
                   }}

@@ -2270,7 +2270,7 @@ export function PromptInput({
   }
 
   /**
-   * Accept a mid-message `/skill` row in place (Tab only), preserving the
+   * Accept a mid-message `/skill` row in place (Tab or click), preserving the
    * rest of the draft. Returns false when the caret no longer sits on the
    * token the menu was rendered for (a batched edit or caret move) or the
    * menu was dismissed in the same batch.
@@ -2294,7 +2294,7 @@ export function PromptInput({
    * The Enter main path, shared by the inline prompt, the expanded
    * editor's Ctrl+Enter, and its Send button:
    * - command menu open → run the SELECTED command (never send `/mo`);
-   * - mid-message `/skill` menu open → send the draft as typed (Tab replaces);
+   * - mid-message `/skill` menu open → send the draft as typed (Tab/click replace);
    * - model working → a KNOWN command is still a command; anything else
    *   STEERS into the running turn (next step boundary, agent continues —
    *   the "immediate" send; Codex/pi semantics);
@@ -4696,11 +4696,15 @@ export function PromptInput({
             accent={promptAccent}
             activeQuery={midSlashCompletion ? slashToken?.query : undefined}
             holdFrom={suggestionsHoldFrom}
-            // 行首命令点击与 Enter 同路径；中间 /skill 仅 Tab 原位替换，
-            // 点击不改写草稿也不回退成执行单个命令。
+            // 行首命令点击与 Enter 同路径；中间 /skill 点击与 Tab 一样
+            // 原位替换当前 token，失效点击直接忽略、绝不回退成命令派发。
             onPick={(index) => {
               const command = suggestions[index]
               if (command === undefined) return
+              if (midSlashCompletion) {
+                if (valueRef.current === completionInput) acceptMidSlashCompletion(command.name)
+                return
+              }
               // A stale row (the draft moved on while it was showing) does not
               // own the click: only run what the screen can dispatch, never
               // send the half-typed draft to the model.
@@ -4708,7 +4712,6 @@ export function PromptInput({
                 tryRunCommand(valueRef.current)
                 return
               }
-              if (midSlashCompletion) return
               dispatchCompletion(command.commandLine)
             }}
             // 滚轮 = 移动选中行（与 ↑/↓ 同路径，窗口跟随）
