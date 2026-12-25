@@ -249,7 +249,7 @@ check('已 star 过的会话：标题换成"捡到小星星"', caught.title.incl
 // ── ④b 挂真实 LogoV2 读屏 ─────────────────────────────────────────────────
 const WIDTH = 120
 const TEXT_LEFT = WHALE_BOX_WIDTH + COLUMN_GAP
-const baseProps = { model: 'deepseek-v3', cwd: '/tmp/probe', skipIntro: true, fontId: 'bold', drift: null, companionSkin: 'whale' } as const
+const baseProps = { model: 'deepseek-v3', cwd: '/tmp/probe', skipIntro: true, fontId: 'bold', drift: null, companionSkin: 'whale', egg: null } as const
 
 const mount = (element: React.ReactElement): { rows: string[]; screen: ReturnType<typeof renderToScreen>['screen'] } => {
   const { screen, height } = renderToScreen(element, WIDTH)
