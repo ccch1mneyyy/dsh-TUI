@@ -5,7 +5,7 @@
 
 import type { HostEffectClass } from '../ports/owner.js'
 import { assertShadowPolicy, type AdapterMode } from '../kernel/runtime.js'
-import { completeCommands } from '../../commands.js'
+import { completeSlashInput } from '../../commands.js'
 import { createChannelReadView } from './read-view.js'
 import { CHANNEL_UI_EFFECTS, CHANNEL_UI_PROPERTIES, type ChannelUi } from './ui-policy.js'
 
@@ -127,7 +127,9 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
       if (mode === 'passive-shadow' || mode === 'replay-shadow') {
         if (key === 'commandCompletions') {
           check('read-only')
-          return completeCommands(String(args[0] ?? ''), channel.commandList)
+          const input = String(args[0] ?? '')
+          const cursor = typeof args[1] === 'number' ? args[1] : input.length
+          return completeSlashInput(input, channel.commandList, undefined, cursor)
         }
         if (key === 'listEfforts') {
           check('read-only')

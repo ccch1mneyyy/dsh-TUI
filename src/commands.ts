@@ -567,6 +567,126 @@ export function completeCommands(
   })
 }
 
+/**
+ * The whitespace-bounded `/…` token at the caret, or undefined when the caret
+ * is not inside one. Mirrors DSH's explicit skill-gesture grammar: a `/name`
+ * token anywhere in a prompt is a skill invocation, bounded by whitespace (or
+ * the text edges), with kebab-case name characters only — a second `/`, `.`
+ * or `:` keeps paths and other slash-words out.
+ */
+export interface SlashTokenAtCaret {
+  /** Index of the leading `/`. */
+  start: number
+  /** Index just past the token's last character (before the next whitespace). */
+  end: number
+  /** Text after the `/` up to the caret (the completion prefix). */
+  query: string
+  /** True when the token starts after whitespace rather than at index 0. */
+  midMessage: boolean
+}
+
+export function slashTokenAtCaret(value: string, cursor: number): SlashTokenAtCaret | undefined {
+  const caret = Math.max(0, Math.min(cursor, value.length))
+  if (caret === 0 || /\s/u.test(value[caret - 1]!)) return undefined
+  let start = caret
+  while (start > 0 && !/\s/u.test(value[start - 1]!)) start--
+  if (value[start] !== '/') return undefined
+  let end = caret
+  while (end < value.length && !/\s/u.test(value[end]!)) end++
+  const body = value.slice(start + 1, end)
+  // Match DSH's explicit skill-name grammar. A partial name at the caret may
+  // end on a hyphen while the user is still typing (`/grill-`), but every
+  // character already in the token must be lowercase kebab-case.
+  const valid = caret === end
+    ? /^(?:[a-z0-9]+(?:-[a-z0-9]+)*-?)?$/u.test(body)
+    : /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(body)
+  if (!valid) return undefined
+  return { start, end, query: value.slice(start + 1, caret), midMessage: start > 0 }
+}
+
+/**
+ * Replace the slash token with `/<name>` in place, preserving surrounding
+ * text. A horizontal separator following the token is folded into a single
+ * space, and a token at the end gains the same trailing space as root Tab
+ * completion so typing can continue in either direction.
+ *
+ * `protectedSpan` marks an atomic range (such as a folded paste block) whose
+ * characters must never be consumed as the separator. When the boundary
+ * whitespace belongs to that range, keep it in place and insert the token's
+ * own separator before it.
+ */
+export function applySlashTokenCompletion(
+  value: string,
+  token: Pick<SlashTokenAtCaret, 'start' | 'end'>,
+  name: string,
+  protectedSpan?: { readonly start: number; readonly end: number } | null,
+): { value: string; cursor: number } {
+  const boundary = token.end < value.length ? value[token.end] : undefined
+  const protectedBoundary = protectedSpan !== undefined && protectedSpan !== null
+    && token.end >= protectedSpan.start && token.end < protectedSpan.end
+  const consumeSpace = !protectedBoundary && (boundary === ' ' || boundary === '\t')
+  const rangeEnd = consumeSpace ? token.end + 1 : token.end
+  const tail = value.slice(rangeEnd)
+  const separator = tail === '' || consumeSpace || (boundary !== undefined && /\s/u.test(boundary)) ? ' ' : ''
+  const inserted = `/${name}`
+  return {
+    value: value.slice(0, token.start) + inserted + separator + tail,
+    cursor: token.start + inserted.length + separator.length,
+  }
+}
+
+/** A DSH skill entry usable as a `/name` gesture, never a backend slash
+ * command (those share `skill: true` only to mark their model-routed
+ * dispatch, and their backends parse them line-leading). */
+function isSkillGestureCommand(command: LocalCommand): boolean {
+  return command.skill === true && command.origin !== 'backend'
+}
+
+/**
+ * Complete a slash-command draft: a line-leading `/…` goes through the full
+ * command tree (including subcommand arguments, which keep precedence for a
+ * non-skill command line), while a whitespace-bounded `/…` skill gesture in
+ * a single-line message offers the DSH skill catalog only — the same gestures
+ * DSH's pre-step hook resolves anywhere in a prompt.
+ */
+export function completeSlashInput(
+  input: string,
+  roots: readonly LocalCommand[] = LOCAL_COMMANDS,
+  children: CommandChildren = () => [],
+  cursor: number = input.length,
+): CommandCompletion[] {
+  if (/[\r\n]/u.test(input)) return []
+  const token = slashTokenAtCaret(input, cursor)
+  if (token !== undefined && token.midMessage) {
+    // A line-leading command owns its argument positions (for example
+    // `/plugin info /p` completes a path example). A non-skill command line
+    // is dispatched as that command, so a later `/…` never becomes a skill
+    // gesture there; keep the child tree's answer, empty or not.
+    if (input.startsWith('/')) {
+      const legacy = completeCommands(input, roots, children)
+      if (legacy.length > 0) return legacy
+    }
+    // Launchpad trims a leading-whitespace draft before command dispatch, so
+    // ` /plugin info /he` is still a line-leading command there. Suppress the
+    // later slash token for that command, but keep a leading-whitespace skill
+    // gesture like ` /fir` completable (its token is the first token itself).
+    const trimmed = input.trimStart()
+    const leadingOffset = input.length - trimmed.length
+    if (trimmed.startsWith('/') && token.start > leadingOffset) {
+      const first = trimmed.slice(1).split(/[\t ]/u)[0]?.toLowerCase() ?? ''
+      const leading = roots.find(command => command.name.toLowerCase() === first)
+      if (leading !== undefined) {
+        if (!isSkillGestureCommand(leading)) return []
+      } else if (isHiddenCommandName(first) || isLocalCommandName(first)) {
+        return []
+      }
+    }
+    return completeCommands(`/${token.query}`, roots.filter(isSkillGestureCommand))
+      .map(row => ({ ...row, skill: true }))
+  }
+  return completeCommands(input, roots, children)
+}
+
 const ACP_PRESET_SHORT_KEYS: ReadonlySet<string> = new Set(
   ACP_BUILTIN_PRESET_IDS.map(id => id.replace(/^acp-/u, '')),
 )

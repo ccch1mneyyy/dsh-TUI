@@ -5,7 +5,7 @@ import { Box, Text, useInput, useTerminalSize, useNativeCursor } from '../ui.js'
 import { SearchBox } from '../components/SearchBox.js'
 import { OverlayAbove } from '../components/OverlayAbove.js'
 import { CommandSuggestions } from '../components/CommandSuggestions.js'
-import type { CommandCompletion } from '../commands.js'
+import { applySlashTokenCompletion, slashTokenAtCaret, type CommandCompletion, type SlashTokenAtCaret } from '../commands.js'
 import { LogoV2 } from '../components/LogoV2.js'
 import type { Brand } from '../branding.js'
 import { resolveLaunchpadLayout, type LaunchpadLayout } from '../components/launchpadLayout.js'
@@ -525,17 +525,20 @@ export function Launchpad({
   /** IDE 选区快照，由 Chat 透传 `channel.selection`。 */
   selection?: ChannelSelection | undefined
   /**
-   * 命令补全面板的数据源（第六版 BUG 1）：行首 / 时 Chat 传
-   * `channel.commandCompletions(query)` 的结果——与聊天页 composer 的
-   * 补全**同一个来源、同一个组件**（CommandSuggestions），本屏不另造一套。
+   * 命令补全面板的数据源（第六版 BUG 1）：行首 / 或消息中间空白后的
+   * `/skill` 手势（光标所在 token）时 Chat 传 `channel.commandCompletions`
+   * 的结果——与聊天页 composer 的补全**同一个来源、同一个组件**
+   * （CommandSuggestions），本屏不另造一套。
    */
   commands?: readonly CommandCompletion[] | undefined
   /** Look up an edited draft when a palette key arrives before the next render. */
-  commandCompletions?: ((text: string) => readonly CommandCompletion[]) | undefined
+  commandCompletions?: ((text: string, cursor?: number) => readonly CommandCompletion[]) | undefined
   /**
-   * 补全面板选中一条（Enter/点击）时交给 Chat 的**完整命令行**
+   * 行首补全面板选中一条（Enter/点击）时交给 Chat 的**完整命令行**
    * （如 /setup）。普通命令经 runCommand 执行，模型路由技能作为消息
-   * 提交；拒绝时返回提示并保留草稿。
+   * 提交；拒绝时返回提示并保留草稿。消息中间的 `/skill` token 补全
+   * 由 Tab 或点击原位接受（见 acceptMidSlashCompletion）；Enter 仍
+   * 提交整条草稿，都不经过此回调。
    */
   onCommandPick?: ((commandLine: string, clearDraft: () => void, pauseInput: () => void) => string | void) | undefined
   /**
@@ -597,26 +600,59 @@ export function Launchpad({
   // Tab 补全到输入框，Enter/点击执行并清空输入、Esc 只收面板（用户可能只是想
   // 看一眼）。`dismissedFor` 记住"这条 query 被收过"：Esc 之后继续打字
   // （query 变了）面板自然回来，与 PromptInput 的补全行为同源。
+  type PaletteDismissal = { readonly input: string; readonly tokenStart?: number } | null
   const [paletteIndex, setPaletteIndex] = React.useState(0)
-  const [paletteDismissedFor, setPaletteDismissedFor] = React.useState('')
+  const [paletteDismissed, setPaletteDismissed] = React.useState<PaletteDismissal>(null)
   const paletteCommands = inputPaused ? [] : commands ?? []
-  const paletteOpen = inputFocused && query !== paletteDismissedFor && paletteCommands.length > 0 && onCommandPick !== undefined
+  const paletteDismissalStart = (
+    text: string,
+    pos: number,
+    rows: readonly CommandCompletion[],
+  ): number | undefined => {
+    const token = slashTokenAtCaret(text, pos)
+    return token !== undefined
+      && token.midMessage
+      && rows.length > 0
+      && rows.every(command => command.skill === true)
+      ? token.start
+      : undefined
+  }
+  const isPaletteDismissed = (
+    dismissed: PaletteDismissal,
+    text: string,
+    tokenStart: number | undefined,
+  ): boolean =>
+    dismissed !== null
+    && dismissed.input === text
+    && dismissed.tokenStart === tokenStart
+  const activeSlash = slashTokenAtCaret(query, caret)
+  const activeMidSlash = activeSlash?.midMessage === true
+    && paletteCommands.length > 0
+    && paletteCommands.every(command => command.skill === true)
+    ? activeSlash
+    : undefined
+  const paletteOpen = inputFocused
+    && !isPaletteDismissed(paletteDismissed, query, activeMidSlash?.start)
+    && paletteCommands.length > 0
+    && onCommandPick !== undefined
   const paletteSelectedIndex = Math.min(paletteIndex, Math.max(0, paletteCommands.length - 1))
-  const palette = React.useRef({ input: query, commands: paletteCommands, index: paletteIndex, dismissedFor: paletteDismissedFor }).current
+  const palette = React.useRef({ input: query, cursor: caret, commands: paletteCommands, index: paletteIndex, dismissed: paletteDismissed }).current
   palette.input = query
+  palette.cursor = caret
   palette.commands = paletteCommands
   palette.index = paletteIndex
-  palette.dismissedFor = paletteDismissedFor
+  palette.dismissed = paletteDismissed
+  const paletteActiveQuery = activeMidSlash?.query
   const selectPaletteIndex = (index: number): void => {
     palette.index = index
     setPaletteIndex(index)
   }
-  const dismissPaletteFor = (text: string): void => {
-    palette.dismissedFor = text
-    setPaletteDismissedFor(text)
+  const dismissPaletteFor = (dismissal: PaletteDismissal): void => {
+    palette.dismissed = dismissal
+    setPaletteDismissed(dismissal)
   }
   const pickCommand = (commandLine: string, sourceQuery = query): void => {
-    dismissPaletteFor('')
+    dismissPaletteFor(null)
     selectPaletteIndex(0)
     // Edits earlier in the same stdin batch update the mirror before props
     // and completion rows can render again. A stale row must not replace them.
@@ -672,12 +708,37 @@ export function Launchpad({
   const changeQuery = (text: string, offset: number): void => {
     const nextCaret = snapOffImageToken(boundImageSpans(text), offset,
       offset < caretRef.current ? 'start' : offset > caretRef.current ? 'end' : 'nearest')
-    if (text !== queryRef.current && palette.dismissedFor !== '') dismissPaletteFor('')
+    if (text !== queryRef.current && palette.dismissed !== null) dismissPaletteFor(null)
     queryRef.current = text
     caretRef.current = nextCaret
     // Later keys in this stdin batch should edit from the updated caret.
     blurredCaretRef.current = undefined
     onQueryChange(text, nextCaret)
+  }
+  /**
+   * Accept a completion row for a mid-message `/skill` token in place (Tab or
+   * click), preserving the rest of the draft. Returns false when the caret is
+   * not on such a token, the row no longer matches the live token, or the
+   * optional rendered-token snapshot no longer matches (stale click).
+   */
+  const acceptMidSlashCompletion = (
+    command: CommandCompletion,
+    expected?: Pick<SlashTokenAtCaret, 'start' | 'end' | 'query'>,
+  ): boolean => {
+    if (command.skill !== true) return false
+    const current = queryRef.current
+    const token = slashTokenAtCaret(current, caretRef.current)
+    if (token === undefined || !token.midMessage) return false
+    if (isPaletteDismissed(palette.dismissed, current, token.start)) return false
+    if (expected !== undefined) {
+      if (queryRef.current !== query || caretRef.current !== caret) return false
+      if (token.start !== expected.start || token.end !== expected.end || token.query !== expected.query) return false
+    }
+    if (!command.name.toLowerCase().startsWith(token.query.toLowerCase())) return false
+    const next = applySlashTokenCompletion(current, token, command.name)
+    selectPaletteIndex(0)
+    changeQuery(next.value, next.cursor)
+    return true
   }
   const clearSubmittedDraft = (): void => {
     changeQuery('', 0)
@@ -1052,29 +1113,47 @@ export function Launchpad({
     if (inputFocused && onCommandPick !== undefined
       && (key.upArrow || key.downArrow || key.tab || enter || key.escape)) {
       // Reuse the painted candidates unless an earlier key edited the draft.
-      if (query !== palette.input) {
+      if (query !== palette.input || caret !== palette.cursor) {
         palette.input = query
-        palette.commands = query.startsWith('/') ? commandCompletions?.(query) ?? [] : []
+        palette.cursor = caret
+        const token = slashTokenAtCaret(query, caret)
+        palette.commands = query.startsWith('/') || token?.midMessage === true
+          ? commandCompletions?.(query, caret) ?? []
+          : []
       }
       const count = palette.commands.length
       const selectedIndex = Math.min(palette.index, count - 1)
       const selected = palette.commands[selectedIndex]
-      if (selected !== undefined && palette.input !== palette.dismissedFor) {
+      const dismissalStart = paletteDismissalStart(palette.input, palette.cursor, palette.commands)
+      if (selected !== undefined && !isPaletteDismissed(palette.dismissed, palette.input, dismissalStart)) {
         if (key.upArrow || key.downArrow) {
           selectPaletteIndex((selectedIndex + (key.downArrow ? 1 : -1) + count) % count)
+          event.stopImmediatePropagation()
+          return
         } else if (key.tab) {
           if (!key.shift) {
-            const replacement = selected.replacement
-            selectPaletteIndex(0)
-            changeQuery(replacement, replacement.length)
+            if (selected.skill === true) {
+              acceptMidSlashCompletion(selected)
+            } else {
+              const replacement = selected.replacement
+              selectPaletteIndex(0)
+              changeQuery(replacement, replacement.length)
+            }
           }
+          event.stopImmediatePropagation()
+          return
         } else if (enter) {
-          pickCommand(selected.commandLine, palette.input)
+          if (selected.skill !== true) {
+            pickCommand(selected.commandLine, palette.input)
+            event.stopImmediatePropagation()
+            return
+          }
+          // Mid-message `/skill` rows keep Enter's normal send behavior below.
         } else {
-          dismissPaletteFor(query)
+          dismissPaletteFor({ input: query, tokenStart: dismissalStart })
+          event.stopImmediatePropagation()
+          return
         }
-        event.stopImmediatePropagation()
-        return
       }
     }
     if (key.escape) {
@@ -1325,9 +1404,16 @@ export function Launchpad({
                   selectedIndex={paletteSelectedIndex}
                   columns={cardWidth}
                   query={query}
+                  activeQuery={paletteActiveQuery}
                   onPick={(index) => {
                     const command = paletteCommands[index]
                     if (command !== undefined) {
+                      if (command.skill === true) {
+                        if (activeSlash?.midMessage === true && queryRef.current === query && caretRef.current === caret) {
+                          acceptMidSlashCompletion(command, activeSlash)
+                        }
+                        return
+                      }
                       pickCommand(command.commandLine)
                     }
                   }}

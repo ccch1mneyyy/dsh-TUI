@@ -1,4 +1,4 @@
-import { completeCommands, isAcpKernelEntry, isCommandCompletionToken, type CommandCompletionNode } from '../../commands.js'
+import { completeSlashInput, isAcpKernelEntry, isCommandCompletionToken, type CommandCompletionNode } from '../../commands.js'
 import { ACP_BUILTIN_PRESET_IDS } from '../../adapter/ports/acp-backends.js'
 import { listOfferedBackends, type RegisteredBackend } from '../backend-registry.js'
 import { getHiddenTemporarySidePanels, getSidePanelPanels, resolveSidePanelIds } from '../../tuiDisplayPrefs.js'
@@ -67,16 +67,18 @@ export function createCommandCompletions(deps: {
   }
 }) {
   const { themeHost, commandTrees, workspaceCommands, model } = deps
-  return (input: string) => {
+  return (input: string, cursor = input.length) => {
     const state = deps.state()
-    const head = input.slice(1).split(/[\t ]/)[0]?.toLowerCase() ?? ''
-    if (head !== '') {
-      if ('model'.startsWith(head)) model.warmModelNodes()
-      if ('preset'.startsWith(head)) model.warmPresetOptions()
-      if ('effort'.startsWith(head)) model.warmEffortLevels()
-      if ('plugin'.startsWith(head)) deps.plugin?.warmPluginNames()
+    if (input.startsWith('/')) {
+      const head = input.slice(1).split(/[\t ]/)[0]?.toLowerCase() ?? ''
+      if (head !== '') {
+        if ('model'.startsWith(head)) model.warmModelNodes()
+        if ('preset'.startsWith(head)) model.warmPresetOptions()
+        if ('effort'.startsWith(head)) model.warmEffortLevels()
+        if ('plugin'.startsWith(head)) deps.plugin?.warmPluginNames()
+      }
     }
-    return completeCommands(input, state.commandList, path => {
+    return completeSlashInput(input, state.commandList, path => {
       if (path.length === 1 && path[0] === 'model') {
         model.warmModelNodes()
         return model.modelNodes()
@@ -240,6 +242,6 @@ export function createCommandCompletions(deps: {
         return [...(deps.plugin?.pluginNames() ?? []), ...pluginSpecExamples()]
       }
       return commandTrees?.children(path) ?? []
-    })
+    }, cursor)
   }
 }

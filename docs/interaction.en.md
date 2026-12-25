@@ -868,6 +868,7 @@ The command menu merges local commands with the DSH command registry. Type `/` t
 **Skills**
 
 - `/skills` — lists skills DSH discovers from the active profile, user, and project; user-invocable skills join the menu as `/name`.
+- A whitespace-bounded `/name` skill gesture anywhere in a single-line message also opens matching skill completion at that token: `Tab` or clicking replaces just that token in place, while `Enter` still sends the draft as typed. A line-leading `/name` keeps its existing completion and submit behavior.
 
 **Other**
 

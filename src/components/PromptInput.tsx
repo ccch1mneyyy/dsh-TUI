@@ -38,7 +38,7 @@ import type {
 import type { TranscriptImage } from '../dsh-adapter/transcript-images.js'
 import type { TuiMentionHost } from '../dsh-adapter/mention-providers.js'
 import type { AttachedContext } from '../adapter/ports/channel-view.js'
-import { isBootSafeCommand, isHiddenCommandName, isLocalCommandName, isUnavailableLocalCommand, parseCommandName, resolveBackendCommandLine, workingHoldOf } from '../commands.js'
+import { applySlashTokenCompletion, isBootSafeCommand, isHiddenCommandName, isLocalCommandName, isUnavailableLocalCommand, parseCommandName, resolveBackendCommandLine, slashTokenAtCaret, workingHoldOf } from '../commands.js'
 import { appendHistory, HISTORY_LIMIT, historyProjectKey, loadHistoryOldestFirst } from '../history.js'
 import { mentionAtCaret } from '../utils/mentions.js'
 import {
@@ -1156,7 +1156,7 @@ export function PromptInput({
       controllerRef.current = null
     }
   })
-  const [selectedCommand, setSelectedCommand] = React.useState(0)
+  const [selectedCommandIndex, setSelectedCommand] = React.useState(0)
   // ctrl+r history fill: replace the input when a new fill arrives, then
   // tell the caller to clear it.
   const lastFill = React.useRef<string | null>(null)
@@ -1289,8 +1289,38 @@ export function PromptInput({
   // index space: `suggestions` stays the only list selection, Enter dispatch and
   // clicks read, and the default selection stays the first normal-region row.
   // The region is marked by colour only — it costs no display row.
+  // A whitespace-bounded `/skill` token in the single-line draft is a DSH
+  // skill gesture: offer the skill catalog for the token under the caret too,
+  // not only the line-leading slash command. Multiline drafts keep the
+  // existing line-leading completion policy (overlay off) so arrow-key and
+  // Enter handling stay unambiguous.
+  const slashStateAtCaret = (
+    text: string,
+    pos: number,
+    block: { start: number; end: number } | null,
+  ): { token: ReturnType<typeof slashTokenAtCaret>; blockedByFold: boolean } => {
+    const token = slashTokenAtCaret(text, pos)
+    if (token === undefined) return { token: undefined, blockedByFold: false }
+    // A fold block is atomic: never scan a `/skill` token across its edges,
+    // which would either complete hidden paste text or delete the block.
+    if (block !== null && token.start < block.end && token.end > block.start) {
+      return { token: undefined, blockedByFold: true }
+    }
+    return { token, blockedByFold: false }
+  }
+  const singleLine = !value.includes('\n')
+  const { token: slashToken, blockedByFold: slashBlockedByFold } = slashStateAtCaret(value, cursor, foldBlock)
+  const slashTokenMid = slashToken !== undefined && slashToken.midMessage
+  const slashEscRef = React.useRef<{ edit: number; start: number } | null>(null)
+  const [, refreshSlashMenu] = React.useState(0)
+  const isSlashMenuDismissed = (start: number | undefined): boolean =>
+    start !== undefined
+    && slashEscRef.current?.edit === inputEditSequenceRef.current
+    && slashEscRef.current.start === start
   const completionInput = value
-  const completions = value.startsWith('/') ? channel.commandCompletions(value) : []
+  const completions = singleLine && !slashBlockedByFold && (value.startsWith('/') || slashTokenMid)
+    ? channel.commandCompletions(value, cursor)
+    : []
   const holdOf = (commandLine: string): boolean =>
     workingHoldOf(commandLine, channel.commandList.find(
       command => command.name === commandLine.replace(/^\//, '').split(/[\t ]/u)[0],
@@ -1305,12 +1335,25 @@ export function PromptInput({
   const suggestions = suggestionsHoldFrom === undefined
     ? completions
     : [...normalCompletions, ...completions.filter(completion => holdOf(completion.commandLine))]
+  // Cursor movement can shrink the candidate list without editing the draft;
+  // derive the visible selection from the live list instead of trusting the
+  // stored index (same contract as mentionSelected below).
+  const selectedCommand = Math.max(0, Math.min(selectedCommandIndex, suggestions.length - 1))
+  // Only the skill-only rows an in-place `/skill` token produces carry the
+  // `skill` marker; line-leading command/argument rows keep the root rules.
+  const midSlashCompletion = singleLine && slashTokenMid
+    && suggestions.length > 0
+    && suggestions.every(command => command.skill === true)
+  const slashMenuDismissed = slashToken !== undefined
+    && slashToken.midMessage
+    && isSlashMenuDismissed(slashToken.start)
   const overlayOpen =
     suggestions.length > 0 &&
     !expanded &&
     !helpOpen &&
     !selectionActive &&
-    !value.includes('\n')
+    !slashMenuDismissed &&
+    singleLine
 
   // `@` file completion (issue #15): the trigger is the mention token at the
   // CARET, so `@` works mid-message (`看看 @src/a.ts 这个`), not only when it
@@ -1505,14 +1548,12 @@ export function PromptInput({
     // offset inside a surrogate pair or combining cluster.
     let offset = normalizeCursorOffset(next, cursorOffset)
     if (block) {
-      // Fold block is atomic: the caret never lands INSIDE [start, end).
-      if (offset > block.start && offset < block.end) {
-        offset = offset - block.start < block.end - offset ? block.start : block.end
-      }
       // Every real edit happens AT the caret, so a block that starts at or
       // after the caret shifts with the value delta; one fully past the
-      // caret is untouched. Whole-value replacements (fill/history/editor)
-      // clear the block explicitly at their call sites.
+      // caret is untouched. Translate the block BEFORE clamping the new caret
+      // so a multi-character insertion before the block (e.g. mid-message
+      // `/skill` completion) does not snap the caret into the old span;
+      // `block` stays untouched for the undo snapshot below.
       const delta = next.length - prev.length
       let start = block.start
       let end = block.end
@@ -1522,8 +1563,13 @@ export function PromptInput({
       }
       start = Math.max(0, Math.min(start, next.length))
       end = Math.max(start, Math.min(end, next.length))
-      if (start >= end) updateFoldBlock(null)
-      else if (start !== block.start || end !== block.end) updateFoldBlock({ start, end })
+      const nextBlock = start >= end ? null : { start, end }
+      if (nextBlock === null) updateFoldBlock(null)
+      else if (start !== block.start || end !== block.end) updateFoldBlock(nextBlock)
+      // Fold block is atomic: the caret never lands INSIDE [start, end).
+      if (nextBlock !== null && offset > nextBlock.start && offset < nextBlock.end) {
+        offset = offset - nextBlock.start < nextBlock.end - offset ? nextBlock.start : nextBlock.end
+      }
     }
     // Staged `[Image #N]` tokens are atomic: a caret that would land inside
     // one continues in its direction of travel (←/word-left/↑ → the token's
@@ -2241,9 +2287,31 @@ export function PromptInput({
   }
 
   /**
+   * Accept a mid-message `/skill` row in place (Tab or click), preserving the
+   * rest of the draft. Returns false when the caret no longer sits on the
+   * token the menu was rendered for (a batched edit or caret move) or the
+   * menu was dismissed in the same batch.
+   */
+  const acceptMidSlashCompletion = (name: string): boolean => {
+    if (slashToken === undefined || !slashToken.midMessage) return false
+    const current = valueRef.current
+    if (current.includes('\n')) return false
+    const { token } = slashStateAtCaret(current, cursorRef.current, foldBlockRef.current)
+    if (token === undefined || !token.midMessage
+      || token.start !== slashToken.start || token.end !== slashToken.end
+      || token.query !== slashToken.query
+      || isSlashMenuDismissed(token.start)) return false
+    const next = applySlashTokenCompletion(current, token, name, foldBlockRef.current)
+    setInput(next.value, next.cursor, 'step')
+    setSelectedCommand(0)
+    return true
+  }
+
+  /**
    * The Enter main path, shared by the inline prompt, the expanded
    * editor's Ctrl+Enter, and its Send button:
    * - command menu open → run the SELECTED command (never send `/mo`);
+   * - mid-message `/skill` menu open → send the draft as typed (Tab/click replace);
    * - model working → a KNOWN command is still a command; anything else
    *   STEERS into the running turn (next step boundary, agent continues —
    *   the "immediate" send; Codex/pi semantics);
@@ -2270,7 +2338,7 @@ export function PromptInput({
     // draft through the ordinary path instead of accepting a stale row.
     if (overlayOpen && value === completionInput) {
       const command = suggestions[selectedCommand]
-      if (command !== undefined) {
+      if (command !== undefined && !midSlashCompletion) {
         dispatchCompletion(command.commandLine)
         return
       }
@@ -2358,7 +2426,25 @@ export function PromptInput({
     // same stdin batch before React has rendered the command menu (#1310).
     const current = valueRef.current
     if (!expandedRef.current && !selectionActive) {
-      if (current.startsWith('/') && !current.includes('\n') && channel.commandCompletions(current).length > 0) {
+      const singleLine = !current.includes('\n')
+      const { token: currentSlash, blockedByFold } = singleLine
+        ? slashStateAtCaret(current, cursorRef.current, foldBlockRef.current)
+        : { token: undefined, blockedByFold: false }
+      const slashRows = singleLine && !blockedByFold && (current.startsWith('/') || currentSlash?.midMessage === true)
+        ? channel.commandCompletions(current, cursorRef.current)
+        : []
+      const midSlashToken = currentSlash !== undefined
+        && currentSlash.midMessage
+        && slashRows.length > 0
+        && slashRows.every(row => row.skill === true)
+        ? currentSlash
+        : undefined
+      if (midSlashToken !== undefined && !isSlashMenuDismissed(midSlashToken.start)) {
+        slashEscRef.current = { edit: inputEditSequenceRef.current, start: midSlashToken.start }
+        refreshSlashMenu(tick => tick + 1)
+        return true
+      }
+      if (singleLine && current.startsWith('/') && slashRows.length > 0 && midSlashToken === undefined) {
         clearDraftUndoably()
         return true
       }
@@ -2908,7 +2994,7 @@ export function PromptInput({
       const line = (value + input).trim()
       // Not ready: the line becomes the draft first, so a refused command keeps it.
       if (channel.ready === false) setInput(line)
-      if (line.startsWith('/')) {
+      if (line.startsWith('/') && slashTokenAtCaret(line, line.length)?.midMessage !== true) {
         const matches = channel.commandCompletions(line)
         if (matches.length === 1) {
           dispatchCompletion(matches[0]!.commandLine, 'submit')
@@ -3004,11 +3090,18 @@ export function PromptInput({
       if (file) acceptFile(file)
       return
     }
-    if (key.tab && overlayOpen) {
+    const slashTabDismissed = slashToken !== undefined
+      && slashToken.midMessage
+      && isSlashMenuDismissed(slashToken.start)
+    if (key.tab && overlayOpen && !slashTabDismissed) {
       const command = suggestions[selectedCommand]
       if (command && value === completionInput) {
-        updateFoldBlock(null)
-        setInput(command.replacement, command.replacement.length, 'step')
+        if (midSlashCompletion) {
+          acceptMidSlashCompletion(command.name)
+        } else {
+          updateFoldBlock(null)
+          setInput(command.replacement, command.replacement.length, 'step')
+        }
       }
       return
     }
@@ -3080,6 +3173,13 @@ export function PromptInput({
         )
         return
       }
+      if (overlayOpen && historyIndex.current < 0) {
+        setSelectedCommand(index => {
+          const current = Math.max(0, Math.min(index, suggestions.length - 1))
+          return current <= 0 ? Math.max(0, suggestions.length - 1) : current - 1
+        })
+        return
+      }
       // With a fold block the caret in the tail walks the TAIL's lines
       // (the block is one atomic row); the first tail line steps over the
       // block to its head.
@@ -3108,12 +3208,6 @@ export function PromptInput({
           upToLineStart <= 0 ? 0 : value.lastIndexOf('\n', upToLineStart - 1) + 1
         const prevLine = value.slice(prevLineStart, upToLineStart)
         setInput(value, prevLineStart + Math.min(cursorColumn(value, cursor), prevLine.length))
-        return
-      }
-      if (overlayOpen && historyIndex.current < 0) {
-        setSelectedCommand(index =>
-          index <= 0 ? suggestions.length - 1 : index - 1,
-        )
         return
       }
       // An EMPTY draft while idle with a docked queue takes ↑ into the dock
@@ -3167,6 +3261,13 @@ export function PromptInput({
         )
         return
       }
+      if (overlayOpen && historyIndex.current < 0) {
+        setSelectedCommand(index => {
+          const current = Math.max(0, Math.min(index, suggestions.length - 1))
+          return current >= suggestions.length - 1 ? 0 : current + 1
+        })
+        return
+      }
       // Mirror of the tail-side ↑ walk: with a fold block the caret walks
       // the TAIL's lines; past its last line it falls through to the
       // overlay/history handling below.
@@ -3218,12 +3319,6 @@ export function PromptInput({
           nextLineEnd === -1 ? value.length : nextLineEnd,
         )
         setInput(value, nextLineStart + Math.min(cursorColumn(value, cursor), nextLine.length))
-        return
-      }
-      if (overlayOpen && historyIndex.current < 0) {
-        setSelectedCommand(index =>
-          index >= suggestions.length - 1 ? 0 : index + 1,
-        )
         return
       }
       // A walk cut short by a workspace switch has no position in the new
@@ -4618,11 +4713,17 @@ export function PromptInput({
             columns={columns}
             query={value}
             accent={promptAccent}
+            activeQuery={midSlashCompletion ? slashToken?.query : undefined}
             holdFrom={suggestionsHoldFrom}
-            // 点击行 = 运行该命令（选中行与 Enter 共用派遣）
+            // 行首命令点击与 Enter 同路径；中间 /skill 点击与 Tab 一样
+            // 原位替换当前 token，失效点击直接忽略、绝不回退成命令派发。
             onPick={(index) => {
               const command = suggestions[index]
               if (command === undefined) return
+              if (midSlashCompletion) {
+                if (valueRef.current === completionInput) acceptMidSlashCompletion(command.name)
+                return
+              }
               // A stale row (the draft moved on while it was showing) does not
               // own the click: only run what the screen can dispatch, never
               // send the half-typed draft to the model.
@@ -4634,7 +4735,10 @@ export function PromptInput({
             }}
             // 滚轮 = 移动选中行（与 ↑/↓ 同路径，窗口跟随）
             onWheelStep={(step) => {
-              setSelectedCommand(i => Math.max(0, Math.min(suggestions.length - 1, i + step)))
+              setSelectedCommand(i => {
+                const current = Math.max(0, Math.min(i, suggestions.length - 1))
+                return Math.max(0, Math.min(suggestions.length - 1, current + step))
+              })
             }}
           />
         )}
