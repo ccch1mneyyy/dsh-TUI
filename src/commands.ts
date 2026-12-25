@@ -636,8 +636,8 @@ function isSkillGestureCommand(command: LocalCommand): boolean {
 /**
  * Complete a slash-command draft: a line-leading `/…` goes through the full
  * command tree (including subcommand arguments, which keep precedence for a
- * non-skill command line), while a whitespace-bounded `/…` skill gesture
- * later in the message offers the DSH skill catalog only — the same gestures
+ * non-skill command line), while a whitespace-bounded `/…` skill gesture in
+ * a single-line message offers the DSH skill catalog only — the same gestures
  * DSH's pre-step hook resolves anywhere in a prompt.
  */
 export function completeSlashInput(
@@ -646,6 +646,7 @@ export function completeSlashInput(
   children: CommandChildren = () => [],
   cursor: number = input.length,
 ): CommandCompletion[] {
+  if (/[\r\n]/u.test(input)) return []
   const token = slashTokenAtCaret(input, cursor)
   if (token !== undefined && token.midMessage) {
     // A line-leading command owns its argument positions (for example
@@ -655,7 +656,15 @@ export function completeSlashInput(
     if (input.startsWith('/')) {
       const legacy = completeCommands(input, roots, children)
       if (legacy.length > 0) return legacy
-      const first = input.slice(1).split(/[\t ]/u)[0]?.toLowerCase() ?? ''
+    }
+    // Launchpad trims a leading-whitespace draft before command dispatch, so
+    // ` /plugin info /he` is still a line-leading command there. Suppress the
+    // later slash token for that command, but keep a leading-whitespace skill
+    // gesture like ` /fir` completable (its token is the first token itself).
+    const trimmed = input.trimStart()
+    const leadingOffset = input.length - trimmed.length
+    if (trimmed.startsWith('/') && token.start > leadingOffset) {
+      const first = trimmed.slice(1).split(/[\t ]/u)[0]?.toLowerCase() ?? ''
       const leading = roots.find(command => command.name.toLowerCase() === first)
       if (leading !== undefined) {
         if (!isSkillGestureCommand(leading)) return []

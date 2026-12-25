@@ -537,7 +537,8 @@ export function Launchpad({
    * 行首补全面板选中一条（Enter/点击）时交给 Chat 的**完整命令行**
    * （如 /setup）。普通命令经 runCommand 执行，模型路由技能作为消息
    * 提交；拒绝时返回提示并保留草稿。消息中间的 `/skill` token 补全
-   * 改在原位接受（见 acceptMidSlashCompletion），不经过此回调。
+   * 仅 Tab 原位接受（见 acceptMidSlashCompletion）；Enter 仍提交整条
+   * 草稿，点击候选不改写草稿，都不经过此回调。
    */
   onCommandPick?: ((commandLine: string, clearDraft: () => void, pauseInput: () => void) => string | void) | undefined
   /**
@@ -689,9 +690,9 @@ export function Launchpad({
     onQueryChange(text, nextCaret)
   }
   /**
-   * Accept a completion row for a mid-message `/skill` token in place,
-   * preserving the rest of the draft. Returns false when the caret is not on
-   * such a token so the line-leading command path keeps its Enter/Tab rules.
+   * Accept a completion row for a mid-message `/skill` token in place (Tab
+   * only), preserving the rest of the draft. Returns false when the caret is
+   * not on such a token or the row no longer matches the live token.
    */
   const acceptMidSlashCompletion = (command: CommandCompletion): boolean => {
     if (command.skill !== true) return false
@@ -1091,21 +1092,32 @@ export function Launchpad({
       if (selected !== undefined && palette.input !== palette.dismissedFor) {
         if (key.upArrow || key.downArrow) {
           selectPaletteIndex((selectedIndex + (key.downArrow ? 1 : -1) + count) % count)
+          event.stopImmediatePropagation()
+          return
         } else if (key.tab) {
           if (!key.shift) {
-            if (!acceptMidSlashCompletion(selected)) {
+            if (selected.skill === true) {
+              acceptMidSlashCompletion(selected)
+            } else {
               const replacement = selected.replacement
               selectPaletteIndex(0)
               changeQuery(replacement, replacement.length)
             }
           }
+          event.stopImmediatePropagation()
+          return
         } else if (enter) {
-          if (!acceptMidSlashCompletion(selected)) pickCommand(selected.commandLine, palette.input)
+          if (selected.skill !== true) {
+            pickCommand(selected.commandLine, palette.input)
+            event.stopImmediatePropagation()
+            return
+          }
+          // Mid-message `/skill` rows keep Enter's normal send behavior below.
         } else {
           dismissPaletteFor(query)
+          event.stopImmediatePropagation()
+          return
         }
-        event.stopImmediatePropagation()
-        return
       }
     }
     if (key.escape) {
@@ -1360,7 +1372,8 @@ export function Launchpad({
                   onPick={(index) => {
                     const command = paletteCommands[index]
                     if (command !== undefined) {
-                      if (!acceptMidSlashCompletion(command)) pickCommand(command.commandLine)
+                      if (command.skill === true) return
+                      pickCommand(command.commandLine)
                     }
                   }}
                 />

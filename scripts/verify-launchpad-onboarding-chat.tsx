@@ -1243,6 +1243,7 @@ for (const fullscreen of [false, true]) {
 {
   const skillRoots = [
     { name: 'grill-me', description: 'audit grill skill', skill: true },
+    { name: 'grill-with-docs', description: 'audit grill docs skill', skill: true },
     { name: 'firecrawl-search', description: 'audit fire skill', skill: true },
     { name: 'theme', description: 'audit local theme' },
     { name: 'review', description: 'audit backend review', skill: true, origin: 'backend' },
@@ -1268,9 +1269,28 @@ for (const fullscreen of [false, true]) {
       await chat.type('/grill-me /fir')
       await settled(() => chat.screen().includes('audit fire skill'))
       await chat.send('\r')
-      check('N12c 第二个 skill 面板上 Enter 也是原位接受，不把 /firecrawl-search 当独立命令发', await settled(() =>
-        chat.screen().includes('/grill-me /firecrawl-search')
-          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), chat.screen())
+      check('N12c 第二个 skill 面板上 Enter 保持发送整条草稿，不替换 token', await settled(() =>
+        chat.calls.includes('submit:/grill-me /fir')
+          && !chat.calls.some(call => call.includes('firecrawl-search'))), JSON.stringify(chat.calls))
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const chat = await mountChat({ launchpadOnBoot: true }, { commandCompletions: completions })
+    try {
+      await settled(() => chat.screen().includes(LAUNCHPAD_MARK))
+      await chat.type('/grill-me /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      const cell = findCell(chat.term, 'audit fire skill')
+      if (cell === null) throw new Error('mid-skill suggestion row not on screen')
+      const before = chat.stdout.frames.length
+      chat.stdin.write(`\x1b[H\u001b[<0;${cell.col};${cell.row}M\u001b[<0;${cell.col};${cell.row}m`)
+      await settle(() => chat.stdout.frames.length > before, { timeoutMs: 400 })
+      check('N12d 同批 Home+点击中间技能行不会丢弃前文或误提交独立技能', await settled(() =>
+        chat.screen().includes('/grill-me /fir')
+          && !chat.screen().includes('/firecrawl-search')
+          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), `${chat.screen()}\n${JSON.stringify(chat.calls)}`)
     } finally {
       await chat.unmount()
     }
@@ -1306,6 +1326,51 @@ for (const fullscreen of [false, true]) {
       await settled(() => controller.current !== null)
       await chat.type('/grill-me /fir')
       await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\r')
+      check('N13f 聊天页中间 skill 面板上 Enter 保持发送整条草稿，不替换 token', await settled(() =>
+        chat.calls.includes('submit:/grill-me /fir')
+          && !chat.calls.some(call => call.includes('firecrawl-search'))), JSON.stringify(chat.calls))
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('run /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\x1b[27u\r')
+      check('N13g 同批 Esc+Enter 直接发送原草稿，不改写成补全结果', await settled(() =>
+        chat.calls.includes('submit:run /fir')
+          && !chat.calls.some(call => call.includes('firecrawl-search'))), JSON.stringify(chat.calls))
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('run /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\x1b[27u\t')
+      check('N13h 同批 Esc+Tab 不再接受已收起的技能候选', await settled(() =>
+        controller.current?.text() === 'run /fir'
+          && !chat.calls.some(call => call.startsWith('submit:') || call.startsWith('command:'))), `${controller.current?.text() ?? ''}\n${JSON.stringify(chat.calls)}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('/grill-me /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
       await chat.send('\x1b[13;2u')
       await settled(() => controller.current?.text() === '/grill-me /fir\n')
       await chat.send('\x1b[A')
@@ -1329,6 +1394,118 @@ for (const fullscreen of [false, true]) {
       check('N14 后端 origin 命令不会在消息中间弹出技能补全', await settled(() =>
         !chat.screen().includes('audit backend review')
           && !chat.screen().includes('命令 ·')), chat.screen())
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    let cancels = 0
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, {
+      commandCompletions: completions,
+      working: true,
+      cancel: () => { cancels += 1 },
+    }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('/grill-me /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\x1b')
+      check('N15a working 下首次 Esc 只收中间技能菜单并保留草稿', await settled(() =>
+        cancels === 0
+          && controller.current?.text() === '/grill-me /fir'
+          && !chat.screen().includes('audit fire skill')), `${controller.current?.text() ?? ''} cancels=${cancels}`)
+      await chat.send('\x1b')
+      check('N15b working 下第二次 Esc 触发 cancel 且不清空草稿', await settled(() =>
+        cancels === 1 && controller.current?.text() === '/grill-me /fir'), `${controller.current?.text() ?? ''} cancels=${cancels}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    let cancels = 0
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, {
+      commandCompletions: completions,
+      working: true,
+      cancel: () => { cancels += 1 },
+    }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('/grill-me /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\x1b[H')
+      await settled(() => !chat.screen().includes('audit fire skill'))
+      await chat.send('\x1b')
+      check('N16 working 下光标离开中间 skill token 时 Esc 触发 cancel 且不清空草稿', await settled(() =>
+        cancels === 1
+          && controller.current?.text() === '/grill-me /fir'), `${controller.current?.text() ?? ''} cancels=${cancels}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, {
+      commandCompletions: completions,
+      listFileCandidates: async () => [{
+        id: 'alpha',
+        path: 'src/alpha.ts',
+        displayPath: 'src/alpha.ts',
+        name: 'alpha.ts',
+        kind: 'file',
+        score: 1,
+      }],
+    }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('/grill-me @src /fir')
+      for (let i = 0; i < 5; i++) await chat.send('\x1b[D')
+      await settled(() => chat.screen().includes('alpha.ts'))
+      await chat.send('\x1b')
+      check('N17 @ 补全与中间 skill token 共存时 Esc 只收 @ 菜单、不清空草稿', await settled(() =>
+        controller.current?.text() === '/grill-me @src /fir'
+          && !chat.screen().includes('alpha.ts')
+          && !chat.calls.some(call => call.startsWith('submit:'))), `${controller.current?.text() ?? ''}\n${chat.screen()}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('use /gr /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      for (let i = 0; i < 5; i++) await chat.send('\x1b[D')
+      await settled(() => chat.screen().includes('共 2 项') && chat.screen().includes('audit grill docs skill'))
+      await chat.send('\x1b[B')
+      await chat.send('\x1b[F')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\t')
+      check('N18 光标移动缩小候选后选中索引被夹紧，Tab 仍接受唯一候选', await settled(() =>
+        controller.current?.text() === 'use /gr /firecrawl-search '
+          && !chat.calls.some(call => call.startsWith('submit:'))), `${controller.current?.text() ?? ''}\n${JSON.stringify(chat.calls)}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      const big = 'a'.repeat(600)
+      await chat.send(`\x1b[200~${big}\x1b[201~`)
+      check('N19 大粘贴折叠成单行 chip', await settled(() => chat.screen().includes('▸') && controller.current?.text() === big), chat.screen())
+      await chat.type(' /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\t')
+      check('N19b Tab 原位接受中间技能时保留折叠块', await settled(() =>
+        controller.current?.text() === `${big} /firecrawl-search `
+          && chat.screen().includes('▸')
+          && !chat.calls.some(call => call.startsWith('submit:'))), `${controller.current?.text().slice(-32) ?? ''}\n${chat.screen()}`)
     } finally {
       await chat.unmount()
     }

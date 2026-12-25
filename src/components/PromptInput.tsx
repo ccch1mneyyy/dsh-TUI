@@ -1156,7 +1156,7 @@ export function PromptInput({
       controllerRef.current = null
     }
   })
-  const [selectedCommand, setSelectedCommand] = React.useState(0)
+  const [selectedCommandIndex, setSelectedCommand] = React.useState(0)
   // ctrl+r history fill: replace the input when a new fill arrives, then
   // tell the caller to clear it.
   const lastFill = React.useRef<string | null>(null)
@@ -1299,6 +1299,10 @@ export function PromptInput({
   const slashTokenMid = slashToken !== undefined && slashToken.midMessage
   const slashEscRef = React.useRef<{ edit: number; start: number } | null>(null)
   const [, refreshSlashMenu] = React.useState(0)
+  const isSlashMenuDismissed = (start: number | undefined): boolean =>
+    start !== undefined
+    && slashEscRef.current?.edit === inputEditSequenceRef.current
+    && slashEscRef.current.start === start
   const completionInput = value
   const completions = singleLine && (value.startsWith('/') || slashTokenMid)
     ? channel.commandCompletions(value, cursor)
@@ -1317,6 +1321,10 @@ export function PromptInput({
   const suggestions = suggestionsHoldFrom === undefined
     ? completions
     : [...normalCompletions, ...completions.filter(completion => holdOf(completion.commandLine))]
+  // Cursor movement can shrink the candidate list without editing the draft;
+  // derive the visible selection from the live list instead of trusting the
+  // stored index (same contract as mentionSelected below).
+  const selectedCommand = Math.max(0, Math.min(selectedCommandIndex, suggestions.length - 1))
   // Only the skill-only rows an in-place `/skill` token produces carry the
   // `skill` marker; line-leading command/argument rows keep the root rules.
   const midSlashCompletion = singleLine && slashTokenMid
@@ -1324,8 +1332,7 @@ export function PromptInput({
     && suggestions.every(command => command.skill === true)
   const slashMenuDismissed = slashToken !== undefined
     && slashToken.midMessage
-    && slashEscRef.current?.edit === inputEditSequenceRef.current
-    && slashEscRef.current.start === slashToken.start
+    && isSlashMenuDismissed(slashToken.start)
   const overlayOpen =
     suggestions.length > 0 &&
     !expanded &&
@@ -2263,10 +2270,10 @@ export function PromptInput({
   }
 
   /**
-   * Accept a mid-message `/skill` row in place, preserving the rest of the
-   * draft. Returns false when the caret no longer sits on the token the menu
-   * was rendered for (a batched edit or caret move), so the caller never
-   * dispatches a mid-message skill as if it were a line-leading command.
+   * Accept a mid-message `/skill` row in place (Tab only), preserving the
+   * rest of the draft. Returns false when the caret no longer sits on the
+   * token the menu was rendered for (a batched edit or caret move) or the
+   * menu was dismissed in the same batch.
    */
   const acceptMidSlashCompletion = (name: string): boolean => {
     if (slashToken === undefined || !slashToken.midMessage) return false
@@ -2275,9 +2282,9 @@ export function PromptInput({
     const token = slashTokenAtCaret(current, cursorRef.current)
     if (token === undefined || !token.midMessage
       || token.start !== slashToken.start || token.end !== slashToken.end
-      || token.query !== slashToken.query) return false
+      || token.query !== slashToken.query
+      || isSlashMenuDismissed(token.start)) return false
     const next = applySlashTokenCompletion(current, token, name)
-    updateFoldBlock(null)
     setInput(next.value, next.cursor, 'step')
     setSelectedCommand(0)
     return true
@@ -2287,6 +2294,7 @@ export function PromptInput({
    * The Enter main path, shared by the inline prompt, the expanded
    * editor's Ctrl+Enter, and its Send button:
    * - command menu open → run the SELECTED command (never send `/mo`);
+   * - mid-message `/skill` menu open → send the draft as typed (Tab replaces);
    * - model working → a KNOWN command is still a command; anything else
    *   STEERS into the running turn (next step boundary, agent continues —
    *   the "immediate" send; Codex/pi semantics);
@@ -2313,13 +2321,9 @@ export function PromptInput({
     // draft through the ordinary path instead of accepting a stale row.
     if (overlayOpen && value === completionInput) {
       const command = suggestions[selectedCommand]
-      if (command !== undefined) {
-        if (midSlashCompletion) {
-          if (acceptMidSlashCompletion(command.name)) return
-        } else {
-          dispatchCompletion(command.commandLine)
-          return
-        }
+      if (command !== undefined && !midSlashCompletion) {
+        dispatchCompletion(command.commandLine)
+        return
       }
     }
     // File-completion overlay open → Enter accepts the selection (same
@@ -2407,18 +2411,21 @@ export function PromptInput({
     if (!expandedRef.current && !selectionActive) {
       const singleLine = !current.includes('\n')
       const currentSlash = singleLine ? slashTokenAtCaret(current, cursorRef.current) : undefined
-      const currentSlashRows = currentSlash !== undefined && currentSlash.midMessage
+      const slashRows = singleLine && (current.startsWith('/') || currentSlash?.midMessage === true)
         ? channel.commandCompletions(current, cursorRef.current)
         : []
-      if (currentSlash !== undefined && currentSlash.midMessage
-        && !(slashEscRef.current?.edit === inputEditSequenceRef.current && slashEscRef.current.start === currentSlash.start)
-        && currentSlashRows.length > 0
-        && currentSlashRows.every(row => row.skill === true)) {
-        slashEscRef.current = { edit: inputEditSequenceRef.current, start: currentSlash.start }
+      const midSlashToken = currentSlash !== undefined
+        && currentSlash.midMessage
+        && slashRows.length > 0
+        && slashRows.every(row => row.skill === true)
+        ? currentSlash
+        : undefined
+      if (midSlashToken !== undefined && !isSlashMenuDismissed(midSlashToken.start)) {
+        slashEscRef.current = { edit: inputEditSequenceRef.current, start: midSlashToken.start }
         refreshSlashMenu(tick => tick + 1)
         return true
       }
-      if (singleLine && current.startsWith('/') && channel.commandCompletions(current).length > 0) {
+      if (singleLine && current.startsWith('/') && slashRows.length > 0 && midSlashToken === undefined) {
         clearDraftUndoably()
         return true
       }
@@ -3064,7 +3071,10 @@ export function PromptInput({
       if (file) acceptFile(file)
       return
     }
-    if (key.tab && overlayOpen) {
+    const slashTabDismissed = slashToken !== undefined
+      && slashToken.midMessage
+      && isSlashMenuDismissed(slashToken.start)
+    if (key.tab && overlayOpen && !slashTabDismissed) {
       const command = suggestions[selectedCommand]
       if (command && value === completionInput) {
         if (midSlashCompletion) {
@@ -3175,9 +3185,10 @@ export function PromptInput({
         return
       }
       if (overlayOpen && historyIndex.current < 0) {
-        setSelectedCommand(index =>
-          index <= 0 ? suggestions.length - 1 : index - 1,
-        )
+        setSelectedCommand(index => {
+          const current = Math.max(0, Math.min(index, suggestions.length - 1))
+          return current <= 0 ? Math.max(0, suggestions.length - 1) : current - 1
+        })
         return
       }
       // An EMPTY draft while idle with a docked queue takes ↑ into the dock
@@ -3285,9 +3296,10 @@ export function PromptInput({
         return
       }
       if (overlayOpen && historyIndex.current < 0) {
-        setSelectedCommand(index =>
-          index >= suggestions.length - 1 ? 0 : index + 1,
-        )
+        setSelectedCommand(index => {
+          const current = Math.max(0, Math.min(index, suggestions.length - 1))
+          return current >= suggestions.length - 1 ? 0 : current + 1
+        })
         return
       }
       // A walk cut short by a workspace switch has no position in the new
@@ -4684,7 +4696,8 @@ export function PromptInput({
             accent={promptAccent}
             activeQuery={midSlashCompletion ? slashToken?.query : undefined}
             holdFrom={suggestionsHoldFrom}
-            // 点击行 = 运行该命令（选中行与 Enter 共用派遣）
+            // 行首命令点击与 Enter 同路径；中间 /skill 仅 Tab 原位替换，
+            // 点击不改写草稿也不回退成执行单个命令。
             onPick={(index) => {
               const command = suggestions[index]
               if (command === undefined) return
@@ -4695,15 +4708,15 @@ export function PromptInput({
                 tryRunCommand(valueRef.current)
                 return
               }
-              if (midSlashCompletion) {
-                acceptMidSlashCompletion(command.name)
-                return
-              }
+              if (midSlashCompletion) return
               dispatchCompletion(command.commandLine)
             }}
             // 滚轮 = 移动选中行（与 ↑/↓ 同路径，窗口跟随）
             onWheelStep={(step) => {
-              setSelectedCommand(i => Math.max(0, Math.min(suggestions.length - 1, i + step)))
+              setSelectedCommand(i => {
+                const current = Math.max(0, Math.min(i, suggestions.length - 1))
+                return Math.max(0, Math.min(suggestions.length - 1, current + step))
+              })
             }}
           />
         )}

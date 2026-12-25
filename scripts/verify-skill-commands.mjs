@@ -10,6 +10,7 @@
  * Run with plain node against the compiled lib: `node scripts/verify-skill-commands.mjs`
  */
 import { createChannel } from '../lib/types/dsh-adapter/channel.js'
+import { createCommandCompletions } from '../lib/types/dsh-adapter/channel/command-completions.js'
 import { decisionRegistryOf } from '../lib/types/dsh-adapter/decision-guard.js'
 import { LOCAL_COMMANDS, applySlashTokenCompletion, completeSlashInput, slashTokenAtCaret } from '../lib/types/commands.js'
 import { Context } from '@deepseek-ai/cordis'
@@ -1002,6 +1003,9 @@ fire('skills/change')
   const argumentRows = completeSlashInput('/plugin info /p', argumentRoots, argumentChildren)
   check('line-leading command argument completion still owns a `/…` argument', argumentRows.length === 1 && argumentRows[0].replacement === '/plugin info /p', JSON.stringify(argumentRows))
   check('a non-skill command line never offers skill gestures mid-line', completeSlashInput('/plugin info /fir', argumentRoots, argumentChildren).length === 0)
+  check('multiline drafts never complete slash tokens', completeSlashInput('hello\n/fir', roots).length === 0 && completeSlashInput('/plugin\n/fir', roots).length === 0)
+  check('leading-whitespace command headers suppress later skill gestures', completeSlashInput(' /plugin info /he', argumentRoots, argumentChildren).length === 0)
+  check('leading-whitespace skill token still completes', rowNames(' /fir').join(',') === 'firecrawl-search', JSON.stringify(rowNames(' /fir')))
   check('legacy command-argument rows carry no skill marker', argumentRows[0]?.skill === undefined, JSON.stringify(argumentRows[0]))
   const token = slashTokenAtCaret('/grill-me /fir', 14)
   check('slash token carries its in-place range and mid-message flag', token?.start === 10 && token.end === 14 && token.query === 'fir' && token.midMessage === true, JSON.stringify(token))
@@ -1012,6 +1016,31 @@ fire('skills/change')
   check('accepting a mid-message skill replaces only its token and keeps one separator', applied.value === '/grill-me /firecrawl-search do it' && applied.cursor === '/grill-me /firecrawl-search '.length, JSON.stringify(applied))
   const atEnd = applySlashTokenCompletion('/grill-me /fir', { start: 10, end: 14 }, 'firecrawl-search')
   check('accepting at the end leaves a trailing space for the next skill or instruction', atEnd.value === '/grill-me /firecrawl-search ' && atEnd.cursor === atEnd.value.length, JSON.stringify(atEnd))
+}
+
+// ---- non-slash drafts must not warm slash-command catalogs
+{
+  let warms = 0
+  const completions = createCommandCompletions({
+    state: () => ({ commandList: [{ name: 'helper', description: 'Helper', skill: true }] }),
+    themeHost: {},
+    workspaceCommands: () => [],
+    model: {
+      warmModelNodes() { warms += 1 },
+      modelNodes: () => [],
+      warmPresetOptions() { warms += 1 },
+      presetOptions: () => [],
+      warmEffortLevels() { warms += 1 },
+    },
+    plugin: {
+      warmPluginNames() { warms += 1 },
+      pluginNames: () => [],
+    },
+  })
+  for (const input of ['am /he', 'up /he', 're /he', 'ap /he']) {
+    const rows = completions(input)
+    check(`non-slash draft completion does not warm catalogs (${input})`, rows.length === 1 && rows[0].skill === true && warms === 0, JSON.stringify({ names: rows.map(row => row.name), warms }))
+  }
 }
 
 console.log(failed === 0 ? 'ALL PASS' : `${failed} FAILED`)

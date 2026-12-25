@@ -69,12 +69,14 @@ export function createCommandCompletions(deps: {
   const { themeHost, commandTrees, workspaceCommands, model } = deps
   return (input: string, cursor = input.length) => {
     const state = deps.state()
-    const head = input.slice(1).split(/[\t ]/)[0]?.toLowerCase() ?? ''
-    if (head !== '') {
-      if ('model'.startsWith(head)) model.warmModelNodes()
-      if ('preset'.startsWith(head)) model.warmPresetOptions()
-      if ('effort'.startsWith(head)) model.warmEffortLevels()
-      if ('plugin'.startsWith(head)) deps.plugin?.warmPluginNames()
+    if (input.startsWith('/')) {
+      const head = input.slice(1).split(/[\t ]/)[0]?.toLowerCase() ?? ''
+      if (head !== '') {
+        if ('model'.startsWith(head)) model.warmModelNodes()
+        if ('preset'.startsWith(head)) model.warmPresetOptions()
+        if ('effort'.startsWith(head)) model.warmEffortLevels()
+        if ('plugin'.startsWith(head)) deps.plugin?.warmPluginNames()
+      }
     }
     return completeSlashInput(input, state.commandList, path => {
       if (path.length === 1 && path[0] === 'model') {
