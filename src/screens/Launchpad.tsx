@@ -679,6 +679,12 @@ export function Launchpad({
     blurredCaretRef.current = undefined
     onQueryChange(text, nextCaret)
   }
+  const insertTyped = (typed: string): void => {
+    const text = queryRef.current
+    const at = caretRef.current
+    changeQuery(text.slice(0, at) + typed + text.slice(at), at + typed.length)
+    changeFocus(-1)
+  }
   const clearSubmittedDraft = (): void => {
     changeQuery('', 0)
     changeFocus(-1)
@@ -949,16 +955,12 @@ export function Launchpad({
   useInput((input, key, event) => {
     // 选择器盖在这一屏之上时键盘整块让位（Chat 的 overlay 分支处理；Esc 关
     // 选择器回到这里）。没有这道闸，选择器分支没消费的键会漏进草稿。
-    const keyboardFocus = keyboardFocusRef.current
     if (inputPaused || transitionPending.current) return
-    const inputFocused = keyboardFocus === -1
     if (handingOffRef.current) {
       onHandoffInput?.(event)
       event.stopImmediatePropagation()
       return
     }
-    const query = queryRef.current
-    const caret = caretRef.current
     const composing = key.ctrl || key.meta || key.super
     // 终端原生粘贴（bracketed paste：Ctrl+Shift+V / 右键 / Shift+Insert）：
     // ink 把载荷标成 isPasted 交给 useInput；标记字节（\x1b[200~ / 201~）在
@@ -1036,6 +1038,15 @@ export function Launchpad({
         return
       }
     }
+    // ConPTY can deliver one raw line and its Return in a single read.
+    // Require CR so a bare LF (legacy Ctrl+J) or multiline text cannot send.
+    const rawReturn = !key.return && !key.shift && !composing
+      && (input.endsWith('\r') || input.endsWith('\r\n')) && /^[^\r\n]*\r\n?$/u.test(input)
+    if (rawReturn && input[0] !== '\r') insertTyped(input.slice(0, input.indexOf('\r')))
+    const keyboardFocus = keyboardFocusRef.current
+    const inputFocused = keyboardFocus === -1
+    const query = queryRef.current
+    const caret = caretRef.current
     if (inputFocused && onNewline !== undefined
       && key.return && (key.shift || key.meta) && !key.ctrl && !key.super) {
       pasteRevisionRef.current += 1
@@ -1048,7 +1059,7 @@ export function Launchpad({
     // 与聊天页 composer 的补全菜单同一套键位。Tab 补全；Enter/点击执行选中命令
     // （onCommandPick → Chat 的 runCommand，绝不 submit）；Esc 只收面板，
     // 草稿一字不动（用户可能只是想看一眼有什么命令）。
-    const enter = isPlainReturn(key)
+    const enter = rawReturn || isPlainReturn(key)
     if (inputFocused && onCommandPick !== undefined
       && (key.upArrow || key.downArrow || key.tab || enter || key.escape)) {
       // Reuse the painted candidates unless an earlier key edited the draft.
@@ -1191,9 +1202,7 @@ export function Launchpad({
     // 可打印输入（含粘贴整段）：接到光标处，交给 SearchBox 的窗口化去滚。
     const typed = input.replace(/[\r\n]+/gu, '')
     if (typed === '') return
-    const at = caret
-    changeQuery(query.slice(0, at) + typed + query.slice(at), at + typed.length)
-    changeFocus(-1)
+    insertTyped(typed)
     event.stopImmediatePropagation()
   })
 
