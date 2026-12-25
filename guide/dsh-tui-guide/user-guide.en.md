@@ -30,7 +30,7 @@ dsh-tui
 - `dsh-tui safe`: safe mode — read-only environment view, lists profile plugins, suggests fixes, and can create a clean rescue profile (see §5.5).
 - `dsh --profile dsh-tui`: manual launch, equivalent to `dsh-tui` (`/update` only works this way).
 - The `deepseek-official` route needs `DEEPSEEK_API_KEY`; on DSH 0.2.0-rc.1+ the standard profile can use the separate `deepseek-account` browser-authorization route. Other supported subscriptions use built-in OAuth sign-in. Run `/doctor` to check the environment.
-- Primary verified dsh engine version: `0.3.0-rc.2` (npm `latest` / `next` tags; needs Node.js `^24.22.3 || >=26.13.1`; `0.2.2-rc.5` stays supported). See `ADAPTER.md` for compatibility lines; versions outside that list show a drift note and the command to align on the logo page.
+- Primary verified dsh engine version: `0.3.0-rc.5` (npm `next` tag; npm `latest` is the same-line validated `0.3.0-rc.4`; needs Node.js `^24.22.3 || >=26.13.1`; `0.2.2-rc.5` stays supported). See `ADAPTER.md` for compatibility lines; versions outside that list show a drift note and the command to align on the logo page.
 - If the logo page shows a ⚠ version-drift warning, align the dsh engine:
   `npm i -g @deepseek-ai/dsh@<版本>`
 
@@ -288,7 +288,7 @@ one-column seam between the two surfaces.
   brighten together. `Ctrl+B` is three-state: closed → open and focus the panel; open but
   chat-focused → focus the panel; panel-focused → close and return to the chat.
 - **Panel keys**: `Esc` steps back to the input (the panel stays open) · `←`/`→` or `[`/`]` switch
-  panels · `1`-`9` jump to the Nth · `z` or `Alt+Z` zoom · `+`/`-` resize (`+` widens the panel by 4 columns) · `↑`/`↓`/`PgUp`/`PgDn`
+  panels (holding a key switches only one panel and stops; a fresh press after release switches again; in the btw composer, holding `←`/`→` still moves the caret and stops at the edge until a fresh press) · `1`-`9` jump to the Nth · `z` or `Alt+Z` zoom · `+`/`-` resize (`+` widens the panel by 4 columns) · `↑`/`↓`/`PgUp`/`PgDn`
   go to the active panel (jobs selects and scrolls with them; the todo panel scrolls a long goal with `↑`/`↓`). Keys the panel does not take never
   reach the chat, while `Ctrl+C`/`Ctrl+D`/`Ctrl+L` and the other Ctrl combos still do.
 - **Mouse**: click the chat column to focus the chat, click the panel column to focus the panel;
@@ -509,7 +509,7 @@ Keys are in §2.1:
 
 `/btw <问题>`: one no-tool, single-turn answer reusing the current context,
 **not written to history, no token counted**.
-Panel `↑/↓` scroll · `c` copy · `Esc` close; in the sidebar panel's follow-up input, `Ctrl+V`/`Alt+V` pastes at the caret.
+Panel `↑/↓` scroll · `c` copy · `Esc` close; in the sidebar panel's follow-up input, `Ctrl+V`/`Alt+V` pastes at the caret, and holding `←`/`→` only moves the caret (it stops at the edge until a fresh press switches panels).
 
 ### 4.5 Trace scene (Ctrl+T / /trace)
 

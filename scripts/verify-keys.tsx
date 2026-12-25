@@ -24,6 +24,7 @@ type KeySummary = {
   meta?: boolean
   ctrl?: boolean
   super?: boolean
+  isRepeat?: boolean
   seq?: string
 }
 
@@ -38,6 +39,7 @@ function summarize(keys: ParsedInput[]): KeySummary[] {
           ctrl: k.ctrl,
           super: k.super,
           seq: k.sequence,
+          ...(k.isRepeat === undefined ? {} : { isRepeat: k.isRepeat }),
         }
       : { kind: k.kind },
   )
@@ -158,6 +160,114 @@ check(
 check('CSI-u numpad up with modifiers keeps its name', new Feeder().feed('\x1b[57419;2u'), [
   named('up', '\x1b[57419;2u', { shift: true }),
 ])
+
+// Kitty event types: explicit press/repeat, and release events are dropped
+// before dispatch so they can never duplicate a keypress or leak text.
+check('Kitty arrow press carries explicit press metadata', new Feeder().feed('\x1b[1;1:1C'), [
+  named('right', '\x1b[1;1:1C', { isRepeat: false }),
+])
+check('Kitty arrow repeat is marked repeat', new Feeder().feed('\x1b[1;1:2C'), [
+  named('right', '\x1b[1;1:2C', { isRepeat: true }),
+])
+check('Kitty arrow release is dropped', new Feeder().feed('\x1b[1;1:3C'), [])
+check('Kitty modified arrow repeat keeps modifiers and marks repeat', new Feeder().feed('\x1b[1;5:2D'), [
+  named('left', '\x1b[1;5:2D', { ctrl: true, isRepeat: true }),
+])
+check('Kitty tilde-key repeat is marked repeat', new Feeder().feed('\x1b[5;1:2~'), [
+  named('pageup', '\x1b[5;1:2~', { isRepeat: true }),
+])
+check('Kitty CSI-u press carries explicit press metadata', new Feeder().feed('\x1b[13;1:1u'), [
+  ret({ isRepeat: false }, '\x1b[13;1:1u'),
+])
+check('Kitty CSI-u repeat is marked repeat', new Feeder().feed('\x1b[13;1:2u'), [
+  ret({ isRepeat: true }, '\x1b[13;1:2u'),
+])
+check('Kitty CSI-u release is dropped', new Feeder().feed('\x1b[13;1:3u\x1b[99;5:3u'), [])
+check('Kitty release does not affect adjacent text', new Feeder().feed('a\x1b[1;1:3Cb'), [
+  char('a'), char('b'),
+])
+check(
+  'Kitty event-type subfield keeps text mapping intact',
+  new Feeder().feed('\x1b[97;5:2u'),
+  [named('a', '\x1b[97;5:2u', { ctrl: true, isRepeat: true })],
+)
+// Under Kitty CSI >3u (flags 1|2), default presses omit `:1` (e.g. `\x1b[C`),
+// while repeats (`:2`) and releases (`:3`) carry explicit event types. Once
+// any Kitty event type has been observed, omitted-`:1` functional/CSI-u
+// presses must report `isRepeat: false` so rapid taps are not mistaken for
+// repeats, while plain text (`[`/`]`) keeps `isRepeat` undefined.
+{
+  const f = new Feeder()
+  check('legacy arrow before Kitty evidence leaves isRepeat undefined', f.feed('\x1b[C'), [
+    named('right', '\x1b[C'),
+  ])
+  check('Kitty release alone is dropped and enables event-type tracking', f.feed('\x1b[1;1:3C'), [])
+  check('subsequent omitted-:1 arrow press reports isRepeat: false', f.feed('\x1b[C'), [
+    named('right', '\x1b[C', { isRepeat: false }),
+  ])
+  check('cross-key omitted-:1 arrow/CSI-u/tilde presses report isRepeat: false',
+    f.feed('\x1b[D\x1b[27u\x1b[5~'), [
+      named('left', '\x1b[D', { isRepeat: false }),
+      escape('\x1b[27u'),
+      named('pageup', '\x1b[5~', { isRepeat: false }),
+    ].map(item => ({ ...item, isRepeat: false })),
+  )
+  check('plain text brackets stay untyped under Kitty CSI >3u', f.feed('[]'), [
+    text('[]'),
+  ])
+  check('single plain bracket stays untyped under Kitty CSI >3u', f.feed('['), [
+    text('['),
+  ])
+  check('single closing bracket stays untyped under Kitty CSI >3u', f.feed(']'), [
+    text(']'),
+  ])
+}
+{
+  const f = new Feeder()
+  check('same-chunk press + release + omitted-:1 press marks second press fresh',
+    f.feed('\x1b[C\x1b[1;1:3C\x1b[C'), [
+      named('right', '\x1b[C'),
+      named('right', '\x1b[C', { isRepeat: false }),
+    ])
+}
+// Fragmented Kitty release/repeat CSI split across the 50ms escape flush
+// boundary must hold its CSI prefix and never leak trailing bytes as text.
+for (const [label, head, tail, expected] of [
+  ['fragmented Kitty arrow release after colon', '\x1b[1;1:', '3C', []],
+  ['fragmented Kitty arrow release before final byte', '\x1b[1;1:3', 'C', []],
+  ['fragmented Kitty CSI-u release after colon', '\x1b[27;1:', '3u', []],
+  ['fragmented Kitty arrow repeat after colon', '\x1b[1;1:', '2C', [named('right', '\x1b[1;1:2C', { isRepeat: true })]],
+] as const) {
+  const f = new Feeder()
+  check(`${label}: prefix holds`, f.feed(head), [])
+  check(`${label}: 50ms flush keeps prefix buffered`, f.feed(null), [])
+  check(`${label}: tail completes cleanly without leaking text`, f.feed(tail), [...expected])
+}
+{
+  const f = new Feeder()
+  f.feed('\x1b[1;1:3C') // light kittyEventTypes
+  check('active Kitty mode holds numeric CSI prefix across 50ms flush', f.feed('\x1b[1;1'), [])
+  check('active Kitty mode flush preserves numeric CSI prefix', f.feed(null), [])
+  check('active Kitty mode completes fragmented release cleanly', f.feed(':3C'), [])
+  check('active Kitty mode completes fragmented repeat cleanly',
+    [...f.feed('\x1b[1;1'), ...f.feed(null), ...f.feed(':2C')],
+    [named('right', '\x1b[1;1:2C', { isRepeat: true })])
+}
+{
+  // A stalled/truncated Kitty CSI prefix followed by a new sequence must not
+  // wedge the parser.
+  const f = new Feeder()
+  f.feed('\x1b[1;1:')
+  f.feed(null)
+  const recovered = f.feed('\x1b[C')
+  const last = recovered.at(-1)
+  if (last?.kind === 'key' && last.name === 'right') {
+    console.log('ok   abandoned Kitty CSI prefix recovers on next sequence')
+  } else {
+    failures++
+    console.log(`FAIL abandoned Kitty CSI prefix recovery\n     actual ${JSON.stringify(recovered)}`)
+  }
+}
 
 // The CSI-u text mapping turns a key name into `input`. Navigation names must
 // stay out of it: a handler that only checks part of the flag set (the agent
