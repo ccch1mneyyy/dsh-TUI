@@ -1687,6 +1687,8 @@ for (const fullscreen of [false, true]) {
       const bigTailSkill = `${'a'.repeat(595)} /fir`
       await chat.send(`\x1b[200~${bigTailSkill}\x1b[201~`)
       await settled(() => chat.screen().includes('▸') && controller.current?.text() === bigTailSkill)
+      check('N19f0 折叠粘贴尾部的 /fir 不弹出幽灵技能菜单',
+        !chat.screen().includes('audit fire skill') && !chat.screen().includes('命令 ·'), chat.screen())
       await chat.send('\t')
       await chat.type(' ok')
       check('N19f 折叠粘贴尾部的 /fir 不触发中间技能补全，也不被 Tab 撕裂折叠块', await settled(() =>
@@ -1706,6 +1708,8 @@ for (const fullscreen of [false, true]) {
       await chat.type('/grill-me ')
       await chat.send(`\x1b[200~${bigTailSkill}\x1b[201~`)
       await settled(() => chat.screen().includes('▸') && controller.current?.text() === `/grill-me ${bigTailSkill}`)
+      check('N19g0 行首 /skill 后紧跟的折叠块不弹出幽灵技能菜单',
+        !chat.screen().includes('audit fire skill') && !chat.screen().includes('命令 ·'), chat.screen())
       await chat.send('\t')
       await chat.type(' ok')
       check('N19g 行首 /skill 后紧跟尾含 /fir 的折叠块时不弹出幽灵补全也不被 Tab 清空草稿', await settled(() =>
@@ -1728,12 +1732,35 @@ for (const fullscreen of [false, true]) {
       await chat.type('use /fir')
       await settled(() => controller.current?.text() === `use /fir${big}`)
       check('N19h0 光标左移越过折叠块后可在块前输入 /fir', controller.current?.text() === `use /fir${big}`, controller.current?.text().slice(0, 24) ?? '')
+      check('N19h1 紧贴折叠块前的 /fir 不弹出幽灵技能菜单',
+        !chat.screen().includes('audit fire skill') && !chat.screen().includes('命令 ·'), chat.screen())
       await chat.send('\t')
       await chat.type(' ')
       check('N19h 紧贴折叠块前的 /fir 不跨块扫描，Tab 不会删除整块折叠粘贴', await settled(() =>
         controller.current?.text() === `use /fir ${big}`
           && chat.screen().includes('▸')
           && !chat.screen().includes('audit fire skill')), `${controller.current?.text().slice(0, 32) ?? ''} len=${controller.current?.text().length ?? 0}\n${chat.screen()}`)
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      const spacedPaste = ` ${'a'.repeat(599)}`
+      await chat.type('use /fir')
+      await chat.send(`\x1b[200~${spacedPaste}\x1b[201~`)
+      await settled(() => chat.screen().includes('▸') && controller.current?.text() === `use /fir${spacedPaste}`)
+      await chat.send('\x1b[D')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\t')
+      await chat.type('x')
+      check('N19i 折叠块首空白不被补全消费，接受后光标停在分隔空格之后', await settled(() =>
+        controller.current?.text() === `use /firecrawl-search x ${'a'.repeat(599)}`
+          && chat.screen().includes('▸')
+          && !chat.screen().includes('audit fire skill')), `${controller.current?.text().slice(0, 40) ?? ''}\n${chat.screen()}`)
     } finally {
       await chat.unmount()
     }

@@ -1016,6 +1016,11 @@ fire('skills/change')
   check('accepting a mid-message skill replaces only its token and keeps one separator', applied.value === '/grill-me /firecrawl-search do it' && applied.cursor === '/grill-me /firecrawl-search '.length, JSON.stringify(applied))
   const atEnd = applySlashTokenCompletion('/grill-me /fir', { start: 10, end: 14 }, 'firecrawl-search')
   check('accepting at the end leaves a trailing space for the next skill or instruction', atEnd.value === '/grill-me /firecrawl-search ' && atEnd.cursor === atEnd.value.length, JSON.stringify(atEnd))
+  const protectedTail = ` ${'a'.repeat(5)}`
+  const protectedApplied = applySlashTokenCompletion(`use /fir${protectedTail}`, { start: 4, end: 8 }, 'firecrawl-search', { start: 8, end: 8 + protectedTail.length })
+  check('accepting before a protected block keeps its leading space and inserts the separator outside',
+    protectedApplied.value === `use /firecrawl-search ${protectedTail}` && protectedApplied.cursor === 'use /firecrawl-search '.length,
+    JSON.stringify(protectedApplied))
 }
 
 // ---- non-slash drafts must not warm slash-command catalogs

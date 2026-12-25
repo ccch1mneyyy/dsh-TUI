@@ -609,16 +609,25 @@ export function slashTokenAtCaret(value: string, cursor: number): SlashTokenAtCa
  * text. A horizontal separator following the token is folded into a single
  * space, and a token at the end gains the same trailing space as root Tab
  * completion so typing can continue in either direction.
+ *
+ * `protectedSpan` marks an atomic range (such as a folded paste block) whose
+ * characters must never be consumed as the separator. When the boundary
+ * whitespace belongs to that range, keep it in place and insert the token's
+ * own separator before it.
  */
 export function applySlashTokenCompletion(
   value: string,
   token: Pick<SlashTokenAtCaret, 'start' | 'end'>,
   name: string,
+  protectedSpan?: { readonly start: number; readonly end: number } | null,
 ): { value: string; cursor: number } {
-  const consumeSpace = token.end < value.length && (value[token.end] === ' ' || value[token.end] === '\t')
+  const boundary = token.end < value.length ? value[token.end] : undefined
+  const protectedBoundary = protectedSpan !== undefined && protectedSpan !== null
+    && token.end >= protectedSpan.start && token.end < protectedSpan.end
+  const consumeSpace = !protectedBoundary && (boundary === ' ' || boundary === '\t')
   const rangeEnd = consumeSpace ? token.end + 1 : token.end
   const tail = value.slice(rangeEnd)
-  const separator = tail === '' || consumeSpace ? ' ' : ''
+  const separator = tail === '' || consumeSpace || (boundary !== undefined && /\s/u.test(boundary)) ? ' ' : ''
   const inserted = `/${name}`
   return {
     value: value.slice(0, token.start) + inserted + separator + tail,

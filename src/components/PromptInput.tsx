@@ -2301,7 +2301,7 @@ export function PromptInput({
       || token.start !== slashToken.start || token.end !== slashToken.end
       || token.query !== slashToken.query
       || isSlashMenuDismissed(token.start)) return false
-    const next = applySlashTokenCompletion(current, token, name)
+    const next = applySlashTokenCompletion(current, token, name, foldBlockRef.current)
     setInput(next.value, next.cursor, 'step')
     setSelectedCommand(0)
     return true
