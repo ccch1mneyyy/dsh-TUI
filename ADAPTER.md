@@ -115,10 +115,10 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
 
 ## 上游契约
 
-- 校验版本线:主 `0.3.0-rc.2`,兼容 `0.3.0-rc.1` / `0.3.0-alpha.1` / `0.2.2-rc.5` / `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
+- 校验版本线:主 `0.3.0-rc.5`,兼容 `0.3.0-rc.4` / `0.3.0-rc.3` / `0.3.0-rc.2` / `0.3.0-rc.1` / `0.3.0-alpha.1` / `0.2.2-rc.5` / `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
   (`src/dsh-adapter/contract.ts` 的 `UPSTREAM_VALIDATED_VERSIONS`;特性门控用
   `installedMeetsVersion(pkg, 'x.y.z-<alpha|beta|rc>.n')` 跨家族、跨预发布通道比较,老安装上优雅降级)
-- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
+- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
 - 白名单包:blessed list(harness 包按完整版本号校验,框架包 cordis/schemastery 按 major 校验)
 - 启动时:检测到 drift 打 warning;CI 上 `pnpm run verify:contract` 直接失败
 
@@ -133,7 +133,7 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
   进 blessed 清单。宿主 CLI `@deepseek-ai/dsh` **不是**依赖(它的依赖树是整个 CLI):
   `host-dsh.ts` 本地声明入口读取的 `profile-boot` 三个导出。运行期**不**从本包解析
   它们:入口按宿主 realpath 加载宿主自己的副本(profile 由宿主 dsh 安装、cordis 必须单实例),
-  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2`
+  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5`
   (`dsh-home-paths` 沿用家族宽范围)。`cordis-plugin-loader` 只当 `unknown` 用,不声明 peer。
 - **能力探测**:`HOST_MODULES` 列出 8 个宿主模块与入口读取的每个导出。`loadHostDsh` 逐项检查,
   缺模块 / 缺导出即抛出点名原因,入口回退(DSH 内核交给 `dsh --profile`,Claude 内核无宿主解析)
@@ -188,7 +188,7 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 
 ## 升级流程
 
-- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.3.0-rc.2`,
+- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.3.0-rc.5`,
   CI `alpha-compat` lane 还对同版上游 tag 的固定 SHA 做源码类型与 patch 合成校验。
   三个源码校验脚本的期望版本从 `contract.ts` 读;上游 tag 晚于 npm 发布时,可在该 job 临时设
   `DSH_HARNESS_EXPECTED_VERSION` 指向上一个已推送的 tag,新 tag 推送后改钉其 SHA 并删掉覆盖。
@@ -306,6 +306,52 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `{name,status,description?}`，任务 owner 用名字；`subagent/catalog` payload 升到 version 3
   （每个 child 带路径名，root 为 `lead`）。TUI 按 catalog 形状同时解析新旧 payload 并显示名字/
   描述/状态；含 v3 catalog 的会话旧版 DSH 打不开，发布说明提示共享会话库的进程一起升级。
+
+## 0.3.0-rc.5
+
+0.3.0 的第五个候选版本（`dsh-v0.3.0-rc.5`，npm `next` 标签；npm `latest` 当前为
+同线已验证的 `0.3.0-rc.4`）。主验证线前移时把 rc.3、rc.4、rc.5 一并纳入
+`UPSTREAM_VALIDATED_VERSIONS` 与 peer 范围，旧线（`0.3.0-rc.2` 及更早）保留。
+rc.5 的 npm 宿主闭包与 rc.2 同为 389 个包，无增删；框架包自 rc.3 起同步到
+cordis `4.2.1`、schemastery `3.20.1`、loader/include/group `1.2.1`、timer `1.3.1`、
+cosmokit `1.10.1`，宿主 CLI 的 `engines.node` 仍是 `^24.22.3 || >=26.13.1`，
+pi-ai 仍是 `^1.9.0`。相对 rc.2 的适配面：
+
+- **阻塞问答超时（rc.3）**：`AskUserQuestionRequest` 增加 `timeoutMs` 分支，
+  `AskUserQuestionRequestEvent` 改为 `wait` / `timeout.id` 二选一；
+  `UserQuestionService` 新增 `watchTimeout`（stream）与 `holdTimeout`，`ask()` 在
+  无人应答且超时后以 `ASK_TIMED_OUT` 拒绝，回合保持活动。TUI-only profile 不挂载
+  `ui-cua`，CUA 的 `resolveApprovalTimeoutMs` 在缺少 `cuaInputPreference` 时返回
+  `undefined`，因此 TUI 的问卷桥接不会收到带超时的阻塞请求；若混合 profile 收到
+  `timeout` 字段，TUI 的 `questions-answerer` 监听按结构兼容该事件，忽略倒计时，
+  宿主到期时 `request.signal` 中止会按既有路径关闭面板，`ASK_TIMED_OUT` 由宿主
+  原样交回调用方。`src/dsh-adapter/questions-answerer.ts` 无需改动。
+- **CUA 首次使用与审批超时（rc.3）**：`dsh-cua` 默认 `enabled: true`、`offerSkill: true`，
+  新增首次使用提示与 `approvalTimeoutMs`（默认 30s，仅 Web/Desktop 的 `ui-cua`
+  客户端显示倒计时并可 `holdTimeout`），以及 app-cast/cua-animations 的指针叠加层。
+  这些都属于 Web/Desktop bundle，TUI 不挂载、不加载其客户端包，也不在 blessed 清单中。
+- **Bash/Pwsh 的 `description` 可选（rc.4 / rc.5）**：模型 schema 仍把
+  `description` 列为必填，但工具执行与回放接受省略（rc.4 改 bash、rc.5 改 pwsh），
+  `presentCall` 在缺失时不带 `description`/`content`。TUI 通过上游 `presentCall`
+  视图渲染终端卡，卡片协议本身 `description?` 可选，无需新增分支；Web 终端卡模型
+  同步调整，不受 TUI 加载。
+- **工作目录上下文与原生工具根过滤（rc.3）**：`dsh-working-directory-context` 新增
+  `Config.required`（默认 true），`dsh-tool-registry-native` 新增 `Config.allow`
+  名单；只有官方 `chat` preset 补了 `optional-working-directory-context` 与
+  `tool-registry-native { allow: [web_search, web_fetch] }` 两行。TUI 注册的
+  `standard`/`ptc`/`minimal`/`cordis` 与自带的 `liangshen` 均未引用 `chat`
+  preset，也不重挂这两行，因此 preset 组合不变。
+- **其余**：`dsh-user-questions` 的协议与 Remote 目录、`dsh-tool-bash`/`dsh-tool-pwsh`、
+  `dsh-tool-registry-native`、`dsh-working-directory`、`dsh-working-directory-context`
+  有实现改动；`dsh-cordis-host-runner` 的 API 目录同步新服务/新方法；
+  `dsh-client-ui-approval`、`dsh-client-ui-user-questions`、`dsh-client-ui-tool`、
+  `dsh-cua*`、`dsh-app-cast`、`dsh-timeline`、`dsh-api-remotes` 等属于 Web/Desktop
+  客户端或未被 TUI 加载。
+- **快照与宿主复刻面**：`dsh` 只改了文档，`dsh-app-boot`、`dsh-home-paths`、
+  `dsh-cmdline`、`dsh-http-proxy`、`dsh-launch-environment` 的发布 lib 与 rc.2
+  逐字节相同；宿主复刻指纹不变，只重写 `host-replica.snapshot.json` 的
+  `hostVersion`。`dsh-web-app` 与 `dsh-base` 的 `cordis.patch.yml` 未变，
+  patch surface 对比结果相同，仅按主验证线追加 `0.3.0-rc.5` 键。
 
 ## 0.3.0-rc.2
 
