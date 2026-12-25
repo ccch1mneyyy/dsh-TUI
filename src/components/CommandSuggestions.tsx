@@ -36,6 +36,7 @@ export function CommandSuggestions({
   selectedIndex,
   columns,
   query = '',
+  activeQuery,
   accent,
   holdFrom,
   onPick,
@@ -46,6 +47,9 @@ export function CommandSuggestions({
   columns: number
   /** 原始 `/…` 输入；其最后一段 token 用于名字前缀高亮。 */
   query?: string
+  /** 当前补全 token 的高亮前缀；消息中间的 `/skill` 由调用方按光标处
+   *  token 传入，避免拿整条草稿的最后一段或行首参数的前导 `/` 错配。 */
+  activeQuery?: string
   accent?: keyof Theme | Color
   /** 索引 ≥ 该值的条目属于「影响当前对话」灰区；undefined = 全部正常区。 */
   holdFrom?: number
@@ -81,9 +85,11 @@ export function CommandSuggestions({
   const visible = commands.slice(startIndex, startIndex + maxVisible)
   const above = startIndex
   const below = commands.length - (startIndex + visible.length)
-  // 前缀高亮取查询的最后一段 token（`/plan of` 高亮 `of` 命中的段；
-  // 消息中间的 `/skill` 手势同样先去掉前导 `/`）。
-  const queryToken = (query.match(/[^ \t]*$/)?.[0] ?? '').replace(/^\//, '')
+  // 前缀高亮取查询的最后一段 token（`/plan of` 高亮 `of` 命中的段）。
+  // 消息中间的 `/skill` 手势由调用方给 activeQuery（光标处的 token 前缀），
+  // 这样后续草稿或 `/plugin info /p` 这种行首参数不会把高亮带偏。
+  const queryToken = activeQuery
+    ?? (query.replace(/^\//, '').match(/[^ \t]*$/)?.[0] ?? '')
 
   const title = `${t('sugg-commands-title')} · ${t('sugg-count', { n: commands.length })}`
   const footer =

@@ -977,16 +977,22 @@ fire('skills/change')
     { name: 'firecrawl-search', description: 'Search', skill: true },
     { name: 'theme', description: 'Local command' },
     { name: 'plan', description: 'Registry command', external: true },
+    { name: 'review', description: 'Backend review command', skill: true, origin: 'backend' },
   ]
   const rows = (input, cursor) => completeSlashInput(input, roots, undefined, cursor)
   const rowNames = (input, cursor) => rows(input, cursor).map(row => row.name)
   check('line-leading slash completion keeps the full command tree', rowNames('/gr').join(',') === 'grill-me,grill-with-docs')
+  check('line-leading backend commands still complete as commands', rowNames('/rev').join(',') === 'review')
   check('second explicit /skill token completes matching skills', rowNames('/grill-me /fir').join(',') === 'firecrawl-search', JSON.stringify(rowNames('/grill-me /fir')))
   check('mid-message /skill token completes matching skills', rowNames('use /fire now', 9).join(',') === 'firecrawl-search', JSON.stringify(rowNames('use /fire now', 9)))
   check('mid-message completion offers skills only', rowNames('/grill-me /th').length === 0 && rowNames('/grill-me /pl').length === 0)
+  check('backend-origin commands are never mid-message skill gestures', rowNames('run /rev').length === 0 && rowNames('/review /fir').length === 0, JSON.stringify({ mid: rowNames('run /rev'), after: rowNames('/review /fir') }))
+  check('leading hidden or unavailable local commands suppress skill gestures', rowNames('/deepseek /fir').length === 0 && rowNames('/compact /fir').length === 0, JSON.stringify({ hidden: rowNames('/deepseek /fir'), local: rowNames('/compact /fir') }))
   check('skill completion follows the caret inside the token', rowNames('/grill-me /fir more', 14).join(',') === 'firecrawl-search', JSON.stringify(rowNames('/grill-me /fir more', 14)))
   check('caret after the token closes skill completion', rowNames('/grill-me /fir more').length === 0)
   check('path-like tokens are not skill gestures', rowNames('see /usr/bin').length === 0 && slashTokenAtCaret('see /usr/bin', 12) === undefined)
+  check('uppercase and malformed tokens are not skill gestures', rowNames('see /FIR').length === 0 && rowNames('see /foo--bar').length === 0 && rowNames('see /-foo').length === 0)
+  check('partial trailing hyphen still completes a kebab-case prefix', rowNames('use /grill-', 11).join(',') === 'grill-me,grill-with-docs', JSON.stringify(rowNames('use /grill-', 11)))
   const argumentRoots = [...roots, { name: 'plugin', description: 'Plugin manager', external: true }]
   const argumentChildren = path => path.length === 1 && path[0] === 'plugin'
     ? [{ name: 'info', description: 'Inspect a plugin' }]

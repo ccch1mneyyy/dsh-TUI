@@ -1245,6 +1245,7 @@ for (const fullscreen of [false, true]) {
     { name: 'grill-me', description: 'audit grill skill', skill: true },
     { name: 'firecrawl-search', description: 'audit fire skill', skill: true },
     { name: 'theme', description: 'audit local theme' },
+    { name: 'review', description: 'audit backend review', skill: true, origin: 'backend' },
   ]
   const completions = (input: string, cursor?: number) =>
     completeSlashInput(input, skillRoots as never, undefined, cursor)
@@ -1294,6 +1295,40 @@ for (const fullscreen of [false, true]) {
       await chat.send('\r')
       check('N13c 补全后提交保留两个显式 skill 手势', await settled(() =>
         chat.calls.includes('submit:/grill-me /firecrawl-search')), JSON.stringify(chat.calls))
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const controller = React.createRef<PromptController>()
+    const chat = await mountChat({}, { commandCompletions: completions }, { promptControllerRef: controller })
+    try {
+      await settled(() => controller.current !== null)
+      await chat.type('/grill-me /fir')
+      await settled(() => chat.screen().includes('audit fire skill'))
+      await chat.send('\x1b[13;2u')
+      await settled(() => controller.current?.text() === '/grill-me /fir\n')
+      await chat.send('\x1b[A')
+      await chat.send('\x1b[F')
+      await settled(() => !chat.screen().includes('audit fire skill'))
+      check('N13d 多行草稿里光标移到中间 skill token 不打开补全菜单', await settled(() =>
+        controller.current?.text() === '/grill-me /fir\n'
+          && !chat.screen().includes('audit fire skill')), controller.current?.text() ?? '')
+      await chat.send('\r')
+      check('N13e 多行草稿里中间 token 不会吞掉 Enter，仍能提交整条草稿', await settled(() =>
+        chat.calls.filter(call => call.startsWith('submit:')).length === 1
+          && chat.calls.some(call => call.startsWith('submit:/grill-me /fir'))), JSON.stringify(chat.calls))
+    } finally {
+      await chat.unmount()
+    }
+  }
+  {
+    const chat = await mountChat({}, { commandCompletions: completions })
+    try {
+      await chat.type('run /rev')
+      check('N14 后端 origin 命令不会在消息中间弹出技能补全', await settled(() =>
+        !chat.screen().includes('audit backend review')
+          && !chat.screen().includes('命令 ·')), chat.screen())
     } finally {
       await chat.unmount()
     }

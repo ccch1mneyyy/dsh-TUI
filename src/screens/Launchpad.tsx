@@ -604,11 +604,18 @@ export function Launchpad({
   const paletteCommands = inputPaused ? [] : commands ?? []
   const paletteOpen = inputFocused && query !== paletteDismissedFor && paletteCommands.length > 0 && onCommandPick !== undefined
   const paletteSelectedIndex = Math.min(paletteIndex, Math.max(0, paletteCommands.length - 1))
-  const palette = React.useRef({ input: query, commands: paletteCommands, index: paletteIndex, dismissedFor: paletteDismissedFor }).current
+  const palette = React.useRef({ input: query, cursor: caret, commands: paletteCommands, index: paletteIndex, dismissedFor: paletteDismissedFor }).current
   palette.input = query
+  palette.cursor = caret
   palette.commands = paletteCommands
   palette.index = paletteIndex
   palette.dismissedFor = paletteDismissedFor
+  const activeSlash = slashTokenAtCaret(query, caret)
+  const paletteActiveQuery = activeSlash?.midMessage === true
+    && paletteCommands.length > 0
+    && paletteCommands.every(command => command.skill === true)
+    ? activeSlash.query
+    : undefined
   const selectPaletteIndex = (index: number): void => {
     palette.index = index
     setPaletteIndex(index)
@@ -691,6 +698,7 @@ export function Launchpad({
     const current = queryRef.current
     const token = slashTokenAtCaret(current, caretRef.current)
     if (token === undefined || !token.midMessage) return false
+    if (!command.name.toLowerCase().startsWith(token.query.toLowerCase())) return false
     const next = applySlashTokenCompletion(current, token, command.name)
     selectPaletteIndex(0)
     changeQuery(next.value, next.cursor)
@@ -1069,8 +1077,9 @@ export function Launchpad({
     if (inputFocused && onCommandPick !== undefined
       && (key.upArrow || key.downArrow || key.tab || enter || key.escape)) {
       // Reuse the painted candidates unless an earlier key edited the draft.
-      if (query !== palette.input) {
+      if (query !== palette.input || caret !== palette.cursor) {
         palette.input = query
+        palette.cursor = caret
         const token = slashTokenAtCaret(query, caret)
         palette.commands = query.startsWith('/') || token?.midMessage === true
           ? commandCompletions?.(query, caret) ?? []
@@ -1347,6 +1356,7 @@ export function Launchpad({
                   selectedIndex={paletteSelectedIndex}
                   columns={cardWidth}
                   query={query}
+                  activeQuery={paletteActiveQuery}
                   onPick={(index) => {
                     const command = paletteCommands[index]
                     if (command !== undefined) {

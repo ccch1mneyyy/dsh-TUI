@@ -1289,15 +1289,18 @@ export function PromptInput({
   // index space: `suggestions` stays the only list selection, Enter dispatch and
   // clicks read, and the default selection stays the first normal-region row.
   // The region is marked by colour only — it costs no display row.
-  // A whitespace-bounded `/skill` token anywhere in the message is a DSH skill
-  // gesture: offer the skill catalog for the token under the caret too, not
-  // only the line-leading slash command.
+  // A whitespace-bounded `/skill` token in the single-line draft is a DSH
+  // skill gesture: offer the skill catalog for the token under the caret too,
+  // not only the line-leading slash command. Multiline drafts keep the
+  // existing line-leading completion policy (overlay off) so arrow-key and
+  // Enter handling stay unambiguous.
+  const singleLine = !value.includes('\n')
   const slashToken = slashTokenAtCaret(value, cursor)
   const slashTokenMid = slashToken !== undefined && slashToken.midMessage
   const slashEscRef = React.useRef<{ edit: number; start: number } | null>(null)
   const [, refreshSlashMenu] = React.useState(0)
   const completionInput = value
-  const completions = value.startsWith('/') || slashTokenMid
+  const completions = singleLine && (value.startsWith('/') || slashTokenMid)
     ? channel.commandCompletions(value, cursor)
     : []
   const holdOf = (commandLine: string): boolean =>
@@ -1316,7 +1319,7 @@ export function PromptInput({
     : [...normalCompletions, ...completions.filter(completion => holdOf(completion.commandLine))]
   // Only the skill-only rows an in-place `/skill` token produces carry the
   // `skill` marker; line-leading command/argument rows keep the root rules.
-  const midSlashCompletion = slashTokenMid
+  const midSlashCompletion = singleLine && slashTokenMid
     && suggestions.length > 0
     && suggestions.every(command => command.skill === true)
   const slashMenuDismissed = slashToken !== undefined
@@ -1329,7 +1332,7 @@ export function PromptInput({
     !helpOpen &&
     !selectionActive &&
     !slashMenuDismissed &&
-    (!value.includes('\n') || midSlashCompletion)
+    singleLine
 
   // `@` file completion (issue #15): the trigger is the mention token at the
   // CARET, so `@` works mid-message (`看看 @src/a.ts 这个`), not only when it
@@ -2268,6 +2271,7 @@ export function PromptInput({
   const acceptMidSlashCompletion = (name: string): boolean => {
     if (slashToken === undefined || !slashToken.midMessage) return false
     const current = valueRef.current
+    if (current.includes('\n')) return false
     const token = slashTokenAtCaret(current, cursorRef.current)
     if (token === undefined || !token.midMessage
       || token.start !== slashToken.start || token.end !== slashToken.end
@@ -2401,7 +2405,8 @@ export function PromptInput({
     // same stdin batch before React has rendered the command menu (#1310).
     const current = valueRef.current
     if (!expandedRef.current && !selectionActive) {
-      const currentSlash = slashTokenAtCaret(current, cursorRef.current)
+      const singleLine = !current.includes('\n')
+      const currentSlash = singleLine ? slashTokenAtCaret(current, cursorRef.current) : undefined
       const currentSlashRows = currentSlash !== undefined && currentSlash.midMessage
         ? channel.commandCompletions(current, cursorRef.current)
         : []
@@ -2413,7 +2418,7 @@ export function PromptInput({
         refreshSlashMenu(tick => tick + 1)
         return true
       }
-      if (current.startsWith('/') && !current.includes('\n') && channel.commandCompletions(current).length > 0) {
+      if (singleLine && current.startsWith('/') && channel.commandCompletions(current).length > 0) {
         clearDraftUndoably()
         return true
       }
@@ -4677,6 +4682,7 @@ export function PromptInput({
             columns={columns}
             query={value}
             accent={promptAccent}
+            activeQuery={midSlashCompletion ? slashToken?.query : undefined}
             holdFrom={suggestionsHoldFrom}
             // 点击行 = 运行该命令（选中行与 Enter 共用派遣）
             onPick={(index) => {

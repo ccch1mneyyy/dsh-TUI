@@ -593,7 +593,14 @@ export function slashTokenAtCaret(value: string, cursor: number): SlashTokenAtCa
   if (value[start] !== '/') return undefined
   let end = caret
   while (end < value.length && !/\s/u.test(value[end]!)) end++
-  if (!/^[a-z0-9-]*$/iu.test(value.slice(start + 1, end))) return undefined
+  const body = value.slice(start + 1, end)
+  // Match DSH's explicit skill-name grammar. A partial name at the caret may
+  // end on a hyphen while the user is still typing (`/grill-`), but every
+  // character already in the token must be lowercase kebab-case.
+  const valid = caret === end
+    ? /^(?:[a-z0-9]+(?:-[a-z0-9]+)*-?)?$/u.test(body)
+    : /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(body)
+  if (!valid) return undefined
   return { start, end, query: value.slice(start + 1, caret), midMessage: start > 0 }
 }
 
@@ -619,11 +626,18 @@ export function applySlashTokenCompletion(
   }
 }
 
+/** A DSH skill entry usable as a `/name` gesture, never a backend slash
+ * command (those share `skill: true` only to mark their model-routed
+ * dispatch, and their backends parse them line-leading). */
+function isSkillGestureCommand(command: LocalCommand): boolean {
+  return command.skill === true && command.origin !== 'backend'
+}
+
 /**
  * Complete a slash-command draft: a line-leading `/…` goes through the full
  * command tree (including subcommand arguments, which keep precedence for a
  * non-skill command line), while a whitespace-bounded `/…` skill gesture
- * later in the message offers the skill catalog only — the same gestures
+ * later in the message offers the DSH skill catalog only — the same gestures
  * DSH's pre-step hook resolves anywhere in a prompt.
  */
 export function completeSlashInput(
@@ -643,9 +657,13 @@ export function completeSlashInput(
       if (legacy.length > 0) return legacy
       const first = input.slice(1).split(/[\t ]/u)[0]?.toLowerCase() ?? ''
       const leading = roots.find(command => command.name.toLowerCase() === first)
-      if (leading !== undefined && leading.skill !== true) return []
+      if (leading !== undefined) {
+        if (!isSkillGestureCommand(leading)) return []
+      } else if (isHiddenCommandName(first) || isLocalCommandName(first)) {
+        return []
+      }
     }
-    return completeCommands(`/${token.query}`, roots.filter(command => command.skill === true))
+    return completeCommands(`/${token.query}`, roots.filter(isSkillGestureCommand))
       .map(row => ({ ...row, skill: true }))
   }
   return completeCommands(input, roots, children)
