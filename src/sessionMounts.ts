@@ -553,8 +553,19 @@ function ownRecord(): SessionMountOwner {
  * so for that window the claim has no roster entry backing it — and a publisher
  * beat that rebuilt the published set from the roster alone would erase it,
  * handing the session to whatever peer asks next.
+ *
+ * Each entry is the GROUP of overlapping operations on one session: the tokens
+ * still holding it, whether the group freshly claimed it, and whether any
+ * member settled it. The release decision belongs to the group, not to the
+ * operation that happens to leave last (issue #2278).
  */
-const mountOperations = new Map<string, Set<symbol>>()
+interface MountOperationGroup {
+  readonly tokens: Set<symbol>
+  fresh: boolean
+  settled: boolean
+}
+
+const mountOperations = new Map<string, MountOperationGroup>()
 
 /**
  * Pin `sessionId` for the duration of one mount operation, so a concurrent
@@ -565,26 +576,55 @@ const mountOperations = new Map<string, Set<symbol>>()
  * cleanup from deleting a newer operation's pin. It is not a cross-process
  * fencing token and does not replace the ledger. Every caller gets one through
  * {@link reserveMount} or {@link reserveNewSession}.
+ *
+ * Reservations for one session OVERLAP (two fast `/resume`s), so the per-session
+ * entry is shared group state, not a set of bare tokens: it records whether the
+ * group freshly claimed the session (`fresh`, sticky once any member did) and
+ * whether any member settled it (`settled`, sticky once any member did). Release
+ * decisions are made by the LAST member to leave, from the group's view — a
+ * per-closure `fresh` would let a stale abandon erase a sibling's settled live
+ * mount, or a phantom claim survive an all-abandoned group (issue #2278).
  * @param sessionId - Session the operation is about to mount.
- * @returns An idempotent release for the pin.
+ * @param fresh - Whether THIS operation's claim is what put the session in
+ *   this process's published set.
+ * @returns An idempotent release for the pin; releases the mount only when the
+ *   last member leaves with the group fresh and never settled.
  */
-function holdMountOperation(sessionId: string): () => void {
+function holdMountOperation(sessionId: string, fresh: boolean): () => void {
   const token = Symbol('session-mount-operation')
-  let tokens = mountOperations.get(sessionId)
-  if (tokens === undefined) {
-    tokens = new Set()
-    mountOperations.set(sessionId, tokens)
+  let group = mountOperations.get(sessionId)
+  if (group === undefined) {
+    group = { tokens: new Set(), fresh: false, settled: false }
+    mountOperations.set(sessionId, group)
   }
-  tokens.add(token)
+  group.tokens.add(token)
+  // Sticky: once any overlapping operation freshly claimed the session, every
+  // member of the group may give it back; once any member settled, the mount
+  // is live and no member may.
+  group.fresh = group.fresh || fresh
   let released = false
   return () => {
     if (released) return
     released = true
     const current = mountOperations.get(sessionId)
-    if (current === undefined) return
-    current.delete(token)
-    if (current.size === 0) mountOperations.delete(sessionId)
+    if (current === undefined || !current.tokens.delete(token)) return
+    if (current.tokens.size > 0) return
+    // Last one out decides, from the GROUP's history rather than this
+    // operation's own claim: release only what the group took and nobody
+    // settled.
+    mountOperations.delete(sessionId)
+    if (current.fresh && !current.settled) releaseMount(sessionId)
   }
+}
+
+/**
+ * Mark a group's session as settled, so no member's abandon can release it.
+ * The flag lives in the shared per-session entry for the same reason `fresh`
+ * does (issue #2278).
+ */
+function settleMountOperation(sessionId: string): void {
+  const group = mountOperations.get(sessionId)
+  if (group !== undefined) group.settled = true
 }
 
 /**
@@ -675,7 +715,10 @@ export function claimMount(sessionId: string): MountClaim {
     if (!written.ok) {
       // The claim was not persisted, so it must not be held in memory either:
       // the process must not believe it owns what the ledger does not record.
-      ownSessionIds.delete(sessionId)
+      // A re-claim (fresh: false) already held the session before this attempt,
+      // so only a fresh claim gives it back — dropping it here would erase a
+      // live mount the failed write never touched (issue #2278).
+      if (fresh) ownSessionIds.delete(sessionId)
       return written
     }
     return { ok: true, fresh }
@@ -811,7 +854,7 @@ export type MountReservationResult =
 export async function reserveMount(sessionId: string): Promise<MountReservationResult> {
   const claim = await claimMountWithRetry(sessionId)
   if (!claim.ok) return claim
-  const releaseOperation = holdMountOperation(sessionId)
+  const releaseOperation = holdMountOperation(sessionId, claim.fresh)
   let settled = false
   return {
     ok: true,
@@ -819,16 +862,20 @@ export async function reserveMount(sessionId: string): Promise<MountReservationR
       settle: () => {
         if (settled) return
         settled = true
+        // Mark the GROUP settled before releasing this pin: a sibling's
+        // abandon that runs after this must see the live mount, not release it.
+        settleMountOperation(sessionId)
         releaseOperation()
       },
       abandon: () => {
         if (settled) return
         settled = true
+        // The pin's release decides from the group's history: it releases only
+        // when this is the last member out, the group freshly claimed the
+        // session, and no member settled it. A per-closure `fresh` would let a
+        // stale abandon erase a sibling's settled mount, or a phantom claim
+        // survive an all-abandoned group (issue #2278).
         releaseOperation()
-        // Only give back what this reservation took. A claim that inherited the
-        // session (already ours) must not release it: this process was driving
-        // that log before the attempt and still is.
-        if (claim.fresh) releaseMount(sessionId)
       },
     },
   }

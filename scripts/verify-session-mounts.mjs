@@ -374,6 +374,88 @@ check('and the ledger still records us as its holder', readMountLedger().some(
 releaseMount('shared-sess')
 clearOwnMounts()
 
+// Issue #2278, case 1: the OTHER overlap ordering. When the INHERITED sibling
+// (fresh: false) settles first and the FRESH one abandons afterwards, the stale
+// abandon must not erase the mount the settled reservation is driving —
+// `claim.fresh` belongs to the closure, not to the session.
+const freshAttempt = await reserveMount('overlap-settle')
+const inheritedAttempt = await reserveMount('overlap-settle')
+check('the overlapping settle/abandon pair both reserve',
+  freshAttempt.ok === true && inheritedAttempt.ok === true)
+if (freshAttempt.ok && inheritedAttempt.ok) {
+  // First claim is fresh, second inherits; settle the inherited one, then let
+  // the fresh one abandon late.
+  inheritedAttempt.reservation.settle()
+  freshAttempt.reservation.abandon()
+  check('a late abandon does not erase a settled live mount',
+    occupancyOf('overlap-settle', readSessionOwners()).kind === 'mine' && ownMounts().includes('overlap-settle'))
+  check('and the ledger still records us as its holder', readMountLedger().some(
+    owner => owner.pid === process.pid && owner.sessionIds.includes('overlap-settle'),
+  ))
+  releaseMount('overlap-settle')
+}
+clearOwnMounts()
+
+// Issue #2278, case 2: when EVERY reservation in the group abandons, the last
+// abandon must release the mount — in either exit order. Per-closure `fresh`
+// leaked it here: the fresh abandon ran while the sibling was still pinned (the
+// publisher union kept the claim alive) and the inherited abandon then refused
+// to release, leaving a phantom `{ kind: 'mine' }` forever.
+for (const order of ['fresh first', 'inherited first']) {
+  const first = await reserveMount('overlap-abandon')
+  const second = await reserveMount('overlap-abandon')
+  check(`the both-abandon pair reserves (${order})`, first.ok === true && second.ok === true)
+  if (first.ok && second.ok) {
+    if (order === 'fresh first') {
+      first.reservation.abandon()
+      second.reservation.abandon()
+    } else {
+      second.reservation.abandon()
+      first.reservation.abandon()
+    }
+    check(`every overlapping reservation abandoned frees the session (${order})`,
+      occupancyOf('overlap-abandon', readSessionOwners()).kind === 'free'
+      && !ownMounts().includes('overlap-abandon'))
+  }
+  clearOwnMounts()
+}
+
+// Issue #2278, case 3: a failed RE-claim (fresh: false) must not drop a session
+// this process already holds. The write failure is forced deterministically by
+// pre-creating the exact temp file the next `writeLedger` will try to `wx` —
+// its name is `${target}.${pid}.${Date.now()}.${seq}.tmp`, and both the clock
+// and the sequence counter are pinned here.
+const realNow = Date.now
+const frozenNow = realNow()
+Date.now = () => frozenNow
+try {
+  rmSync(LEDGER, { force: true })
+  check('the session claims ok before the write breaks', claimMount('reclaim-fail').ok === true)
+  // Break the next write deterministically: `writeLedger` names its temp file
+  // `${target}.${pid}.${Date.now()}.${temporarySequence++}.tmp` and creates it
+  // with `wx`, so a directory at that name makes the replace fail. The
+  // sequence counter is module-global and already advanced by every earlier
+  // write in this script, so cover a range of it — the next write uses the
+  // first value past the last one, well inside the range.
+  const blockedTemps = []
+  for (let seq = 0; seq <= 2000; seq++) {
+    const temp = join(tmpHome, '.dsh-tui', `session-mounts.json.${process.pid}.${frozenNow}.${seq}.tmp`)
+    mkdirSync(temp, { recursive: true })
+    blockedTemps.push(temp)
+  }
+  const failedReclaim = claimMount('reclaim-fail')
+  check('the re-claim refuses when the ledger cannot be replaced',
+    failedReclaim.ok === false && failedReclaim.reason === 'unavailable')
+  check('the failed re-claim keeps the already-owned session',
+    ownMounts().includes('reclaim-fail')
+    && occupancyOf('reclaim-fail', readSessionOwners()).kind === 'mine')
+  for (const temp of blockedTemps) rmSync(temp, { recursive: true, force: true })
+  rmSync(LEDGER, { force: true })
+} finally {
+  Date.now = realNow
+  clearOwnMounts()
+}
+
 // ── 8. Damaged ledger: the refusal has to come with a way out ──────────────
 // #1579: an all-zero (or half-written) ledger refuses EVERY mount, and the
 // refusal used to stop at "occupancy could not be verified" — a dead end for a
