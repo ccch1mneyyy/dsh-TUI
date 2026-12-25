@@ -152,7 +152,7 @@ function clickAt(s: Scene, col: number, row: number): void {
   s.stdin.write(sgr(0, col, row, true))
 }
 
-const BASE_PROPS = { model: 'splash-mascot-probe', cwd: '/splash/cwd', skipIntro: true, fontId: 'bold', starChance: 0 }
+const BASE_PROPS = { model: 'splash-mascot-probe', cwd: '/splash/cwd', skipIntro: true, fontId: 'bold', starChance: 0, egg: null }
 
 try {
   // ── S1/S2 稳态：deepy 与鲸娘（无协议→字母格）首帧同步可画、语义恒 idle ──
