@@ -75,7 +75,14 @@ export async function manage(ctx, request) {
     }))
   }
   if (request.kind === 'mcp') {
-    const names = service(ctx, 'tools').schemas().map(tool => tool.name).filter(name => name.startsWith('mcp__'))
+    const registry = service(ctx, 'tools')
+    const rootView = typeof registry.getAll === 'function'
+    const entries = rootView ? registry.getAll() : registry.schemas()
+    // A program root lists only run_code, not the MCP tools bound inside it.
+    if (rootView && entries.length === 1 && entries[0].name === 'run_code') {
+      throw Object.assign(new Error('MCP registrations are not visible through the program root'), { code: 'CAPABILITY_UNAVAILABLE' })
+    }
+    const names = entries.map(tool => tool.name).filter(name => name.startsWith('mcp__'))
     const servers = new Map()
     for (const name of names) {
       const server = name.split('__')[1]
