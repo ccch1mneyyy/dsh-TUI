@@ -420,15 +420,14 @@ export default class Ink {
       }
     };
 
-    // @ts-ignore -- runtime/type-definition mismatch: @types/react-reconciler@0.32.3 declares 11 args with transitionCallbacks,
-    // but react-reconciler 0.33.0 source only accepts 10 args (no transitionCallbacks)
     this.container = reconciler.createContainer(this.rootNode, ConcurrentRoot, null, false, null, 'id', noop,
     // onUncaughtError
     noop,
     // onCaughtError
     noop,
     // onRecoverableError
-    noop // onDefaultTransitionIndicator
+    noop, // onDefaultTransitionIndicator
+    null // transitionCallbacks
     );
     // #185 process backstop: the nested-update overflow can surface from any
     // timer dispatch (not only the guarded hotspots), which would kill the
@@ -436,13 +435,7 @@ export default class Ink {
     // error class process-wide is safe — see update-overflow-guard.ts.
     installNestedUpdateOverflowProcessGuard();
     if (process.env.NODE_ENV === 'development') {
-      reconciler.injectIntoDevTools({
-        bundleType: 0,
-        // Reporting React DOM's version, not Ink's
-        // See https://github.com/facebook/react/issues/16666#issuecomment-532639905
-        version: '16.13.1',
-        rendererPackageName: 'ink'
-      });
+      reconciler.injectIntoDevTools();
     }
   }
   private handleResume = () => {

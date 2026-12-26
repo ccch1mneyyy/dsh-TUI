@@ -257,15 +257,34 @@ const reconciler = createReconciler<
   DOMElement,
   TextNode,
   DOMElement,
+  DOMElement,
   unknown,
   unknown,
   DOMElement,
   HostContext,
-  null, // UpdatePayload - not used in React 19
+  null, // ChildSet
   NodeJS.Timeout,
   -1,
-  null
+  null,
+  unknown, // SuspendedState
+  unknown, // RendererInspectionConfig
+  unknown, // FormStateMarkerInstance
+  null, // HoistableRoot
+  null // Resource
 >({
+  // Reporting React DOM's version, not Ink's
+  // See https://github.com/facebook/react/issues/16666#issuecomment-532639905
+  rendererVersion: '16.13.1',
+  rendererPackageName: 'ink',
+  extraDevToolsConfig: null,
+  bindToConsole(methodName: string, args: unknown[]): () => void {
+    return () => {
+      const log = console[methodName as keyof Console]
+      if (typeof log === 'function') {
+        Reflect.apply(log, console, args)
+      }
+    }
+  },
   getRootHostContext: () => ({ isInsideText: false }),
   prepareForCommit: () => {
     if (COMMIT_LOG) _prepareAt = performance.now()
@@ -506,6 +525,12 @@ const reconciler = createReconciler<
   maySuspendCommit(): boolean {
     return false
   },
+  maySuspendCommitOnUpdate(): boolean {
+    return false
+  },
+  maySuspendCommitInSyncRender(): boolean {
+    return false
+  },
   preloadInstance(): boolean {
     return true
   },
@@ -516,11 +541,11 @@ const reconciler = createReconciler<
   // ViewTransition exists; without it a commit resuming after Suspense
   // throws "is not a function". This renderer has no ViewTransition, so
   // a no-op matches react-dom with no active transition.
-  // @types/react-reconciler (0.33) does not list it yet; drop the
-  // expect-error once it does.
-  // @ts-expect-error suspendOnActiveViewTransition missing from react-reconciler 0.34 HostConfig types
   suspendOnActiveViewTransition(): void {},
   waitForCommitToBeReady(): null {
+    return null
+  },
+  getSuspendedCommitReason(): null {
     return null
   },
   NotPendingTransition: null,
