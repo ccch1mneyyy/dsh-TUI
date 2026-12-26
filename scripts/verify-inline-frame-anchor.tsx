@@ -89,6 +89,7 @@ function makeChannel(): Record<string, unknown> {
     lastUserText: '',
     pending: [],
     commandList: [],
+    commandCompletions: () => [],
     notifications: [],
     statusBar: { compact: true, shortcutHint: true, contextBar: true },
     contextBarEnabled: true,
@@ -331,6 +332,66 @@ async function idleGapReanchorScenario(): Promise<void> {
   h.term.dispose()
 }
 
+// Count only calls on the two synthetic renderers. Their output never leaves the harness.
+async function sessionRepaintOwners(): Promise<void> {
+  const { default: instances } = await import('../src/ink/instances.js')
+  const first = await mount(80, 30)
+  const second = await mount(80, 30)
+  const counters = [0, 0]
+  for (const [index, view] of [first, second].entries()) {
+    const renderer = instances.get(view.stdout as NodeJS.WriteStream)!
+    const clear = renderer.clearScrollbackAndRedraw.bind(renderer)
+    renderer.clearScrollbackAndRedraw = () => { counters[index]++; clear() }
+  }
+  const settlement = Promise.withResolvers<boolean>()
+  const submitNew = async (complete: () => Promise<boolean>) => {
+    let requested = false
+    second.channel.newSession = () => { requested = true; return complete() }
+    second.stdin.write('/new')
+    if (!await settled(() => viewportLines(second.term).some(line => line.includes('/new')))) {
+      throw new Error('The synthetic composer did not receive /new')
+    }
+    second.stdin.write('\r')
+    if (!await settled(() => requested)) throw new Error('The /new command did not reach the channel')
+  }
+  let secondOpen = true
+  try {
+    await settled(() => first.bytes() > 0 && second.bytes() > 0)
+    second.channel.agentId = 'next'
+    ;(second.channel.bump as () => void)()
+    await settled(() => counters[0] + counters[1] > 0)
+    check('a session switch repaints only its own Chat', counters[0] === 0 && counters[1] === 1, counters.join('/'))
+
+    counters.fill(0)
+    await submitNew(async () => true)
+    await settled(() => counters[0] + counters[1] > 0)
+    check('a successful typed /new clears only its own output', counters[0] === 0 && counters[1] === 1, counters.join('/'))
+
+    counters.fill(0)
+    await submitNew(() => settlement.promise)
+    await second.instance.unmount()
+    secondOpen = false
+    settlement.resolve(true)
+    // A channel promise continuation queues one post-commit task for the redraw.
+    await new Promise(resolve => setImmediate(resolve))
+    // 固定窗:探针 负断言：让已完成的 /new 有机会执行零延迟重绘，观察两端调用数仍为零。
+    await sleep(30)
+    check('a released Chat cannot repaint a surviving window', counters[0] === 0 && counters[1] === 0, counters.join('/'))
+
+    first.channel.agentId = 'solo-next'
+    ;(first.channel.bump as () => void)()
+    await settled(() => counters[0] > 0)
+    check('a session switch still repaints a single custom output', counters[0] === 1 && counters[1] === 0, counters.join('/'))
+  } finally {
+    settlement.resolve(false)
+    if (secondOpen) await second.instance.unmount()
+    await first.instance.unmount()
+    second.term.dispose()
+    first.term.dispose()
+  }
+}
+
+await sessionRepaintOwners()
 await heightGrowthScenario()
 await widthNarrowScenario()
 await idleGapReanchorScenario()
