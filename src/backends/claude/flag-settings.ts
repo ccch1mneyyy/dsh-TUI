@@ -21,7 +21,7 @@ export interface FlagSettings {
   readonly sandbox?: Pick<NonNullable<Settings['sandbox']>, 'failIfUnavailable'>
 }
 
-/** Keep the host fallback in the private flag layer: SDK 0.3.346 cannot
+/** Keep the host fallback in the private flag layer: SDK 0.3.354 cannot
  *  combine a settings file path with its separate sandbox option. This
  *  changes neither sandbox.enabled nor the session's permission mode. */
 export function flagSettingsForHost(settings: FlagSettings | undefined, sandboxAvailable?: boolean): FlagSettings | undefined {

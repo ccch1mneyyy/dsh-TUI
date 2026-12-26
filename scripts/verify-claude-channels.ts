@@ -1550,7 +1550,7 @@ try {
             requests > 0 && seenOld && !seenChannel, { requests })
           return
         }
-        // Tokenless, CLI 2.1.346 stops at "Not logged in" before any request
+        // Tokenless, CLI 2.1.354 stops at "Not logged in" before any request
         // (2.1.287 still sent anonymous ones): no request is then the pin
         // holding, since the old credential would have reached the listener.
         check(`loopback ${label}: no outbound request carries the OLD settings sentinel`, (requests > 0 || mode.token === undefined) && !seenOld, { requests })

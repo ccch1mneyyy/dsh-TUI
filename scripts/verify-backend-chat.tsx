@@ -31,6 +31,7 @@ import type { AgentEvent, AgentEventMeta } from '../src/agent/events.js'
 import type { AgentInput, AgentSession, SubmitPlacement } from '../src/agent/session.js'
 import type { WorkingActivityView } from '../src/adapter/ports/channel-view.js'
 import { ActivityStore } from '../src/dsh-adapter/activity-store.js'
+import { VALIDATED_SDK_VERSION } from '../src/backends/claude/contract.js'
 
 setLang('en')
 let passed = 0
@@ -947,7 +948,7 @@ for (const route of ['missing', 'ready', 'failed'] as const) {
     stdin.write('\r')
     check('B-1: the wizard is built from THAT row\'s recipe — its version and its target, not a host constant',
       await settled(() => screen().includes(t('sdk-install-title')) && screen().includes(INSTALL_VERSION) && screen().includes(INSTALL_DIR)
-        && !screen().includes('0.3.346')) && asked.join() === 'claude', `${asked.join()} | ${screen()}`)
+        && !screen().includes(VALIDATED_SDK_VERSION)) && asked.join() === 'claude', `${asked.join()} | ${screen()}`)
   } finally {
     instance.unmount()
     channel.releaseContributions()

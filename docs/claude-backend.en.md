@@ -29,7 +29,7 @@ You need:
   `DSH_HOME` is set):
 
   ```sh
-  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.346
+  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.354
   ```
 
   The SDK ships as all-platform optional dependencies (one native bundle per

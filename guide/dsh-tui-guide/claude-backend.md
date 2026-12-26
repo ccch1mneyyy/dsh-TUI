@@ -22,7 +22,7 @@ dsh-TUI 可以把会话跑在 Claude Agent 后端上，而不是 DeepSeek Harnes
   执行一次：
 
   ```sh
-  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.346
+  cd ~/.dsh/profiles/dsh-tui && pnpm add @anthropic-ai/claude-agent-sdk@0.3.354
   ```
 
   SDK 以全平台可选依赖分发（每个平台一个原生包，解包约 230MB）。profile 的
