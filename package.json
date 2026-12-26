@@ -494,7 +494,7 @@
     "@dsh-std/presentation": "workspace:*",
     "@dsh-std/storage": "workspace:*",
     "@dsh-tui-vendor/mathjax-tex-svg": "workspace:*",
-    "ansi-styles": "^6.2.3",
+    "ansi-styles": "^7.0.0",
     "auto-bind": "^4.0.0 || ^5.0.0",
     "bidi-js": "^1.0.0",
     "chalk": "^6.0.0",

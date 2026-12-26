@@ -130,8 +130,8 @@ importers:
         specifier: workspace:*
         version: link:vendor/mathjax-tex-svg
       ansi-styles:
-        specifier: ^6.2.3
-        version: 6.2.3
+        specifier: ^7.0.0
+        version: 7.0.0
       auto-bind:
         specifier: ^4.0.0 || ^5.0.0
         version: 5.0.1
