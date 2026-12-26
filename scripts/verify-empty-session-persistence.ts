@@ -89,7 +89,7 @@ const { dshHandleOf } = await import('../src/dsh-adapter/backend/session.js')
 const { rewindTarget } = await import('../src/dsh-adapter/sessionTree.js')
 const { isExitResumable } = await import('../src/dsh-adapter/plugin.js')
 const { concreteService } = await import('../src/dsh-adapter/host-access.js')
-const { liveSessionCreateOptions } = await import('../src/dsh-adapter/compat/index.js')
+const { createSeededAgent } = await import('../src/dsh-adapter/compat/index.js')
 const { holdsNoConversation, latestPolicyFacts } = await import('../src/dsh-adapter/session-seed.js')
 const { foldPermissionPreset } = await import('../src/dsh-adapter/channel/mode-permission.js')
 const { runningPresetOf } = await import('../src/dsh-adapter/presets.js')
@@ -602,14 +602,14 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
 
       if (negativeControls) {
         const preFixId = String(options('on-disk-shell-pre-fix').sessionId)
-        const preFix = await ctx.agents.create(liveSessionCreateOptions({
+        const preFix = await createSeededAgent(ctx, ctx.agents, {
           sessionId: SessionId(preFixId),
           seed: shellEvents,
           runtimeSession: resumed.agent.session,
           inheritedCount: shellEvents.length,
           cwd: root,
           agentOptions: { provider: 'scripted', model: 'scripted' },
-        }))
+        })
         handles.push(preFix)
         assert.equal(isUnstoredFreshSession(preFix.agent.session), false, 'negative control: a seeded child of an on-disk shell is not an unstored fresh session')
         assert.equal(existsSync(artifact(preFix.agent.session)), true, 'negative control: seeding an on-disk shell publishes its child')
@@ -699,14 +699,14 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
 
         if (negativeControls) {
           const cut = events.slice(0, firstBoundary + 1)
-          const preFix = await ctx.agents.create(liveSessionCreateOptions({
+          const preFix = await createSeededAgent(ctx, ctx.agents, {
             sessionId: SessionId(`${compression}-rewind-cut-pre-fix-seed`),
             seed: cut,
             runtimeSession: source.agent.session,
             inheritedCount: cut.length,
             cwd: root,
             agentOptions: { provider: 'scripted', model: 'scripted' },
-          }))
+          })
           handles.push(preFix)
           assert.equal(isUnstoredFreshSession(preFix.agent.session), false, 'negative control: a seeded child of a policy-only cut is not an unstored fresh session')
           assert.equal(existsSync(artifact(preFix.agent.session)), true, 'negative control: the source verdict seeds the policy-only cut into a published shell')

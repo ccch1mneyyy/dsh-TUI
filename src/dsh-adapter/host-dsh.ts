@@ -62,6 +62,28 @@ type AppReadyService = NonNullable<Cmdline.CmdlineHost['ready']>
 
 const APP_BOOT = HOST_MODULES.find(spec => spec.key === 'appBoot')!.specifier
 
+/**
+ * 0.4.0 adds `runtimeVersion` and `telemetryModeEnv` to the launcher-owned
+ * profile context; older hosts ignore the extra fields. Declared as an
+ * intersection so this file also type-checks against their narrower context.
+ */
+type HostProfileContext = AppBoot.ProfileContext & {
+  readonly runtimeVersion: string
+  readonly telemetryModeEnv: string | undefined
+}
+
+/**
+ * 0.4.0's `readProfilePatches` reads `DSH_TELEMETRY_MODE` and reports invalid
+ * values through a fourth `warn` argument; 0.3.0's three-argument function
+ * ignores it. Kept as a local widening so the call compiles on either line.
+ */
+type ProfilePatchReader = (
+  binName: string,
+  context: AppBoot.ProfileContext,
+  initialProfile?: AppBoot.Profile,
+  warn?: (message: string) => void,
+) => ReturnType<AppBootModule['readProfilePatches']>
+
 export interface HostDsh {
   readonly packageDir: string
   /** Reported, not gated on: the exports are. */
@@ -886,9 +908,10 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
   // read on every composition, 0.2.3+); the launcher passes none, so both stay
   // empty and each host line reads the key it knows.
   const legacyOverlays = { overlays: [] as const }
-  const profileContextFor = (startedBundles: readonly string[]): AppBoot.ProfileContext => ({
+  const profileContextFor = (startedBundles: readonly string[]): HostProfileContext => ({
     ...legacyOverlays,
     name: options.profile,
+    runtimeVersion: hostVersion(host),
     dir: profile.dir,
     patchPath: profile.patchPath,
     installAnchor: profileBoot.INSTALL_ANCHOR,
@@ -897,7 +920,9 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
     home: host.homePaths.resolveDshHome(),
     overlayPaths: [],
     telemetryDisabledEnv: process.env.DSH_TELEMETRY_DISABLED,
+    telemetryModeEnv: process.env.DSH_TELEMETRY_MODE,
   })
+  const readProfilePatches = appBoot.readProfilePatches as ProfilePatchReader
   let profileContext: AppBoot.ProfileContext | undefined
   let kernelSelected = false
   try {
@@ -1009,7 +1034,7 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
         const hmrGuard = initialSnapshot === undefined
           ? undefined
           : { initialSnapshot, readSnapshot: () => snapshotProfileConfigFiles(watchedPaths) }
-        await mountAndAudit(appBoot.readProfilePatches(BIN_NAME, profileContext, profile), warn, stopping, hmrGuard)
+        await mountAndAudit(readProfilePatches(BIN_NAME, profileContext, profile, warn), warn, stopping, hmrGuard)
         return
       }
       const plan = liteProfilePlan(profile)
@@ -1022,7 +1047,7 @@ export async function prepareHostRoot(host: HostDsh, options: PrepareHostRootOpt
       }
       // The trimmed layers' patches, then the disable rows applied last (a
       // static disable in cordis.patch.yml would also hit the DSH kernel).
-      const patches = appBoot.readProfilePatches(BIN_NAME, profileContextFor(plan.layers.map(layer => layer.packageName)), { ...profile, layers: [...plan.layers] })
+      const patches = readProfilePatches(BIN_NAME, profileContextFor(plan.layers.map(layer => layer.packageName)), { ...profile, layers: [...plan.layers] }, warn)
       patches.push(...plan.disableRows)
       await mountAndAudit(patches, warn, stopping)
     },

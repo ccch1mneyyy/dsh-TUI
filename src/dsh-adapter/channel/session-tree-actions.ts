@@ -1,11 +1,11 @@
-import type { AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import type { AgentSession } from '../../agent/session.js'
 import { t } from '../../i18n.js'
 import { createDshSession, dshHandleOf } from '../backend/session.js'
-import { appendInterruptedTurnEnd, liveSessionCreateOptions, liveSessionOffset, snapshotLiveSessionEvents } from '../compat/index.js'
+import { appendInterruptedTurnEnd, createSeededAgent, liveSessionOffset, snapshotLiveSessionEvents, type SeededAgentRegistry } from '../compat/index.js'
 import { readPersistedSession, type SessionReader } from '../compat/persistence.js'
 import { closeLiveForkTurn } from '../compat/liveSession.js'
 import { createFreshAgent, isUnstoredFreshSession } from '../fresh-agent.js'
@@ -47,7 +47,7 @@ export function createTreeRewindAction(
 ) {
   return async (sessionId: string, seq: number, mode: 'rewind' | 'fork' = 'rewind'): Promise<string | null> => {
     const adoption = deps.binding.capture()
-    const agents = ctx.get('agents') as { create(options: CreateAgentOptions): Promise<AgentHandle> } | undefined
+    const agents = ctx.get('agents') as SeededAgentRegistry | undefined
     if (!agents) {
       deps.notify(t('rewind-unavailable'), { color: 'error' })
       return null
@@ -131,7 +131,7 @@ export function createTreeRewindAction(
           agentOptions: route,
           setup: composed.setup,
         })
-        : agents.create(liveSessionCreateOptions({
+        : createSeededAgent(ctx, agents, {
           sessionId: childId,
           seed,
           runtimeSession: entrySession,
@@ -146,7 +146,7 @@ export function createTreeRewindAction(
             if (mode === 'rewind') agent.inbox.clear()
             return composed.setup?.(agentCtx, agent)
           },
-        }))
+        })
       candidate = await deps.binding.prepare(adoption, async () => {
         const handle = await create()
         if (cutHoldsNoConversation) replayPolicyFacts(handle.agent.session, policyFacts)

@@ -2,7 +2,7 @@
  * Upstream compatibility contract.
  *
  * The TUI is validated against a set of upstream prerelease lines — the
- * current primary (0.3.0-rc.5) plus older lines kept in backward
+ * current primary (0.4.0-rc.1) plus older lines kept in backward
  * compatibility across the 0.3.0 prereleases, 0.2.2, 0.2.1, 0.2.0, 0.1.7, 0.1.5, 0.1.3, 0.1.2,
  * 0.1.1 and 0.1.0 release families.
  * Every official package this adapter touches is blessed here; anything
@@ -19,11 +19,11 @@ import { fileURLToPath } from 'node:url'
 import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES } from './host-contract.js'
 
 /** Primary validated upstream line (newest). */
-export const UPSTREAM_VALIDATED_VERSION = '0.3.0-rc.5'
+export const UPSTREAM_VALIDATED_VERSION = '0.4.0-rc.1'
 
 /**
  * Node range the primary line's host CLI requires: mirrors `engines.node` of
- * `@deepseek-ai/dsh@0.3.0-rc.5`, which refuses to start outside it. Move
+ * `@deepseek-ai/dsh@0.4.0-rc.1`, which refuses to start outside it. Move
  * it with {@link UPSTREAM_VALIDATED_VERSION}.
  */
 export const UPSTREAM_VALIDATED_NODE_RANGE = '^24.22.3 || >=26.13.1'
@@ -78,7 +78,19 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
 /**
  * Explicitly supported upstream prerelease lines, oldest first.
  *
- * 0.3.0-rc.5 = primary continuous-CI line (the fifth 0.3.0 release
+ * 0.4.0-rc.1 = primary continuous-CI line (the first 0.4.0 release
+ * candidate: `agents.create` starts only empty Sessions and seeded forks
+ * move to `sessionData.create` + `agents.createFromData`; workspace storage
+ * v3 removes `Workspace.path`/`status()` in favour of the default
+ * environment's main directory; `MessageSourceMap` declarations move to
+ * `@deepseek-ai/dsh-llm/types`; `ResolvedPiAiProviderProfile` replaces
+ * `requestImageMaxBytes` with optional `maxImageBytes`; profiles gain
+ * `runtimeVersion`/`telemetryModeEnv` and `readProfilePatches` a warning sink;
+ * framework packages move to cordis 4.3.0, schemastery 3.21.0, loader 1.3.0,
+ * timer 1.4.0 and cosmokit 1.11.0, with pi-ai 1.11.0; the retired
+ * `tool-ralph`, `tool-workflow` and `workflow-ptc` packages leave the host
+ * tree; every adapter seam degrades on older hosts by shape detection);
+ * 0.3.0-rc.5 = previous 0.3.0 line (the fifth 0.3.0 release
  * candidate: pwsh accepts an omitted `description` for execution and replay
  * while the model schema still requires it, and the Web terminal card keeps
  * a shell result moved to a background job generic instead of reporting it
@@ -180,6 +192,7 @@ export const UPSTREAM_VALIDATED_VERSIONS = [
   '0.3.0-rc.3',
   '0.3.0-rc.4',
   '0.3.0-rc.5',
+  '0.4.0-rc.1',
 ] as const
 
 /**

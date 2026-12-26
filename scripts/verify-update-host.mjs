@@ -1434,7 +1434,7 @@ appendFileSync(join(${JSON.stringify(noopBin)}, 'calls.jsonl'), JSON.stringify({
     // "everything aligned". Use a release beyond every supported line.
     installFakeRegistry({
       '/@deepseek-harness-tui/dsh-tui/latest': { version: repoVersion },
-      '/@deepseek-ai/dsh': { versions: { '0.2.1-rc.5': {}, '0.4.0-rc.1': {} } },
+      '/@deepseek-ai/dsh': { versions: { '0.2.1-rc.5': {}, '0.5.0-rc.1': {} } },
     })
     const waitingEngine = await update.resolveUpdatePlan({
       hostPackageDir: host14b.packageDir,
@@ -1443,11 +1443,11 @@ appendFileSync(join(${JSON.stringify(noopBin)}, 'calls.jsonl'), JSON.stringify({
     })
     check('plan: a newer engine outside the TUI line is idle, not already aligned',
       update.updatePlanState(waitingEngine) === 'idle'
-        && waitingEngine.host.kind === 'none' && waitingEngine.host.newerPublished === '0.4.0-rc.1',
+        && waitingEngine.host.kind === 'none' && waitingEngine.host.newerPublished === '0.5.0-rc.1',
       JSON.stringify(waitingEngine.host))
     const waitingNotice = update.idleReportMessages(waitingEngine)
     check('plan: the idle report says the newer engine waits for a TUI release',
-      waitingNotice !== undefined && waitingNotice.report.includes('0.4.0-rc.1')
+      waitingNotice !== undefined && waitingNotice.report.includes('0.5.0-rc.1')
         && (waitingNotice.report.includes('adds support') || waitingNotice.report.includes('适配')),
       waitingNotice?.report ?? 'undefined')
 

@@ -165,6 +165,11 @@ export function buildOAuthProfile(
     imageOffloadCountQuantum: IMAGE_OFFLOAD_COUNT_QUANTUM,
     requestImageBudgetCount: REQUEST_IMAGE_BUDGET_COUNT,
     requestImagePixelBudget: REQUEST_IMAGE_PIXEL_BUDGET,
+    // 0.4.0 renamed the resolved per-image cap to `maxImageBytes` (optional,
+    // defaulting to 1 MiB); older resolved profiles require
+    // `requestImageMaxBytes`. Keep both so one build satisfies either host
+    // declaration; the adapter ignores the field it does not know.
+    maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
     requestImageMaxBytes: REQUEST_IMAGE_MAX_BYTES,
   }
   return profile

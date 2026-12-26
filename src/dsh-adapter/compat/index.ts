@@ -26,12 +26,14 @@
  */
 export {
   appendInterruptedTurnEnd,
+  createSeededAgent,
   liveSessionCreateOptions,
   liveSessionListingFields,
   liveSessionOffset,
   sliceLiveSessionSeed,
   snapshotLiveSessionEvents,
 } from './liveSession.js'
+export type { SeededAgentRegistry } from './liveSession.js'
 export {
   appendSessionTitle,
   defaultMaxScanned,

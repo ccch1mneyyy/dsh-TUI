@@ -39,7 +39,7 @@ export interface KernelJobOutputEvent {
 
 /** Kernel lifecycle event carrying the committed job projection. */
 export interface KernelJobLifecycleEvent {
-  type: 'registered' | 'progress' | 'stopping' | 'settled' | 'removed'
+  type: 'registered' | 'progress' | 'stopping' | 'detached' | 'settled' | 'removed'
   job: BackgroundJobSnapshot
   /** Settlement extras (`settled` only): who ended it, whether a waiter
    *  had already collected it (the UI skips duplicate toasts then). */
