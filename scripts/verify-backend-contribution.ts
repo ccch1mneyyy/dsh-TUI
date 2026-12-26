@@ -39,7 +39,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import {
   BACKEND,
   BACKEND_CAPABILITY_NAMES,

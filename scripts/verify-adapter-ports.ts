@@ -13,7 +13,7 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const PORTS = join(ROOT, 'src', 'adapter', 'ports')

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { rcompare, valid } from 'semver'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import { expectedUpstreamSourceVersion } from './upstream-source-baseline.mjs'
 
 const EXPECTED_UPSTREAM_VERSION = expectedUpstreamSourceVersion()

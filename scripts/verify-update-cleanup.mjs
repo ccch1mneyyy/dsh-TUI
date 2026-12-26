@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 // This coordinator stubs the replacement at the module boundary and asserts

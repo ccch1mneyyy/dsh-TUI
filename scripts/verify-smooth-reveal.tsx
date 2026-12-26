@@ -42,7 +42,7 @@ process.env.FORCE_COLOR = '3'
 
 import { Writable, PassThrough } from 'node:stream'
 import { readFile } from 'node:fs/promises'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import React from 'react'
 import { render } from '../src/ui.js'
 import { setLang } from '../src/i18n.js'

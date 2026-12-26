@@ -12,7 +12,7 @@
  * Run via `node --import tsx/esm scripts/verify-adapter-slices.ts`.
  */
 import assert from 'node:assert/strict'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'

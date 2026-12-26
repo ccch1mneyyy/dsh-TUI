@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import { assertCheapRequest } from './lib/codex-cheap-only.mjs'
 
 let passed = 0

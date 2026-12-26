@@ -196,7 +196,7 @@ if (probeMode) {
 
 /** The compiled plugin's startup declarations and submission branch, as source text. */
 async function compiledStartup() {
-  const { default: ts } = await import('typescript')
+  const { default: ts } = await import('./lib/typescript-api.mjs')
   const code = readFileSync(join(root, 'lib/types/dsh-adapter/plugin.js'), 'utf8')
   const source = ts.createSourceFile('plugin.js', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
   const apply = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'apply')
