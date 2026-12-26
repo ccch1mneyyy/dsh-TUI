@@ -5,7 +5,11 @@
  * Emits `lib/bundle/` from `src/` with `packages: 'external'` so all npm,
  * React, `#tui-profile/*`, and host-provided `@deepseek-ai/*` packages stay
  * external bare specifiers (preserving PluginPackages hijack hooks and
- * singleton identity).
+ * singleton identity). The one exception is `wrap-ansi`: its installed copy is
+ * patched through pnpm (`patches/wrap-ansi@10.0.2.patch`, CJK break
+ * opportunities for #2287), and consumers never see this repo's pnpm config,
+ * so the patched code is inlined into the shipped bundle. Its two runtime
+ * dependencies stay external and are declared in package.json.
  *
  * `tsc -p tsconfig.json` still runs before this step so `lib/types/` keeps
  * full `.d.ts` declarations (shipped in npm) and `.js` outputs (used by local
@@ -19,14 +23,19 @@
  *   2. Stage 1 `lib/bundle/dsh-adapter/host-entry.js` (and every local chunk it
  *      statically imports) has ZERO static imports of `react`, `react-reconciler`,
  *      `@deepseek-ai/*`, `yaml`, `zod`, `lodash-es`, or `semver`.
+ *   3. The pnpm-patched `wrap-ansi` source is inlined into the bundle with no
+ *      external `wrap-ansi` import left, and the inlined copy still has CJK
+ *      break opportunities (so a build without the pnpm patch fails fast).
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(repoRoot, 'lib', 'bundle')
+const requireFromRoot = createRequire(import.meta.url)
 
 const ENTRY_POINTS = [
   // 15 JS package.json exports
@@ -70,6 +79,20 @@ const forceProductionReactPlugin = {
   },
 }
 
+// Inline the pnpm-patched wrap-ansi so the published tarball carries the fix
+// even though consumer installs resolve wrap-ansi from the registry.
+const resolvedWrapAnsiPaths = new Set()
+const inlinePatchedWrapAnsiPlugin = {
+  name: 'inline-patched-wrap-ansi',
+  setup(pluginBuild) {
+    pluginBuild.onResolve({ filter: /^wrap-ansi$/ }, args => {
+      const resolved = requireFromRoot.resolve(args.path, { paths: [args.resolveDir] })
+      resolvedWrapAnsiPaths.add(resolved)
+      return { path: resolved }
+    })
+  },
+}
+
 const result = await build({
   absWorkingDir: repoRoot,
   entryPoints: ENTRY_POINTS,
@@ -86,7 +109,7 @@ const result = await build({
   chunkNames: 'chunks/[name]-[hash]',
   metafile: true,
   logLevel: 'warning',
-  plugins: [forceProductionReactPlugin],
+  plugins: [forceProductionReactPlugin, inlinePatchedWrapAnsiPlugin],
 })
 
 // Emit standalone `lib/bundle/force-production-react.js` directly from source.
@@ -172,6 +195,45 @@ const apiSurface = walkStaticOutputs('lib/bundle/api.js')
 if (apiSurface.externalImports.size > 0 || apiSurface.localFiles.size > 2) {
   throw new Error(
     `bundle-runtime: lib/bundle/api.js pulled unexpected dependencies: local=${[...apiSurface.localFiles].join(',')} external=${[...apiSurface.externalImports].join(',')}`,
+  )
+}
+
+// ── Invariant 3: patched wrap-ansi is inlined and still fixes CJK wrapping ──
+if (resolvedWrapAnsiPaths.size !== 1) {
+  throw new Error(
+    `bundle-runtime: expected wrap-ansi to resolve from exactly one path, got ${resolvedWrapAnsiPaths.size}: ${[...resolvedWrapAnsiPaths].join(', ')}`,
+  )
+}
+const [wrapAnsiPath] = resolvedWrapAnsiPaths
+const wrapAnsiInputKey = Object.keys(result.metafile.inputs)
+  .find(key => resolve(repoRoot, key) === resolve(wrapAnsiPath))
+if (wrapAnsiInputKey === undefined) {
+  throw new Error(`bundle-runtime: wrap-ansi input ${wrapAnsiPath} is missing from the bundle metafile`)
+}
+const externalWrapAnsiImports = []
+for (const [outputKey, info] of Object.entries(outputs)) {
+  for (const imp of info.imports) {
+    if (imp.external && /^wrap-ansi(?:\/|$)/u.test(imp.path)) {
+      externalWrapAnsiImports.push(`${outputKey} -> ${imp.path}`)
+    }
+  }
+}
+if (externalWrapAnsiImports.length > 0) {
+  throw new Error(
+    `bundle-runtime: lib/bundle still imports wrap-ansi externally: ${externalWrapAnsiImports.join(', ')}`,
+  )
+}
+const wrapAnsiOutputs = Object.entries(outputs)
+  .filter(([, info]) => (info.inputs?.[wrapAnsiInputKey]?.bytesInOutput ?? 0) > 0)
+  .map(([outputKey]) => outputKey)
+if (wrapAnsiOutputs.length === 0) {
+  throw new Error(`bundle-runtime: wrap-ansi (${wrapAnsiInputKey}) was not inlined into any output chunk`)
+}
+const wrapAnsiModule = await import(pathToFileURL(wrapAnsiPath).href)
+const wrapAnsiProbe = wrapAnsiModule.default('abcd 中文中文', 10, { trim: false })
+if (wrapAnsiProbe !== 'abcd 中文\n中文') {
+  throw new Error(
+    `bundle-runtime: inlined wrap-ansi is not the CJK-patched copy (probe returned ${JSON.stringify(wrapAnsiProbe)})`,
   )
 }
 

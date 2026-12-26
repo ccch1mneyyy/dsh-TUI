@@ -11,3 +11,7 @@
 
 # 二进制资源
 *.png binary
+
+# pnpm 依赖补丁是 unified diff：上下文行以空格开头再接原文件的 tab 缩进，
+# 空行的上下文就是单个空格——格式如此，不是空白问题。
+*.patch -whitespace

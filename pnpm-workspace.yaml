@@ -136,6 +136,14 @@ allowBuilds:
   esbuild: false
   koffi: false
   protobufjs: false
+
+# wrap-ansi splits at spaces only, so a space-free run of CJK text became one
+# word and moved to the next row whole (#2287). The patch adds break
+# opportunities between wide characters. Keep this block above the release-age
+# list: verify-release-age-cohort rewrites everything from that key to EOF.
+patchedDependencies:
+  wrap-ansi@10.0.2: patches/wrap-ansi@10.0.2.patch
+
 # Keep the 24-hour delay; exemptions track only the current lockfile cohort.
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:

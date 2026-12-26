@@ -328,11 +328,12 @@ check('8d: Ctrl+V feedback then Enter = keep-planning, never approve',
   JSON.stringify(lastAnswer))
 
 // Moving within wrapped feedback must preserve the text grid and park the
-// terminal cursor on the character being edited (#2102).
+// terminal cursor on the character being edited (#2102). Wide text breaks
+// between characters and "ABC" stays whole, so the first row ends at "。".
 lastAnswer = undefined
 await mount(planReviewQuestion, undefined, 64)
-const feedbackLines = ['请调整计划中的第二个步骤，保留现有的测试并说明验收条件。A',
-  'BC确认后继续。请列出输入、输出和预期结果，最后检查回滚步', '骤。XYZ']
+const feedbackLines = ['请调整计划中的第二个步骤，保留现有的测试并说明验收条件。',
+  'ABC确认后继续。请列出输入、输出和预期结果，最后检查回滚步', '骤。XYZ']
 const wrappedFeedback = feedbackLines.join('')
 stdin.write(CHUNK(wrappedFeedback))
 const buffer = term.buffer.active

@@ -114,6 +114,7 @@
     "./locale/zh.json": "./locale/zh.json"
   },
   "files": [
+    "THIRD_PARTY_LICENSES",
     "bin",
     "cli/*.mjs",
     "cli/*.d.ts",
@@ -496,6 +497,7 @@
     "@dsh-std/presentation": "workspace:*",
     "@dsh-std/storage": "workspace:*",
     "@dsh-tui-vendor/mathjax-tex-svg": "workspace:*",
+    "ansi-styles": "^6.2.3",
     "auto-bind": "^4.0.0 || ^5.0.0",
     "bidi-js": "^1.0.0",
     "chalk": "^6.0.0",
@@ -517,11 +519,11 @@
     "signal-exit": "^4.0.0",
     "sixel": "0.16.0",
     "stack-utils": "^2.0.0",
+    "string-width": "^8.2.0",
     "strip-ansi": "^7.0.0",
     "supports-hyperlinks": "^4.6.0",
     "type-fest": "^5.8.0",
     "usehooks-ts": "^3.1.0",
-    "wrap-ansi": "^10.0.1",
     "ws": "^8.23.0",
     "yaml": "^2.9.0"
   },
@@ -633,6 +635,7 @@
     "tar": "^7.5.22",
     "tsx": "^4.0.0",
     "typescript": "^6.0.3",
+    "wrap-ansi": "10.0.2",
     "zod": "^4.4.3"
   },
   "dsh": {
