@@ -85,6 +85,9 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
     }
     return Object.freeze(result) as T
   }
+  // Chat reads the scene several times per frame. Keep only its public
+  // metadata here, never the registry component.
+  let sceneMetadata: ChannelUi['pluginScene']
   const view: Record<string, unknown> = {}
   for (const key of CHANNEL_UI_PROPERTIES) {
     Object.defineProperty(view, key, {
@@ -114,7 +117,15 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
         if (key === 'autoRecapOnOpen' && (mode === 'passive-shadow' || mode === 'replay-shadow')) return false
         if (key === 'pluginScene') {
           const scene = channel.pluginScene
-          return scene === undefined ? undefined : project({ id: scene.id, title: scene.title })
+          if (scene === undefined) {
+            sceneMetadata = undefined
+            return undefined
+          }
+          const { id, title } = scene
+          if (sceneMetadata === undefined || sceneMetadata.id !== id || sceneMetadata.title !== title) {
+            sceneMetadata = project({ id, title })
+          }
+          return sceneMetadata
         }
         return project(channel[key])
       },
