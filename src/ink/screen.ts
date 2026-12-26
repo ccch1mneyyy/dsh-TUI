@@ -193,7 +193,7 @@ function mixRgb(from: Rgb, to: Rgb, amount: number): Rgb {
  * @param to - the target style stack.
  * @returns the codes to emit, undo codes first.
  */
-export function transitionAnsiCodes(from: AnsiCode[], to: AnsiCode[]): AnsiCode[] {
+export function transitionAnsiCodes(from: readonly AnsiCode[], to: readonly AnsiCode[]): AnsiCode[] {
   const diff = diffAnsiCodes(from, to)
   if (!diff.some(code => code.code === INTENSITY_END)) return diff
   const emitted = new Set(diff.map(code => code.code))
@@ -243,7 +243,7 @@ export const STYLE_POOL_COMPACT_THRESHOLD = 1 << 13
  */
 export class StylePool {
   private ids = new Map<string, number>()
-  private styles: AnsiCode[][] = []
+  private styles: (readonly AnsiCode[])[] = []
   private keys: string[] = []
   private transitionCache = new Map<number, string>()
   private _generation = 0
@@ -273,12 +273,12 @@ export class StylePool {
    * @param styles - the ANSI code stack to intern.
    * @returns the interned style ID.
    */
-  intern(styles: AnsiCode[]): number {
+  intern(styles: readonly AnsiCode[]): number {
     const key = styles.length === 0 ? '' : styles.map(s => s.code).join('\0')
     return this.internWithKey(styles, key)
   }
 
-  private internWithKey(styles: AnsiCode[], key: string): number {
+  private internWithKey(styles: readonly AnsiCode[], key: string): number {
     let id = this.ids.get(key)
     if (id === undefined) {
       // Never emit rawId >= MAX_STYLE_POOL_SIZE: shifting left by STYLE_SHIFT
@@ -315,12 +315,12 @@ export class StylePool {
     remap.set(this.none, this.none)
 
     const newIds = new Map<string, number>()
-    const newStyles: AnsiCode[][] = [[]]
+    const newStyles: (readonly AnsiCode[])[] = [[]]
     const newKeys: string[] = ['']
     const newShadedBaseIds = new Map<number, number>()
     newIds.set('', this.none)
 
-    const internRebuilt = (codes: AnsiCode[], key: string): number => {
+    const internRebuilt = (codes: readonly AnsiCode[], key: string): number => {
       const existing = newIds.get(key)
       if (existing !== undefined) return existing
       if (newStyles.length >= MAX_STYLE_POOL_SIZE) return this.none
@@ -393,7 +393,7 @@ export class StylePool {
    * @param id - the encoded style ID.
    * @returns the interned ANSI code stack, or an empty array for an unknown ID.
    */
-  get(id: number): AnsiCode[] {
+  get(id: number): readonly AnsiCode[] {
     return this.styles[id >>> 1] ?? []
   }
 
@@ -613,7 +613,7 @@ const VISIBLE_ON_SPACE = new Set([
   '\x1b[55m', // overline
 ])
 
-function hasVisibleSpaceEffect(styles: AnsiCode[]): boolean {
+function hasVisibleSpaceEffect(styles: readonly AnsiCode[]): boolean {
   for (const style of styles) {
     if (VISIBLE_ON_SPACE.has(style.endCode)) return true
   }
@@ -1858,7 +1858,7 @@ export const OSC8_PREFIX = `${ESC}]8${SEP}`
  * @returns the normalized allowed URI, or null for absent/rejected links.
  */
 export function extractHyperlinkFromStyles(
-  styles: AnsiCode[],
+  styles: readonly AnsiCode[],
 ): Hyperlink | null {
   for (const style of styles) {
     const code = style.code
@@ -1885,7 +1885,7 @@ export function extractHyperlinkFromStyles(
  * @param styles - the ANSI code stack to filter.
  * @returns a new stack without hyperlink styles.
  */
-export function filterOutHyperlinkStyles(styles: AnsiCode[]): AnsiCode[] {
+export function filterOutHyperlinkStyles(styles: readonly AnsiCode[]): AnsiCode[] {
   return styles.filter(style => !style.code.startsWith(OSC8_PREFIX))
 }
 
