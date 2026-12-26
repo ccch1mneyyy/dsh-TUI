@@ -83,9 +83,8 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
  * move to `sessionData.create` + `agents.createFromData`; workspace storage
  * v3 removes `Workspace.path`/`status()` in favour of the default
  * environment's main directory; `MessageSourceMap` declarations move to
- * `@deepseek-ai/dsh-llm/types`; `ResolvedPiAiProviderProfile` replaces
- * `requestImageMaxBytes` with optional `maxImageBytes`; profiles gain
- * `runtimeVersion`/`telemetryModeEnv` and `readProfilePatches` a warning sink;
+ * `@deepseek-ai/dsh-llm/types`; profiles gain `runtimeVersion`/
+ * `telemetryModeEnv` and `readProfilePatches` a warning sink;
  * framework packages move to cordis 4.3.0, schemastery 3.21.0, loader 1.3.0,
  * timer 1.4.0 and cosmokit 1.11.0, with pi-ai 1.11.0; the retired
  * `tool-ralph`, `tool-workflow` and `workflow-ptc` packages leave the host
@@ -123,7 +122,10 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
  * (`dsh-session-data`) whose State Map now owns projection state, agent-loop
  * drops its factory methods and the declarative `agents` config in favour of
  * `ctx.agents`, the tool executors become root tool registries, and the host
- * CLI requires Node ^24.22.3 || >=26.13.1);
+ * CLI requires Node ^24.22.3 || >=26.13.1; resolved pi-ai provider profiles
+ * (`ResolvedPiAiProviderProfile`) omit the former required
+ * `requestImageMaxBytes` field in favour of optional `maxImageBytes`, which
+ * the TUI profile carries alongside the legacy spelling for ≤0.2.2 hosts);
  * 0.2.2-rc.5 = previous 0.2.2 prerelease (dsh-base stops pinning
  * `web.searchProvider`, so dsh-web selects per model provider route — legacy
  * Messages search on a DeepSeek model route, the Search API elsewhere — and

@@ -342,9 +342,10 @@ function warnCloseFailure(ctx: Context, error: unknown): void {
  *
  * The complete seed plus its exact inherited cut is passed without
  * `parentSource`: that works for in-memory and cross-session tree forks,
- * requires no already-stored parent prefix, and lets the factory flush the
- * seed and inherited marker before publication without committing a child
- * artifact before `createFromData` accepts it.
+ * requires no already-stored parent prefix, and commits no child artifact
+ * before `createFromData` is entered. Once entered, the factory flushes the
+ * data before running `setup` (existing 0.3.0/0.4.0 semantics), so a later
+ * setup failure rejects after the child log and inherited marker are stored.
  */
 export async function createSeededAgent(
   ctx: Context,

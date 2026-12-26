@@ -312,7 +312,7 @@ try {
   ok(typeof profile.piProvider.auth.oauth?.name === 'string', 'the flow carries a display name')
   ok(profile.maxRequestImageBytes === 20 * 1024 * 1024, 'image budgets mirror llm-pi-ai defaults')
   ok(profile.maxImageBytes === 1024 * 1024 && profile.requestImageMaxBytes === 1024 * 1024,
-    'resolved profile carries both the 0.4.0 maxImageBytes cap and the legacy requestImageMaxBytes spelling')
+    'resolved profile carries both the 0.3.0+ maxImageBytes cap and the legacy requestImageMaxBytes spelling')
   ok(JSON.stringify(OAUTH_PROVIDER_IDS) === JSON.stringify(['openai', 'openai-codex', 'anthropic', 'xai', 'meta']),
     `allow-list includes the new pi-ai subscription routes (got ${OAUTH_PROVIDER_IDS.join(',')})`)
   const available = availableOAuthProviderIds()

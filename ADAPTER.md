@@ -319,12 +319,16 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   0.3.0+/0.4.0+ 宿主先建 writable Session data，再移交 `createFromData`（携带 0.3.0
   仍要求的 `mode: 'create'`，0.4.0 忽略非 `restore` 值）；无该能力的 ≤0.2.2 宿主保留
   `agents.create(liveSessionCreateOptions(...))`。整段 `seed` 与精确 `inheritedEventCount`
-  直接传入、不传 `parentSource`：内存与跨会话树分叉都不依赖已落盘的父前缀，也避免
-  `createFromData` 拒绝前就提交子会话产物；工厂在发布前 flush 种子与 `session/end-seed`。
+  直接传入、不传 `parentSource`：内存与跨会话树分叉都不依赖已落盘的父前缀，且进入
+  `createFromData` 前不会提交子会话产物。进入后工厂仍先 `await data.flush()` 再执行
+  `setup`；若 `setup` 抛错，`createFromData` 会拒绝，但种子与 `session/end-seed` 此时
+  已经落盘——这是 0.3.0 起既有的创建语义，不是本 PR 引入的回归（失败时 `data.close()`
+  仍负责释放写句柄）。
   所有字段在 `sessionData.create` 前构造完毕；若同步移交流程抛错（进入
   `createFromData` 前的同步失败），由适配层 `data.close()` 释放写句柄，调用进入后由
-  registry/factory 接管关闭。`/fork`、`/rewind`、会话树分叉与无 seed 的 `createFreshAgent`
-  路径均切换到该入口；`verify-live-session.ts` 覆盖双代形状探测、回退与同步失败关闭，
+  registry/factory 接管关闭。`/fork`、`/rewind`、会话树分叉的 seeded 分支改用
+  `createSeededAgent`，无 seed 的分支仍走 `createFreshAgent`（其内部仍调用
+  `agents.create`）；`verify-live-session.ts` 覆盖双代形状探测、回退与同步失败关闭，
   `--real-upstream` 在真实 `AgentLoop + SessionStore + SessionData + JSONL` 组合上演练
   三种动作及 setup/sync/create 失败后的写锁释放。
 - **Workspace 存储 v3**：`Workspace.path` 与 `Workspace.status()` 移除，主目录与可用性
@@ -338,8 +342,9 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `schedule.json` 升到 v3，退回 0.3.0 将报 version-mismatch；升级前备份或同机进程一起升级。
 - **类型与契约**：`MessageSourceMap` 扩充迁至 `@deepseek-ai/dsh-llm/types`，
   `renderer-shims.d.ts` 的 `SessionEventMap` 同步改挂 `@deepseek-ai/dsh-session/types`；
-  `ResolvedPiAiProviderProfile` 同时写入 `maxImageBytes`（0.4.0 的可选 cap）与
-  `requestImageMaxBytes`（旧 resolved profile 的必填字段）；`JobRegistry` 生命周期事件
+  `ResolvedPiAiProviderProfile` 同时写入 `maxImageBytes`（0.3.0-alpha.1 起的可选 cap，
+  覆盖整个 0.3.0 线与 0.4.0）与 `requestImageMaxBytes`（≤0.2.2 的必填字段）；
+  `JobRegistry` 生命周期事件
   联合加入 `'detached'`；`scripts/run.ts` 的 timer 服务按 `std:timer` 优先、旧 `timer` 回落。
   `verify:alpha-source` 保持两棵源码树全绿：0.4.0 用上游 tsc 从源码树构建 `dsh-llm` 声明
   （源码 barrel 的 `export *` 与 `/types` 扩充同程序会报 TS2308，发布声明的
@@ -371,8 +376,9 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `alpha-compat` job 的源码 checkout SHA 改为 `a27af8b2...`，并在上游安装后构建宿主
   native flock addon（源码检出无预编译二进制，真实 JSONL 写锁路径需要它）。
 - **`dsh-working-activity@0.7.1`**：暂不升级；其可选 peer 范围仍停在 `^0.3.0-alpha.1`，
-  dev 树 `pnpm peers check` 会报 `@deepseek-ai/dsh-session-projection` 未满足；真实
-  0.4.0-rc.1 profile 安装本身不产生 peer 警告，profile 内 `pnpm peers check` 无异常，
+  dev 树 `pnpm peers check` 会报 `@deepseek-ai/dsh-session-projection` 未满足（另有
+  8 条既有的 `vendor/sqlite-island` 0.1.1-rc.2 与根 override 不匹配，与本线升级无关）；
+  真实 0.4.0-rc.1 profile 安装本身不产生 peer 警告，profile 内 `pnpm peers check` 无异常，
   启动组合中 `working-activity` 行正常激活。待其上游放宽 peer 范围发版后单独补升。
 - **迁移检查点前言**：`migrate/sessionize.ts` 的 `CHECKPOINT_PREAMBLE` 跟随 0.4.0
   `dsh-compaction-basic` 的 `frameSummary` 更新（标签与三段结构不变；`verify-migrate`
