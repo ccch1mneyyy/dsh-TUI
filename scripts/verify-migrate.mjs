@@ -449,15 +449,28 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   // 这里就失败，而不是让测试替分歧形状背书。
   const engineSource = readFileSync(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-compaction-basic')), 'utf8')
   const constant = name => new RegExp(`\\b${name}\\s*=\\s*(["'\`])((?:\\\\.|(?!\\1).)*)\\1`).exec(engineSource)?.[2]
+  const engineOpen = constant('SUMMARY_OPEN_TAG')
+  // 0.4.0's preamble interpolates the open tag instead of spelling it out.
+  const enginePreamble = engineOpen === undefined
+    ? undefined
+    : constant('CHECKPOINT_PREAMBLE')?.replaceAll('${SUMMARY_OPEN_TAG}', engineOpen)
+  // Up to 0.3.0 the engine inlined the preamble in its template; 0.4.0 stores
+  // it in `head` (which may append a recent-messages note) and interpolates
+  // `${head}\n\n${SUMMARY_OPEN_TAG}`. Accept either framing expression, but
+  // still require the exact preamble and tag constants from the installed
+  // engine.
+  const framesSummary = engineSource.includes('${CHECKPOINT_PREAMBLE}\\n\\n${SUMMARY_OPEN_TAG}')
+    || (engineSource.includes('let head = CHECKPOINT_PREAMBLE')
+      && engineSource.includes('${head}\\n\\n${SUMMARY_OPEN_TAG}'))
   const checkpoint = ckpts[0].data.content
   check("4c''7. 检查点包装与已安装的压缩引擎一致（前言、开闭标签、三段结构，摘要事件仍存裸摘要）",
-    constant('CHECKPOINT_PREAMBLE') === CHECKPOINT_PREAMBLE
-    && constant('SUMMARY_OPEN_TAG') === SUMMARY_OPEN_TAG && constant('SUMMARY_CLOSE_TAG') === SUMMARY_CLOSE_TAG
-    && engineSource.includes('${CHECKPOINT_PREAMBLE}\\n\\n${SUMMARY_OPEN_TAG}')
+    enginePreamble === CHECKPOINT_PREAMBLE
+    && engineOpen === SUMMARY_OPEN_TAG && constant('SUMMARY_CLOSE_TAG') === SUMMARY_CLOSE_TAG
+    && framesSummary
     && checkpoint.length === 3 && checkpoint[0].text === `${CHECKPOINT_PREAMBLE}\n\n${SUMMARY_OPEN_TAG}`
     && checkpoint[1].text === '第一次压缩摘要' && checkpoint[2].text === SUMMARY_CLOSE_TAG
     && summaries[0].data.summary[0].text === '第一次压缩摘要',
-    `preamble=${constant('CHECKPOINT_PREAMBLE') === CHECKPOINT_PREAMBLE} open=${constant('SUMMARY_OPEN_TAG')} close=${constant('SUMMARY_CLOSE_TAG')}`)
+    `preamble=${enginePreamble === CHECKPOINT_PREAMBLE} open=${engineOpen} close=${constant('SUMMARY_CLOSE_TAG')}`)
 }
 
 // ── 4d. 单会话失败不中断批次（deep-review M6：容错路径必须被触发）────────

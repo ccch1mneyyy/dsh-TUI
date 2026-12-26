@@ -275,7 +275,7 @@ try {
   // Config-only HMR for the user patch layers (bundle layers are static).
   if (app.current.get('loader') !== undefined) {
     if (app.current.get('hmr') === undefined) {
-      if (app.current.get('timer') === undefined) {
+      if ((app.current.get('std:timer') ?? app.current.get('timer')) === undefined) {
         await app.current.loader.create({ name: '@deepseek-ai/cordis-plugin-timer' })
       }
       await app.current.loader.create({ name: '@deepseek-ai/cordis-plugin-hmr', config: { root: [] } })

@@ -6,6 +6,7 @@
  * script file would shadow them instead.
  */
 import type {} from 'react'
+import type {} from '@deepseek-ai/dsh-session/types'
 
 // Custom renderer JSX element declarations.
 declare module 'react' {
@@ -38,7 +39,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 // (`title messageSeqs requires an array`, issue #1006), so both TUI writers
 // build it through `userTitleData()`. `messageSeqs` is empty exactly when
 // `source.kind === 'user'`.
-declare module '@deepseek-ai/dsh-session' {
+declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     'session/title': {
       readonly title: string

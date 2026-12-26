@@ -9,6 +9,7 @@ export type { TuiWorkspaceTarget, TuiWorkspaceKind, TuiWorkspaceCommand, TuiWork
 
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { basename, isAbsolute, resolve } from 'node:path'
+import { statSync } from 'node:fs'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { activationFiber, bindCallerEffect, compositionRoot, concreteService, requirePluginCaller } from './host-access.js'
 import {
@@ -75,17 +76,80 @@ export interface TuiWorkspaceHost {
 
 interface WorkspaceRecordLike {
   id: unknown
-  path: string
+  /** ≤0.3.0 record shape: the workspace's main directory. */
+  path?: string
+  /** 0.4.0+ record shape: the environment holding the workspace's directories. */
+  defaultEnvironmentId?: unknown
   title: string
   setTitle(title: string): Promise<void>
-  /** Whether the recorded directory still exists (`missing-dir` when not). */
+  /** Whether the recorded directory still exists (`missing-dir` when not); ≤0.3.0 only. */
   status?(): Promise<'ok' | 'missing-dir'>
+}
+
+interface WorkspaceEnvironmentStoreLike {
+  mainDirectory(id: unknown): string
+  unavailable?(resources: readonly { kind: 'dir'; path: string }[]): Promise<readonly unknown[]>
 }
 
 interface WorkspaceRegistryLike {
   list(): readonly WorkspaceRecordLike[]
   create(path: string, title?: string): Promise<WorkspaceRecordLike>
   delete(id: never): Promise<boolean>
+  /** 0.4.0+ workspace environments; absent on ≤0.3.0 registries. */
+  environments?: WorkspaceEnvironmentStoreLike
+}
+
+/**
+ * A workspace's main directory across storage generations: the ≤0.3.0 `path`
+ * field, or the 0.4.0+ default environment's `mainDirectory`. A broken v3
+ * environment record yields `undefined` so callers can skip the entry rather
+ * than fabricate a path.
+ */
+function workspaceMainPath(registry: WorkspaceRegistryLike, workspace: WorkspaceRecordLike): string | undefined {
+  if (typeof workspace.path === 'string') return workspace.path
+  const environments = registry.environments
+  if (environments === undefined || workspace.defaultEnvironmentId === undefined) return undefined
+  try {
+    const path = environments.mainDirectory(workspace.defaultEnvironmentId)
+    return typeof path === 'string' && path.length > 0 ? path : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether a workspace's main directory still exists. ≤0.3.0 asks the record's
+ * `status()`; 0.4.0+ asks `environments.unavailable([...])` and falls back to a
+ * direct directory stat. An unreadable status is not evidence of absence.
+ */
+async function workspacePathPresent(
+  registry: WorkspaceRegistryLike,
+  workspace: WorkspaceRecordLike,
+  path: string,
+): Promise<boolean> {
+  if (typeof workspace.status === 'function') {
+    try {
+      return (await workspace.status()) !== 'missing-dir'
+    } catch {
+      return true
+    }
+  }
+  const environments = registry.environments
+  if (typeof environments?.unavailable === 'function') {
+    try {
+      return (await environments.unavailable([{ kind: 'dir', path }])).length === 0
+    } catch {
+      return true
+    }
+  }
+  try {
+    return statSync(path).isDirectory()
+  } catch (error) {
+    // ENOENT/ENOTDIR is affirmative evidence of absence; any other stat
+    // failure (permissions, I/O) is unreadable, not missing.
+    const code = (error as NodeJS.ErrnoException).code
+    return code !== 'ENOENT' && code !== 'ENOTDIR'
+  }
 }
 
 /** Registry-backed list surface for the workspace home screen. */
@@ -108,16 +172,12 @@ export async function listRegistryWorkspaces(
   if (registry === undefined) return []
   const out: RegistryWorkspaceEntry[] = []
   for (const workspace of registry.list()) {
-    let present = true
-    try {
-      present = (await workspace.status?.()) !== 'missing-dir'
-    } catch {
-      // An unreadable status is not evidence of absence.
-      present = true
-    }
+    const path = workspaceMainPath(registry, workspace)
+    if (path === undefined) continue
+    const present = await workspacePathPresent(registry, workspace, path)
     out.push({
       id: String(workspace.id),
-      path: workspace.path,
+      path,
       title: workspace.title,
       present,
       sessionCount: 0,
@@ -141,7 +201,10 @@ export async function removeRegistryWorkspace(
   if (runtime === undefined) return false
   const registry = workspaceRegistry(runtime)
   if (registry === undefined) return false
-  const workspace = registry.list().find(candidate => sameCwd(candidate.path, cwd))
+  const workspace = registry.list().find(candidate => {
+    const path = workspaceMainPath(registry, candidate)
+    return path !== undefined && sameCwd(path, cwd)
+  })
   if (workspace === undefined) return false
   // The durable ledger is host-owned: a plugin may only drop a registration
   // for a cwd one of ITS OWN providers still vouches for. `owner === undefined`
@@ -400,12 +463,17 @@ async function listWorkspaces(
       runtimeContext(runtime).logger.warn(`dsh-tui: workspace provider list failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  for (const workspace of workspaceRegistry(runtime)?.list() ?? []) {
-    if ([...targets.values()].some(target => sameCwd(target.cwd, workspace.path))) continue
-    targets.set(localWorkspaceUri(workspace.path), {
-      ...localWorkspaceTarget(workspace.path),
-      label: workspace.title,
-    })
+  const registry = workspaceRegistry(runtime)
+  if (registry !== undefined) {
+    for (const workspace of registry.list()) {
+      const path = workspaceMainPath(registry, workspace)
+      if (path === undefined) continue
+      if ([...targets.values()].some(target => sameCwd(target.cwd, path))) continue
+      targets.set(localWorkspaceUri(path), {
+        ...localWorkspaceTarget(path),
+        label: workspace.title,
+      })
+    }
   }
   if (![...targets.values()].some(target => sameCwd(target.cwd, currentCwd))) {
     const local = localWorkspaceTarget(currentCwd)
@@ -524,7 +592,10 @@ async function renameWorkspace(
   }
   const registry = workspaceRegistry(runtime)
   if (registry === undefined) throw new Error('workspace registry is unavailable')
-  const workspace = registry.list().find(candidate => sameCwd(candidate.path, cwd))
+  const workspace = registry.list().find(candidate => {
+    const path = workspaceMainPath(registry, candidate)
+    return path !== undefined && sameCwd(path, cwd)
+  })
     ?? await registry.create(cwd, normalizedTitle)
   await workspace.setTitle(normalizedTitle)
   return { ...describeWorkspace(runtime, cwd, owner), label: normalizedTitle }
@@ -561,7 +632,11 @@ function workspaceRegistry(runtime: TuiWorkspaceRuntime): WorkspaceRegistryLike 
 }
 
 function withStoredTitle(runtime: TuiWorkspaceRuntime, target: TuiWorkspaceTarget): TuiWorkspaceTarget {
-  const workspace = workspaceRegistry(runtime)?.list().find(candidate => sameCwd(candidate.path, target.cwd))
+  const registry = workspaceRegistry(runtime)
+  const workspace = registry?.list().find(candidate => {
+    const path = workspaceMainPath(registry, candidate)
+    return path !== undefined && sameCwd(path, target.cwd)
+  })
   return workspace === undefined ? target : { ...target, label: workspace.title }
 }
 

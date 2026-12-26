@@ -249,6 +249,17 @@
         "workflow-ptc"
       ],
       "insertsSharedWithWebApp": []
+    },
+    "0.4.0-rc.1": {
+      "disablesBeyondWebApp": [
+        "tool-ralph",
+        "tool-subagent-list-agents",
+        "tool-workflow"
+      ],
+      "webAppDisablesBeyondTui": [
+        "tool-plugin-manager"
+      ],
+      "insertsSharedWithWebApp": []
     }
   }
 }

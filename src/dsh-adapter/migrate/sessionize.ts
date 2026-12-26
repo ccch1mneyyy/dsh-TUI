@@ -115,7 +115,7 @@ function assistantBlocks(step: ImportStep): (TextBlock | ReasoningBlock | ToolCa
  * does not export the constants; verify-migrate pins these against the
  * installed engine's own source so a drift fails the regression.
  */
-export const CHECKPOINT_PREAMBLE = 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.'
+export const CHECKPOINT_PREAMBLE = 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Do not acknowledge this checkpoint: respond to the messages that follow it, or, when none follow, continue the task from the next steps in <compacted-summary>.'
 export const SUMMARY_OPEN_TAG = '<compacted-summary>'
 export const SUMMARY_CLOSE_TAG = '</compacted-summary>'
 

@@ -63,6 +63,17 @@ sourcePaths['@deepseek-ai/cordis'] = [
 sourcePaths['@deepseek-ai/schemastery'] = [
   join(tuiRoot, 'node_modules/@deepseek-ai/schemastery/lib/types/index.d.ts'),
 ]
+// 0.4.0 moved LLM map augmentations (`MessageSourceMap`, …) from the package
+// root to `@deepseek-ai/dsh-llm/types`; 0.1.5-alpha.2 source still augments the
+// root. A compilation holding both module names can drop one augmentation
+// group without reporting it, so on the older source line map `/types` to the
+// same root module: the TUI's `/types` augmentation and the checkout's own root
+// augmentations then land in one group. The production build still uses the
+// real installed `/types` subpath.
+if (rcompare(EXPECTED_UPSTREAM_VERSION, '0.4.0-alpha.3') > 0) {
+  const llmRoot = sourcePaths['@deepseek-ai/dsh-llm']
+  if (llmRoot !== undefined) sourcePaths['@deepseek-ai/dsh-llm/types'] = llmRoot
+}
 // The JSONL persistence backend's SOURCE tree depends on native-addon type
 // surfaces (@deepseek-ai/node-addon-system/flock) that do not exist in this
 // workspace, so type-checking it from source here is not possible — and its
@@ -153,16 +164,31 @@ sourcePaths['@deepseek-ai/dsh-session-persistence-jsonl'] = [
 //   upstream's own program. A checkout older than the installed line also loads
 //   the installed declarations of packages it lacks (0.3.0's agent-preset
 //   registry adds `agentPresetSelectable` to the view map only).
+// - dsh-llm (0.4.0+): its source `index.ts` star-re-exports both `types.ts` and
+//   `message.ts`; augmenting `MessageSourceMap` on the `/types` subpath in the
+//   same program that includes that source barrel makes TypeScript report the
+//   re-exported name as ambiguous (TS2308). Building the package with upstream's
+//   own tsc emits the `export type *` barrel the published declarations carry,
+//   so the source-derived declarations can still be type-checked together with
+//   the TUI's augmentation.
 // The package root and its subpaths (`/types`) map to the emitted declarations.
 const UPSTREAM_BUILT_PACKAGES = [
   ['@deepseek-ai/dsh-hmr', 'packages/boot/hmr'],
   ['@deepseek-ai/dsh-system-prompt', 'packages/core/system-prompt'],
   ['@deepseek-ai/dsh-agent-instructions', 'packages/context/agent-instructions'],
   ['@deepseek-ai/dsh-session-projection', 'packages/session/session-projection'],
+  ['@deepseek-ai/dsh-llm', 'packages/llm/llm'],
 ]
 const upstreamBuilt = UPSTREAM_BUILT_PACKAGES
   .map(([name, dir]) => ({ name, project: join(sourceRoot, dir, 'tsconfig.json') }))
-  .filter(({ project }) => existsSync(project))
+  .filter(({ name, project }) => {
+    if (!existsSync(project)) return false
+    // Before 0.4.0-alpha.3 the checkout's own packages still augment the
+    // `@deepseek-ai/dsh-llm` root; the `/types` mapping above handles that
+    // generation, and building its barrel would reintroduce the ambiguity.
+    if (name === '@deepseek-ai/dsh-llm') return rcompare(EXPECTED_UPSTREAM_VERSION, '0.4.0-alpha.3') < 0
+    return true
+  })
 if (upstreamBuilt.length > 0) {
   const result = spawnSync(process.execPath, [
     join(sourceRoot, 'node_modules/typescript/bin/tsc'), '-b', ...upstreamBuilt.map(({ project }) => project),

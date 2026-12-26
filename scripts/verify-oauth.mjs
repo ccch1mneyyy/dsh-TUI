@@ -311,6 +311,8 @@ try {
   ok(profile.piProvider.auth.oauth !== undefined, 'the provider keeps its OAuth flow object')
   ok(typeof profile.piProvider.auth.oauth?.name === 'string', 'the flow carries a display name')
   ok(profile.maxRequestImageBytes === 20 * 1024 * 1024, 'image budgets mirror llm-pi-ai defaults')
+  ok(profile.maxImageBytes === 1024 * 1024 && profile.requestImageMaxBytes === 1024 * 1024,
+    'resolved profile carries both the 0.3.0+ maxImageBytes cap and the legacy requestImageMaxBytes spelling')
   ok(JSON.stringify(OAUTH_PROVIDER_IDS) === JSON.stringify(['openai', 'openai-codex', 'anthropic', 'xai', 'meta']),
     `allow-list includes the new pi-ai subscription routes (got ${OAUTH_PROVIDER_IDS.join(',')})`)
   const available = availableOAuthProviderIds()
@@ -646,7 +648,7 @@ try {
       },
     },
   }
-  const fakeProfile = { provider: 'fake', displayName: 'Fake Provider', streamIdleTimeoutMs: 300_000, retryPolicy: { mode: 'normal', maxRetries: 2, retryDelayMs: () => 1 }, configuredMaxTokens: new Map(), piProvider: fakeProvider, maxRequestImageBytes: 1, requestImagePixelBudget: 1, requestImageMaxBytes: 1 }
+  const fakeProfile = { provider: 'fake', displayName: 'Fake Provider', streamIdleTimeoutMs: 300_000, retryPolicy: { mode: 'normal', maxRetries: 2, retryDelayMs: () => 1 }, configuredMaxTokens: new Map(), piProvider: fakeProvider, maxRequestImageBytes: 1, requestImagePixelBudget: 1, maxImageBytes: 1, requestImageMaxBytes: 1 }
   const api = createDshAuthApi({
     profiles: new Map([['fake', fakeProfile]]),
     store: apiStore,

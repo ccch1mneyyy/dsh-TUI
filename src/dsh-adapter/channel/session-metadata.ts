@@ -17,7 +17,12 @@ import { isUserInvocable } from '@deepseek-ai/dsh-skill'
 
 // These tool-less requests never enter the session log. Give each producer
 // its own source kind, as required by 0.1.7 (the old catch-all was removed).
-declare module '@deepseek-ai/dsh-llm' {
+// 0.4.0 moved the extensible LLM maps onto the type-only subpath; both lines
+// export `MessageSourceMap` there, and merging on the root would also pull
+// host-only declarations into browser programs.
+import type {} from '@deepseek-ai/dsh-llm/types'
+
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'dsh-tui-btw': { kind: 'dsh-tui-btw' }
     'dsh-tui-recap': { kind: 'dsh-tui-recap' }
