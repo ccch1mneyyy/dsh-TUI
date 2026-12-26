@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict'
 import { createChannel } from '../lib/types/dsh-adapter/channel.js'
 import {
+  ChatPresetUnavailableError,
   composePreset,
   filterMinimalPresetSections,
   filterMinimalPresetTools,
@@ -140,7 +141,8 @@ for (const ctx of [
   presetContext(new Set(['chat']), new Set(['chat'])).ctx,
   { get: () => ({ resolve: async () => ({ id: 'standard' }) }) },
 ]) {
-  await assert.rejects(composePreset(ctx, 'chat', 'recorded'), /Chat/)
+  await assert.rejects(composePreset(ctx, 'chat', 'recorded'),
+    error => error instanceof ChatPresetUnavailableError && error.message.startsWith('Chat'))
 }
 const recordedChat = await composePreset(presetContext(new Set(['chat'])).ctx, 'chat', 'recorded')
 assert.equal(recordedChat.agentPreset, 'chat')

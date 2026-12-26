@@ -66,7 +66,7 @@ import { explicitModelRoute, recordedModelRoute, resolveModelRoute, validateMode
 import type { ModelRoute } from '../modelRoute.js'
 import { migratePresetPref, presetOverrideFromEnv, readPresetPref } from '../presetPrefs.js'
 import { readEffortPref } from '../effortPrefs.js'
-import { composePreset, filterMinimalPresetTools, resolvePersistedSessionMetadata, runningPresetOf } from './presets.js'
+import { ChatPresetUnavailableError, composePreset, filterMinimalPresetTools, resolvePersistedSessionMetadata, runningPresetOf } from './presets.js'
 import { createFreshAgent, isUnstoredFreshSession } from './fresh-agent.js'
 import { ensurePackagedPresets, retireRemovedPackagedPresets } from './packaged-presets.js'
 import { registerBundledPresets } from './bundled-presets.js'
@@ -4299,6 +4299,10 @@ async function resolveAgent(
       // terminal). Fail the boot loudly instead; the loader surfaces this to
       // stderr. The in-session /resume picker has its own error path.
       const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof ChatPresetUnavailableError) {
+        // Startup shows one truncated reason followed by the /new hint.
+        throw new Error(`${reason} (${requestedSessionId})`, { cause: error })
+      }
       // The preset's setup also runs inside `agents.resume`, so the same disabled
       // Host row fails here; name it instead of blaming the session log (#1842).
       const hostService = describeMissingHostService(ctx, reason)

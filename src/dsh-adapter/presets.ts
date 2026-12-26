@@ -82,6 +82,13 @@ export interface PresetComposition {
   readonly setup?: AgentSetup
 }
 
+// A missing restricted preset is a host capability error, not a damaged log.
+export class ChatPresetUnavailableError extends Error {
+  constructor(cause?: unknown) {
+    super(t('preset-chat-required'), { cause })
+  }
+}
+
 /**
  * Resolve the preset one new/resumed session will run under and the setup
  * that installs it. `requested` undefined adopts the roster default.
@@ -102,7 +109,7 @@ export async function composePreset(
   const requireChat = origin === 'recorded' && requested === 'chat'
   const presets = rosterOf(ctx)
   if (presets === undefined) {
-    if (requireChat) throw new Error(t('preset-chat-required'))
+    if (requireChat) throw new ChatPresetUnavailableError()
     return {}
   }
   await awaitBundledPresetsReady(ctx, requested ?? presets.defaultId)
@@ -114,7 +121,7 @@ export async function composePreset(
     }
     resolvedId = resolved.id
   } catch (error) {
-    if (requireChat) throw new Error(t('preset-chat-required'), { cause: error })
+    if (requireChat) throw new ChatPresetUnavailableError(error)
     ctx.logger.warn(
       `dsh-tui: agent preset ${requested === undefined ? '(default)' : `"${requested}"`} unavailable ` +
         `(${error instanceof Error ? error.message : String(error)}) — composing the session without a preset`,

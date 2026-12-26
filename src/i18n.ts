@@ -130,8 +130,8 @@ const dict = {
   'preset-name-standard': { zh: '标准模式', en: 'Standard' },
   'preset-desc-standard': { zh: '功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标和子代理。', en: 'Full-featured coding agent: file editing, shell, file & web search, skills, plans, goals and subagents.' },
   'preset-chat-required': {
-    zh: '此会话需要 Chat 预设。请在支持 Chat 的宿主中打开，或另开新会话。',
-    en: 'This session requires the Chat preset. Open it on a host with Chat support or start a new session.',
+    zh: 'Chat 预设不可用。请换用支持 Chat 的宿主或另开会话。',
+    en: 'Chat unavailable. Use a host with Chat or /new.',
   },
   'preset-name-chat': { zh: '对话模式', en: 'Chat' },
   'preset-desc-chat': { zh: '日常对话，可搜索和读取网页。', en: 'General conversation with web search and page fetching.' },
