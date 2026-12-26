@@ -1525,13 +1525,15 @@ export function Chat({
    *  returns to that conversation" return target), cleared on close.
    */
   const [agentViewReturnId, setAgentViewReturnId] = React.useState<string | undefined>(undefined)
+  const channelReady = channel.ready
   /** Live agent-view rows: the prompt footer's "← N agents" hint reads the
    *  needs-input count from here (cached snapshot in the channel). The
    *  `?.()` fallbacks keep pre-agent-view test stubs (channel facades in
    *  scripts/*) rendering — the real channel always provides the seams. */
   const subscribeAgentView = React.useCallback(
     (listener: () => void) => channel.subscribeAgentView?.(listener) ?? NOOP_UNSUBSCRIBE,
-    [channel],
+    // Startup replaces the placeholder's no-op subscription without replacing the channel.
+    [channel, channelReady],
   )
   const agentViewRows = React.useSyncExternalStore(
     subscribeAgentView,
@@ -1569,7 +1571,6 @@ export function Chat({
   const [settingsOpen, setSettingsOpen] = React.useState(false)
   // The held boot screens open once the session is adopted, unless the user
   // went to another screen; a failed startup never opens them.
-  const channelReady = channel.ready
   const channelStartupFailed = channel.startupFailure !== undefined
   React.useEffect(() => {
     const held = heldBootScreensRef.current
