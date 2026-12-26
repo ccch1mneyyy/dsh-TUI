@@ -139,6 +139,7 @@ While a turn is running, the `/` overlay groups commands by their impact on the 
 |---|---|
 | `Ctrl+R` (⌘R) | history search (current project only); press again or `↓` for next match; `Enter` fills the input |
 | `/` (transcript) | full-transcript search; `n` / `N` jump (only in Ctrl+O expanded state) |
+| Session manager typing | full-text search of the current workspace's history (DSH 0.4+; title/prompt/reply/thinking/tool calls & results, highlighted snippets; current workspace only) |
 
 ### 2.4 Input editing
 
@@ -210,6 +211,7 @@ Unrecognized keys are ignored, `Esc` does nothing, clear with `Ctrl+C`/`dd`.
 
 - Layout: left workspace column, right session column; ≥84 columns side-by-side, narrower hides the workspace column.
 - Switch column `←/→`; move `↑/↓`/`PgUp`/`PgDn`; **typing = live filter** (by title/dir/branch/model).
+- Full-text search (DSH 0.4+): with a registered workspace selected, a non-empty query waits ~150 ms and searches that workspace's history (title, prompt, reply, thinking, tool calls and results, as indexed by the host; current workspace only, never global). Matching rows show a field tag and highlighted snippet, and body-only matches supplement the list under the same visibility and occupancy rules. A light `Searching…` / `Indexing…` indicator appears beside the filter while the first index builds; changing the query, switching workspaces, or pressing `Esc` cancels in-flight work. Legacy hosts, non-DSH backends and unregistered groups keep local filtering.
 - Enter `Enter` (row 0 = new session in that workspace); new `Ctrl+Enter`/`Ctrl+N`; stop background session `Ctrl+X`.
 - `Ctrl+L` reload · `Enter` on the rail opens the action menu · `Esc` close hint → clear filter → leave.
 - Source tabs: when Claude Code / Codex / Grok Build / zcode have conversations on this machine, tabs appear on the right of the title row; switch with `Tab`/`Shift+Tab` or a click.

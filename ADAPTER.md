@@ -392,9 +392,23 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 - **迁移检查点前言**：`migrate/sessionize.ts` 的 `CHECKPOINT_PREAMBLE` 跟随 0.4.0
   `dsh-compaction-basic` 的 `frameSummary` 更新（标签与三段结构不变；`verify-migrate`
   继续与已装引擎源码逐字比对，兼容 0.3.0 的内联模板形态）。
+- **工作区内会话全文搜索（#2311）**：`dsh-base` 的 `session-search-sqlite` 提供可选的
+  `ctx.sessionSearch`（0.4.0+）。`channel/session-search.ts` 按形状探测
+  `ctx.get('sessionSearch')` 并校验 `capabilities().enabled === true`，不新增
+  `@deepseek-ai/*` 依赖；仅 DSH 会话在能力启用时于 `ChannelUi` 暴露
+  `sessionContentSearchAvailable` / `searchSessions`，旧 DSH 宿主与 Claude/Codex/ACP
+  保持 `undefined`。请求 scope 恒为 `{ kind: 'workspace', paths }`（空路径直接返回空
+  结果，绝不回退 global），固定检索六个语义字段；`matches` 批次流式回调、`done` 结束，
+  `SESSION_SEARCH_ABORTED` 与 `owner.signal`/调用方 signal 联动取消，
+  `SESSION_SEARCH_DISABLED` / `SESSION_SEARCH_INDEX_FAILED` 等转为受控 `error` 文本。
+  `snippet`/`highlights` 经 `channel/sanitize.ts` 的 `sanitizeHighlightedSnippet` 净化并
+  重映射偏移；会话管理界面只对已登记工作区做 150ms 防抖搜索，保留本地元数据筛选的即时
+  响应，仅正文命中的补充行只从 `visibleWorkspaceSessions` 过滤后的当前工作区列表取，
+  保持子代理/分叉祖先隐藏与跨进程占用限制；行副行渲染本地化字段标签与按 `stringWidth`
+  围绕首个高亮居中裁剪的片段。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
-  压缩阈值、PTC `scoped-repl`、`ctx.sessionSearch`、`dsh-auxiliary-model` 等宿主能力由
-  后续 PR 接入；`dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与
+  压缩阈值、PTC `scoped-repl`、`dsh-auxiliary-model` 等宿主能力由后续 PR 接入；
+  `dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与
   `vendor/sqlite-island` 的 `0.1.1-rc.2` 选择器互不冲突。
 
 ## 0.3.0-rc.5

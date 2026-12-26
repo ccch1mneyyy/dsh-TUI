@@ -391,7 +391,7 @@ brings it back.
 | --- | --- |
 | `←` `→` | Choose the column that owns the keyboard (rail / sessions), preserving the selected session in the same workspace; exactly one `❯` is on screen |
 | `↑` `↓` / `PgUp` `PgDn` / wheel | Move in the rail; move in the session list (row 0 is the new-session card) |
-| Type | Filter the selected workspace's sessions live (title, directory, branch, model) |
+| Type | Filter the selected workspace's sessions live (title, directory, branch, model); DSH 0.4+ hosts also run workspace full-text search (title, prompt, reply, thinking, tool calls/results) and show field tags + highlighted snippets on matching rows |
 | `Enter` | Sessions: enter the row under the cursor (row 0 = start a session in this workspace). Rail: open that workspace's action menu |
 | `Ctrl+Enter` | Start a session in the workspace under the cursor (either column) |
 | `Ctrl+N` | Start a session in the workspace under the cursor |
@@ -403,6 +403,14 @@ brings it back.
 Each workspace starts on its most recent visible session, or the new-session card if it has no matches. Changing columns or moving the mouse into the list preserves the current selection. Changing workspace chooses that workspace's newest session; returning chooses the newest again, without remembering past selections per workspace. Until you choose a list row, partial results, complete reads, and later refreshes keep following the newest visible session. After you select a session or the new-session card, refreshes preserve that choice.
 
 The native cursor follows the last-used region, as in the model picker: workspace navigation parks it on the workspace row, session navigation on the session row or new-session card, and typing or clicking the filter on its text caret. Row carets hide after 0.5 seconds at rest; the search caret stays visible. Animation and trail effects come from your terminal settings. Narrow layouts keep the caret on a visible target when the workspace rail is hidden. Arrow and Enter actions keep the same meaning while filtering.
+
+Workspace full-text search (DSH 0.4+ hosts):
+
+- Runs only while a **registered workspace** is selected and the query is non-empty; it waits for a ~150 ms input pause and scopes every request to that workspace's main directory (the same `cwd` rule `/resume` groups by). It never searches across workspaces or globally and adds no field-filter switch.
+- Requests title, prompt, reply, thinking, tool calls and tool results by default (which fields the host actually indexes is up to its `session-search` configuration). Matching rows swap their secondary line for a localized field tag (`[Reply]`, `[Thinking]`, `[Tool]`, …) and a highlighted, display-width-clipped snippet centred on the first match.
+- The local metadata filter stays instant; body-only matches supplement the workspace history under the same visibility rules (no subagents, fork ancestors, archived or empty sessions) and cross-process occupancy guard (a session held by another terminal stays red and cannot be entered).
+- While the first index builds, a light `Searching…` / `Indexing…` indicator appears beside the filter; an index failure shows the controlled error there while the local filter keeps working.
+- Typing a new query, switching workspace, or clearing the query with `Esc` aborts the in-flight request, and stale results never land in the new query or workspace. Unregistered "History only" groups, Claude/Codex/ACP backends, and legacy DSH hosts without `sessionSearch` keep local metadata filtering and never start a content search.
 
 The right side of the title row is the **source strip**: `DSH │ Claude Code  Codex …`.
 
