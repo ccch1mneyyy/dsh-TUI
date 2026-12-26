@@ -138,6 +138,17 @@ try {
   assert.equal(await v3Host.remove(actualCwd), true)
   assert.deepEqual(await v3Host.listRegistry(), [])
   assert.deepEqual(actualCtx.workspaceRegistry.list(), [])
+
+  // A v3 workspace can own a session whose immutable header cwd differs
+  // from its default environment. Resuming must keep that owner and must
+  // not create an empty second workspace at the header directory.
+  if (actualCtx.workspaceRegistry.environments !== undefined) {
+    const owner = await actualCtx.workspaceRegistry.create(actualRoot)
+    await owner.attachSession(actualHeader.id)
+    assert.equal(await attachSessionToWorkspace(actualCtx, actualHeader.cwd, actualHeader.id), true)
+    assert.equal(actualCtx.workspaceRegistry.resolveBySession(actualHeader.id)?.id, owner.id)
+    assert.equal(await actualCtx.workspaceRegistry.resolveByPath(actualHeader.cwd), undefined)
+  }
 } finally {
   for (const dispose of disposers.reverse()) await dispose()
   rmSync(actualRoot, { recursive: true, force: true })
