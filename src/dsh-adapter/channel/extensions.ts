@@ -76,6 +76,7 @@ import { createLiveAgentAdoption } from './session-live-adoption.js'
 import { createSessionMetadataActions } from './session-metadata.js'
 import { createSessionResumeActions } from './session-resume.js'
 import { createRewindToAction } from './session-rewind.js'
+import { createSessionContentSearch } from './session-search.js'
 import { createSessionTreeReader } from './session-tree.js'
 import { webSettingsSections } from './settings-host.js'
 import { createTreeRewindAction } from './session-tree-actions.js'
@@ -305,6 +306,15 @@ export function attachDshExtensions(
     notify,
   })
   state.buildSessionTree = createSessionTreeReader(ctx, binding, () => state.cwd, (...args) => notify(...args), owner)
+  // Workspace-scoped session content search is a 0.4.0+ optional host service:
+  // mount the capability only when `ctx.get('sessionSearch')` reports an
+  // enabled provider; legacy hosts and non-DSH backends keep it undefined and
+  // the session manager stays on its local metadata filter.
+  const sessionContentSearch = createSessionContentSearch(ctx, owner)
+  if (sessionContentSearch.available) {
+    state.sessionContentSearchAvailable = true
+    state.searchSessions = (query, onBatch, signal) => sessionContentSearch.search(query, onBatch, signal)
+  }
   // The runtime snapshot is re-read on every Chat render while /permission is
   // open, so it is memoized: the registry roster moves only with a catalog or
   // command change (revision below), the current identity only with the log

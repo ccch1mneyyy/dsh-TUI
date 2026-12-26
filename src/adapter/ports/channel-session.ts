@@ -167,6 +167,63 @@ export interface SessionSummary {
   readonly childCount: number
 }
 
+/** Semantic fields searched across a session's stored content. */
+export type SessionContentField = 'title' | 'prompt' | 'response' | 'thinking' | 'tool-call' | 'tool-result'
+
+/** Half-open UTF-16 code-unit highlight interval inside a sanitized snippet. */
+export interface SessionContentSearchHighlight {
+  readonly start: number
+  readonly end: number
+}
+
+/**
+ * One highlighted excerpt from a matched session field.
+ *
+ * `snippet` is already terminal-sanitized and `highlights` index into that
+ * sanitized text, so a renderer never has to remap raw log offsets.
+ */
+export interface SessionContentSearchMatch {
+  readonly field: SessionContentField
+  readonly snippet: string
+  readonly highlights: readonly SessionContentSearchHighlight[]
+}
+
+/** One ranked hit returned by a workspace-scoped full-text session search. */
+export interface SessionContentHit {
+  readonly sessionId: string
+  /** Latest known session title, when the provider supplied one. */
+  readonly title?: string
+  /** Canonical working directory recorded on the session header, when present. */
+  readonly cwd?: string
+  /** Session creation timestamp in Unix epoch milliseconds. */
+  readonly createdAt: number
+  readonly match: SessionContentSearchMatch
+}
+
+/**
+ * Workspace-scoped full-text search request.
+ *
+ * The port deliberately has no global scope: callers must name the workspace
+ * directories to search, so a missing workspace can never widen into a
+ * cross-workspace query.
+ */
+export interface SessionContentSearchQuery {
+  /** Search text; callers keep it non-empty after trimming. */
+  readonly query: string
+  /** Canonical absolute workspace directories whose sessions are searched. */
+  readonly workspacePaths: readonly string[]
+}
+
+/** Controlled outcome of one workspace-scoped full-text search stream. */
+export interface SessionContentSearchResult {
+  /** Whether the provider's index covered the whole stored history. */
+  readonly complete: boolean
+  /** Whether additional sessions existed beyond the provider's result cap. */
+  readonly hasMore: boolean
+  /** Localized failure text when the host could not run or finish the search. */
+  readonly error?: string
+}
+
 /**
  * What the TUI knows about a persisted session before opening it.
  *

@@ -121,6 +121,10 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
     })
   }
   for (const key of Object.keys(CHANNEL_UI_EFFECTS) as (keyof typeof CHANNEL_UI_EFFECTS)[]) {
+    // `searchSessions` is an optional capability: a backend without session
+    // content search (legacy DSH hosts, Claude/Codex/ACP) exposes no method
+    // rather than a wrapper that throws when called.
+    if (key === 'searchSessions' && typeof channel[key] !== 'function') continue
     view[key] = (...args: unknown[]) => {
       // Shadow probes may read the already-observed catalog/tier table, but
       // must not warm service caches or emit query-error notifications.
@@ -143,7 +147,9 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
       // Host Port subscribe capabilities, whose shadow policy is unchanged.
       const observation = key === 'subscribe' || key === 'subscribeAgentView' || key === 'subscribeSettingsSections' || key === 'subscribePluginBundles'
       check(observation ? 'read-only' : CHANNEL_UI_EFFECTS[key])
-      const result = Reflect.apply(channel[key], channel, args)
+      const method = channel[key]
+      if (typeof method !== 'function') throw new Error(`dsh-tui: missing Channel handle method ${key}`)
+      const result = Reflect.apply(method, channel, args)
       if (key === 'notify') {
         const timeout = (args[1] as { timeoutMs?: number } | undefined)?.timeoutMs ?? 4000
         let timer: ReturnType<typeof setTimeout> | undefined

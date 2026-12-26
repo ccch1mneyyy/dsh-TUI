@@ -8,6 +8,7 @@
  */
 
 import type { SessionSummary } from '../../dsh-adapter/sessions/index.js'
+import type { SessionContentSearchMatch } from '../../adapter/ports/channel-session.js'
 import type { TuiWorkspaceEntry } from '../../workspaces.js'
 import wrapAnsi from 'wrap-ansi'
 import { normalizeWorkspaceCwd } from '../../sessions/view.js'
@@ -31,6 +32,12 @@ export const RAIL_WIDTH_MIN = 24
 export const RAIL_WIDTH_MAX = 38
 /** Two lines per session row (title + facts), plus the filter and notice rows. */
 export const SESSION_ROW_LINES = 2
+/**
+ * Debounce before a typed query reaches the host session-content index: local
+ * metadata filtering already repaints on the keystroke, so waiting briefly
+ * coalesces a burst without making the list feel lagged.
+ */
+export const CONTENT_SEARCH_DEBOUNCE_MS = 150
 /** Chrome the right pane spends on banner, filter, new-session card, notice and hints. */
 export const SESSION_PANE_CHROME_ROWS = 8
 /**
@@ -96,6 +103,15 @@ export interface SupervisorLiveState {
  * still resumable, so "no registration" must not read as "no history".
  */
 export type RailEntry = TuiWorkspaceEntry & { readonly from: 'registry' | 'unregistered' }
+
+/**
+ * One session row in the supervisor list: the listing summary plus the
+ * workspace content-search match attached when the active query found this
+ * session in stored content. The row keeps the same two-line height either way.
+ */
+export type SupervisorSessionRow = SessionSummary & {
+  readonly match?: SessionContentSearchMatch
+}
 
 /** Synthetic id/path for the fallback group; never persisted. */
 export const UNREGISTERED_RAIL_ID = 'rail:unregistered'

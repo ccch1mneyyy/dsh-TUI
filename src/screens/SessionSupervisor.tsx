@@ -101,6 +101,13 @@ export function SessionSupervisor({
   const { columns, rows } = useTerminalSize()
   const inset = React.useContext(PageInsetContext)
   const isTerminalFocused = useTerminalFocus()
+  /**
+   * The source tab: this screen's own sessions ({@link DSH_TAB}) or another
+   * coding agent's, by agent id. Every open starts on DSH — the screen is
+   * where you manage your sessions first, and a foreign tab is a place you
+   * visit.
+   */
+  const [tab, setTab] = useState<string>(DSH_TAB)
 
   const {
     dshBackend,
@@ -119,6 +126,9 @@ export function SessionSupervisor({
     setNotice,
     query,
     setQuery,
+    contentSearchPhase,
+    contentSearchError,
+    cancelContentSearch,
     holderOf,
     listedSessions,
     railEntries,
@@ -164,17 +174,13 @@ export function SessionSupervisor({
     moveRail,
     moveSession,
     focusedSession,
-  } = useSessionSupervisor({ channel, home, onOpenSession, onNewSession, onStopSession, liveStateOf, columns, rows })
+  } = useSessionSupervisor({
+    channel, home, onOpenSession, onNewSession, onStopSession, liveStateOf, columns, rows,
+    contentSearchEnabled: tab === DSH_TAB,
+  })
   const menuEntry = menu === undefined ? undefined : railEntries.find(entry => samePath(entry.path, menu.path))
   const menuActions = menuEntry === undefined ? [] : menuActionsFor(menuEntry)
 
-  /**
-   * The source tab: this screen's own sessions ({@link DSH_TAB}) or another
-   * coding agent's, by agent id. Every open starts on DSH — the screen is
-   * where you manage your sessions first, and a foreign tab is a place you
-   * visit.
-   */
-  const [tab, setTab] = useState<string>(DSH_TAB)
   /** The `+N` dropdown of folded tabs, anchored where it was clicked. */
   const [tabMenu, setTabMenu] = useState<{ col: number; row: number; item: number } | undefined>(undefined)
   // Like ModelPicker, the native caret follows the region last touched.
@@ -359,6 +365,7 @@ export function SessionSupervisor({
       }
       if (queryRef.current.length > 0) {
         setFilterFocused(true)
+        cancelContentSearch()
         setQuery('')
         return
       }
@@ -557,6 +564,19 @@ export function SessionSupervisor({
   /** Content-local anchor for a keyboard-opened menu (screen coords minus inset). */
   const keyboardMenuAnchor = { col: inset.x + 2, row: inset.y + 3 }
   const filtered = query.trim().length > 0
+  const searchStatus = contentSearchPhase === 'searching'
+    ? t('session-search-searching')
+    : contentSearchPhase === 'indexing'
+      ? t('session-search-indexing')
+      : contentSearchPhase === 'error'
+        ? (contentSearchError !== undefined && contentSearchError !== '' ? contentSearchError : t('session-search-failed-generic'))
+        : undefined
+  const searchRowWidth = Math.max(8, sessionWidth - 2)
+  const searchStatusWidth = searchStatus === undefined
+    ? 0
+    : Math.min(stringWidth(searchStatus), Math.max(0, searchRowWidth - 9))
+  const showSearchStatus = searchStatus !== undefined && searchStatusWidth >= 2
+  const searchBoxWidth = Math.max(8, searchRowWidth - (showSearchStatus ? searchStatusWidth + 1 : 0))
 
   // Keep the selected directory in one place for DSH and external sources.
   // Wrap instead of animating a marquee; unusually long paths remain in the tooltip.
@@ -734,7 +754,7 @@ export function SessionSupervisor({
               </Text>
             </Box>
           </Box>
-          <Box height={1} flexShrink={0} paddingX={1} onClick={event => {
+          <Box height={1} flexShrink={0} paddingX={1} flexDirection="row" onClick={event => {
             event.stopImmediatePropagation()
             activateList()
             setFilterFocused(true)
@@ -751,8 +771,18 @@ export function SessionSupervisor({
               placeholder={truncateWidth(t('supervisor-filter-placeholder'), Math.max(8, sessionWidth - 6))}
               prefix="/"
               borderless
-              width={Math.max(8, sessionWidth - 2)}
+              width={searchBoxWidth}
             />
+            {showSearchStatus && (
+              <Box flexShrink={1} overflow="hidden" marginLeft={1}>
+                <Text
+                  color={contentSearchPhase === 'error' ? 'error' : 'subtle'}
+                  dimColor={contentSearchPhase !== 'error'}
+                >
+                  {truncateWidth(searchStatus!, searchStatusWidth)}
+                </Text>
+              </Box>
+            )}
           </Box>
           {/* Start a session in the workspace this pane is showing.
               It lives HERE — first thing under the filter, one session card
@@ -811,6 +841,7 @@ export function SessionSupervisor({
                   liveStatus={state?.live === true ? state.status : undefined}
                   current={state?.current === true}
                   occupiedPid={holder}
+                  match={session.match}
                   onClick={(event): void => {
                     event.stopImmediatePropagation()
                     setFocusSessionId(session.id)

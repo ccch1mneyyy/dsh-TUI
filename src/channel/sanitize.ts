@@ -155,3 +155,125 @@ export function cleanStatusFieldText(value: unknown, maxCells: number): string {
  *  and single-line transcript notices are render-path data too: same
  *  sanitization, toast-width cap. */
 export const NOTICE_CELLS = 200
+
+/** One highlight interval over a sanitized snippet. */
+export interface SanitizedSnippetHighlight {
+  readonly start: number
+  readonly end: number
+}
+
+/** Terminal-safe single-line snippet with highlight offsets remapped onto it. */
+export interface SanitizedSnippet {
+  readonly text: string
+  readonly highlights: readonly SanitizedSnippetHighlight[]
+}
+
+/**
+ * Complete ANSI OSC / CSI sequences and invisible bidi controls that a search
+ * snippet must never paint: they are removed (not replaced by spaces) so a
+ * highlight spanning one keeps pointing at the visible text beside it.
+ */
+const SNIPPET_REMOVED_RE = /\u001B\][^\u0007]*(?:\u0007|\u001B\\)|\u001B\[[0-?]*[ -/]*[@-~]|[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/gu
+// eslint-disable-next-line no-control-regex -- deliberate: sanitize untrusted render-path text
+const SNIPPET_SPACE_RE = /[\s\x00-\x1f\x7f-\x9f]/u
+
+/**
+ * Sanitize an untrusted search snippet for single-line terminal rendering and
+ * remap its highlight ranges onto the sanitized output.
+ *
+ * Mirrors {@link cleanRenderText}: complete ANSI/OSC sequences are stripped,
+ * C0/C1 controls and any whitespace collapse to single spaces, leading and
+ * trailing spaces are trimmed, and bidi/invisible controls are removed. The
+ * returned intervals are non-overlapping ascending UTF-16 offsets into the
+ * returned text, so a renderer can colour the matched span without ever
+ * slicing the raw log text. Ranges that lose all visible text drop out.
+ *
+ * @param raw - Untrusted snippet from a session search provider.
+ * @param highlights - Provider highlight ranges over `raw`.
+ * @returns Sanitized single-line text plus remapped highlight ranges.
+ */
+export function sanitizeHighlightedSnippet(
+  raw: string,
+  highlights: readonly { readonly start: number; readonly end: number }[],
+): SanitizedSnippet {
+  const source = typeof raw === 'string' ? raw : ''
+  const skipRanges: { readonly start: number; readonly end: number }[] = []
+  for (const match of source.matchAll(SNIPPET_REMOVED_RE)) {
+    const start = match.index
+    if (start === undefined || match[0].length === 0) continue
+    skipRanges.push({ start, end: start + match[0].length })
+  }
+
+  // boundary[i] is the UTF-16 offset in the sanitized output that raw offset
+  // `i` maps to. Boundaries inside a removed sequence collapse to one spot;
+  // a surrogate pair is copied whole and both of its boundaries land after it,
+  // so a raw interval can never split a scalar value or grapheme boundary.
+  const boundary = new Array<number>(source.length + 1)
+  boundary[0] = 0
+  let out = ''
+  let i = 0
+  let skipIndex = 0
+  while (i < source.length) {
+    const skip = skipRanges[skipIndex]
+    if (skip !== undefined && skip.start === i) {
+      for (let at = i; at < skip.end; at++) boundary[at] = out.length
+      boundary[skip.end] = out.length
+      i = skip.end
+      skipIndex += 1
+      continue
+    }
+    if (skip !== undefined && skip.end <= i) {
+      skipIndex += 1
+      continue
+    }
+    const unit = source.charCodeAt(i)
+    let step = 1
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < source.length) {
+      const next = source.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) step = 2
+    }
+    const chunk = source.slice(i, i + step)
+    boundary[i] = out.length
+    if (SNIPPET_SPACE_RE.test(chunk)) {
+      if (out.length > 0 && out.charCodeAt(out.length - 1) !== 0x20) out += ' '
+    } else {
+      out += chunk
+    }
+    for (let at = i; at < i + step; at++) boundary[at + 1] = out.length
+    i += step
+  }
+
+  const trimmed = out.trim()
+  const maxOffset = trimmed.length
+  const mapped = (offset: number | undefined): number => {
+    if (offset === undefined) return 0
+    if (offset <= 0) return 0
+    if (offset >= maxOffset) return maxOffset
+    return offset
+  }
+
+  const ranges: SanitizedSnippetHighlight[] = []
+  for (const highlight of highlights ?? []) {
+    if (highlight === null || typeof highlight !== 'object') continue
+    const rawStart = Number(highlight.start)
+    const rawEnd = Number(highlight.end)
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue
+    const startUnit = Math.max(0, Math.min(source.length, Math.trunc(rawStart)))
+    const endUnit = Math.max(startUnit, Math.min(source.length, Math.trunc(rawEnd)))
+    if (endUnit <= startUnit) continue
+    const start = mapped(boundary[startUnit])
+    const end = mapped(boundary[endUnit])
+    if (end > start) ranges.push({ start, end })
+  }
+  ranges.sort((left, right) => left.start - right.start || left.end - right.end)
+  const merged: SanitizedSnippetHighlight[] = []
+  for (const range of ranges) {
+    const last = merged[merged.length - 1]
+    if (last !== undefined && range.start <= last.end) {
+      if (range.end > last.end) merged[merged.length - 1] = { start: last.start, end: range.end }
+    } else {
+      merged.push(range)
+    }
+  }
+  return { text: trimmed, highlights: merged }
+}
