@@ -176,7 +176,7 @@ importers:
         version: 0.3.3
       marked:
         specifier: ^18.0.7
-        version: 18.4.2
+        version: 18.4.4
       react:
         specifier: ^19.2.0
         version: 19.3.1
@@ -4416,8 +4416,8 @@ packages:
     resolution: {integrity: sha512-U4N8FgzmWxc8k1VH8Kr6lQg18U7Fjvby6wXHVRX/ZZ7IwWbRMgrRbP0Wrb5q5NVinryp4SQampHKdvtecItxUg==}
     engines: {node: 20 || >=22}
 
-  marked@18.4.2:
-    resolution: {integrity: sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==}
+  marked@18.4.4:
+    resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -9319,7 +9319,7 @@ snapshots:
 
   lru-cache@11.5.3: {}
 
-  marked@18.4.2: {}
+  marked@18.4.4: {}
 
   math-intrinsics@1.1.0: {}
 
