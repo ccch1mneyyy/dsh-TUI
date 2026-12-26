@@ -149,7 +149,11 @@ export function createCoreChannel(
   let extension: ChannelExtension = {}
   let started = false
   /** One hook may extend the core during the first adoption; extend throws otherwise. */
-  let adoptHook: ((session: AgentSession) => void) | undefined
+  let adoptHook: {
+    attach(session: AgentSession): void
+    approvalStore?: Parameters<ChannelState['bindApprovalStore']>[0]
+    questionStore?: Parameters<ChannelState['bindQuestionStore']>[0]
+  } | undefined
   let adoptPrepareHook: ((session: AgentSession) => Promise<void>) | undefined
   let adoptWindow = false
 
@@ -1142,6 +1146,9 @@ export function createCoreChannel(
   /** The actions the core serves itself (read at install time: the
    *  completion catalog is the extension's). */
   const coreDelegates = (): Partial<ChannelActionDelegates> => ({
+    // The host binds these once, while the placeholder still has no roster.
+    bindApprovalStore: store => { if (adoptHook !== undefined) adoptHook.approvalStore = store },
+    bindQuestionStore: store => { if (adoptHook !== undefined) adoptHook.questionStore = store },
     commandCompletions: files.commandCompletions(extension.completions ?? NO_COMPLETION_CATALOG),
     runLocalCommand: local.runLocalCommand,
     loadOlder: local.loadOlder,
@@ -1216,12 +1223,14 @@ export function createCoreChannel(
     const before = extension
     adoptWindow = true
     try {
-      hook(candidate)
+      hook.attach(candidate)
     } finally {
       adoptWindow = false
     }
     if (extension === before) return
     installActions(true)
+    if (hook.approvalStore !== undefined) state.bindApprovalStore(hook.approvalStore)
+    if (hook.questionStore !== undefined) state.bindQuestionStore(hook.questionStore)
     if (extension.start !== before.start) {
       extension.start?.before?.()
       extension.start?.after?.()
@@ -1268,7 +1277,8 @@ export function createCoreChannel(
     ): void {
       if (started) throw new Error('dsh-tui: Channel adoption extensions must register before the channel starts')
       if (adoptHook !== undefined) throw new Error('dsh-tui: Channel adoption extension already registered')
-      adoptHook = hook
+      adoptHook = { attach: hook }
+      owner.own(() => { adoptHook = undefined })
       adoptPrepareHook = prepare
     },
     /** Install the actions, start the runtime, bind the session. */
