@@ -216,6 +216,11 @@ for (const [name, result] of runs) {
   check('interrupt(): error_during_execution + aborted_streaming is aborted, not an error', of(cancel.events, 'turn.end')[0]?.reason.kind === 'aborted')
   check('interrupt(): [ede_diagnostic] is never shown', !cancel.harness.state.rows.some(row => row.text.includes('ede_diagnostic')) && !cancel.harness.notices.some(text => text.includes('ede_diagnostic')))
   check('interrupt(): "[Request interrupted by user]" is not a user bubble', !cancel.harness.state.rows.some(row => row.kind === 'user' && row.text.startsWith('[Request interrupted')))
+  const conversationEnded = createClaudeTranslator({ cwd: '/fixture/project', userRows: 'lifecycle' })
+  conversationEnded.registerInput('ended', 'finish', 'turn')
+  conversationEnded.translate({ type: 'command_lifecycle', command_uuid: 'ended', state: 'started' })
+  const endedEvents = conversationEnded.translate({ type: 'result', subtype: 'success', is_error: false, result: 'done', terminal_reason: 'conversation_ended' })
+  check('conversation_ended: a success result closes the turn as completed', of(endedEvents, 'turn.end')[0]?.reason.kind === 'completed', endedEvents)
 }
 
 // ── fold-in / compaction / permissions / background ───────────────────

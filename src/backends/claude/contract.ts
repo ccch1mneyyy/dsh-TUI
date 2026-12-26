@@ -22,7 +22,7 @@ export function claudeResumeCommand(sessionId: string): string {
 
 /** The exact `@anthropic-ai/claude-agent-sdk` version this backend is
  *  validated against (mirrors the package.json pin). */
-export const VALIDATED_SDK_VERSION = '0.3.346'
+export const VALIDATED_SDK_VERSION = '0.3.354'
 
 /** What the picker's install wizard adds, at that pin. Lives here rather than
  *  in install.ts because the backend's manifest declares it, and a manifest may
@@ -31,7 +31,7 @@ export const CLAUDE_SDK_SPECIFIER = `@anthropic-ai/claude-agent-sdk@${VALIDATED_
 
 /** CLI versions validated with {@link VALIDATED_SDK_VERSION} (the SDK's own
  *  `manifest.json` parity version). */
-export const VALIDATED_CLI_VERSIONS: readonly string[] = ['2.1.346']
+export const VALIDATED_CLI_VERSIONS: readonly string[] = ['2.1.354']
 
 /** Init capabilities this backend relies on when present (feature-detected,
  *  never version-sniffed). */
