@@ -30,6 +30,8 @@ The prerequisites below apply to command-line installation. The EXE includes its
   route with `/auth login deepseek-account`. Other supported accounts use
   `/provider` or `/auth`. Set `DEEPSEEK_BASE_URL` for a compatible custom endpoint.
 
+> **Before upgrading to DSH `0.4.0-rc.1`**, back up `<DSH_HOME>/storages/workspace.json` and `schedule.json` and upgrade all processes sharing that directory together. The first launch migrates both files to v3. DSH 0.3 cannot read them after migration. Starting with TUI 0.22, `/update` asks before upgrading the engine across this boundary. Older updaters cannot show this prompt.
+
 macOS/Linux:
 
 ```sh

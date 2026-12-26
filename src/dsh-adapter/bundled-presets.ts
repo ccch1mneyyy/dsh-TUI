@@ -7,7 +7,7 @@ import { parse } from 'yaml'
 import { PRESET_PATCH_MODULE } from '../preset-patch.js'
 
 /** Upstream presets copied into the roster by id. */
-const UPSTREAM_PRESET_IDS: readonly string[] = ['standard', 'ptc', 'minimal', 'cordis']
+const UPSTREAM_PRESET_IDS: readonly string[] = ['standard', 'chat', 'ptc', 'minimal', 'cordis']
 const CORDIS_ORIGINAL = Symbol.for('cordis.original')
 
 interface DeclarativePresets {
@@ -166,7 +166,20 @@ export async function registerBundledPresets(ctx: Context, options?: RegisterBun
     return await declarativePresets(owner)!.register(patchDefinition(ctx, readPresetPatch(path), patches.get(id)))
   }
 
-  const allIds = UPSTREAM_PRESET_IDS.filter(id => !declared.has(id))
+  const allIds = UPSTREAM_PRESET_IDS.filter(id => {
+    if (declared.has(id)) return false
+    if (id !== 'chat') return true
+    // Older bundles lack Chat's file or its export. Probe before selecting
+    // a startup priority, but never swallow errors reading a present patch.
+    try {
+      require.resolve('@deepseek-ai/dsh-web-app/presets/chat.patch.yml')
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'MODULE_NOT_FOUND' || code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') return false
+      throw error
+    }
+  })
 
   if (options?.deferRest !== true) {
     for (const id of allIds) {
@@ -224,7 +237,7 @@ export async function registerBundledPresets(ctx: Context, options?: RegisterBun
   // A typo in `preset` would otherwise be a silent no-op (row ids warn inside
   // patchDefinition). Profile-declared presets are the profile's own seats.
   for (const preset of patches.keys()) {
-    if (UPSTREAM_PRESET_IDS.includes(preset) || declared.has(preset)) continue
+    if (allIds.includes(preset) || declared.has(preset)) continue
     ctx.logger.warn(`dsh-tui: preset-patch row names a preset dsh-tui does not register: "${preset}"`)
   }
   return true

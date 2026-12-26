@@ -226,7 +226,7 @@ try {
     check('priority bundled-preset mount returns once priority preset is ready',
       registered === true && completed.length === 1 && completed[0] === 'standard', { started, completed })
     check('non-priority presets launch in parallel in the background',
-      started.length === 4 && started[0] === 'standard', started)
+      started.length === 5 && started[0] === 'standard' && started.includes('chat'), started)
 
     // Waiting on priority id resolves immediately even while gate is closed!
     let priorityReadyImmediate = false
@@ -241,11 +241,11 @@ try {
     gate.resolve()
     await ptcWait
     check('awaitBundledPresetsReady resolves once background presets finish',
-      ptcSettled && completed.length === 4, { ptcSettled, completed })
+      ptcSettled && completed.length === started.length, { ptcSettled, completed })
 
     for (const dispose of effects) await dispose()
     check('teardown disposes both priority and background-registered presets',
-      disposed.length === 4 && new Set(disposed).size === 4, disposed)
+      disposed.length === started.length && new Set(disposed).size === started.length, disposed)
   }
 
   // ── 4. findHostDsh warm cache + invalidation (S2-3) ────────────────────

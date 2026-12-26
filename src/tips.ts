@@ -357,8 +357,8 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'cmd-preset',
     group: 'commands',
-    zh: '/preset 切换内核 Agent 预设（standard/ptc 等）',
-    en: '/preset switches the kernel agent preset: standard/ptc/minimal/cordis',
+    zh: '/preset 切换内核 Agent 预设（standard/chat/ptc 等）',
+    en: '/preset switches the kernel agent preset: standard/chat/ptc/minimal/cordis',
   },
   {
     id: 'cmd-settings',
@@ -861,8 +861,8 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'pit-minimal',
     group: 'pitfalls',
-    zh: '内核「极简模式」预设不压缩、不剪枝：长会话可能撞上限，/compact 与问卷也不可用（与「极简界面」无关）',
-    en: 'Minimal preset: no compaction or pruning — long sessions can hit the limit (not the Minimal UI)',
+    zh: '内核「极简模式」预设不提供问卷。DSH 0.4 支持 /compact 压缩上下文。「极简界面」只改显示',
+    en: 'DSH 0.4 Minimal supports /compact but omits questionnaires. Minimal UI only changes the display',
   },
   {
     id: 'pit-mouse-mode',

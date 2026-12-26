@@ -202,13 +202,10 @@ export async function resolvePersistedRoute(ctx: Context, sessionId: SessionId):
  * Whether the host-layer `ask_user_question` tool must stay invisible to one
  * preset's model-facing catalog.
  *
- * The official Minimal preset is a single-persistent-shell trajectory
- * (`@deepseek-ai/dsh-web-app/presets/minimal.patch.yml`: `persona` +
- * `persistent-shell`, i.e. bash on POSIX / pwsh on Windows — `str_replace_editor`
- * has been opt-in since 0.1.3-alpha.2), while the TUI mounts
- * ask_user_question at the HOST layer so every other preset (including user
- * presets) can use its questionnaire UI; that host-layer tool otherwise merges
- * into Minimal's scoped catalog as an extra tool.
+ * The official Minimal preset includes a persistent shell and, on
+ * 0.4, image reading. Neither version declares ask_user_question. The TUI
+ * mounts it on the host for other presets, so Minimal explicitly denies it.
+ * Chat's own native root already filters inherited tools by allowlist.
  *
  * The recorded preset id is the only signal available at the assembly
  * boundary: the composition exposes no per-tool manifest, and a host tool's
@@ -225,9 +222,9 @@ export function presetHidesHostAskTool(presetId: string | undefined): boolean {
 }
 
 /**
- * Keep the official Minimal preset's model-facing catalog minimal: it declares
- * exactly one persistent shell tool, and host-layer contributors the person
- * switched on elsewhere must not become extra ones.
+ * Prevent host-layer contributors from adding tools or instructions to the
+ * official Minimal catalog. Chat also needs the section filter when its
+ * native root excludes session search.
  *
  * The carve-outs live in two places since 0.2.2 split the prompt assembly
  * from the tool declarations: this section filter, and `presetToolDeny`
@@ -237,7 +234,7 @@ export function presetHidesHostAskTool(presetId: string | undefined): boolean {
  * - `@deepseek-ai/dsh-experimental-session-search`, which registers five
  *   read-only tools AND a usage-guidance section. The upstream bundle promises
  *   "every preset including minimal"; this app intentionally deviates, because
- *   Minimal's published promise is one persistent shell and a TUI process runs
+ *   Minimal has a limited catalog and a TUI process runs
  *   sessions under several presets at once — hence a per-agent scope
  *   restriction rather than a global registry decision that would leak;
  * - `@deepseek-ai/dsh-experimental-tool-worktree`'s `create_worktree` (one
@@ -250,10 +247,11 @@ export function presetHidesHostAskTool(presetId: string | undefined): boolean {
  *
  * @param assembly - Prompt presentation for one model request.
  * @param presetId - Preset recorded for the requesting session.
+ * @param hideSessionSearch - Whether the root itself excludes session search.
  * @returns The original presentation when nothing is carved out, else the filtered copy.
  */
-export function filterMinimalPresetSections<T extends { readonly sections: readonly { readonly name: string }[] }>(assembly: T, presetId: string | undefined): T {
-  if (!isMinimalPreset(presetId)) return assembly
+export function filterMinimalPresetSections<T extends { readonly sections: readonly { readonly name: string }[] }>(assembly: T, presetId: string | undefined, hideSessionSearch = false): T {
+  if (!isMinimalPreset(presetId) && !hideSessionSearch) return assembly
   const sections = assembly.sections.filter(section => section.name !== SESSION_SEARCH_SECTION)
   if (sections.length === assembly.sections.length) return assembly
   return { ...assembly, sections }
@@ -267,8 +265,8 @@ export function filterMinimalPresetSections<T extends { readonly sections: reado
 export function filterMinimalPresetTools<T extends {
   readonly sections: readonly { readonly name: string }[]
   readonly tools?: readonly { readonly name: string }[]
-}>(assembly: T, presetId: string | undefined): T {
-  const presentation = filterMinimalPresetSections(assembly, presetId)
+}>(assembly: T, presetId: string | undefined, hideSessionSearch = false): T {
+  const presentation = filterMinimalPresetSections(assembly, presetId, hideSessionSearch)
   if (presentation.tools === undefined) return presentation
   const deny = new Set(presetToolDeny(presetId))
   const tools = presentation.tools.filter(tool => !deny.has(tool.name))

@@ -231,9 +231,10 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 
 | ID | 名称 | 能力 |
 | --- | --- | --- |
-| `standard` | 标准模式（默认） | 编辑、Shell、检索、Skills、计划、Goals、子代理与工作流 |
+| `standard` | 标准模式（默认） | 编辑、Shell、检索、Skills、计划、Goals 与子代理 |
 | `ptc`（0.1.2）/ `code`（旧 0.1.1） | PTC 模式 | 标准能力，加 PTC SDK 呈现工具，可用 TypeScript 组合多步操作；两个名字可跨版本兼容解析 |
-| `minimal` | 极简模式 | 内核 Agent 预设：只暴露一个持久 shell 工具（POSIX 为 bash，Windows 为 pwsh），不带 compaction、计划模式与运行时上下文。`str_replace_editor` 自 0.1.3-alpha.2 起是 opt-in，该预设不含它。代价也如实说：没有压缩、也不剪枝工具结果（长会话可能撞上下文上限，超长工具输出整段留在上下文里），`/compact` 与问卷在该预设下不可用——Help 与 `/` 补全标注「不可用」，进入/恢复该预设时提示一次 |
+| `chat` | 对话模式（DSH 0.4） | 日常对话、网页搜索与抓取、上下文压缩，不提供问卷 |
+| `minimal` | 极简模式 | 持久 Shell，DSH 0.4 增加 `read_image` 和 `/compact`，无计划模式与问卷 |
 | `cordis` | 创造模式 | 标准能力，加运行时检查与插件实验工具 |
 
 > ⚠️ 别把这里的「极简模式」和 `/settings → 外观与布局 → 极简界面`（Minimal UI，配置键 `dsh-tui.minimal`）搞混：
@@ -247,7 +248,7 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - `/preset <id>` 直接选择；`/preset status` 查看当前状态。
 - 选择器显示的名称与描述取自 registry 声明（旧版取自 `preset.yml`）。
 - 界面语言为 `en`（`/lang en`）时，内置 preset 显示本地化的英文名称与描述。
-- 内置 preset：`standard` / `minimal` / `ptc`（旧版 `code`）/ `cordis`；自定义 preset
+- 内置 preset：`standard` / `chat` (DSH 0.4) / `minimal` / `ptc`（旧版 `code`）/ `cordis`；自定义 preset
   原样显示。
 - 0.22.0 移除的旧内置 preset 不再随包提供：旧偏好、`DSH_TUI_PRESET` 与旧会话日志里
   的对应 id 按迁移表回落到替代预设，每进程提示一次，偏好写回新值，会话日志本身

@@ -35,6 +35,7 @@ import { detachHandoffStdin } from './ink/stdin-handoff.js'
 import { runInstallerProcess } from './updateProcess.js'
 import { UPSTREAM_HOST_PACKAGE, UPSTREAM_HOST_PEER_PACKAGE, installedKernelPackageDir, installedKernelVersion, upstreamHostNodeRange } from './dsh-adapter/contract.js'
 import { DSH_PM_ENV, PNPM_RELEASE_AGE_ENV, detectHostInstall, hostCompatibility, hostManualCommands, hostSatisfiesLine, parseHostLineRange, planHostStep, shellEnvPrefix, type HostInstall, type HostStep } from './updateHost.js'
+import type { QuestionStoreLike } from './channel/questions.js'
 import { t } from './i18n.js'
 
 // Re-exported for scripts/verify-update.mjs and the bin launcher, which reads
@@ -3035,6 +3036,36 @@ export function updatePlanLayers(plan: UpdatePlan): string[] {
   return layers
 }
 
+/** Starting the first 0.4 engine migrates the shared workspace and schedule stores to v3. */
+export function updateStorageMigrationWarning(plan: UpdatePlan): string | undefined {
+  const { host } = plan
+  const cutover = '0.4.0-rc.1'
+  if (plan.blocked || host.kind !== 'install' || host.from === undefined
+      || !lt(host.from, cutover) || !gte(host.to, cutover)) return undefined
+  return t('update-storage-migration', { target: host.to })
+}
+
+/** Keep the interactive TUI alive until the user explicitly accepts the storage migration. */
+export async function confirmUpdateStorageMigration(plan: UpdatePlan, store: QuestionStoreLike): Promise<boolean> {
+  const warning = updateStorageMigrationWarning(plan)
+  if (warning === undefined) return true
+  const proceed = t('update-storage-proceed')
+  const cancel = t('update-storage-cancel')
+  try {
+    const { answers } = await store.ask({ questions: [{
+      id: 'update-storage-migration',
+      question: warning,
+      options: [{ label: cancel }, { label: proceed }],
+      defaultSelected: [cancel],
+      hideCustomInput: true,
+    }] })
+    return answers[0]?.selected[0] === proceed
+  } catch {
+    // Escape and teardown reject the local question. Neither authorizes an update.
+    return false
+  }
+}
+
 /** The installed set, for the "already aligned" notice. */
 export function updatePlanSuite(plan: UpdatePlan): string {
   const tui = plan.tui.kind === 'latest' ? plan.tui.current : installedTuiVersion()
@@ -4393,6 +4424,8 @@ export async function cliUpdate(profile: string): Promise<number> {
   } else if (plan.tui.kind === 'unknown') {
     process.stdout.write('dsh-tui: version check failed (offline or unreadable install) — falling back to `--latest`.\n')
   }
+  const warning = updateStorageMigrationWarning(plan)
+  if (warning !== undefined) process.stderr.write(`dsh-tui: ${warning}\n`)
   const layers = updatePlanLayers(plan)
   if (layers.length > 0) process.stdout.write(`${t('update-cli-starting', { layers: layers.join(' · ') })}\n`)
 

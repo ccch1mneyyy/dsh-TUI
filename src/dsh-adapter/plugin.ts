@@ -80,7 +80,7 @@ import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit 
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
-import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
 import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
 import {
@@ -106,6 +106,7 @@ import { createTeamRosterStore } from './team-roster.js'
 import { createTimelineStore } from './timeline.js'
 import { createExecutionHostStore } from './execution-host.js'
 import { createTeamCommandEntry, filterTeamReplacedTools } from './team-mode.js'
+import { toolOffered } from './tool-scope.js'
 import { getHostToastStore, type TuiToastRuntime } from './toast.js'
 import { getHostShortcuts, type TuiShortcutRuntime } from './shortcuts.js'
 import { getHostMentions, type TuiMentionRuntime } from './mention-providers.js'
@@ -1349,8 +1350,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     const userQuestions = dshCtx.get('userQuestions') ?? new UserQuestionService(dshCtx)
     dshCtx.plugin(toolAskUser)
     // The host-level tool mount above is intentional for the TUI and for user
-    // presets, but the official Minimal preset is a single-tool trajectory (one
-    // persistent shell: bash on POSIX, pwsh on Windows). Filter only that preset
+    // presets, but the official Minimal preset excludes questionnaires.
+    // Filter that preset's host-layer additions
     // (and its create_worktree carve-out, presets.ts) at the final assembly
     // boundary. Reading the session on every assembly also
     // makes blank-session /preset switches and resumed sessions behave correctly.
@@ -1364,7 +1365,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     dshCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembled = await next()
       const presetId = context.agent === undefined ? undefined : runningPresetOf(context.agent.session)
-      return filterMinimalPresetTools(filterTeamReplacedTools(assembled), presetId)
+      // Chat's native allowlist hides session search, while a host-mounted
+      // bundle still contributes its guidance. Honor custom roots that allow it.
+      const hideSessionSearch = presetId === 'chat' && !toolOffered(dshCtx.get('tools'), 'session_search', context.agent)
+      return filterMinimalPresetTools(filterTeamReplacedTools(assembled), presetId, hideSessionSearch)
     })
     // `/debug-prompt` snapshots the final provider-neutral request at the
     // llm/stream boundary, after every prompt and tool contributor has run.
@@ -3164,6 +3168,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   let instance: Awaited<ReturnType<typeof render>> | undefined
   let exited = false
   let updateRequested = false
+  let updateChecking = false
   /** The preflight plan for /update (TUI + engine + launcher, #1844). */
   let updatePlan: UpdatePlan | undefined
   // `/restart` flag: same exit funnel as `/update` minus the pnpm step —
@@ -3631,12 +3636,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // `/update` to act on; source checkouts and `--config` overlays get the
     // unavailable notice instead.
     onUpdate: profile === undefined ? undefined : () => {
-      if (exited || updateRequested) return
+      if (exited || updateRequested || updateChecking) return
+      updateChecking = true
       // Resolve the WHOLE set before tearing the TUI down (#1844): the TUI
       // target, the engine version its peer range validates, and whether the
       // global launcher lags. An already-current TUI does NOT end the check —
       // the engine and launcher layers may still have work to do.
-      void resolveUpdatePlan().then((plan) => {
+      void resolveUpdatePlan().then(async (plan) => {
         if (exited || updateRequested) return
         const state = updatePlanState(plan)
         if (state === 'blocked') {
@@ -3696,6 +3702,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
             notifyChannel(t('update-mirror-lag', { latest: plan.tui.latest, authoritative: plan.tui.authoritative }))
           }
         }
+        if (!await confirmUpdateStorageMigration(plan, questionStore)) return
+        if (exited || updateRequested) return
+        if (channel.working) {
+          notifyChannel(t('update-working'), { color: 'warning' })
+          return
+        }
         updatePlan = plan
         if (isStandaloneRuntime()) {
           notifyChannel(t('update-standalone-starting'))
@@ -3705,7 +3717,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         }
         updateRequested = true
         handleExit()
-      })
+      }).finally(() => { updateChecking = false })
     },
   })
   // Freeze the fullscreen decision only NOW, right before the tree mounts:

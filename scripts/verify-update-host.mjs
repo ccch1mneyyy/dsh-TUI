@@ -331,6 +331,33 @@ try {
     // manifest: no second TUI-manifest request may be made.
     check('plan: installed TUI range is read locally, not refetched', !fetchUrls.some(url => url.includes(`/@deepseek-harness-tui/dsh-tui/${repoVersion}`)), fetchUrls.join(' '))
 
+    // The one-way workspace/schedule migration belongs to the engine step.
+    const { QuestionStore } = await import('../lib/types/channel/questions.js')
+    const questions = new QuestionStore()
+    const crossing = { ...plan, host: { ...plan.host, from: '0.3.0-rc.5', to: '0.4.0-rc.1' } }
+    const warning = update.updateStorageMigrationWarning
+    check('migration: only an executable engine upgrade across 0.4.0-rc.1 warns',
+      warning(plan) === undefined && warning({ ...crossing, blocked: true }) === undefined
+      && warning({ ...crossing, host: { ...crossing.host, kind: 'none', reason: 'disabled' } }) === undefined
+      && warning({ ...crossing, host: { ...crossing.host, kind: 'unavailable' } }) === undefined
+      && warning({ ...crossing, host: { ...crossing.host, from: '0.4.0-rc.1', to: '0.4.0' } }) === undefined
+      && warning({ ...crossing, host: { ...crossing.host, to: '0.4.0' } }) !== undefined)
+    check('migration: an older line needs no confirmation',
+      await update.confirmUpdateStorageMigration(plan, questions) && questions.getSnapshot() === null)
+    const refuse = update.confirmUpdateStorageMigration(crossing, questions)
+    const prompt = questions.getSnapshot().question
+    check('migration: the prompt names both stores and the unreadable version, with cancel focused',
+      ['<DSH_HOME>/storages/', 'workspace.json', 'schedule.json', '0.3', '0.4.0-rc.1'].every(term => prompt.question.includes(term))
+      && prompt.hideCustomInput && prompt.defaultSelected[0] === prompt.options[0].label)
+    questions.answerCurrent({ selected: prompt.defaultSelected })
+    check('migration: default answer cancels', !await refuse)
+    const escape = update.confirmUpdateStorageMigration(crossing, questions)
+    questions.cancelCurrent()
+    check('migration: dismissing the prompt cancels', !await escape)
+    const proceed = update.confirmUpdateStorageMigration(crossing, questions)
+    questions.answerCurrent({ selected: [prompt.options[1].label] })
+    check('migration: an explicit confirmation permits the update', await proceed)
+
     // PATH is the engine a launch runs; module resolution is only the fallback.
     // A shared fallback left pointing at an old npx cache (#2028) must not win.
     const staleModule = makeHostPrefix('prefix-stale-module', '0.1.7-rc.2', { bin: false })
@@ -1568,6 +1595,17 @@ appendFileSync(join(${JSON.stringify(noopBin)}, 'calls.jsonl'), JSON.stringify({
       check('cli: an unverified engine install exits 1 with the repair command', unverified.code === 1
         && unverified.err.includes('PATH') && unverified.err.includes('npm install -g --prefix')
         && unverified.err.includes('engine not aligned'), JSON.stringify({ code: unverified.code, out: unverified.out.slice(0, 200), err: unverified.err.slice(0, 300) }))
+
+      installFakeRegistry({
+        '/@deepseek-harness-tui/dsh-tui/latest': { version: repoVersion },
+        '/@deepseek-ai/dsh': { versions: { '0.2.1-rc.4': {}, '0.4.0-rc.1': {} } },
+      })
+      const beforeMigration = readCalls(npmCli.calls).length
+      const migration = await withNode('24.24.0', () => capture(() => update.cliUpdate('fixture-profile')))
+      check('cli: migration warning on stderr without blocking the installer',
+        !unverified.err.includes('workspace.json') && migration.err.includes('workspace.json')
+        && migration.err.includes('schedule.json') && migration.err.includes('all DSH processes')
+        && readCalls(npmCli.calls).length > beforeMigration, migration.err.slice(0, 300))
 
       // ---- 9b. idle + manual-only engine: full guidance, still exit 0 ----
       // A TUI that is already current leaves the engine step as the only
