@@ -115,10 +115,10 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
 
 ## 上游契约
 
-- 校验版本线:主 `0.3.0-rc.5`,兼容 `0.3.0-rc.4` / `0.3.0-rc.3` / `0.3.0-rc.2` / `0.3.0-rc.1` / `0.3.0-alpha.1` / `0.2.2-rc.5` / `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
+- 校验版本线:主 `0.4.0-rc.1`,兼容 `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.3` / `0.3.0-rc.2` / `0.3.0-rc.1` / `0.3.0-alpha.1` / `0.2.2-rc.5` / `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
   (`src/dsh-adapter/contract.ts` 的 `UPSTREAM_VALIDATED_VERSIONS`;特性门控用
   `installedMeetsVersion(pkg, 'x.y.z-<alpha|beta|rc>.n')` 跨家族、跨预发布通道比较,老安装上优雅降级)
-- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
+- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
 - 白名单包:blessed list(harness 包按完整版本号校验,框架包 cordis/schemastery 按 major 校验)
 - 启动时:检测到 drift 打 warning;CI 上 `pnpm run verify:contract` 直接失败
 
@@ -133,7 +133,7 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
   进 blessed 清单。宿主 CLI `@deepseek-ai/dsh` **不是**依赖(它的依赖树是整个 CLI):
   `host-dsh.ts` 本地声明入口读取的 `profile-boot` 三个导出。运行期**不**从本包解析
   它们:入口按宿主 realpath 加载宿主自己的副本(profile 由宿主 dsh 安装、cordis 必须单实例),
-  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5`
+  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1`
   (`dsh-home-paths` 沿用家族宽范围)。`cordis-plugin-loader` 只当 `unknown` 用,不声明 peer。
 - **能力探测**:`HOST_MODULES` 列出 8 个宿主模块与入口读取的每个导出。`loadHostDsh` 逐项检查,
   缺模块 / 缺导出即抛出点名原因,入口回退(DSH 内核交给 `dsh --profile`,Claude 内核无宿主解析)
@@ -159,14 +159,14 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
 
 `cordis.patch.yml` 里对官方行的干预已快照到 `patch-surface.snapshot.json`:
 
-- **disabled overrides**:23 行。其中 22 行恒定禁用；`command-goal` 在新 registry
+- **disabled overrides**:22 行。其中 21 行恒定禁用；`command-goal` 在新 registry
   或旧 shipped standard preset 自带该命令时禁用。0.1.7 的 host PTC/workflow
   服务由 base 提供，模型可见的工具仍由 preset 控制；与 web-app 的差异见快照。
 - **config overrides**:6 行。`session-telemetry-otel`、
   `plugin-package-inventory-deepseek` 与 `session-log-deepseek` 继承官方组合，
   上报默认值、导出配置与版本差异由上游拥有；三项均可经用户补丁覆盖。
   遥测环境变量只控制 `session-telemetry-otel`，不控制两项 API 请求元数据。
-- **inserts**:19 行(dsh-tui、working-activity、内置 OAuth 入口 dsh-tui-auth、DeepSeek 账号回调的 dsh-tui-webserver、六个插件互通行,以及
+- **inserts**:21 行(dsh-tui、working-activity、内置 OAuth 入口 dsh-tui-auth、DeepSeek 账号回调的 dsh-tui-webserver、插件互通行 dsh-tui-plugin-host/dsh-tui-extensions,以及
   dsh-tui-storage、dsh-tui-storage-json、dsh-tui-storage-domain、
   dsh-tui-workspace、dsh-tui-code-runtime、dsh-tui-subagent-model-selection-settings、
   dsh-tui-agent-presets、dsh-tui-agent-preset-registry、dsh-tui-cordis-host-runner)。这些 host-plane 行使用 dsh-tui 作用域 id,
@@ -188,7 +188,7 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 
 ## 升级流程
 
-- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.3.0-rc.5`,
+- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.4.0-rc.1`,
   CI `alpha-compat` lane 还对同版上游 tag 的固定 SHA 做源码类型与 patch 合成校验。
   三个源码校验脚本的期望版本从 `contract.ts` 读;上游 tag 晚于 npm 发布时,可在该 job 临时设
   `DSH_HARNESS_EXPECTED_VERSION` 指向上一个已推送的 tag,新 tag 推送后改钉其 SHA 并删掉覆盖。
@@ -306,6 +306,81 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `{name,status,description?}`，任务 owner 用名字；`subagent/catalog` payload 升到 version 3
   （每个 child 带路径名，root 为 `lead`）。TUI 按 catalog 形状同时解析新旧 payload 并显示名字/
   描述/状态；含 v3 catalog 的会话旧版 DSH 打不开，发布说明提示共享会话库的进程一起升级。
+
+## 0.4.0-rc.1
+
+0.4.0 的首个候选版本（`dsh-v0.4.0-rc.1`，npm `next` 标签；npm `latest` 仍为上一已验证线
+`0.3.0-rc.5`）。主验证线前移到该线并保留全部既有验证线。相对 0.3.0-rc.5 的适配面：
+
+- **带历史种子的 Agent 创建**：`AgentRegistry.create()` 只接受空会话，传入
+  `seed` / `inheritedEventCount` / `meta.isSeeded` 会以 `AGENT_INVALID_OPTIONS` 拒绝；
+  种子历史改走 `sessionData.create` + `agents.createFromData`。`compat/liveSession.ts`
+  的 `createSeededAgent` 按形状探测：有 `createFromData` 与 `sessionData.create` 的
+  0.3.0+/0.4.0+ 宿主先建 writable Session data，再移交 `createFromData`（携带 0.3.0
+  仍要求的 `mode: 'create'`，0.4.0 忽略非 `restore` 值）；无该能力的 ≤0.2.2 宿主保留
+  `agents.create(liveSessionCreateOptions(...))`。整段 `seed` 与精确 `inheritedEventCount`
+  直接传入、不传 `parentSource`：内存与跨会话树分叉都不依赖已落盘的父前缀，也避免
+  `createFromData` 拒绝前就提交子会话产物；工厂在发布前 flush 种子与 `session/end-seed`。
+  所有字段在 `sessionData.create` 前构造完毕；若同步移交流程抛错（进入
+  `createFromData` 前的同步失败），由适配层 `data.close()` 释放写句柄，调用进入后由
+  registry/factory 接管关闭。`/fork`、`/rewind`、会话树分叉与无 seed 的 `createFreshAgent`
+  路径均切换到该入口；`verify-live-session.ts` 覆盖双代形状探测、回退与同步失败关闭，
+  `--real-upstream` 在真实 `AgentLoop + SessionStore + SessionData + JSONL` 组合上演练
+  三种动作及 setup/sync/create 失败后的写锁释放。
+- **Workspace 存储 v3**：`Workspace.path` 与 `Workspace.status()` 移除，主目录与可用性
+  改由 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` /
+  `unavailable(resources)` 提供。`workspaces.ts` 的 `workspaceMainPath` /
+  `workspacePathPresent` 形状探测两代形状；缺 `unavailable` 时回退 `statSync`
+  （`ENOENT`/`ENOTDIR` 判不存在，其余读失败沿用「不可读不等于不存在」），环境记录损坏
+  的条目安全跳过。`verify-workspace-attachment.mjs` 覆盖真实 0.4.0 registry 的
+  `listRegistry`/`rename`/`list`/`describe`/`remove` 与 v2 假 registry、stat 回退。
+  **单向升级**：0.4.0 启动后会把 `<DSH_HOME>/storages/workspace.json` 与
+  `schedule.json` 升到 v3，退回 0.3.0 将报 version-mismatch；升级前备份或同机进程一起升级。
+- **类型与契约**：`MessageSourceMap` 扩充迁至 `@deepseek-ai/dsh-llm/types`，
+  `renderer-shims.d.ts` 的 `SessionEventMap` 同步改挂 `@deepseek-ai/dsh-session/types`；
+  `ResolvedPiAiProviderProfile` 同时写入 `maxImageBytes`（0.4.0 的可选 cap）与
+  `requestImageMaxBytes`（旧 resolved profile 的必填字段）；`JobRegistry` 生命周期事件
+  联合加入 `'detached'`；`scripts/run.ts` 的 timer 服务按 `std:timer` 优先、旧 `timer` 回落。
+  `verify:alpha-source` 保持两棵源码树全绿：0.4.0 用上游 tsc 从源码树构建 `dsh-llm` 声明
+  （源码 barrel 的 `export *` 与 `/types` 扩充同程序会报 TS2308，发布声明的
+  `export type *` 无此问题）；0.1.5-alpha.2 仍向根入口扩充 `MessageSourceMap`，校验脚本
+  把该线的 `/types` 子路径映射到同一根模块，避免混编时丢掉一组合并（生产构建仍用真实
+  `/types`）。两处都只是源码校验的分辨率映射，没有放宽类型诊断。
+- **独立入口宿主复刻面**：`runProfile` 的 `profileContext` 新增
+  `runtimeVersion: getDshRuntimeVersion()` 与 `telemetryModeEnv: process.env.DSH_TELEMETRY_MODE`，
+  `readProfilePatches(NAME, profileContext, profile, console.warn)` 新增 `warn` 参数；
+  `host-dsh.ts` 的 `profileContextFor` 补齐两字段、组合时把入口的 warn 透传给
+  `readProfilePatches`（旧宿主忽略多余字段/参数，类型用交叉与局部签名兼容）。
+  0.4.0 的 `readProfilePatches` 依据 `DSH_TELEMETRY_MODE` 生成
+  `session-telemetry-otel` / 产品遥测行补丁并报告非法取值。`boot` 函数体与 0.3.0 相同，
+  `app-boot` 的 `requiredStartupEntryIds` 新增 `'credentials'`，由宿主
+  `auditStartupEntries` 自动执行。8 个复刻符号的整文件指纹随打包重排全部变化，已在真实
+  0.4.0-rc.1 宿主上复核并重写 `host-replica.snapshot.json`。
+- **Patch Surface**：`dsh-base` 移除 `tool-ralph`、`tool-workflow` 与 `workflow-ptc` 行；
+  `cordis.patch.yml` 保留 `tool-ralph` / `tool-workflow` 的 disabled 行（保护仍在
+  `latest` 的 ≤0.3.0-rc.5 宿主），在 0.4.0-rc.1 上只产生
+  `patch: entry "..." not found` 常规告警，不阻塞组合、启动与 `auditStartupEntries`；
+  `verify-web-coexistence` 通过；`patch-surface.snapshot.json` 追加 `0.4.0-rc.1` 键
+  （`disablesBeyondWebApp` 为 `tool-ralph`/`tool-subagent-list-agents`/`tool-workflow`，
+  `webAppDisablesBeyondTui` 为 `tool-plugin-manager`，`insertsSharedWithWebApp` 为空）。
+- **契约、依赖与 CI**：`UPSTREAM_VALIDATED_VERSION` / `UPSTREAM_VALIDATED_LABEL` 前移，
+  peer/dev 范围以精确 OR 追加 `0.4.0-rc.1`，移除三个已退役 devDep；overrides 与 lockfile
+  升级 cordis 4.3.0 / schemastery 3.21.0 / loader/include/group 1.3.0 / timer 1.4.0 /
+  cosmokit 1.11.0 / 全部 `@deepseek-ai/dsh-*` 0.4.0-rc.1，pi-ai 解析到 1.11.0；
+  `minimumReleaseAgeExclude` 由 `verify-release-age-cohort.mjs --write` 重生成。
+  `alpha-compat` job 的源码 checkout SHA 改为 `a27af8b2...`，并在上游安装后构建宿主
+  native flock addon（源码检出无预编译二进制，真实 JSONL 写锁路径需要它）。
+- **`dsh-working-activity@0.7.1`**：暂不升级；其可选 peer 范围仍停在 `^0.3.0-alpha.1`，
+  dev 树 `pnpm peers check` 会报 `@deepseek-ai/dsh-session-projection` 未满足；真实
+  0.4.0-rc.1 profile 安装本身不产生 peer 警告，profile 内 `pnpm peers check` 无异常，
+  启动组合中 `working-activity` 行正常激活。待其上游放宽 peer 范围发版后单独补升。
+- **迁移检查点前言**：`migrate/sessionize.ts` 的 `CHECKPOINT_PREAMBLE` 跟随 0.4.0
+  `dsh-compaction-basic` 的 `frameSummary` 更新（标签与三段结构不变；`verify-migrate`
+  继续与已装引擎源码逐字比对，兼容 0.3.0 的内联模板形态）。
+- **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
+  压缩阈值、PTC `scoped-repl`、`ctx.sessionSearch`、`dsh-auxiliary-model` 等宿主能力由
+  后续 PR 接入；`dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与
+  `vendor/sqlite-island` 的 `0.1.1-rc.2` 选择器互不冲突。
 
 ## 0.3.0-rc.5
 
