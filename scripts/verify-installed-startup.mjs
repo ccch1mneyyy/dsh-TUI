@@ -223,7 +223,22 @@ async function launch(name, { row, cwd = process.cwd(), env: extraEnv = {}, unse
 }
 
 const expectFallbackPreset = async (screen, write, name) => {
-  write('/preset status\r')
+  // Default boots land on the Launchpad after onboarding; `/preset` stays in
+  // `overlayCommandNames` so `/preset status` would write to the hidden chat
+  // transcript unless we dismiss the Launchpad into the chat screen first.
+  const onLaunchpad = () => screen().includes('dsh-tui v') && !screen().includes('dsh-TUI')
+  if (onLaunchpad()) {
+    for (let attempt = 0; attempt < 10 && onLaunchpad(); attempt += 1) {
+      write('\r')
+      await settled(() => !onLaunchpad() && screen().includes('dsh-TUI'), { timeoutMs: 500 })
+    }
+    assert.ok(!onLaunchpad() && screen().includes('dsh-TUI'),
+      `${name}: failed to dismiss the launchpad before /preset status:\n${screen()}`)
+  }
+  write('/preset status')
+  assert.ok(await settled(() => screen().includes('/preset status'), { timeoutMs: 5000 }),
+    `${name}: prompt did not accept /preset status:\n${screen()}`)
+  write('\r')
   const pattern = new RegExp(`preset\\s+${fallbackPreset.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\b`, 'u')
   assert.ok(await settled(() => pattern.test(screen()), { timeoutMs: 5000 }),
     `${name}: /preset status did not report the fallback preset ${fallbackPreset}:\n${screen()}`)

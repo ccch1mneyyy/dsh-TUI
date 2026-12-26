@@ -1,8 +1,13 @@
-/** Registry bridge regression. Run after build. */
+/** Registry bridge regression, including real Loader/AgentPresetRegistry registration. Run after build. */
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
+import Loader from '@deepseek-ai/cordis-plugin-loader'
+import AgentPresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { settled } from './lib/term-test.mjs'
 import { registerBundledPresets } from '../lib/types/dsh-adapter/bundled-presets.js'
+import { SessionData } from './lib/dsh-runtime.mjs'
 
 const BUNDLED = ['standard', 'ptc', 'minimal', 'cordis']
 
@@ -75,4 +80,32 @@ try {
   await delayed.fiber.dispose()
 }
 assert.deepEqual(delayedDisposals.sort(), ['cordis', 'minimal', 'ptc', 'standard'])
-console.log('bundled presets OK (official definitions, expressions, ownership, late registry, disposal)')
+
+// Register the real upstream preset patches into a real Loader +
+// AgentPresetRegistry instance, verify readable documents, and confirm child
+// fiber disposal unregisters every bundled preset cleanly.
+const runtime = new Context()
+try {
+  runtime.baseUrl = new URL('../cordis.patch.yml', import.meta.url).href
+  await runtime.plugin(Loader)
+  if (SessionData !== undefined) await runtime.plugin(SessionData)
+  await runtime.plugin(SessionProjectionRegistry)
+  await runtime.plugin(AgentRegistry)
+  await runtime.plugin(AgentPresetRegistry, { default: 'standard' })
+  const fiber = runtime.plugin(async child => {
+    assert.equal(await registerBundledPresets(child), true)
+  })
+  await fiber
+  const listed = await runtime.agentPresets.list()
+  assert.deepEqual(listed.map(preset => preset.id), BUNDLED)
+  for (const id of BUNDLED) {
+    const doc = await runtime.agentPresets.readDocument(id)
+    assert.equal(doc.agentPreset, id)
+    assert.ok(typeof doc.content === 'string' && doc.content.length > 0, `${id} document is readable`)
+  }
+  await fiber.dispose()
+  assert.deepEqual(await runtime.agentPresets.list(), [], 'disposing the registering fiber unregisters all bundled presets')
+} finally {
+  await runtime.fiber.dispose()
+}
+console.log('bundled presets OK (official definitions, expressions, ownership, late registry, real registry, disposal)')

@@ -68,14 +68,23 @@ const GRACE_MS = 3000
 
 /**
  * The explicit override, if any: `config.bashPath`, else the winbash
- * environment variable.
+ * environment variable, else the deprecated legacy alias.
  */
-function explicitBashPath(config, environment) {
-  const names = [config.bashPath, environment.DSH_TUI_WINBASH_BASH_PATH]
-  for (const value of names) {
-    if (typeof value === 'string' && value.length > 0) return value
+function explicitBashOverride(config, environment) {
+  if (typeof config.bashPath === 'string' && config.bashPath.length > 0) {
+    return { path: config.bashPath, deprecatedEnv: false }
+  }
+  if (typeof environment.DSH_TUI_WINBASH_BASH_PATH === 'string' && environment.DSH_TUI_WINBASH_BASH_PATH.length > 0) {
+    return { path: environment.DSH_TUI_WINBASH_BASH_PATH, deprecatedEnv: false }
+  }
+  if (typeof environment.DSH_TUI_LIANGSHEN_BASH_PATH === 'string' && environment.DSH_TUI_LIANGSHEN_BASH_PATH.length > 0) {
+    return { path: environment.DSH_TUI_LIANGSHEN_BASH_PATH, deprecatedEnv: true }
   }
   return undefined
+}
+
+function explicitBashPath(config, environment) {
+  return explicitBashOverride(config, environment)?.path
 }
 
 function addCandidate(candidates, seen, candidate) {
@@ -406,6 +415,9 @@ function withNotices(delta, lossy) {
 /** Register the model-facing `bash` tool. */
 export async function apply(ctx, config) {
   const source = config === undefined ? {} : config
+  if (explicitBashOverride(source, process.env)?.deprecatedEnv === true) {
+    warn(ctx, 'custom-bash: DSH_TUI_LIANGSHEN_BASH_PATH is deprecated; set DSH_TUI_WINBASH_BASH_PATH or config.bashPath instead')
+  }
   const defaultTimeoutMs = Number.isSafeInteger(source.timeoutMs) && source.timeoutMs > 0 ? source.timeoutMs : DEFAULT_TIMEOUT_MS
   const maxTimeoutMs = Number.isSafeInteger(source.maxTimeoutMs) && source.maxTimeoutMs > 0
     ? Math.max(source.maxTimeoutMs, defaultTimeoutMs)

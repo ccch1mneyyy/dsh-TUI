@@ -332,8 +332,11 @@ executor `dsh-bash-local` is POSIX-only and does not support Windows, hence this
   are followed), conventional install roots and Scoop's conventional
   directories, then bare `bash` on PATH as the final fallback; it never
   accepts the System32 WSL launcher as Git Bash.
-- Set `DSH_TUI_WINBASH_BASH_PATH` to an absolute `bash.exe` path to pin it.
-  The pin is the only candidate; a miss warns and skips registration.
+- The mount row's `config.bashPath` takes precedence; when unset, set
+  `DSH_TUI_WINBASH_BASH_PATH` to an absolute `bash.exe` path to pin it (legacy
+  `DSH_TUI_LIANGSHEN_BASH_PATH` remains as a deprecated fallback and logs a
+  migration warning). The active explicit pin is the only candidate; a miss
+  warns and skips registration.
 
 Mounting: copy `presets/winbash.mjs` into the profile root and append to the
 plugin list of `cordis.patch.yml`:

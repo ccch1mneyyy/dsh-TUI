@@ -16,7 +16,10 @@
  *  6. the removed preset asset and bundled registration are gone, and legacy
  *     managed user copies are retired under `.dsh-tui-retired-presets`;
  *  7. the migration notice strings name the removed id and concrete fallback,
- *     with no leftover deprecation surface.
+ *     with no leftover deprecation surface;
+ *  8. `/bg` (`createBackgroundCurrentAction`) and detached dispatch
+ *     (`createAgentViewProjection`) commit preference migration only after
+ *     mount/creation succeeds and never overwrite a newer persisted choice.
  *
  * Run: node --import tsx/esm scripts/verify-preset-migration.ts
  */
@@ -26,7 +29,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import { i18nDict, setLang, t } from '../src/i18n.js'
 import { migratePresetPref, readPresetPref, writePresetPref } from '../src/presetPrefs.js'
 import {
@@ -39,12 +42,17 @@ import {
 } from '../src/preset-migration.js'
 import { resolveCompatiblePreset, type AgentPresetInfo, type AgentPresetsLike } from '../src/dsh-adapter/preset-resolution.js'
 import { composePreset } from '../src/dsh-adapter/presets.js'
+import { createAgentViewProjection } from '../src/dsh-adapter/channel/agent-view-projection.js'
+import { createBackgroundCurrentAction } from '../src/dsh-adapter/channel/background-action.js'
+import { createChannelOwner } from '../src/dsh-adapter/channel/owner.js'
 import { createModelActions } from '../src/dsh-adapter/channel/model-actions.js'
 import { retireRemovedPackagedPresets } from '../src/dsh-adapter/packaged-presets.js'
 
-const removedPreset = Object.keys(PRESET_FALLBACKS)[0]!
-const fallbackPreset = PRESET_FALLBACKS[removedPreset]!
-if (removedPreset === undefined || fallbackPreset === undefined) throw new Error('migration table has a removed preset')
+// Independent contract oracle: pin the concrete 0.22 removal mapping rather
+// than deriving both expected key and value solely from PRESET_FALLBACKS.
+assert.equal(PRESET_FALLBACKS['liangshen'], 'standard', 'liangshen must remain mapped to standard in PRESET_FALLBACKS')
+const removedPreset = 'liangshen'
+const fallbackPreset = 'standard'
 
 let checks = 0
 
@@ -275,9 +283,11 @@ try {
   pass('fallback switch reports the concrete replacement and writes back the preference')
 
   // 6. Removed asset and bundled registration are gone; legacy managed copies retire.
-  assert.equal(existsSync(new URL(`../presets/${removedPreset}`, import.meta.url)), false, 'removed packaged preset directory is gone')
   const bundled = readFileSync(new URL('../src/dsh-adapter/bundled-presets.ts', import.meta.url), 'utf8')
-  assert.ok(!bundled.includes(`id: '${removedPreset}'`), 'bundled-presets no longer registers the removed id')
+  for (const [id] of Object.entries(PRESET_FALLBACKS)) {
+    assert.equal(existsSync(new URL(`../presets/${id}`, import.meta.url)), false, `removed packaged preset directory "${id}" is gone`)
+    assert.ok(!bundled.includes(`id: '${id}'`), `bundled-presets no longer registers "${id}"`)
+  }
   pass('removed preset asset and bundled registration are gone')
 
   const managedHome = mkdtempSync(join(tmpdir(), 'dsh-tui-retired-preset-'))
@@ -313,6 +323,173 @@ try {
   assert.ok(!('preset-deprecated-fallback-notice' in i18nDict))
   assert.ok(!(`preset-name-${removedPreset}` in i18nDict) && !(`preset-desc-${removedPreset}` in i18nDict))
   pass('migration notices are present in zh/en and the old deprecation strings are gone')
+
+  // 8. Background (/bg) and detached dispatch commit preference migration only
+  //    after mount succeeds and never overwrite a newer user choice.
+  const makeStubAgent = (id: string) => ({
+    id,
+    status: 'idle',
+    session: { id, seq: 0, header: { cwd: '/tmp' }, events: [] },
+    ctx: { on: () => () => {} },
+    followup() {},
+    steer() {},
+    cancel() {},
+  })
+  const makeBackgroundHarness = (presets: AgentPresetsLike, onCreate?: () => Promise<void>) => {
+    const owner = createChannelOwner()
+    const origin = makeStubAgent('origin')
+    const created = makeStubAgent('bg-child')
+    const capture = { agent: origin as never, generation: 1 }
+    const ctx = {
+      on: () => () => {},
+      get(key: string) {
+        if (key === 'agentPresets') return presets
+        if (key === 'agents') {
+          return {
+            async create(options: CreateAgentOptions) {
+              if (onCreate !== undefined) await onCreate()
+              await options.setup?.(ctx as never, created as never)
+              return { agent: created, async dispose() {} }
+            },
+          }
+        }
+        return undefined
+      },
+      logger: { warn() {} },
+    }
+    const action = createBackgroundCurrentAction(
+      ctx as never,
+      { cwd: '/tmp', rows: [], pending: [], notify() {} } as never,
+      { provider: 'deepseek', model: 'deepseek-chat' },
+      {
+        owner,
+        binding: {
+          capture: () => capture,
+          isCurrent: () => owner.current(),
+          async prepare(_c: unknown, create: () => Promise<unknown>) { return create() },
+          async abandon() {},
+          adopt<T>(candidate: unknown, _c: unknown, commit: (prev: { agent: unknown; handle?: unknown }, dispose: () => void) => T): T {
+            return commit({ agent: origin }, () => {})
+          },
+        } as never,
+        backgroundHandles: new Map(),
+        rowIds: { value: 0 },
+        resetProjector() {},
+        resetSubagents() {},
+        parkSubagents() {},
+        resetJobs() {},
+        refreshEffortLevels() {},
+        bindAgent() {},
+        refreshCommands() {},
+        async refreshLoadedContext() {},
+        async refreshSkillCommands() {},
+        clearStagedImages() {},
+        notifySessionSwitched() {},
+        notify() {},
+        notifyAgentView() {},
+      },
+    )
+    return { action, owner }
+  }
+  const makeDispatchHarness = (presets: AgentPresetsLike, onCreate?: () => Promise<void>) => {
+    const owner = createChannelOwner()
+    const origin = makeStubAgent('origin')
+    const created = makeStubAgent('dispatch-child')
+    const ctx = {
+      on: () => () => {},
+      get(key: string) {
+        if (key === 'agentPresets') return presets
+        if (key === 'agents') {
+          return {
+            list: () => [],
+            get: () => undefined,
+            async create(options: CreateAgentOptions) {
+              if (onCreate !== undefined) await onCreate()
+              await options.setup?.(ctx as never, created as never)
+              return { agent: created, async dispose() {} }
+            },
+          }
+        }
+        return undefined
+      },
+      logger: { warn() {} },
+    }
+    const projection = createAgentViewProjection(ctx as never, {
+      owner,
+      binding: { agent: origin } as never,
+      cwd: () => '/tmp',
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      notify() {},
+      listPersisted: async () => [],
+      async createDetached<T>(create: () => Promise<T>) {
+        const handle = await create()
+        return { handle, transfer() {}, async release() {} }
+      },
+      sessionSwitchVetoed: async () => false,
+      adoptLive: async () => ({ ok: true }),
+      resumeInto: async () => ({ ok: true }),
+    })
+    return { projection, owner }
+  }
+
+  // 8a. /bg: failed mount preserves removed pref and retry still announces once.
+  resetPresetFallbackNotices()
+  assert.equal(writePresetPref(removedPreset), true)
+  const bgFail = makeBackgroundHarness(roster(['standard'], {
+    mount: async () => { throw new Error('mount failed') },
+  }))
+  assert.equal((await bgFail.action()).ok, false)
+  assert.equal(readPresetPref(), removedPreset, '/bg failed mount must not rewrite preference early')
+  assert.deepEqual(takePresetFallbackNotices(), [], '/bg failed mount must not queue notice')
+  bgFail.owner.dispose()
+
+  const bgRetry = makeBackgroundHarness(roster(['standard']))
+  assert.equal((await bgRetry.action()).ok, true)
+  assert.equal(readPresetPref(), fallbackPreset, '/bg retry commits migrated preference after mount')
+  assert.deepEqual(takePresetFallbackNotices(), [{ id: removedPreset, resolved: fallbackPreset }])
+  bgRetry.owner.dispose()
+  pass('/bg migrates preference only after mount succeeds so retries keep the notice')
+
+  // 8b. /bg: concurrent user preference change is preserved.
+  resetPresetFallbackNotices()
+  assert.equal(writePresetPref(removedPreset), true)
+  const bgRace = makeBackgroundHarness(roster(['standard', 'minimal']), async () => {
+    assert.equal(writePresetPref('minimal'), true)
+  })
+  assert.equal((await bgRace.action()).ok, true)
+  assert.equal(readPresetPref(), 'minimal', '/bg must not overwrite a newer user preference')
+  bgRace.owner.dispose()
+  pass('/bg preserves a newer preference written while creation is in flight')
+
+  // 8c. Detached dispatch: failed mount preserves pref; retry commits and announces.
+  resetPresetFallbackNotices()
+  assert.equal(writePresetPref(removedPreset), true)
+  const dispatchFail = makeDispatchHarness(roster(['standard'], {
+    mount: async () => { throw new Error('mount failed') },
+  }))
+  assert.equal((await dispatchFail.projection.dispatch('hello')).ok, false)
+  assert.equal(readPresetPref(), removedPreset, 'dispatch failed mount must not rewrite preference early')
+  assert.deepEqual(takePresetFallbackNotices(), [], 'dispatch failed mount must not queue notice')
+  dispatchFail.owner.dispose()
+
+  const dispatchRetry = makeDispatchHarness(roster(['standard']))
+  assert.equal((await dispatchRetry.projection.dispatch('hello')).ok, true)
+  assert.equal(readPresetPref(), fallbackPreset, 'dispatch retry commits migrated preference after mount')
+  assert.deepEqual(takePresetFallbackNotices(), [{ id: removedPreset, resolved: fallbackPreset }])
+  dispatchRetry.owner.dispose()
+  pass('detached dispatch migrates preference only after mount succeeds so retries keep the notice')
+
+  // 8d. Detached dispatch: concurrent user preference change is preserved.
+  resetPresetFallbackNotices()
+  assert.equal(writePresetPref(removedPreset), true)
+  const dispatchRace = makeDispatchHarness(roster(['standard', 'minimal']), async () => {
+    assert.equal(writePresetPref('minimal'), true)
+  })
+  assert.equal((await dispatchRace.projection.dispatch('hello')).ok, true)
+  assert.equal(readPresetPref(), 'minimal', 'detached dispatch must not overwrite a newer user preference')
+  dispatchRace.owner.dispose()
+  pass('detached dispatch preserves a newer preference written while creation is in flight')
 
   console.log(`preset migration verified (${checks} checks)`)
 } finally {

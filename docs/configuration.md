@@ -281,8 +281,10 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - Git Bash 探测链：PATH 上的 `git.exe` 所在安装树（安装器/便携/Scoop 布局通用，
   穿透 Scoop shim）→ 常规安装位置与 Scoop 约定目录 → PATH 上的裸 `bash`（最后
   兜底）；始终拒绝把 System32 的 WSL 启动器当作 Git Bash。
-- 环境变量 `DSH_TUI_WINBASH_BASH_PATH` 可显式指定 `bash.exe` 绝对路径；设置后
-  即为唯一候选，找不到即告警并跳过注册。
+- 挂载行 `config.bashPath` 优先；未配置时环境变量 `DSH_TUI_WINBASH_BASH_PATH`
+  可显式指定 `bash.exe` 绝对路径（旧名 `DSH_TUI_LIANGSHEN_BASH_PATH` 暂保留为
+  已弃用回退，命中时会告警提示迁移）。生效的显式路径即为唯一候选，找不到即告警
+  并跳过注册。
 
 挂载：把 `presets/winbash.mjs` 复制到 profile 根目录，在 `cordis.patch.yml`
 的插件列表追加：

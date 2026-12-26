@@ -219,11 +219,6 @@ export function createAgentViewProjection(
       const presetOverride = presetOverrideFromEnv()
       const presetPref = readPresetPref()
       const composed = await composePreset(ctx, presetOverride ?? presetPref ?? deps.configuredPreset)
-      if (presetOverride === undefined && !migratePresetPref(presetPref, composed.agentPreset)) {
-        ctx.logger.warn(
-          `dsh-tui: resolved preset preference "${presetPref}" as "${composed.agentPreset}" but could not persist the migrated id`,
-        )
-      }
       const resolved = resolveModelRoute({ provider: deps.configuredProvider, model: deps.configuredModel }, readModelPref(), { provider: deps.provider, model: deps.model })
       const llm = ctx.get('llm') as { listModels(provider: string): Promise<readonly { id: string }[]> } | undefined
       const { route } = await validateModelRoute(llm, resolved, { provider: deps.provider, model: deps.model })
@@ -234,6 +229,16 @@ export function createAgentViewProjection(
         agentOptions: route,
         ...(composed.setup === undefined ? {} : { setup: composed.setup }),
       }))
+      if (
+        deps.owner.current()
+        && presetOverride === undefined
+        && readPresetPref() === presetPref
+        && !migratePresetPref(presetPref, composed.agentPreset)
+      ) {
+        ctx.logger.warn(
+          `dsh-tui: resolved preset preference "${presetPref}" as "${composed.agentPreset}" but could not persist the migrated id`,
+        )
+      }
     } catch (error) {
       reservation.abandon()
       const message = error instanceof Error ? error.message : String(error)
