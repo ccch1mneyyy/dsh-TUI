@@ -397,15 +397,32 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `ctx.get('sessionSearch')` 并校验 `capabilities().enabled === true`，不新增
   `@deepseek-ai/*` 依赖；仅 DSH 会话在能力启用时于 `ChannelUi` 暴露
   `sessionContentSearchAvailable` / `searchSessions`，旧 DSH 宿主与 Claude/Codex/ACP
-  保持 `undefined`。请求 scope 恒为 `{ kind: 'workspace', paths }`（空路径直接返回空
-  结果，绝不回退 global），固定检索六个语义字段；`matches` 批次流式回调、`done` 结束，
-  `SESSION_SEARCH_ABORTED` 与 `owner.signal`/调用方 signal 联动取消，
-  `SESSION_SEARCH_DISABLED` / `SESSION_SEARCH_INDEX_FAILED` 等转为受控 `error` 文本。
+  保持 `undefined`。可选方法在 `createChannelUi` 中是动态可枚举 getter：占位会话挂载
+  `mountChannelUi` 时返回 `undefined`，采纳真实 DSH 会话后同一已挂载 UI/facade 视图立即
+  可见，不缓存方法存在性。请求 scope 恒为 `{ kind: 'workspace', paths }`（空路径直接返回
+  空结果，绝不回退 global），固定检索六个语义字段，显式传 `limit: min(20, maxLimit)`
+  与 `preferContentExcerpt: true`（与官方 Web 初窗一致，标题+正文命中优先展示正文摘录）；
+  `matches` 批次流式回调、`done` 结束并暴露 `progress.state`：`failed` 转为受控本地化
+  错误，`indexing` 由界面按 Web 的 2s 起步、翻倍至 30s 上限的退避自动续查（最多 5 次，
+  带 `continuation: true`，`settled`/无 `progress`/`complete`/错误均不重试），结果按
+  `sessionId` 去重合并，`hasMore` 在筛选栏旁提示缩小查询。DSH 的
+  `origin: 'subagent'` 在 provider 侧用 `origins: [null, 'rewind', 'side']` 排除，本地
+  隐藏的归档/空/子代理/当前分叉祖先 id 与 `workspaceRegistry.archivedSessionIds` 合并为
+  `excludeSessionIds` 下推，避免占用可见配额（列表尚未加载或刷新失败时未知的隐藏 id
+  无法提前排除，仍可能占用配额，本地可见性过滤不变）。`SESSION_SEARCH_ABORTED` 与
+  `owner.signal`/调用方 signal 联动取消，`SESSION_SEARCH_DISABLED` /
+  `SESSION_SEARCH_INDEX_FAILED` 等转为受控 `error` 文本。
   `snippet`/`highlights` 经 `channel/sanitize.ts` 的 `sanitizeHighlightedSnippet` 净化并
-  重映射偏移；会话管理界面只对已登记工作区做 150ms 防抖搜索，保留本地元数据筛选的即时
-  响应，仅正文命中的补充行只从 `visibleWorkspaceSessions` 过滤后的当前工作区列表取，
-  保持子代理/分叉祖先隐藏与跨进程占用限制；行副行渲染本地化字段标签与按 `stringWidth`
-  围绕首个高亮居中裁剪的片段。
+  重映射偏移（共享非贪婪 ANSI/OSC 与扩展 bidi/不可见字符集，控制字符高亮折叠后丢弃）；
+  会话管理界面只对已登记工作区做 150ms 防抖搜索，保留本地元数据筛选的即时响应，仅正文
+  命中的补充行只从 `visibleWorkspaceSessions` 过滤后的当前工作区列表取，保持子代理/
+  分叉祖先隐藏与跨进程占用限制；行副行渲染本地化字段标签与按 `stringWidth` 围绕首个
+  高亮居中裁剪的片段。
+  **路径归一化（Q1）**：上游 workspace 路径经 `realpathNormalize`（`fs.realpath`）规范化
+  存储，而 session header 的 `cwd` 只校验绝对路径并原样保存，provider 的 workspace scope
+  按 `s.cwd IN (...)` 精确匹配；因此界面在传入规范主目录 `entry.path` 的同时，会把本地
+  `samePath` 已归入该工作区的会话原始 `cwd` 拼写（尾斜杠、Windows 大小写差异）加入
+  `workspacePaths`，不扩大工作区范围。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
   压缩阈值、PTC `scoped-repl`、`dsh-auxiliary-model` 等宿主能力由后续 PR 接入；
   `dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与

@@ -94,7 +94,7 @@ For agy, an open session's `/login` offers advertised methods and saves Gemini k
 | `/model` `/kernel` `/resume` `/team` `/settings` | Model & effort · switch kernel · session manager (workspace full-text search on DSH 0.4+) · Agent Teams · settings |
 | `Ctrl+B` · `Ctrl+O` · `Ctrl+R` · `Esc×2` · `?` | Side panel · toggle details · project history search · rewind · all shortcuts |
 
-On DSH 0.4+ hosts, the session manager's filter also searches the selected workspace's stored conversation content (title, prompts, replies, thinking, tool calls/results) and highlights matches inline; search stays inside that workspace, and legacy hosts or other backends keep the local metadata filter.
+On DSH 0.4+ hosts, the session manager's filter also searches the selected workspace's stored conversation content (title, prompts, replies, thinking, tool calls/results) and highlights matches inline, with bounded backoff refresh while the first index builds; search stays inside that workspace, and legacy hosts or other backends keep the local metadata filter.
 
 Full commands, Mermaid / LaTeX / Kitty & Sixel images (with colored half-block transcript thumbnails when graphics are unavailable), notifications, and mouse controls: [Interaction and commands](docs/interaction.en.md) · [User guide](docs/user-guide.en.md).
 
