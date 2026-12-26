@@ -49,6 +49,21 @@ store (`$DSH_HOME/.credentials.yaml`, by default `~/.dsh/.credentials.yaml`) and
 the models it brought in as the default — the environment variable is only the "you can also
 do this" path. A normal profile launch reads the environment variable directly when it is set.
 
+### Use OmniRoute as a model provider
+
+[OmniRoute](https://github.com/cheaper-inference/OmniRoute) exposes an OpenAI-compatible
+endpoint. After starting OmniRoute, connecting a provider, and creating an API key in
+**Dashboard → API Keys**, add it in DSH-TUI:
+
+1. Run `/provider` and choose **Custom model API**.
+2. Set the base URL to `http://localhost:20128/v1`, the API protocol to **OpenAI Chat
+   Completions**, and enter the API key created by OmniRoute.
+3. Add the model `auto` to use OmniRoute's automatic routing, then select it with `/model`.
+
+`auto` needs an eligible route in OmniRoute. If DSH-TUI runs on another machine, replace
+`localhost` with an address reachable from that machine and protect the connection and key.
+Keep the key private; do not put it in browser-facing code or commit it to the repository.
+
 ## Install
 
 ```sh

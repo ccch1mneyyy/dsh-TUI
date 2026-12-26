@@ -42,6 +42,21 @@ $env:DEEPSEEK_API_KEY = 'your-key'
 写入 DSH 凭据库（`$DSH_HOME/.credentials.yaml`，默认 `~/.dsh/.credentials.yaml`），
 并把接入进来的模型选一个作为默认——环境变量只是「你也可以这样做」的那条路。
 
+### 将 OmniRoute 添加为模型提供方
+
+[OmniRoute](https://github.com/cheaper-inference/OmniRoute) 提供 OpenAI 兼容接口。
+启动 OmniRoute、连接一个提供方，并在 **Dashboard → API Keys** 创建 API Key 后，
+在 DSH-TUI 中添加：
+
+1. 运行 `/provider`，选择**自定义模型 API**。
+2. 基础 URL 填 `http://localhost:20128/v1`，API 协议选择 **OpenAI Chat Completions**，
+   API Key 填写 OmniRoute 创建的密钥。
+3. 添加模型 `auto` 以使用 OmniRoute 自动路由，再用 `/model` 选择该模型。
+
+`auto` 需要 OmniRoute 中存在可用路由。如果 DSH-TUI 运行在另一台机器上，请将
+`localhost` 替换为该机器可访问的地址，并保护好连接与密钥。请勿公开或提交 API Key，
+也不要将它写入浏览器端代码。
+
 ## 安装
 
 最快路径（全局安装后自带 `dsh-tui` 直达命令）：
