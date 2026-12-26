@@ -40,6 +40,7 @@ import {
 	setTerminalFocused,
 } from "../terminal-focus-state.js";
 import { TerminalQuerier, xtversion } from "../terminal-querier.js";
+import { guardStdinDataListeners, removeStdinDataListeners } from "../stdin-exclusivity.js";
 import {
 	DISABLE_KITTY_KEYBOARD,
 	DISABLE_MODIFY_OTHER_KEYS,
@@ -248,6 +249,11 @@ export default class App extends PureComponent<Props, State> {
 	// Count how many components enabled raw mode to avoid disabling
 	// raw mode until all components don't need it anymore
 	rawModeEnabledCount = 0;
+	// While the TUI owns raw mode, any `data` listener on stdin is another
+	// stdio app composed into this DSH profile (e.g. dsh-acp-app's
+	// Readable.toWeb). Its adapter pauses the shared stream and the TUI stops
+	// receiving keys, so the guard drops such listeners as they appear.
+	private unguardStdinData: (() => void) | null = null;
 	// Latched by detachForShutdown: the exit funnel has written its cleanup,
 	// so a late React commit (a useInput mounting while the funnel settles)
 	// must not re-enter raw mode and re-enable bracketed paste and focus
@@ -615,6 +621,7 @@ export default class App extends PureComponent<Props, State> {
     if (this.props.ownsStdin?.() === false) {
       this.rawModeEnabledCount = 0
       stdin.removeListener('readable', this.handleReadable)
+      this.unguardExclusiveStdin()
       return
     }
 		if (!this.isRawModeSupported()) {
@@ -644,6 +651,7 @@ export default class App extends PureComponent<Props, State> {
 				stdin.ref();
 				stdin.setRawMode(true);
 				stdin.addListener("readable", this.handleReadable);
+				this.guardExclusiveStdin();
 				// Enable bracketed paste mode
 				this.props.stdout.write(EBP);
 				// Enable terminal focus reporting (DECSET 1004)
@@ -692,8 +700,32 @@ export default class App extends PureComponent<Props, State> {
 			this.props.stdout.write(DBP);
 			stdin.setRawMode(false);
 			stdin.removeListener("readable", this.handleReadable);
+			this.unguardExclusiveStdin();
 			stdin.unref();
 		}
+	};
+
+	/**
+	 * Keep stdin a single-consumer TTY while the TUI owns raw mode. A second
+	 * stdio app in the same profile (dsh-acp-app -> Readable.toWeb(stdin))
+	 * attaches a `data` listener and pauses stdin when its queue fills; the
+	 * TUI's readable listener then never sees another key.
+	 */
+	private guardExclusiveStdin = (): void => {
+		if (this.unguardStdinData !== null) return;
+		const removed = removeStdinDataListeners(this.props.stdin);
+		if (removed > 0) {
+			logForDebugging("stdin: removed a foreign data listener while the TUI owns input", { removed, level: "warn" });
+		}
+		this.unguardStdinData = guardStdinDataListeners(this.props.stdin, () => {
+			logForDebugging("stdin: removed a foreign data listener while the TUI owns input", { removed: 1, level: "warn" });
+		});
+	};
+
+	private unguardExclusiveStdin = (): void => {
+		if (this.unguardStdinData === null) return;
+		this.unguardStdinData();
+		this.unguardStdinData = null;
 	};
 
 	// Helper to flush incomplete escape sequences

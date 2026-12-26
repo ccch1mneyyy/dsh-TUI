@@ -149,6 +149,7 @@ const GATES = [
   'verify:preset-patch',
   'verify:session-mounts',
   'verify:handoff-stdin',
+  'verify:stdin-exclusivity',
   'verify:status-fields',
   'verify:plugin-field-order',
   'verify:plugin-field-picker',
