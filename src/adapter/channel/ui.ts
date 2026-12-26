@@ -93,12 +93,24 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
         check('read-only')
         if (key === 'subagentControl') {
           const control = channel.subagentControl
-          const projected = methods(control, { interrupt: 'mutate' } as Readonly<Record<keyof typeof control, HostEffectClass>>)
-          const history = control.history
-          // The transcript read is an optional capability (Claude only): the
-          // method's absence is the signal the detail scene reads.
-          if (history === undefined) return projected
-          return Object.freeze({ ...projected, history: (id: string, window?: import('../../agent/capabilities.js').SubagentTranscriptWindow) => { check('read-only'); return history.call(control, id, window) } })
+          const { history, message } = control
+          const projected: ChannelUi['subagentControl'] = {
+            interrupt: id => { check('mutate'); return control.interrupt(id) },
+          }
+          // Transcript and messaging are independent optional capabilities.
+          if (history !== undefined) {
+            projected.history = (id, window) => { check('read-only'); return history.call(control, id, window) }
+          }
+          if (message !== undefined) {
+            projected.message = Object.freeze({
+              via: message.via,
+              steer: message.steer,
+              ...methods<Omit<typeof message, 'via' | 'steer'>>(message, {
+                listTargets: 'read-only', submit: 'mutate', messages: 'read-only',
+              }),
+            })
+          }
+          return Object.freeze(projected)
         }
         if (key === 'jobControl') {
           const control = channel.jobControl as ChannelUi['jobControl'] | undefined
