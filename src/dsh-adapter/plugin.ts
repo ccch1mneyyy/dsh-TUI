@@ -4269,7 +4269,7 @@ async function resolveAgent(
       // `agent-preset/selected` wins over the creation header), never the
       // caller's current preference. Read preset and route in a single log pass.
       const { preset: persisted, route: recorded } = await resolvePersistedSessionMetadata(ctx, resumeId)
-      const composed = await composePreset(ctx, persisted)
+      const composed = await composePreset(ctx, persisted, 'recorded')
       const resumeOptions = {
         provider: recorded?.provider ?? resumeRoute?.provider,
         model: recorded?.model ?? resumeRoute?.model,

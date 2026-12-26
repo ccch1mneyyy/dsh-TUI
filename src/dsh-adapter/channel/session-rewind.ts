@@ -9,7 +9,7 @@ import { createSeededAgent, liveSessionOffset, sliceLiveSessionSeed, snapshotLiv
 import { createFreshAgent, isUnstoredFreshSession } from '../fresh-agent.js'
 import { dispatchTuiDecision } from '../extension-events.js'
 import { normalizeRewindDoneSummary } from './decisions.js'
-import { composePreset, runningPresetOf } from '../presets.js'
+import { type PresetComposition, composePreset, runningPresetOf } from '../presets.js'
 import { holdsNoConversation, latestPolicyFacts, replayPolicyFacts } from '../session-seed.js'
 import { attachForkToWorkspace } from '../workspace.js'
 import { reserveNewSession } from '../../sessionMounts.js'
@@ -77,12 +77,14 @@ export function createRewindToAction(
     }
     const source = deps.binding.agent.session
     let seed: readonly SessionEvent[]
+    let composed: PresetComposition
     let cut: readonly SessionEvent[]
     const neverUsed = isUnstoredFreshSession(source)
     try {
       if (boundary < 0) throw new Error('cannot rewind to the very first message')
       cut = neverUsed ? snapshotLiveSessionEvents(source) : sliceLiveSessionSeed(source, boundary)
       seed = neverUsed || holdsNoConversation(cut) ? [] : cut
+      composed = await composePreset(ctx, runningPresetOf(source), 'recorded')
     } catch (error) {
       deps.notify(t('rewind-fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
       return null
@@ -90,7 +92,6 @@ export function createRewindToAction(
     // A policy-only cut starts fresh; seeded creation would publish it immediately.
     const cutHoldsNoConversation = seed.length === 0
     const policyFacts = cutHoldsNoConversation ? latestPolicyFacts(cut) : []
-    const composed = await composePreset(ctx, runningPresetOf(source))
     // Announce the id before the factory: the rewind creates the child's log
     // here, and the publisher only learns the id from the registry on its next
     // beat.

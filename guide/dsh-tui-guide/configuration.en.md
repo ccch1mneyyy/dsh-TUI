@@ -279,6 +279,7 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 ### Selecting and switching
 
 - `/preset` opens the picker.
+- Resuming or branching a Chat session requires a working Chat preset on the receiving host.
 - `/preset <id>` selects directly; `/preset status` reports the current state.
 - Picker names and descriptions come from registry declarations (from
   `preset.yml` on older hosts).

@@ -245,6 +245,7 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 ### 选择与切换
 
 - `/preset` 打开选择器。
+- 恢复或分支 Chat 会话要求当前宿主提供可用的 Chat 预设。
 - `/preset <id>` 直接选择；`/preset status` 查看当前状态。
 - 选择器显示的名称与描述取自 registry 声明（旧版取自 `preset.yml`）。
 - 界面语言为 `en`（`/lang en`）时，内置 preset 显示本地化的英文名称与描述。

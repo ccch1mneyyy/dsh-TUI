@@ -13,12 +13,13 @@
  * A deployment without the roster (bare `dsh --config cordis.yml` boots,
  * older CLI without the shipped preset root) composes nothing: callers get
  * no `setup` and every session shares the host composition — the behavior
- * before presets existed.
+ * before presets existed. Recorded Chat sessions require their restricted preset.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentSetup } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { t } from '../i18n.js'
 import { recordedModelRoute, type ModelRoute } from '../modelRoute.js'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
 import { readPersistedSession, type SessionReader } from './compat/persistence.js'
@@ -87,21 +88,33 @@ export interface PresetComposition {
  *
  * Resolution failures (unknown/broken preset id, an empty roster that cannot
  * supply even the default) degrade to the rosterless composition with a loud
- * log line: a session that cannot start at all is worse than one running on
- * the host composition.
+ * log line for ordinary preferences. Never silently broaden a recorded
+ * Chat session's tools when its preset is unavailable.
  *
  * @param ctx - The plugin context (roster lookup + logging).
  * @param requested - The preset id the caller wants, or undefined for the default.
+ * @param origin - Recorded sessions include resume, fork and rewind.
  * @returns The header value + setup hook, or an empty composition.
  */
-export async function composePreset(ctx: Context, requested?: string): Promise<PresetComposition> {
+export async function composePreset(
+  ctx: Context, requested?: string, origin: 'preference' | 'recorded' = 'preference',
+): Promise<PresetComposition> {
+  const requireChat = origin === 'recorded' && requested === 'chat'
   const presets = rosterOf(ctx)
-  if (presets === undefined) return {}
+  if (presets === undefined) {
+    if (requireChat) throw new Error(t('preset-chat-required'))
+    return {}
+  }
   await awaitBundledPresetsReady(ctx, requested ?? presets.defaultId)
   let resolvedId: string
   try {
-    resolvedId = (await resolveCompatiblePreset(presets, requested)).id
+    const resolved = await resolveCompatiblePreset(presets, requested)
+    if (requireChat && (resolved.id !== requested || resolved.broken !== undefined)) {
+      throw new Error(resolved.broken ?? resolved.id)
+    }
+    resolvedId = resolved.id
   } catch (error) {
+    if (requireChat) throw new Error(t('preset-chat-required'), { cause: error })
     ctx.logger.warn(
       `dsh-tui: agent preset ${requested === undefined ? '(default)' : `"${requested}"`} unavailable ` +
         `(${error instanceof Error ? error.message : String(error)}) — composing the session without a preset`,

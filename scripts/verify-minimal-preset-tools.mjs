@@ -130,6 +130,22 @@ function presetContext(available, broken = new Set()) {
   }
 }
 
+// Resuming or branching a Chat session must never inherit the host's
+// unrestricted catalog. A stale preference must not lock out fresh startup.
+const noChat = presetContext(new Set(['standard']))
+assert.deepEqual(await composePreset(noChat.ctx, 'chat'), {})
+for (const ctx of [
+  noChat.ctx,
+  { get() {} },
+  presetContext(new Set(['chat']), new Set(['chat'])).ctx,
+  { get: () => ({ resolve: async () => ({ id: 'standard' }) }) },
+]) {
+  await assert.rejects(composePreset(ctx, 'chat', 'recorded'), /Chat/)
+}
+const recordedChat = await composePreset(presetContext(new Set(['chat'])).ctx, 'chat', 'recorded')
+assert.equal(recordedChat.agentPreset, 'chat')
+assert.equal(typeof recordedChat.setup, 'function')
+
 const alphaRoster = presetContext(new Set(['standard', 'ptc']))
 const alphaComposition = await composePreset(alphaRoster.ctx, 'code')
 assert.deepEqual(alphaRoster.attempts, ['ptc'])

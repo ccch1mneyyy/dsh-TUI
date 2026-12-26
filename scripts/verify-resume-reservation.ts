@@ -39,6 +39,7 @@ type Hooks = {
   lookup?: () => ReturnType<Deps['binding']['capture']>['agent'] | undefined
   current?: Deps['binding']['isCurrent']
   open?: () => Promise<void>
+  recordedPreset?: string
 }
 const targetId = 'resume-target'
 const fail = () => { throw new Error('injected preflight failure') }
@@ -60,6 +61,11 @@ function fixture(hooks: Hooks = {}) {
   const binding = dshChannelBinding(createChannelBinding(createDshSession(ctx, { agent: source as never, handle: sourceHandle as never }), owner))
   if (hooks.current !== undefined) binding.isCurrent = hooks.current
   const provide = (ctx as unknown as { provide(name: string, value: unknown): void }).provide.bind(ctx)
+  if (hooks.recordedPreset) {
+    provide('sessionPersistence', {
+      load: async () => ({ meta: { agentPreset: hooks.recordedPreset }, events: [] }),
+    })
+  }
   provide('agents', {
     get: () => hooks.lookup?.(),
     resume: async () => {
@@ -144,6 +150,17 @@ try {
       }
     })
   }
+
+  await test('missing Chat never opens the session with host tools or leaves a reservation', async () => {
+    const f = fixture({ recordedPreset: 'chat' })
+    try {
+      const result = await f.actions.resumeTo(targetId)
+      assert.equal(result.ok, false)
+      assert.equal(f.opens, 0)
+      assert.equal(f.binding.agent, f.source)
+      assertFree('unavailable Chat')
+    } finally { await f.close() }
+  })
 
   for (const stage of ['veto throw', 'factory failure'] as const) {
     await test(`resume admission releases after ${stage}`, async () => {

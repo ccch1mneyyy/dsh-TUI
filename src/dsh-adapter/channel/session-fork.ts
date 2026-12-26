@@ -7,7 +7,7 @@ import { WORKING_GATE_NOTICES } from '../../commands.js'
 import { resolveDshProfileName } from '../../update.js'
 import { appendSessionTitle, createSeededAgent, sliceLiveSessionSeed, snapshotLiveSessionEvents, type SeededAgentRegistry } from '../compat/index.js'
 import { createFreshAgent, isUnstoredFreshSession } from '../fresh-agent.js'
-import { composePreset, runningPresetOf } from '../presets.js'
+import { type PresetComposition, composePreset, runningPresetOf } from '../presets.js'
 import { holdsNoConversation, latestPolicyFacts, replayPolicyFacts } from '../session-seed.js'
 import { attachForkToWorkspace } from '../workspace.js'
 import { reserveMount, type MountReservation } from '../../sessionMounts.js'
@@ -42,11 +42,13 @@ export function createForkSessionAction(
     await deps.settleCompaction()
     const source = deps.source()
     let seed: readonly SessionEvent[]
+    let forkComposed: PresetComposition
     let cut: readonly SessionEvent[]
     const neverUsed = isUnstoredFreshSession(source)
     try {
       cut = neverUsed ? snapshotLiveSessionEvents(source) : sliceLiveSessionSeed(source)
       seed = neverUsed || holdsNoConversation(cut) ? [] : cut
+      forkComposed = await composePreset(ctx, runningPresetOf(source), 'recorded')
     } catch (error) {
       deps.notify(t('fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
       return false
@@ -55,7 +57,6 @@ export function createForkSessionAction(
     const cutHoldsNoConversation = seed.length === 0
     const policyFacts = cutHoldsNoConversation ? latestPolicyFacts(cut) : []
     const childId = SessionId(randomUUID())
-    const forkComposed = await composePreset(ctx, runningPresetOf(source))
     // Reserve BEFORE the factory, and hold it past `detached.release()`.
     //
     // A forked child is driven by this process for the whole creation and then
