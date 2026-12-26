@@ -3,8 +3,8 @@
  *  1. registerBundledPresets applies preset-patch rows (src/preset-patch.ts)
  *     to the upstream presets it registers — rows nested in groups included,
  *     other rows and the parsed input untouched — merges several rows for one
- *     preset, passes liangshen's as include patches, skips disabled rows and
- *     profile-declared presets, and warns on unknown rows, unknown presets or
+ *     preset, skips disabled rows and profile-declared presets, and warns on
+ *     unknown rows, unknown presets (including removed ones) or
  *     malformed rows;
  *  2. without preset-patch rows every definition is registered unchanged;
  *  3. runAsSideBranch runs the side call under a seeded fork of the agent
@@ -19,6 +19,10 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { registerBundledPresets } from '../src/dsh-adapter/bundled-presets.js'
 import { runAsSideBranch } from '../src/dsh-adapter/sideQuestion.js'
 import { PRESET_PATCH_MODULE } from '../src/preset-patch.js'
+import { PRESET_FALLBACKS } from '../src/preset-migration.js'
+
+const removedPreset = Object.keys(PRESET_FALLBACKS)[0]
+if (removedPreset === undefined) throw new Error('migration table has a removed preset')
 
 type Row = { id?: string; name?: string; group?: boolean; config?: unknown }
 type Definition = { id: string; plugins: Row[] }
@@ -53,9 +57,8 @@ const compaction = (definition: Definition | undefined): Row | undefined =>
 
 // 2. baseline
 const baseline = await register([])
-assert.deepEqual([...baseline.defs.keys()].sort(), ['cordis', 'liangshen', 'minimal', 'ptc', 'standard'])
+assert.deepEqual([...baseline.defs.keys()].sort(), ['cordis', 'minimal', 'ptc', 'standard'])
 assert.equal(compaction(baseline.defs.get('standard'))?.config, undefined)
-assert.deepEqual((baseline.defs.get('liangshen')!.plugins[0]!.config as { patches: unknown }).patches, [])
 assert.deepEqual(baseline.warnings, [])
 
 // 1. patches
@@ -63,7 +66,7 @@ const patched = await register([
   marker({ preset: 'standard', config: { 'compaction-basic': { auto: false } } }),
   marker({ preset: 'standard', config: { 'tool-result-pruner': { thresholdChars: 1 } } }),
   marker({ preset: 'ptc', config: { 'compaction-basic': { auto: true } } }, true),
-  marker({ preset: 'liangshen', config: { 'compaction-basic': { auto: false } } }),
+  marker({ preset: removedPreset, config: { 'compaction-basic': { auto: false } } }),
   marker({ preset: 'cordis', config: { 'no-such-row': {} } }),
   marker({ preset: 'minimal', config: { 'compaction-basic': { auto: false } } }),
   marker({ preset: 'no-such-preset', config: { 'compaction-basic': { auto: false } } }),
@@ -78,15 +81,16 @@ const unchanged = (definition: Definition) => JSON.stringify(walk(definition.plu
 assert.equal(unchanged(standard), unchanged(baseline.defs.get('standard')!), 'other standard rows unchanged')
 assert.equal(compaction(patched.defs.get('ptc'))?.config, undefined, 'disabled row ignored')
 assert.equal(patched.defs.has('minimal'), false, 'profile-declared preset is not registered here')
-assert.deepEqual((patched.defs.get('liangshen')!.plugins[0]!.config as { patches: unknown }).patches, [{ id: 'compaction-basic', config: { auto: false } }])
+assert.equal(patched.defs.has(removedPreset), false, 'a removed preset is no longer registered')
 assert.ok(patched.warnings.some(warning => warning.includes('"no-such-row"') && warning.includes('"cordis"')), 'unknown row warned')
 assert.ok(patched.warnings.some(warning => warning.includes('without `preset`')), 'malformed row warned')
 const unknownPreset = (preset: string): boolean =>
   patched.warnings.some(warning => warning.includes('does not register') && warning.includes(`"${preset}"`))
 assert.ok(unknownPreset('no-such-preset'), 'unknown preset warned')
+assert.ok(unknownPreset(removedPreset), 'a preset-patch row naming a removed preset now warns')
 // Registered and profile-declared presets keep quiet: a declared preset's
 // patch is inert by contract, not a typo.
-for (const preset of ['standard', 'ptc', 'minimal', 'cordis', 'liangshen']) {
+for (const preset of ['standard', 'ptc', 'minimal', 'cordis']) {
   assert.ok(!unknownPreset(preset), `no unknown-preset warning for ${preset}`)
 }
 

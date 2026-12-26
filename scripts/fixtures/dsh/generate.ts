@@ -401,7 +401,7 @@ function goalTodoPreset(): Fixture {
   const log = new SessionLog(PEAK + 3_600_000)
   const goal1 = { id: 'goal-1', objective: 'Draft the fixture plan', maxGoalRounds: 4 }
   const created = log.now()
-  log.add('agent-preset/selected', { agentPreset: 'liangshen' })
+  log.add('agent-preset/selected', { agentPreset: 'minimal' })
   log.add('agent-preset/selected', { agentPreset: 'code' })
   log.add('goal/change', { kind: 'goal/change', version: 1, operation: 'create', goal: { ...goal1, revision: 1, phase: 'active' }, roundsStarted: 0, createdAt: created, updatedAt: created }, { ignorable: true })
   log.add('turn/start', { turn: 1 })

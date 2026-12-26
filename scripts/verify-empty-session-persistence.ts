@@ -94,7 +94,7 @@ const { holdsNoConversation, latestPolicyFacts } = await import('../src/dsh-adap
 const { foldPermissionPreset } = await import('../src/dsh-adapter/channel/mode-permission.js')
 const { runningPresetOf } = await import('../src/dsh-adapter/presets.js')
 const { createToolScope, toolOffered } = await import('../src/dsh-adapter/tool-scope.js')
-const { resetPresetDeprecationNotices } = await import('../src/preset-deprecation.js')
+const { PRESET_FALLBACKS, resetPresetFallbackNotices } = await import('../src/preset-migration.js')
 const { t } = await import('../src/i18n.js')
 
 const negativeControls = process.argv.includes('--negative-controls')
@@ -1396,19 +1396,21 @@ async function verifyUnseededBranchPresetComposition(): Promise<void> {
       return forked[0]!.agent
     }
 
-    const deprecatedSource = await createFreshAgent(ctx, ctx.agents, {
-      sessionId: SessionId('preset-deprecated-source'),
+    const removedPreset = Object.keys(PRESET_FALLBACKS)[0]!
+    const fallbackPreset = PRESET_FALLBACKS[removedPreset]!
+    const removedSource = await createFreshAgent(ctx, ctx.agents, {
+      sessionId: SessionId('preset-removed-source'),
       meta: { cwd: presetRoot, agentPreset: 'standard' },
       agentOptions: { provider: 'scripted', model: 'scripted' },
     })
-    handles.push(deprecatedSource)
-    appendPreset(deprecatedSource.agent.session, 'liangshen')
-    const migratedChild = await forkOnce(deprecatedSource.agent.session)
-    assert.equal(migratedChild.session.header.agentPreset, 'standard', 'deprecated liangshen falls back to standard in header')
-    assert.equal(mounted.get(migratedChild.ctx), 'standard', 'deprecated liangshen mounts standard')
-    assert.equal(runningPresetOf(migratedChild.session), 'standard', 'runningPresetOf agrees with the mounted fallback instead of the stale cut event')
+    handles.push(removedSource)
+    appendPreset(removedSource.agent.session, removedPreset)
+    const migratedChild = await forkOnce(removedSource.agent.session)
+    assert.equal(migratedChild.session.header.agentPreset, fallbackPreset, 'removed preset falls back in the child header')
+    assert.equal(mounted.get(migratedChild.ctx), fallbackPreset, 'removed preset mounts its fallback')
+    assert.equal(runningPresetOf(migratedChild.session), fallbackPreset, 'runningPresetOf agrees with the mounted fallback instead of the stale cut event')
     assert.equal(migratedChild.session.snapshotEvents().some(event => event.type === 'agent-preset/selected'), false)
-    assert.equal(toolOffered(ctx.tools, 'create_worktree', migratedChild), true, 'standard child keeps create_worktree (not masked by unmounted liangshen)')
+    assert.equal(toolOffered(ctx.tools, 'create_worktree', migratedChild), true, 'fallback child keeps create_worktree (not masked by the removed preset)')
 
     const unavailableSource = await createFreshAgent(ctx, ctx.agents, {
       sessionId: SessionId('preset-unavailable-source'),
@@ -1456,7 +1458,7 @@ async function verifyUnseededBranchPresetComposition(): Promise<void> {
     for (const dispose of cleanups) dispose()
     for (const handle of handles) await handle.dispose()
     await ctx.fiber.dispose()
-    resetPresetDeprecationNotices()
+    resetPresetFallbackNotices()
     rmSync(presetRoot, { recursive: true, force: true })
   }
 }

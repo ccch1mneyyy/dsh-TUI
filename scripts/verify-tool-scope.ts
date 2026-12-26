@@ -190,9 +190,9 @@ await check('real created, child, background and parked agents receive restricti
       agentOptions: { provider: 'fixture', model: 'fixture' },
       ...(parentAgent === undefined ? {} : { parentAgent }),
     })
-    const parent = await create('scope-parent', 'liangshen')
+    const parent = await create('scope-parent', 'minimal')
     current = parent.agent
-    const child = await create('scope-child', 'liangshen', parent.agent)
+    const child = await create('scope-child', 'minimal', parent.agent)
     const background = await create('scope-background', 'minimal')
     const standard = await create('scope-standard', 'standard')
     current = standard.agent
@@ -310,7 +310,7 @@ await check('legacy assembly filtering preserves sections, tool safety and unrel
   assert.equal(minimal.marker, marker)
   assert.equal(assembly.tools.length, 8, 'the source assembly is not mutated')
   assert.equal(filterPreset!(assembly, 'standard'), assembly)
-  assert.deepEqual(filterPreset!(assembly, 'liangshen').tools.map(tool => tool.name), assembly.tools.map(tool => tool.name).filter(name => name !== 'create_worktree'))
+  assert.equal(filterPreset!(assembly, 'minimal-copy'), assembly, 'only the official Minimal id is carved out')
   const teamAssembly = { ...assembly, tools: ['bash', 'subagent', 'subagent_fork', 'spawn_teammate'].map(name => ({ name })) }
   assert.deepEqual(filterTeam!(teamAssembly).tools.map(tool => tool.name), ['bash', 'spawn_teammate'])
 })

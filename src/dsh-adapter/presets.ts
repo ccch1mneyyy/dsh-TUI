@@ -22,7 +22,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { recordedModelRoute, type ModelRoute } from '../modelRoute.js'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
 import { readPersistedSession, type SessionReader } from './compat/persistence.js'
-import { queuePresetDeprecationNotice } from '../preset-deprecation.js'
+import { queuePresetFallbackNotice } from '../preset-migration.js'
 import {
   resolveCompatiblePreset,
   resolveRecordedPreset,
@@ -67,14 +67,11 @@ function isMinimalPreset(presetId: string | undefined): boolean {
 
 /**
  * Presets whose `bash` is the official persistent shell, which starts in the
- * directory of its first call and never follows a later move: Minimal, and
- * the bundled liangshen preset (the same shell on POSIX; its Windows
- * `custom-bash` does follow, but one rule for both platforms keeps this a
- * preset decision). After a worktree switch that shell would keep editing the
- * source checkout, so these presets are not offered `create_worktree` until the
- * shell follows the session directory (#1738).
+ * directory of its first call and never follows a later move: Minimal. After a
+ * worktree switch that shell would keep editing the source checkout, so this
+ * preset is not offered `create_worktree`.
  */
-const PERSISTENT_SHELL_PRESETS: ReadonlySet<string> = new Set(['minimal', 'liangshen'])
+const PERSISTENT_SHELL_PRESETS: ReadonlySet<string> = new Set(['minimal'])
 
 /** The composition inputs for `agents.create`/`agents.resume`. */
 export interface PresetComposition {
@@ -115,10 +112,11 @@ export async function composePreset(ctx: Context, requested?: string): Promise<P
     agentPreset: resolvedId,
     setup: async (agentCtx: Context) => {
       await presets.mount(agentCtx, resolvedId)
-      // 0.21 deprecation: record the hit only once mount actually succeeds.
-      // Queuing before create/resume/mount would leak a stale notice onto a
-      // later unrelated session when a writer lock or broken preset fails.
-      queuePresetDeprecationNotice(requested, resolvedId)
+      // Removed-preset migration: record the fallback only once mount actually
+      // succeeds. Queuing before create/resume/mount would leak a stale notice
+      // onto a later unrelated session when a writer lock or broken preset
+      // fails.
+      queuePresetFallbackNotice(requested, resolvedId)
     },
   }
   return composition

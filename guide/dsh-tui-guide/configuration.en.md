@@ -269,7 +269,6 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 | `ptc` (0.1.2) / `code` (legacy 0.1.1) | PTC | Standard plus the PTC SDK presentation for composing operations in TypeScript; both names resolve compatibly across versions |
 | `minimal` | Minimal | Kernel agent preset: a single persistent-shell tool (bash on POSIX, pwsh on Windows), with no compaction, no plan mode and no runtime context. `str_replace_editor` has been opt-in since 0.1.3-alpha.2, so this preset does not include it. The cost is stated up front: no compaction and no tool-result pruning (a long session can hit the context limit, oversized tool output stays in full), and `/compact` plus the questionnaire are unavailable — Help and `/` completion mark the entry, and entering/resuming the preset says so once |
 | `cordis` | Creation | Standard plus runtime inspection and plugin-experimentation tools |
-| `liangshen` | Liangshen mode (deprecated, removed in 0.22.0) | Minimal's minimal tool surface first for root and delegated agents, the full catalog after the first tool call, and a fresh anchor after compaction |
 
 > ⚠️ Do not confuse the 「极简模式」 (Minimal) preset here with `/settings → Appearance → 极简界面`
 > (Minimal UI, config key `dsh-tui.minimal`): the preset is a **kernel agent preset** and changes
@@ -285,12 +284,16 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 - Under the `en` UI language (`/lang en`), the built-in presets show localized
   English names and descriptions.
 - Built-in presets: `standard` / `minimal` / `ptc` (legacy `code`) / `cordis`;
-  `liangshen` still ships but is deprecated and will be removed in 0.22.0.
-  Custom presets are shown as-is.
-- Once the roster no longer supplies `liangshen`, a stored preference,
-  `DSH_TUI_PRESET` and old session logs all resolve to `standard` (an exact
-  roster hit still wins, so 0.21 behavior is unchanged); session logs are
-  never rewritten.
+  custom presets are shown as-is.
+- Built-in presets removed in 0.22.0 no longer ship with the package: their
+  ids in a stored preference, `DSH_TUI_PRESET` and old session logs resolve
+  through the migration table to the replacement preset, announce the
+  fallback once per process, and rewrite the preference while leaving session
+  logs untouched. An exact roster hit (your own custom preset or a profile
+  declaration reusing the id) still wins and keeps running. Legacy managed
+  copies installed by dsh-tui under `~/.dsh/.agent-presets/` move to
+  `~/.dsh/.dsh-tui-retired-presets/` on startup; unmanaged directories stay
+  untouched.
 - A blank session can switch in place. Once a conversation has started, the
   official blank-only rule stores the choice as the new default for `/new` or
   the next launch.
@@ -307,43 +310,11 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 - Resuming a session restores the preset recorded in that session's log and
   does not overwrite it with the current default.
 
-### Liangshen mode
-
-> ⚠️ **Deprecation notice**: Liangshen mode (`liangshen`) is deprecated as of
-> 0.21.0 and will be **removed in 0.22.0**. Use `standard` (full catalog) or
-> `minimal` (less context) for new sessions; once the roster no longer supplies
-> it, a stored preference, `DSH_TUI_PRESET` and old session logs all resolve to
-> `standard` without rewriting the logs. To keep using it, copy
-> `presets/liangshen/` outside the package before 0.22.0: on 0.1.7+ hosts,
-> declare `@deepseek-ai/dsh-agent-preset` in your profile pointing to the copied
-> `agent.cordis.yml` (see "Custom presets" below; a new id is recommended since
-> reusing `liangshen` still shows the 0.21 deprecation notice); on legacy
-> directory-discovery hosts (`< 0.1.7`), place it under
-> `~/.dsh/.agent-presets/<your-name>/` (the directory name is the preset id; the
-> marker file can be removed, and legacy managed copies are planned to back up
-> under `~/.dsh/.dsh-tui-retired-presets/` during the 0.22.0 upgrade). The
-> removal is verifiable: with `package.json` at 0.22.0 and `liangshen` still
-> registered in the package, `pnpm verify:preset-deprecation` fails.
-
-- Liangshen mode ships with dsh-tui. On 0.1.7 it registers with the official
-  registry; an existing profile declaration with the same id takes precedence.
-  Older hosts install it into the user preset root, preserving unmanaged directories.
-- The first-round `bash` on Windows runs an auto-discovered Git Bash, trying
-  in order:
-  - The installation tree of a `git.exe` found on PATH (covers installer,
-    portable, and Scoop layouts; Scoop shims are followed)
-  - Conventional install roots and Scoop's conventional directories
-  - Bare `bash` on PATH (final fallback)
-  - It never accepts the System32 WSL launcher as Git Bash
-- Set `DSH_TUI_LIANGSHEN_BASH_PATH` to an absolute `bash.exe` path to pin it.
-- The pin is the only candidate; a miss warns and skips registration, exposing
-  the full tool catalog on the first round.
-
 ### Windows bash tool (winbash)
 
 `presets/winbash.mjs` is a bundled Windows `bash` tool plugin. Mounted at
-the host layer it serves **every Agent preset** (unrelated to Liangshen mode; it is not a
-`/preset` entry). Its behavior mirrors the official `dsh-tool-bash` — the official bash
+the host layer it serves **every Agent preset** (it is not a `/preset` entry).
+Its behavior mirrors the official `dsh-tool-bash` — the official bash
 executor `dsh-bash-local` is POSIX-only and does not support Windows, hence this plugin.
 
 - Every call runs `bash -c <command>` in a fresh shell; state never persists across calls.
@@ -356,9 +327,13 @@ executor `dsh-bash-local` is POSIX-only and does not support Windows, hence this
 - Non-zero exits are reported as `[exit code: N]` markers, not tool errors.
 - Compositions without a job registry degrade to foreground-only (timeout kills) and do
   not expose `run_in_background`.
-- Git Bash discovery follows the Liangshen chain (see above); set
-  `DSH_TUI_WINBASH_BASH_PATH` (legacy name `DSH_TUI_LIANGSHEN_BASH_PATH` still works)
-  to pin `bash.exe`.
+- Git Bash discovery tries, in order: the installation tree of a `git.exe`
+  found on PATH (covers installer, portable, and Scoop layouts; Scoop shims
+  are followed), conventional install roots and Scoop's conventional
+  directories, then bare `bash` on PATH as the final fallback; it never
+  accepts the System32 WSL launcher as Git Bash.
+- Set `DSH_TUI_WINBASH_BASH_PATH` to an absolute `bash.exe` path to pin it.
+  The pin is the only candidate; a miss warns and skips registration.
 
 Mounting: copy `presets/winbash.mjs` into the profile root and append to the
 plugin list of `cordis.patch.yml`:
@@ -379,10 +354,6 @@ Configuration (the mount row's `config`):
 | `enableRunInBackground` | `true` | Expose the background flag (needs a job registry) |
 | `promoteOnTimeout` | `true` | Promote a timed-out foreground call instead of killing it |
 | `bashPath` | — | Pin `bash.exe` explicitly (same as the env variable) |
-
-> The Liangshen preset's built-in `custom-bash` registers the same `bash` tool name:
-> mount at most one of them per profile. When running the Liangshen preset, set this
-> row's `disabled` to `true` (the Liangshen copy is foreground-only).
 
 ### Custom presets
 

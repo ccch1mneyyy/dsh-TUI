@@ -29,7 +29,7 @@ import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
 import { isAcpKernelEntry, normalizeAcpBackendTarget, resolveBackendCommandLine, slashTokenAtCaret, WORKING_GATE_NOTICES } from '../commands.js'
-import { presetDeprecationMessage, takePresetDeprecationNotices } from '../preset-deprecation.js'
+import { presetRemovedMessage, takePresetFallbackNotices } from '../preset-migration.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import { sessionCwdMatches, type ChatRow, type ComposerImageRef, type EffortOption, type ExternalCommandOutcome, type PermissionPresetSnapshot, type PresetOption, type SkillInfo } from '../dsh-adapter/channel.js'
 import type { QuestionStore } from '../channel/questions.js'
@@ -2179,7 +2179,7 @@ export function Chat({
   React.useEffect(() => {
     if (!launchpadCoverScreenUp) launchpadCoverRef.current = false
   }, [launchpadCoverScreenUp])
-  // Deprecated presets announce themselves once per process. `composePreset`
+  // Removed presets announce their fallback once per process. `composePreset`
   // records the hit once `presets.mount` succeeds (startup, resume, /new,
   // fork, rewind, /bg and detached background dispatch all funnel through it);
   // draining here keeps the message out of stderr (invisible once the TUI owns
@@ -2189,18 +2189,18 @@ export function Chat({
   const heldBootScreenPending =
     heldBootScreensRef.current !== undefined
     && (heldBootScreensRef.current.onboarding || heldBootScreensRef.current.home)
-  const deprecationToastVisible =
+  const migrationToastVisible =
     !onboardingOpen
     && !heldBootScreenPending
     && channel.pluginScene === undefined
     && !(launchpadCoverScreenUp && launchpadGate())
   React.useEffect(() => {
-    if (!deprecationToastVisible) return
-    for (const hit of takePresetDeprecationNotices()) {
-      const message = presetDeprecationMessage(hit.id, hit.resolved)
+    if (!migrationToastVisible) return
+    for (const hit of takePresetFallbackNotices()) {
+      const message = presetRemovedMessage(hit.id, hit.resolved)
       if (message !== undefined) channel.notify(message, { color: 'warning', timeoutMs: 10000 })
     }
-  }, [channel, channel.agentPreset, channel.sessionId, agentViewRows.length, deprecationToastVisible])
+  }, [channel, channel.agentPreset, channel.sessionId, agentViewRows.length, migrationToastVisible])
   /**
    * 从落地页出发的交互要开整屏前先授权（配合 `launchpadGate`）：调用点只在
    * 落地页自己的回调里（onAction / onSubmit / onCommandPick / onEscape）。
@@ -3503,10 +3503,8 @@ export function Chat({
         const parts = rawInput.trim().split(/\s+/).filter(Boolean)
         if (parts[0] === 'status') {
           setHelpOpen(false)
-          const deprecationNotice = presetDeprecationMessage(channel.agentPreset)
           channel.pushLocal('/preset', [
             t('preset-current', { name: channel.agentPreset ?? t('preset-roster-missing') }),
-            ...(deprecationNotice === undefined ? [] : [deprecationNotice]),
             t('preset-switch-hint'),
             t('preset-persist-hint'),
             t('preset-lock-hint'),

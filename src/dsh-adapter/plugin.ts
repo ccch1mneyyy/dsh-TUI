@@ -68,7 +68,7 @@ import { migratePresetPref, presetOverrideFromEnv, readPresetPref } from '../pre
 import { readEffortPref } from '../effortPrefs.js'
 import { composePreset, filterMinimalPresetTools, resolvePersistedSessionMetadata, runningPresetOf } from './presets.js'
 import { createFreshAgent, isUnstoredFreshSession } from './fresh-agent.js'
-import { ensurePackagedPresets } from './packaged-presets.js'
+import { ensurePackagedPresets, retireRemovedPackagedPresets } from './packaged-presets.js'
 import { registerBundledPresets } from './bundled-presets.js'
 import { ensureLegacySessionEventTypes, snapshotLiveSessionEvents } from './compat/index.js'
 import { clearResumeTarget, resumeTargetFromArgv, stripResumeArgs, writeResumeTarget } from '../sessionHistory.js'
@@ -1188,6 +1188,15 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // Modern hosts own a declarative registry; old hosts discover directories.
   // A modern bundle failure must not silently fall back to obsolete files.
   const installPresets = async (presetCtx: Context): Promise<void> => {
+    try {
+      for (const result of retireRemovedPackagedPresets()) {
+        if (result.status === 'retired') {
+          presetCtx.logger.info(`dsh-tui: moved retired packaged preset "${result.id}" to ${result.path}`)
+        }
+      }
+    } catch (error) {
+      presetCtx.logger.warn(`dsh-tui: unable to retire removed packaged presets (${error instanceof Error ? error.message : String(error)})`)
+    }
     const priorityId = presetOverrideFromEnv() ?? readPresetPref() ?? startupRowPreset ?? config.preset
     if (!await registerBundledPresets(presetCtx, { priorityId, deferRest: true })) try {
       for (const result of ensurePackagedPresets()) {
@@ -1342,7 +1351,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // The host-level tool mount above is intentional for the TUI and for user
     // presets, but the official Minimal preset is a single-tool trajectory (one
     // persistent shell: bash on POSIX, pwsh on Windows). Filter only that preset
-    // (plus create_worktree for liangshen, presets.ts) at the final assembly
+    // (and its create_worktree carve-out, presets.ts) at the final assembly
     // boundary. Reading the session on every assembly also
     // makes blank-session /preset switches and resumed sessions behave correctly.
     // Agent Teams is decided at the same boundary: presets keep their legacy

@@ -36,7 +36,7 @@ try {
   let sourceEvents: readonly unknown[] = []
   try {
     assert.ok(await settled(() => ctx.get('sessionPersistence') !== undefined))
-    const s = LegacySession.create('source' as never, [], { id: 'source' as never, version: 0, createdAt: 1, cwd: root, agentPreset: 'liangshen' })
+    const s = LegacySession.create('source' as never, [], { id: 'source' as never, version: 0, createdAt: 1, cwd: root, agentPreset: 'minimal' })
     s.append('turn/start', { turn: 1 })
     s.append('step/start', { turn: 1, step: 1 })
     s.append('user/message', { id: 'user-message', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'migrate this question' }] } as never, { surfaceOp: 'append' })
@@ -78,7 +78,7 @@ try {
       const handle = await dst.sessionPersistence.open(SessionId(id), 'read')
       try {
         assert.equal(handle.header.version, freshHeader(SessionId('version-probe')).version)
-        assert.equal(handle.header.agentPreset, 'liangshen')
+        assert.equal(handle.header.agentPreset, 'minimal')
         const { events, eventState } = await handle.read()
         if (id === 'source') {
           assert.deepEqual(events.filter(event => event.type === 'subagent/catalog').map(event => event.data), [{

@@ -235,7 +235,6 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 | `ptc`（0.1.2）/ `code`（旧 0.1.1） | PTC 模式 | 标准能力，加 PTC SDK 呈现工具，可用 TypeScript 组合多步操作；两个名字可跨版本兼容解析 |
 | `minimal` | 极简模式 | 内核 Agent 预设：只暴露一个持久 shell 工具（POSIX 为 bash，Windows 为 pwsh），不带 compaction、计划模式与运行时上下文。`str_replace_editor` 自 0.1.3-alpha.2 起是 opt-in，该预设不含它。代价也如实说：没有压缩、也不剪枝工具结果（长会话可能撞上下文上限，超长工具输出整段留在上下文里），`/compact` 与问卷在该预设下不可用——Help 与 `/` 补全标注「不可用」，进入/恢复该预设时提示一次 |
 | `cordis` | 创造模式 | 标准能力，加运行时检查与插件实验工具 |
-| `liangshen` | 梁神模式（已弃用，0.22.0 移除） | 主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定 |
 
 > ⚠️ 别把这里的「极简模式」和 `/settings → 外观与布局 → 极简界面`（Minimal UI，配置键 `dsh-tui.minimal`）搞混：
 > 本节的 preset 是**内核 Agent 预设**，改变的是模型能看到、能调用的工具；
@@ -248,10 +247,13 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - `/preset <id>` 直接选择；`/preset status` 查看当前状态。
 - 选择器显示的名称与描述取自 registry 声明（旧版取自 `preset.yml`）。
 - 界面语言为 `en`（`/lang en`）时，内置 preset 显示本地化的英文名称与描述。
-- 内置 preset：`standard` / `minimal` / `ptc`（旧版 `code`）/ `cordis`；`liangshen`
-  仍随包提供但已弃用，将在 0.22.0 移除。自定义 preset 原样显示。
-- 名册不再提供 `liangshen` 时，旧偏好、`DSH_TUI_PRESET` 与旧会话日志都回落到
-  `standard`（名册仍有该 id 时精确命中，行为不变）；会话日志本身不改写。
+- 内置 preset：`standard` / `minimal` / `ptc`（旧版 `code`）/ `cordis`；自定义 preset
+  原样显示。
+- 0.22.0 移除的旧内置 preset 不再随包提供：旧偏好、`DSH_TUI_PRESET` 与旧会话日志里
+  的对应 id 按迁移表回落到替代预设，每进程提示一次，偏好写回新值，会话日志本身
+  不改写。名册仍提供同 id（例如你自己的自定义 preset 或 profile 声明）时精确命中，
+  继续按它运行。旧版由 dsh-tui 安装到 `~/.dsh/.agent-presets/` 的托管副本在启动时
+  移到 `~/.dsh/.dsh-tui-retired-presets/`，非托管目录保持不动。
 - 空白会话可以原地切换。已产生对话的会话遵循官方 blank-only 规则：选择只
   保存为新默认值，在 `/new` 或下一次启动时生效。
 
@@ -264,34 +266,10 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
   仍保留真实 `code` id，历史会话日志始终不改写。
 - 恢复旧会话时，以该会话日志记录的 preset 为准，不读取当前默认值覆盖它。
 
-### 梁神模式
-
-> ⚠️ **弃用通知**：梁神模式（`liangshen`）自 0.21.0 起弃用，将在 **0.22.0 移除**。
-> 新会话请改用 `standard`（完整能力）或 `minimal`（省上下文）；名册不再提供它时，
-> 旧偏好、`DSH_TUI_PRESET` 与旧会话日志都会回落到 `standard`，日志本身不改写。
-> 想继续使用：在 0.22.0 前先把 `presets/liangshen/` 复制到包外目录——在 0.1.7+
-> 宿主上通过 profile 声明 `@deepseek-ai/dsh-agent-preset`（指向复制出的
-> `agent.cordis.yml`，见下文「自定义 preset」；建议使用新 id，0.21 期间沿用
-> `liangshen` id 仍会显示弃用提示），在旧版目录宿主（`< 0.1.7`）上放到
-> `~/.dsh/.agent-presets/<自己的名字>/`（目录名即 preset id，marker 可删；旧版
-> 托管副本计划在 0.22.0 升级时备份到 `~/.dsh/.dsh-tui-retired-presets/`）。
-> 移除条件可判定：`package.json` 达到 0.22.0 且包内仍注册 `liangshen` 时
-> `pnpm verify:preset-deprecation` 直接失败。
-
-- 梁神模式随 dsh-tui 包发布，0.1.7 启动时注册到官方 registry，已有同名 profile 声明优先。
-- 旧版安装到用户 preset 根目录；已有非托管目录不会被覆盖。
-- Windows 首轮 `bash` 通过自动发现的 Git Bash 执行，依次尝试：
-  - PATH 上的 `git.exe` 所在安装树（安装器/便携/Scoop 布局通用，穿透 Scoop shim）
-  - 常规安装位置与 Scoop 约定目录
-  - PATH 上的裸 `bash`（最后兜底）
-  - 始终拒绝把 System32 的 WSL 启动器当作 Git Bash
-- 环境变量 `DSH_TUI_LIANGSHEN_BASH_PATH` 可显式指定 `bash.exe` 绝对路径。
-- 设置后即为唯一候选；找不到即告警并跳过注册，首轮直接放开完整工具目录。
-
 ### Windows bash 工具（winbash）
 
 `presets/winbash.mjs` 是随包分发的 Windows `bash` 工具插件，挂载在 host 层后
-**对任意 Agent preset 生效**（与梁神模式无关、不进 `/preset` 名单）。行为对齐官方
+**对任意 Agent preset 生效**（不进 `/preset` 名单）。行为对齐官方
 `dsh-tool-bash`——官方 bash 执行器 `dsh-bash-local` 为 POSIX-only，Windows 不适用，故有此件。
 
 - 每次调用在新 shell 中执行（`bash -c`），状态不跨调用保留；`description` 必填（UI 标题）。
@@ -300,8 +278,11 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 - 前台命令到超时不杀：转后台继续跑并返回 job id（`promoteOnTimeout`，可配置关闭）。
 - 非零退出以 `[exit code: N]` 标记报告，不算工具错误。
 - 无 job registry 的组合自动降级为纯前台（超时即杀），不暴露 `run_in_background`。
-- Git Bash 探测链与梁神模式相同（见上节）；环境变量 `DSH_TUI_WINBASH_BASH_PATH`
-  （兼容旧名 `DSH_TUI_LIANGSHEN_BASH_PATH`）可显式指定 `bash.exe`。
+- Git Bash 探测链：PATH 上的 `git.exe` 所在安装树（安装器/便携/Scoop 布局通用，
+  穿透 Scoop shim）→ 常规安装位置与 Scoop 约定目录 → PATH 上的裸 `bash`（最后
+  兜底）；始终拒绝把 System32 的 WSL 启动器当作 Git Bash。
+- 环境变量 `DSH_TUI_WINBASH_BASH_PATH` 可显式指定 `bash.exe` 绝对路径；设置后
+  即为唯一候选，找不到即告警并跳过注册。
 
 挂载：把 `presets/winbash.mjs` 复制到 profile 根目录，在 `cordis.patch.yml`
 的插件列表追加：
@@ -322,9 +303,6 @@ DeepSeek 品牌下，开启标题图形（`whale`）时，`companion.skin` 与�
 | `enableRunInBackground` | `true` | 是否暴露后台参数（需 job registry 在场） |
 | `promoteOnTimeout` | `true` | 前台超时是否转后台而非杀 |
 | `bashPath` | — | 显式指定 `bash.exe`（同环境变量） |
-
-> 与梁神模式内置的 `custom-bash` 注册同名工具 `bash`：同一 profile 只挂其一。
-> 同时使用梁神 preset 时把本行 `disabled` 置 `true`（梁神内置那份为前台版）。
 
 ### 自定义 preset
 

@@ -2,8 +2,8 @@
  * and its three host-layer carve-outs — the host-mounted ask_user_question,
  * the experimental session-search bundle's five tools plus its prompt section
  * (which must go together: guidance without tools is worse than neither), and
- * the experimental worktree bundle's create_worktree (also hidden from the
- * bundled liangshen preset, whose POSIX bash is the same persistent shell).
+ * the experimental worktree bundle's create_worktree (hidden from Minimal,
+ * whose persistent shell does not follow a worktree move).
  * Run against compiled output. */
 
 import assert from 'node:assert/strict'
@@ -19,6 +19,9 @@ import {
 } from '../lib/types/dsh-adapter/presets.js'
 import { settled } from './lib/term-test.mjs'
 import { setLang } from '../lib/types/i18n.js'
+import { PRESET_FALLBACKS } from '../lib/types/preset-migration.js'
+
+const removedPreset = Object.keys(PRESET_FALLBACKS)[0]
 
 // The official Minimal composition
 // (`@deepseek-ai/dsh-web-app/presets/minimal.patch.yml`: `persona` +
@@ -36,11 +39,11 @@ const WORKTREE_TOOL = 'create_worktree'
 // tool-scope.ts hands the list to tools.restrict() on the agent's own scope.
 // Minimal is also a persistent-shell preset, so it denies the worktree move too.
 assert.deepEqual([...presetToolDeny('minimal')].sort(), ['ask_user_question', WORKTREE_TOOL, ...SESSION_SEARCH_TOOLS].sort())
-assert.deepEqual([...presetToolDeny('liangshen')], [WORKTREE_TOOL])
+if (removedPreset !== undefined) assert.deepEqual([...presetToolDeny(removedPreset)], [], 'a removed preset no longer inherits the Minimal worktree carve-out')
 assert.equal(presetHidesHostAskTool('minimal'), true)
 // A user preset that merely mentions the shell keeps the host tool: only the
 // official id is carved out (see presets.presetHidesHostAskTool).
-for (const preset of ['standard', 'ptc', 'cordis', undefined, 'minimal-copy']) {
+for (const preset of ['standard', 'ptc', 'cordis', undefined, 'minimal-copy', removedPreset]) {
   assert.deepEqual([...presetToolDeny(preset)], [])
   assert.equal(presetHidesHostAskTool(preset), false)
 }
@@ -59,7 +62,7 @@ assert.deepEqual(filteredBundle.sections, [shellSection])
 assert.notEqual(filteredBundle, presentation)
 // The input is never mutated, and every other preset keeps its guidance (same object).
 assert.equal(presentation.sections.length, 2)
-for (const preset of ['standard', 'ptc', 'cordis', 'liangshen', undefined, 'minimal-copy']) {
+for (const preset of ['standard', 'ptc', 'cordis', undefined, 'minimal-copy', removedPreset]) {
   assert.equal(filterMinimalPresetSections(presentation, preset), presentation)
 }
 assert.equal(filterMinimalPresetSections({ sections: [shellSection], contexts: [], variables: {} }, 'minimal').sections.length, 1)
@@ -75,8 +78,7 @@ assert.deepEqual(legacyMinimal.tools.map(tool => tool.name), [shell])
 assert.deepEqual(legacyMinimal.sections, [shellSection])
 assert.equal(legacyAssembly.tools.length, 8)
 assert.equal(legacyAssembly.sections.length, 2)
-assert.deepEqual(filterMinimalPresetTools(legacyAssembly, 'liangshen').tools.map(tool => tool.name),
-  legacyAssembly.tools.map(tool => tool.name).filter(name => name !== WORKTREE_TOOL))
+if (removedPreset !== undefined) assert.equal(filterMinimalPresetTools(legacyAssembly, removedPreset), legacyAssembly)
 assert.equal(filterMinimalPresetTools(legacyAssembly, 'standard'), legacyAssembly)
 assert.deepEqual(filterMinimalPresetTools(presentation, 'minimal').sections, [shellSection])
 
