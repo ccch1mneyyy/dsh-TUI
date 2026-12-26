@@ -43,14 +43,18 @@ const [
   { SessionListRow },
   { clipHighlightedSnippet },
   { sanitizeHighlightedSnippet },
-  { createSessionContentSearch, SESSION_CONTENT_SEARCH_FIELDS },
+  { createSessionContentSearch, SESSION_CONTENT_SEARCH_FIELDS, SESSION_CONTENT_SEARCH_LIMIT },
   { createChannel },
+  { mountChannelUi },
+  { createStartingSession },
+  { createDshSession },
   { createChannelUi, createChannelUiLease },
+  { CONTENT_SEARCH_MAX_RETRIES, contentSearchRetryDelay, contentSearchShouldRetry, contentSearchWorkspacePaths, hiddenContentSearchSessionIds },
   { renderToScreen },
   { cellAtIndex },
   { stringWidth },
   { t, setLang },
-  { findText, settled, viewportLines },
+  { findText, settled, sleep, viewportLines },
 ] = await Promise.all([
   import('react'),
   import('@xterm/headless'),
@@ -61,7 +65,11 @@ const [
   import('../src/channel/sanitize.js'),
   import('../src/dsh-adapter/channel/session-search.js'),
   import('../src/dsh-adapter/channel.js'),
+  import('../src/dsh-adapter/channel-ui.js'),
+  import('../src/agent/starting-session.js'),
+  import('../src/dsh-adapter/backend/session.js'),
   import('../src/adapter/channel/ui.js'),
+  import('../src/screens/sessionSupervisor/model.js'),
   import('../src/ink/render-to-screen.js'),
   import('../src/ink/screen.js'),
   import('../src/ink/stringWidth.js'),
@@ -135,6 +143,65 @@ function check(name: string, ok: boolean, detail = ''): void {
   const clean = sanitizeHighlightedSnippet('abcdef', [{ start: 4, end: 99 }, { start: -3, end: 3 }, { start: 2, end: 5 }])
   check('sanitize: clamped and overlapping highlight ranges merge', clean.text === 'abcdef' && clean.highlights.length === 1 && clean.highlights[0]!.start === 0 && clean.highlights[0]!.end === 6, JSON.stringify(clean))
 }
+{
+  // Reviewer protocol edge: ST-terminated OSC followed by a BEL-terminated
+  // OSC must stop at its own ST and preserve the visible marker between them.
+  const raw = 'before \u001b]0;title\u001b\\ visible word \u001b]8;;https://example.com\u0007 after'
+  const clean = sanitizeHighlightedSnippet(raw, [])
+  check('sanitize: OSC-ST stops before a later BEL-OSC and keeps visible text', clean.text === 'before visible word after', JSON.stringify(clean))
+}
+{
+  const raw = 'alpha \u001b]0;title\u001b\\ keep me \u0007 tail'
+  const start = raw.indexOf('keep me')
+  const clean = sanitizeHighlightedSnippet(raw, [{ start, end: start + 'keep me'.length }])
+  check(
+    'sanitize: ST+BEL mixed control run keeps marker and remapped highlight',
+    clean.text === 'alpha keep me tail' && clean.highlights.length === 1
+      && clean.text.slice(clean.highlights[0]!.start, clean.highlights[0]!.end) === 'keep me',
+    JSON.stringify(clean),
+  )
+}
+{
+  // A highlight that only covers a control/whitespace run must not paint a
+  // blank cell after collapsing.
+  const clean = sanitizeHighlightedSnippet('ab\u0001cd', [{ start: 2, end: 3 }])
+  check(
+    'sanitize: control-only highlight collapses out instead of highlighting a space',
+    clean.text === 'ab cd' && clean.highlights.every(span => clean.text.slice(span.start, span.end).trim() !== ''),
+    JSON.stringify(clean),
+  )
+}
+{
+  const clean = sanitizeHighlightedSnippet('x😀y', [{ start: 2, end: 3 }])
+  check(
+    'sanitize: a highlight splitting a surrogate pair cannot split the scalar',
+    clean.text === 'x😀y' && clean.highlights.length <= 1
+      && clean.highlights.every(span => clean.text.slice(0, span.start).isWellFormed() && clean.text.slice(span.end).isWellFormed()),
+    JSON.stringify(clean),
+  )
+}
+for (const [label, char] of [
+  ['ALM U+061C', '\u061C'],
+  ['MVS U+180E', '\u180E'],
+  ['SHY U+00AD', '\u00AD'],
+  ['ZWSP U+200B', '\u200B'],
+  ['RLO U+202E', '\u202E'],
+  ['tag U+E0001', '\u{E0001}'],
+] as const) {
+  const clean = sanitizeHighlightedSnippet(`a${char}b`, [{ start: 1, end: 1 + char.length }])
+  check(`sanitize: invisible ${label} removed and offsets stay valid`, clean.text === 'ab' && clean.highlights.every(span => clean.text.slice(span.start, span.end).trim() !== ''), JSON.stringify(clean))
+}
+{
+  const raw = 'AA \u001b[31mBB\u001b[0m  CC \u001b]0;t\u0007DD'
+  const bStart = raw.indexOf('BB')
+  const clean = sanitizeHighlightedSnippet(raw, [{ start: bStart, end: bStart + 2 }])
+  check('sanitize: highlight mapping over known substring survives repeated strips', clean.highlights.length === 1 && clean.text.slice(clean.highlights[0]!.start, clean.highlights[0]!.end) === 'BB', JSON.stringify(clean))
+  const raw2 = 'A   B   C'
+  const bAt = raw2.indexOf('B')
+  const cAt = raw2.indexOf('C')
+  const clean2 = sanitizeHighlightedSnippet(raw2, [{ start: bAt, end: cAt + 1 }])
+  check('sanitize: range across collapsed spaces maps to one visible phrase', clean2.text === 'A B C' && clean2.highlights.length === 1 && clean2.text.slice(clean2.highlights[0]!.start, clean2.highlights[0]!.end) === 'B C', JSON.stringify(clean2))
+}
 
 {
   const text = 'prefix 中文 目标词 suffix 结尾 more text here 目标词 end'
@@ -179,6 +246,62 @@ function check(name: string, ok: boolean, detail = ''): void {
     'clip: a highlighted ZWJ family stays one grapheme',
     focusedText.includes('👨‍👩‍👧‍👦') && focused.segments.some(segment => segment.highlighted && segment.text.includes('👨‍👩‍👧‍👦')),
     JSON.stringify(focused),
+  )
+}
+{
+  // Reviewer fuzz: grapheme-safe clipping and sanitization must keep width,
+  // well-formedness and control-free output for every random combination.
+  const rng = (seed: number): (() => number) => {
+    let state = seed >>> 0
+    return () => {
+      state = (state * 1664525 + 1013904223) >>> 0
+      return state / 0x100000000
+    }
+  }
+  const pieces = ['a', 'Z', ' ', '中', '文', '😀', '🚀', '👨‍👩‍👧‍👦', 'e\u0301', '👩🏽‍💻', '…', '\u001b[31m', '\u001b]0;t\u001b\\', '\u202E', '\u200D', '\u200C', '\u061C']
+  const rand = rng(42)
+  let fuzzOk = true
+  let fuzzDetail = ''
+  for (let iter = 0; iter < 1000 && fuzzOk; iter++) {
+    let raw = ''
+    const n = Math.floor(rand() * 30)
+    for (let i = 0; i < n; i++) raw += pieces[Math.floor(rand() * pieces.length)]!
+    const highlights: { start: number; end: number }[] = []
+    for (let h = 0; h < Math.floor(rand() * 4); h++) {
+      const start = Math.floor(rand() * (raw.length + 1))
+      const end = start + Math.floor(rand() * (raw.length - start + 1))
+      highlights.push({ start, end })
+    }
+    const budget = Math.floor(rand() * 30)
+    try {
+      const clipped = clipHighlightedSnippet(raw, highlights, budget)
+      const joined = clipped.segments.map(segment => segment.text).join('')
+      if (clipped.width > budget || clipped.width !== stringWidth(joined) || !joined.isWellFormed()
+        || /[\x00-\x1f\x7f-\x9f]/u.test(joined) || joined.includes('\u202E') || joined.includes('\u061C')) {
+        fuzzOk = false
+        fuzzDetail = JSON.stringify({ iter, raw, highlights, budget, clipped, joined })
+      }
+    } catch (error) {
+      fuzzOk = false
+      fuzzDetail = JSON.stringify({ iter, raw, highlights, budget, error: String(error) })
+    }
+  }
+  check('clip: 1000-case fuzz keeps budget/width/well-formed/control invariants', fuzzOk, fuzzDetail)
+}
+for (const weird of [NaN, -Infinity, Infinity, -1, 1.5]) {
+  let result: ReturnType<typeof clipHighlightedSnippet> | undefined
+  let threw = false
+  try {
+    result = clipHighlightedSnippet('abcdef', [{ start: 1, end: 3 }], weird)
+  } catch {
+    threw = true
+  }
+  const joined = result?.segments.map(segment => segment.text).join('') ?? ''
+  check(
+    `clip: maxCells=${String(weird)} stays finite, non-throwing and within bounds`,
+    !threw && result !== undefined && Number.isFinite(result.width) && result.width >= 0
+      && (weird <= 0 ? result.width <= 1 : true) && stringWidth(joined) === result.width,
+    JSON.stringify({ weird, result, joined }),
   )
 }
 
@@ -236,14 +359,28 @@ function ownerFixture() {
   }
 }
 
-const ctxWithSearch = (service: unknown): never => ({ get: (name: string) => (name === 'sessionSearch' ? service : undefined) } as never)
+const ctxWithSearch = (service: unknown, extra: Readonly<Record<string, unknown>> = {}): never =>
+  ({ get: (name: string) => (name === 'sessionSearch' ? service : extra[name]) } as never)
 
 {
-  const calls: { query: { query: string; scope: { kind: string; paths: readonly string[] }; fields: readonly string[] }; signal?: AbortSignal }[] = []
+  interface CapturedQuery {
+    readonly query: string
+    readonly scope: { readonly kind: string; readonly paths: readonly string[] }
+    readonly fields: readonly string[]
+    readonly limit: number
+    readonly origins: readonly (string | null)[]
+    readonly excludeSessionIds?: readonly string[]
+  }
+  interface CapturedOptions {
+    readonly signal?: AbortSignal
+    readonly preferContentExcerpt?: boolean
+    readonly continuation?: boolean
+  }
+  const calls: { query: CapturedQuery; options?: CapturedOptions }[] = []
   const service = {
     capabilities: () => ({ enabled: true, indexedFields: [...SESSION_CONTENT_SEARCH_FIELDS], maxLimit: 100 }),
-    async *stream(query: { query: string; scope: { kind: string; paths: readonly string[] }; fields: readonly string[] }, options?: { signal?: AbortSignal }) {
-      calls.push({ query, signal: options?.signal })
+    async *stream(query: CapturedQuery, options?: CapturedOptions) {
+      calls.push({ query, options })
       const rawSnippet = 'raw \u001b[31mneedle\u001b[0m tail'
       const needleAt = rawSnippet.indexOf('needle')
       yield {
@@ -263,10 +400,10 @@ const ctxWithSearch = (service: unknown): never => ({ get: (name: string) => (na
     },
   }
   const { controller, owner } = ownerFixture()
-  const bridge = createSessionContentSearch(ctxWithSearch(service), owner)
+  const bridge = createSessionContentSearch(ctxWithSearch(service, { workspaceRegistry: { archivedSessionIds: ['archived-1'] } }), owner)
   check('adapter: an enabled provider reports available', bridge.available === true)
   const batches: unknown[][] = []
-  const result = await bridge.search({ query: '  needle  ', workspacePaths: ['/w/a'] }, batch => batches.push([...batch]), controller.signal)
+  const result = await bridge.search({ query: '  needle  ', workspacePaths: ['/w/a'], excludeSessionIds: ['hidden-local', '', 'hidden-local'] }, batch => batches.push([...batch]), controller.signal)
   check(
     'adapter: scope is fixed to the requested workspace, never global',
     calls.length === 1 && calls[0]!.query.scope.kind === 'workspace'
@@ -274,7 +411,19 @@ const ctxWithSearch = (service: unknown): never => ({ get: (name: string) => (na
     JSON.stringify(calls[0]?.query),
   )
   check('adapter: query is trimmed and requests all six canonical fields', calls[0]!.query.query === 'needle' && JSON.stringify(calls[0]!.query.fields) === JSON.stringify(SESSION_CONTENT_SEARCH_FIELDS))
-  check('adapter: caller signal is passed through the linked signal', calls[0]!.signal !== undefined && calls[0]!.signal.aborted === false)
+  check(
+    'adapter: passes explicit Web-window limit, closed-origin filter and preferContentExcerpt',
+    calls[0]!.query.limit === SESSION_CONTENT_SEARCH_LIMIT && SESSION_CONTENT_SEARCH_LIMIT === 20
+      && JSON.stringify(calls[0]!.query.origins) === JSON.stringify([null, 'rewind', 'side'])
+      && calls[0]!.options?.preferContentExcerpt === true && calls[0]!.options?.continuation === undefined,
+    JSON.stringify(calls[0]),
+  )
+  check(
+    'adapter: locally hidden and registry-archived ids are excluded before ranking',
+    JSON.stringify(calls[0]!.query.excludeSessionIds) === JSON.stringify(['hidden-local', 'archived-1']),
+    JSON.stringify(calls[0]!.query.excludeSessionIds),
+  )
+  check('adapter: caller signal is passed through the linked signal', calls[0]!.options?.signal !== undefined && calls[0]!.options?.signal.aborted === false)
   check('adapter: matches batches stream through onBatch', batches.length === 2 && (batches[0] as unknown[]).length === 2 && (batches[1] as unknown[]).length === 1, JSON.stringify(batches))
   const first = (batches[0] as { sessionId: string; match: { snippet: string; highlights: { start: number; end: number }[] } }[])[0]!
   check(
@@ -283,7 +432,63 @@ const ctxWithSearch = (service: unknown): never => ({ get: (name: string) => (na
       && first.match.snippet.slice(first.match.highlights[0]!.start, first.match.highlights[0]!.end) === 'needle',
     JSON.stringify(first),
   )
-  check('adapter: unknown frames are ignored and done ends the stream', result.complete === false && result.hasMore === true && result.error === undefined, JSON.stringify(result))
+  check(
+    'adapter: unknown frames are ignored, done ends the stream and indexing progress is exposed',
+    result.complete === false && result.hasMore === true && result.error === undefined
+      && result.progress?.state === 'indexing',
+    JSON.stringify(result),
+  )
+}
+{
+  // Protocol-level done/progress matrix, continuation option and maxLimit clamp.
+  interface CapturedQuery {
+    readonly query: string
+    readonly limit: number
+    readonly excludeSessionIds?: readonly string[]
+  }
+  interface CapturedOptions {
+    readonly preferContentExcerpt?: boolean
+    readonly continuation?: boolean
+  }
+  const frames = [
+    { type: 'done', hasMore: true, complete: false, progress: { state: 'indexing', counts: { indexed: 1, total: 5 } } },
+    { type: 'done', hasMore: false, complete: false, progress: { state: 'settled' } },
+    { type: 'done', hasMore: false, complete: false, progress: { state: 'failed' } },
+    { type: 'done', hasMore: false, complete: false },
+    { type: 'done', hasMore: false, complete: true },
+  ]
+  const calls: { query: CapturedQuery; options?: CapturedOptions }[] = []
+  const service = {
+    capabilities: () => ({ enabled: true, maxLimit: 5 }),
+    async *stream(query: CapturedQuery, options?: CapturedOptions) {
+      calls.push({ query, options })
+      yield frames[calls.length - 1]
+    },
+  }
+  const { owner } = ownerFixture()
+  const bridge = createSessionContentSearch(ctxWithSearch(service), owner)
+  const indexing = await bridge.search({ query: 'needle', workspacePaths: ['/w/a'], continuation: true }, () => {})
+  check(
+    'adapter: indexing progress keeps hasMore/counts and retry sends continuation:true with clamped limit',
+    calls[0]?.query.limit === 5 && calls[0]?.options?.continuation === true
+      && calls[0]?.options?.preferContentExcerpt === true
+      && indexing.progress?.state === 'indexing' && indexing.progress.counts?.indexed === 1
+      && indexing.progress.counts.total === 5 && indexing.hasMore === true && indexing.error === undefined,
+    JSON.stringify({ call: calls[0], indexing }),
+  )
+  const settled = await bridge.search({ query: 'needle', workspacePaths: ['/w/a'], continuation: true }, () => {})
+  check('adapter: progress settled completes without error and marks coverage settled', settled.progress?.state === 'settled' && settled.error === undefined && settled.complete === false, JSON.stringify(settled))
+  const failed = await bridge.search({ query: 'needle', workspacePaths: ['/w/a'], continuation: true }, () => {})
+  check(
+    'adapter: progress failed becomes the localized controlled index error',
+    failed.progress?.state === 'failed' && failed.error === t('session-search-index-failed'),
+    JSON.stringify(failed),
+  )
+  const noProgress = await bridge.search({ query: 'needle', workspacePaths: ['/w/a'], continuation: true }, () => {})
+  check('adapter: done without progress stays supported and non-retryable', noProgress.progress === undefined && noProgress.error === undefined && noProgress.complete === false, JSON.stringify(noProgress))
+  const complete = await bridge.search({ query: 'needle', workspacePaths: ['/w/a'], continuation: true }, () => {})
+  check('adapter: complete done frame reports complete coverage', complete.complete === true && complete.hasMore === false && complete.error === undefined, JSON.stringify(complete))
+  check('adapter: retries pass continuation:true on every retry attempt', calls.slice(0, 5).every(call => call.options?.continuation === true && call.options?.preferContentExcerpt === true))
 }
 {
   let streamCalls = 0
@@ -461,6 +666,9 @@ const ctxWithSearch = (service: unknown): never => ({ get: (name: string) => (na
     const lease = createChannelUiLease(() => true)
     const uiChannel = createChannelUi(raw, 'new', lease)
     check('extensions: legacy DSH host without sessionSearch keeps both fields undefined', raw.sessionContentSearchAvailable === undefined && raw.searchSessions === undefined && uiChannel.sessionContentSearchAvailable === undefined && uiChannel.searchSessions === undefined)
+    const mounted = mountChannelUi(ctx as never, raw, undefined, 'new')
+    check('mountChannelUi: legacy DSH host view keeps searchSessions undefined', mounted.channel.sessionContentSearchAvailable === undefined && mounted.channel.searchSessions === undefined)
+    mounted.dispose()
     lease.dispose()
     raw.releaseContributions()
   }
@@ -476,6 +684,9 @@ const ctxWithSearch = (service: unknown): never => ({ get: (name: string) => (na
     const lease = createChannelUiLease(() => true)
     const uiChannel = createChannelUi(raw, 'new', lease)
     check('extensions: non-DSH backend never mounts session search', raw.sessionContentSearchAvailable === undefined && raw.searchSessions === undefined && uiChannel.searchSessions === undefined)
+    const mounted = mountChannelUi(ctx as never, raw, undefined, 'new')
+    check('mountChannelUi: non-DSH backend view keeps searchSessions undefined', mounted.channel.sessionContentSearchAvailable === undefined && mounted.channel.searchSessions === undefined)
+    mounted.dispose()
     lease.dispose()
     raw.releaseContributions()
   }
@@ -553,12 +764,29 @@ const hit = (
   }
 }
 
-interface SearchCall {
+interface ContentSearchRequest {
   readonly query: string
   readonly workspacePaths: readonly string[]
+  readonly continuation?: boolean
+  readonly excludeSessionIds?: readonly string[]
+}
+
+interface ContentSearchResult {
+  readonly complete: boolean
+  readonly hasMore: boolean
+  readonly progress?: { readonly state: 'indexing' | 'settled' | 'failed'; readonly counts?: { readonly indexed: number; readonly total: number } }
+  readonly error?: string
+}
+
+interface SearchCall {
+  readonly request: ContentSearchRequest
+  readonly query: string
+  readonly workspacePaths: readonly string[]
+  readonly continuation: boolean
+  readonly excludeSessionIds: readonly string[]
   readonly signal: AbortSignal
   readonly onBatch: (hits: readonly { sessionId: string; match: unknown }[]) => void
-  readonly resolve: (result: { complete: boolean; hasMore: boolean; error?: string }) => void
+  readonly resolve: (result: ContentSearchResult) => void
   readonly reject: (error: unknown) => void
   readonly at: number
 }
@@ -566,13 +794,16 @@ interface SearchCall {
 function makeSearchStub() {
   const calls: SearchCall[] = []
   const searchSessions = (
-    query: { query: string; workspacePaths: readonly string[] },
+    request: ContentSearchRequest,
     onBatch: (hits: readonly { sessionId: string; match: unknown }[]) => void,
     signal?: AbortSignal,
-  ): Promise<{ complete: boolean; hasMore: boolean; error?: string }> => new Promise((resolve, reject) => {
+  ): Promise<ContentSearchResult> => new Promise((resolve, reject) => {
     calls.push({
-      query: query.query,
-      workspacePaths: [...query.workspacePaths],
+      request: { ...request, workspacePaths: [...request.workspacePaths], ...(request.excludeSessionIds === undefined ? {} : { excludeSessionIds: [...request.excludeSessionIds] }) },
+      query: request.query,
+      workspacePaths: [...request.workspacePaths],
+      continuation: request.continuation === true,
+      excludeSessionIds: request.excludeSessionIds ?? [],
       signal: signal ?? new AbortController().signal,
       onBatch,
       resolve,
@@ -590,9 +821,14 @@ interface StubConfig {
   readonly agentId?: string
   readonly backendId?: 'claude' | 'codex'
   readonly search?: ReturnType<typeof makeSearchStub>
+  /** One-attempt search implementation (e.g. the real DSH adapter bridge). */
+  readonly searchImpl?: (request: ContentSearchRequest, onBatch: (hits: readonly { sessionId: string; match: unknown }[]) => void, signal?: AbortSignal) => Promise<ContentSearchResult>
   readonly searchAvailable?: boolean
   readonly cols?: number
   readonly inline?: boolean
+  /** Pre-built channel (e.g. a mounted real ChannelUi view) instead of a stub. */
+  readonly channel?: never
+  readonly calls?: string[]
 }
 
 class FakeStdout extends Writable {
@@ -619,7 +855,7 @@ function makeChannel(config: StubConfig) {
   const calls: string[] = []
   const sessions = config.sessions ?? fixtureSessions
   const stubRegistry = config.registry ?? registry
-  const searchAvailable = config.searchAvailable ?? (config.search !== undefined)
+  const searchAvailable = config.searchAvailable ?? (config.search !== undefined || config.searchImpl !== undefined)
   const channel: Record<string, unknown> = {
     version: 0,
     cwd: config.cwd ?? alphaDir,
@@ -641,6 +877,7 @@ function makeChannel(config: StubConfig) {
     notify: () => undefined,
     subscribe: () => () => undefined,
     ...(config.search === undefined ? {} : { searchSessions: config.search.searchSessions }),
+    ...(config.search === undefined && config.searchImpl !== undefined ? { searchSessions: config.searchImpl } : {}),
     ...(searchAvailable ? { sessionContentSearchAvailable: true } : config.searchAvailable === false ? { sessionContentSearchAvailable: false } : {}),
   }
   return { channel: channel as never, calls, config }
@@ -666,13 +903,16 @@ interface Screen {
 }
 
 async function mountScreen(config: StubConfig): Promise<Screen> {
-  const built = makeChannel(config)
+  const built = config.channel === undefined
+    ? makeChannel(config)
+    : { channel: config.channel, calls: config.calls ?? [], config }
   const cols = config.cols ?? 120
   const rows = 28
   const terminal = new XTerm({ cols, rows, scrollback: 0, allowProposedApi: true })
   const input = new FakeStdin()
   const output = new FakeStdout(terminal)
   const Mode = config.inline === true ? React.Fragment : AlternateScreen
+  let closed = false
   const app = await render(
     <ThemeProvider theme="dark">
       <Mode>
@@ -722,7 +962,14 @@ async function mountScreen(config: StubConfig): Promise<Screen> {
       if (found === null) throw new Error(`text not found: ${needle}`)
       input.write(`\u001b[<0;${found.col + 1};${found.row + 1}M\u001b[<0;${found.col + 1};${found.row + 1}m`)
     },
-    close: () => { app.unmount(); terminal.dispose(); input.destroy(); output.destroy() },
+    close: () => {
+      if (closed) return
+      closed = true
+      app.unmount()
+      terminal.dispose()
+      input.destroy()
+      output.destroy()
+    },
   }
 }
 
@@ -730,6 +977,113 @@ async function openReady(config: StubConfig): Promise<Screen> {
   const screen = await mountScreen(config)
   await settled(() => screen.text().includes('Current conversation'), { timeoutMs: 6_000 })
   return screen
+}
+
+// R1: the real plugin mounts the UI against a placeholder session before the
+// DSH session opens; the mounted view must pick up searchSessions on adoption.
+console.log('channel capability: placeholder adoption through mountChannelUi')
+{
+  const workdir = mkdtempSync(join(tmpdir(), 'dsh-search-adopt-'))
+  const calls: { query: string; scope: { kind: string; paths: readonly string[] }; limit?: number }[] = []
+  let searchCalls = 0
+  let firstOptions: { preferContentExcerpt?: boolean; continuation?: boolean } | undefined
+  const searchService = {
+    capabilities: () => ({ enabled: true, indexedFields: [...SESSION_CONTENT_SEARCH_FIELDS], maxLimit: 100 }),
+    async *stream(query: { query: string; scope: { kind: string; paths: readonly string[] }; limit?: number }, options?: { preferContentExcerpt?: boolean; continuation?: boolean }) {
+      searchCalls += 1
+      calls.push({ query: query.query, scope: query.scope, limit: query.limit })
+      firstOptions ??= { preferContentExcerpt: options?.preferContentExcerpt, continuation: options?.continuation }
+      if (query.query === 'zebra') {
+        const raw = 'late \u001b[32mzebra\u001b[0m hit'
+        const at = raw.indexOf('zebra')
+        yield {
+          type: 'matches',
+          items: [{ sessionId: 'late-one', createdAt: now - 1_000, match: { field: 'response', snippet: raw, highlights: [{ start: at, end: at + 5 }] } }],
+        }
+      }
+      yield { type: 'done', complete: true, hasMore: false }
+    },
+  }
+  const services: Record<string, unknown> = {
+    sessionSearch: searchService,
+    settings: { describe: () => [], get: () => ({}), mutate: async () => undefined },
+    credentials: { resolve: async () => undefined, set: async () => undefined, unset: async () => undefined },
+    llm: { listConfigurableProviders: () => [], discoverModels: async () => [] },
+  }
+  const ctx = {
+    on: () => () => undefined,
+    effect: (setup: () => () => void) => setup(),
+    get: (name: string) => services[name],
+    logger: { warn() {}, info() {}, debug() {} },
+  } as never
+  const dshAgent = (sessionId: string) => ({
+    id: `agent-${sessionId}`,
+    status: 'idle',
+    options: {},
+    session: { id: sessionId, seq: 0, events: [], header: { cwd: workdir } },
+    ctx: { on: () => () => undefined },
+    followup() {},
+    steer() {},
+    cancel() {},
+    inbox: { remove: () => true },
+  })
+  const launch = { model: 'deepseek-chat', provider: 'deepseek', cwd: workdir, activity: false }
+  let finishStartup!: (opened: { session: ReturnType<typeof createDshSession>; history: readonly never[] }) => void
+  const startup = new Promise<{ session: ReturnType<typeof createDshSession>; history: readonly never[] }>(resolve => { finishStartup = resolve })
+  const placeholder = createChannel(ctx, createStartingSession('dsh', workdir) as never, { ...launch, startup } as never)
+  const mount = mountChannelUi(ctx, placeholder, undefined, 'new')
+  try {
+    check(
+      'placeholder adoption: mounted UI has no searchSessions before the real session opens',
+      placeholder.sessionContentSearchAvailable === undefined && placeholder.searchSessions === undefined
+        && mount.channel.sessionContentSearchAvailable === undefined && mount.channel.searchSessions === undefined,
+      JSON.stringify({ available: mount.channel.sessionContentSearchAvailable, search: typeof mount.channel.searchSessions }),
+    )
+    finishStartup({ session: createDshSession(ctx, { agent: dshAgent('late') as never, handle: undefined }), history: [] })
+    check(
+      'placeholder adoption: mounted UI exposes searchSessions as soon as the DSH session is adopted',
+      await settled(() => placeholder.ready && mount.channel.sessionContentSearchAvailable === true
+        && typeof mount.channel.searchSessions === 'function', { timeoutMs: 4_000 }),
+      JSON.stringify({ ready: placeholder.ready, available: mount.channel.sessionContentSearchAvailable, search: typeof mount.channel.searchSessions }),
+    )
+    const direct = await mount.channel.searchSessions!({ query: 'probe', workspacePaths: [workdir] }, () => {})
+    check(
+      'placeholder adoption: mounted searchSessions invokes the real service with workspace scope',
+      direct.complete === true && searchCalls === 1 && calls[0]?.scope.kind === 'workspace'
+        && calls[0]?.scope.paths[0] === workdir && calls[0]?.limit === 20
+        && firstOptions?.preferContentExcerpt === true,
+      JSON.stringify({ direct, calls, firstOptions }),
+    )
+    // Drive the real SessionSupervisor through the same mounted view.
+    const raw = placeholder as unknown as Record<string, unknown>
+    raw.listWorkspaceRegistry = async () => [{ id: 'w-late', path: workdir, title: 'Late', present: true, sessionCount: 0 }]
+    raw.listSessions = async () => [session({ id: 'late-one', cwd: workdir, title: { text: 'late adopted session', source: 'prompt' }, updatedAt: now - 1_000 })]
+    const app = await mountScreen({ channel: mount.channel as never, calls: [], cols: 120 })
+    try {
+      check(
+        'placeholder adoption: SessionSupervisor lists the adopted workspace session',
+        await settled(() => app.text().includes('late adopted session') && app.text().includes('Sessions in Late'), { timeoutMs: 4_000 }),
+        app.text(),
+      )
+      app.write('zebra')
+      check(
+        'placeholder adoption: typing in SessionSupervisor triggers the mounted searchSessions',
+        await settled(() => searchCalls === 2 && calls[1]?.query === 'zebra', { timeoutMs: 4_000 }),
+        JSON.stringify({ searchCalls, calls }),
+      )
+      check(
+        'placeholder adoption: the real hit renders through the same mounted UI',
+        await settled(() => app.text().includes('[Reply]') && app.text().includes('late zebra hit'), { timeoutMs: 3_000 }),
+        app.text(),
+      )
+    } finally {
+      app.close()
+    }
+  } finally {
+    mount.dispose()
+    placeholder.releaseContributions()
+    rmSync(workdir, { recursive: true, force: true })
+  }
 }
 
 // 3.1 local metadata filter stays instant; debounce delays the host call;
@@ -758,6 +1112,15 @@ console.log('workspace content search: debounce, streamed merge, supplemental ro
       firstCall.query === 'zebra' && firstCall.workspacePaths.length === 1 && firstCall.workspacePaths[0] === alphaDir,
       JSON.stringify({ query: firstCall.query, workspacePaths: firstCall.workspacePaths }),
     )
+    {
+      const excluded = new Set(firstCall.excludeSessionIds)
+      check(
+        'locally hidden sessions are pushed down as excludeSessionIds (subagent/archived/empty/fork ancestor)',
+        excluded.size === 4 && ['fork-parent', 'subagent-hit', 'archived-hit', 'empty-hit'].every(id => excluded.has(id))
+          && !excluded.has('current-ses') && !excluded.has('local-one'),
+        JSON.stringify(firstCall.request),
+      )
+    }
     check('searching indicator appears beside the filter while the request is pending', await settled(() => screen.text().includes(t('session-search-searching')), { timeoutMs: 2_000 }), screen.text())
 
     const rawLocal = 'deploy \u001b[32mzebra\u001b[0m guide'
@@ -809,9 +1172,15 @@ console.log('workspace content search: debounce, streamed merge, supplemental ro
       screen.text(),
     )
 
-    // Finish with incomplete coverage: first index build is still running.
-    firstCall.resolve({ complete: false, hasMore: false })
-    check('incomplete done frame shows the indexing indicator', await settled(() => screen.text().includes(t('session-search-indexing')), { timeoutMs: 2_000 }), screen.text())
+    // A settled-but-incomplete provider answer is final for this query: no
+    // indexing indicator, no automatic retry.
+    firstCall.resolve({ complete: false, hasMore: false, progress: { state: 'settled' } })
+    check(
+      'settled incomplete done frame stays ready without an indexing indicator or retry',
+      await settled(() => !screen.text().includes(t('session-search-indexing')) && !screen.text().includes(t('session-search-searching')), { timeoutMs: 2_000 })
+        && search.calls.length === 1,
+      screen.text(),
+    )
 
     // An occupied supplemental row cannot be entered; a free one can. Clicking
     // the free row afterwards proves the earlier click was processed, not lost.
@@ -946,22 +1315,155 @@ console.log('content search: Esc cancellation')
 }
 
 // 3.5 indexing indicator + controlled error degradation + legacy/non-DSH hosts.
-console.log('content search: indexing/error states and graceful degradation')
+console.log('content search: progress indexing retries, hasMore, failures and degradation')
 {
-  const search = makeSearchStub()
-  const screen = await openReady({ search })
+  // First query answers with 0/partial coverage + progress.indexing: the hook
+  // retries with continuation:true, merges both batches (deduping by id) and
+  // surfaces the provider's hasMore.
+  interface AdapterQuery {
+    readonly query: string
+    readonly scope: { readonly kind: string; readonly paths: readonly string[] }
+    readonly limit: number
+    readonly origins: readonly (string | null)[]
+    readonly excludeSessionIds?: readonly string[]
+  }
+  interface AdapterOptions {
+    readonly signal?: AbortSignal
+    readonly preferContentExcerpt?: boolean
+    readonly continuation?: boolean
+  }
+  const streamCalls: { query: AdapterQuery; options?: AdapterOptions }[] = []
+  const pages: readonly (readonly unknown[])[] = [
+    [
+      { type: 'matches', items: [hit('body-one', 'response', 'PARTIAL zebra hit', 'zebra')] },
+      { type: 'done', hasMore: false, complete: false, progress: { state: 'indexing', counts: { indexed: 1, total: 2 } } },
+    ],
+    [
+      {
+        type: 'matches',
+        items: [
+          hit('body-two', 'prompt', 'RETRY zebra hit', 'zebra'),
+          hit('body-one', 'response', 'DUPLICATE zebra hit', 'zebra'),
+        ],
+      },
+      { type: 'done', hasMore: true, complete: false, progress: { state: 'settled' } },
+    ],
+  ]
+  const rawService = {
+    capabilities: () => ({ enabled: true, indexedFields: [...SESSION_CONTENT_SEARCH_FIELDS], maxLimit: 100 }),
+    async *stream(query: AdapterQuery, options?: AdapterOptions) {
+      streamCalls.push({ query, options })
+      const page = pages[streamCalls.length - 1]
+      if (page === undefined) {
+        yield { type: 'done', complete: true, hasMore: false }
+        return
+      }
+      for (const frame of page) yield frame
+    },
+  }
+  const { owner } = ownerFixture()
+  const bridge = createSessionContentSearch(ctxWithSearch(rawService, { workspaceRegistry: { archivedSessionIds: ['archived-registry-only'] } }), owner)
+  const screen = await openReady({ searchImpl: bridge.search })
   try {
     screen.write('zebra')
-    await settled(() => search.calls.length === 1, { timeoutMs: 4_000 })
-    const call = search.calls[0]!
-    call.onBatch([hit('body-one', 'response', 'local zebra snippet', 'zebra')])
-    await settled(() => screen.text().includes('local zebra snippet'), { timeoutMs: 2_000 })
-    call.resolve({ complete: false, hasMore: false })
-    check('first index build leaves an indexing indicator beside the filter', await settled(() => screen.text().includes(t('session-search-indexing')), { timeoutMs: 2_000 }), screen.text())
+    await settled(() => streamCalls.length === 1, { timeoutMs: 4_000 })
+    check('progress indexing shows the Indexing… indicator beside the filter', await settled(() => screen.text().includes(t('session-search-indexing')), { timeoutMs: 2_000 }), screen.text())
+    const first = streamCalls[0]!
+    check(
+      'first attempt sends limit/origins/hidden+archived exclusions and preferContentExcerpt',
+      first.query.limit === 20 && JSON.stringify(first.query.origins) === JSON.stringify([null, 'rewind', 'side'])
+        && ['fork-parent', 'subagent-hit', 'archived-hit', 'empty-hit', 'archived-registry-only'].every(id => first.query.excludeSessionIds?.includes(id))
+        && first.options?.preferContentExcerpt === true && first.options?.continuation === undefined,
+      JSON.stringify(first),
+    )
+    await settled(() => streamCalls.length === 2, { timeoutMs: 6_000 })
+    const second = streamCalls[1]!
+    check(
+      'incomplete indexing retries automatically with continuation:true and preferContentExcerpt',
+      second.query.query === 'zebra' && second.query.limit === 20
+        && second.options?.continuation === true && second.options?.preferContentExcerpt === true
+        && JSON.stringify(second.query.scope.paths) === JSON.stringify([alphaDir]),
+      JSON.stringify(second),
+    )
+    check(
+      'retry batches merge/dedupe with earlier hits; settled clears indexing and shows the hasMore hint',
+      await settled(() => screen.text().includes('PARTIAL zebra hit') && screen.text().includes('RETRY zebra hit')
+        && !screen.text().includes('DUPLICATE zebra hit')
+        && !screen.text().includes(t('session-search-indexing'))
+        && screen.text().includes(t('session-search-more')), { timeoutMs: 3_000 }),
+      screen.text(),
+    )
+    check('settled progress does not schedule another retry', streamCalls.length === 2, `calls=${streamCalls.length}`)
   } finally {
     screen.close()
   }
+}
+{
+  // Failed indexing progress becomes a controlled error; partial hits and the
+  // local metadata filter stay usable and no further retry follows.
+  const streamCalls: unknown[] = []
+  const rawService = {
+    capabilities: () => ({ enabled: true, maxLimit: 100 }),
+    async *stream(query: unknown, options?: unknown) {
+      streamCalls.push({ query, options })
+      if (streamCalls.length === 1) {
+        yield { type: 'matches', items: [hit('body-one', 'response', 'FAIL-PARTIAL zebra', 'zebra')] }
+        yield { type: 'done', hasMore: false, complete: false, progress: { state: 'indexing' } }
+      } else {
+        yield { type: 'done', hasMore: false, complete: false, progress: { state: 'failed' } }
+      }
+    },
+  }
+  const { owner } = ownerFixture()
+  const bridge = createSessionContentSearch(ctxWithSearch(rawService), owner)
+  const screen = await openReady({ searchImpl: bridge.search })
+  try {
+    screen.write('zebra')
+    await settled(() => streamCalls.length === 1, { timeoutMs: 4_000 })
+    await settled(() => screen.text().includes('FAIL-PARTIAL zebra'), { timeoutMs: 2_000 })
+    await settled(() => streamCalls.length === 2, { timeoutMs: 6_000 })
+    check(
+      'progress failed shows the controlled localized error while local filter and partial hits remain',
+      await settled(() => screen.text().includes(t('session-search-index-failed'))
+        && screen.text().includes('local zebra notes') && screen.text().includes('FAIL-PARTIAL zebra')
+        && !screen.text().includes(t('session-search-indexing')), { timeoutMs: 3_000 }),
+      screen.text(),
+    )
+    check('failed progress is not retried again', streamCalls.length === 2, `calls=${streamCalls.length}`)
+    screen.write('\u007f\u007f\u007f\u007f\u007f')
+    check(
+      'failed index error clears once the query is cleared',
+      await settled(() => !screen.text().includes(t('session-search-index-failed')) && screen.text().includes('Current conversation'), { timeoutMs: 2_000 }),
+      screen.text(),
+    )
+  } finally {
+    screen.close()
+  }
+}
+{
+  // Pure retry policy: only progress.state==='indexing' may retry; delays
+  // follow the Web defaults (2s doubling to 30s) with a bounded budget.
+  check(
+    'retry policy: only progress.state=indexing retries; settled/failed/absent/complete/error stop',
+    contentSearchShouldRetry({ complete: false, hasMore: false, progress: { state: 'indexing' } }) === true
+      && contentSearchShouldRetry({ complete: false, hasMore: false, progress: { state: 'indexing' }, error: 'x' }) === false
+      && contentSearchShouldRetry({ complete: false, hasMore: false, progress: { state: 'settled' } }) === false
+      && contentSearchShouldRetry({ complete: false, hasMore: false, progress: { state: 'failed' } }) === false
+      && contentSearchShouldRetry({ complete: false, hasMore: false }) === false
+      && contentSearchShouldRetry({ complete: true, hasMore: false, progress: { state: 'indexing' } }) === false,
+  )
+  const delays = Array.from({ length: CONTENT_SEARCH_MAX_RETRIES }, (_, index) => contentSearchRetryDelay(index))
+  check(
+    'retry policy: 2s doubling to a 30s cap with a finite attempt budget',
+    JSON.stringify(delays) === JSON.stringify([2_000, 4_000, 8_000, 16_000, 30_000])
+      && CONTENT_SEARCH_MAX_RETRIES === 5
+      && contentSearchRetryDelay(CONTENT_SEARCH_MAX_RETRIES) === undefined
+      && contentSearchRetryDelay(-1) === undefined,
+    JSON.stringify({ delays, max: CONTENT_SEARCH_MAX_RETRIES }),
+  )
+}
 
+{
   const failing = makeSearchStub()
   const errorScreen = await openReady({ search: failing })
   try {
@@ -1000,7 +1502,115 @@ console.log('content search: indexing/error states and graceful degradation')
   }
 }
 
-// 3.6 60-column inline/fullscreen rendering with a long CJK+emoji match.
+// 3.6 retry timers are cancelled by query change, workspace switch, Esc and
+// unmount; no old query is retried after the cancellation window.
+console.log('content search: retry cancellation on query/workspace/Esc/unmount')
+{
+  const beginIndexing = async (screen: Screen, search: ReturnType<typeof makeSearchStub>): Promise<SearchCall> => {
+    screen.write('zebra')
+    await settled(() => search.calls.length === 1, { timeoutMs: 4_000 })
+    const call = search.calls[0]!
+    call.resolve({ complete: false, hasMore: false, progress: { state: 'indexing' } })
+    await settled(() => screen.text().includes(t('session-search-indexing')), { timeoutMs: 2_000 })
+    return call
+  }
+  const search1 = makeSearchStub()
+  const s1 = await openReady({ search: search1 })
+  const search2 = makeSearchStub()
+  const s2 = await openReady({ search: search2 })
+  const search3 = makeSearchStub()
+  const s3 = await openReady({ search: search3 })
+  const search4 = makeSearchStub()
+  const s4 = await openReady({ search: search4 })
+  try {
+    // Query change.
+    const call1 = await beginIndexing(s1, search1)
+    s1.write('x')
+    await settled(() => search1.calls.length === 2, { timeoutMs: 4_000 })
+    check(
+      'typing a new query during the retry backoff aborts the old attempt and starts only the new query',
+      call1.signal.aborted === true && search1.calls[1]!.query === 'zebrax',
+      JSON.stringify({ aborted: call1.signal.aborted, calls: search1.calls.map(call => call.query) }),
+    )
+    const count1 = search1.calls.length
+    // Workspace switch.
+    const call2 = await beginIndexing(s2, search2)
+    s2.write('\u001b[D')
+    await settled(() => s2.lines().some(line => /^\s*❯\s+▣ Alpha/u.test(line)), { timeoutMs: 2_000 })
+    s2.write('\u001b[B')
+    await settled(() => s2.text().includes('Sessions in Beta'), { timeoutMs: 2_000 })
+    await settled(() => search2.calls.length === 2, { timeoutMs: 4_000 })
+    check(
+      'switching workspace during the retry backoff aborts the old attempt and scopes the new query to Beta',
+      call2.signal.aborted === true && search2.calls[1]!.workspacePaths[0] === betaDir,
+      JSON.stringify({ aborted: call2.signal.aborted, paths: search2.calls[1]?.workspacePaths }),
+    )
+    const count2 = search2.calls.length
+    // Esc.
+    const call3 = await beginIndexing(s3, search3)
+    s3.write('\u001b')
+    await settled(() => call3.signal.aborted === true && !s3.text().includes(t('session-search-indexing')), { timeoutMs: 2_000 })
+    const count3 = search3.calls.length
+    // Unmount.
+    const call4 = await beginIndexing(s4, search4)
+    s4.close()
+    await settled(() => call4.signal.aborted === true, { timeoutMs: 1_000 })
+    const count4 = search4.calls.length
+
+    await sleep(2_300) // 固定窗:墙钟 等待 2s 首轮重试窗口，验证取消后的旧查询不再重试
+    check('query change leaves no old-query retry behind', search1.calls.length === count1 && !search1.calls.some(call => call.continuation), `calls=${search1.calls.length}`)
+    check('workspace switch leaves no old-workspace retry behind', search2.calls.length === count2 && !search2.calls.some(call => call.continuation), `calls=${search2.calls.length}`)
+    check('Esc leaves no retry behind', search3.calls.length === count3 && search3.calls.length === 1, `calls=${search3.calls.length}`)
+    check('unmount leaves no retry behind', search4.calls.length === count4 && search4.calls.length === 1, `calls=${search4.calls.length}`)
+  } finally {
+    s1.close()
+    s2.close()
+    s3.close()
+    s4.close()
+  }
+}
+
+// 3.7 path normalization bridge: a session the local grouping already places
+// under the selected workspace (trailing slash / Windows case) is included in
+// the provider's exact-match scope without widening to another workspace.
+console.log('content search: workspace path spelling bridge (Q1)')
+{
+  const trailing = `${alphaDir}/`
+  const variantSessions = [
+    session({ id: 'current-ses', title: { text: 'Current conversation', source: 'prompt' }, updatedAt: now - 500 }),
+    session({ id: 'local-one', cwd: alphaDir, title: { text: 'local zebra notes', source: 'prompt' }, updatedAt: now - 2_000 }),
+    session({ id: 'trailing-one', cwd: trailing, title: { text: 'trailing zebra notes', source: 'prompt' }, updatedAt: now - 1_500 }),
+    session({ id: 'beta-one', cwd: betaDir, title: { text: 'beta history', source: 'prompt' }, updatedAt: now - 1_000 }),
+  ]
+  const search = makeSearchStub()
+  const screen = await openReady({ search, sessions: variantSessions, registry: [{ id: 'w-alpha', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0 }] })
+  try {
+    check('path bridge: trailing-slash session is grouped under the workspace row', screen.text().includes('trailing zebra notes'), screen.text())
+    screen.write('zebra')
+    await settled(() => search.calls.length === 1, { timeoutMs: 4_000 })
+    check(
+      'path bridge: search scope carries canonical workspace path plus grouped session spelling only',
+      JSON.stringify(search.calls[0]!.workspacePaths) === JSON.stringify([alphaDir, trailing]),
+      JSON.stringify(search.calls[0]!.workspacePaths),
+    )
+    search.calls[0]!.onBatch([hit('trailing-one', 'response', 'variant zebra hit', 'zebra')])
+    check(
+      'path bridge: provider hit for the variant cwd renders on the grouped row',
+      await settled(() => screen.text().includes('[Reply]') && screen.text().includes('variant zebra hit'), { timeoutMs: 2_000 }),
+      screen.text(),
+    )
+    search.calls[0]!.resolve({ complete: true, hasMore: false })
+  } finally {
+    screen.close()
+  }
+  const helperPaths = contentSearchWorkspacePaths(
+    { id: 'w-alpha', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, from: 'registry' },
+    [session({ id: 'a', cwd: alphaDir }), session({ id: 'b', cwd: trailing }), session({ id: 'c', cwd: betaDir })],
+  )
+  check('path bridge helper: only same-workspace spellings are included, canonical path first', JSON.stringify(helperPaths) === JSON.stringify([alphaDir, trailing]), JSON.stringify(helperPaths))
+}
+
+// 3.8 60-column inline/fullscreen rendering with a long CJK+emoji match.
 console.log('content search: row rendering at 60 columns (inline + fullscreen)')
 for (const inline of [false, true]) {
   const search = makeSearchStub()

@@ -128,6 +128,7 @@ export function SessionSupervisor({
     setQuery,
     contentSearchPhase,
     contentSearchError,
+    contentSearchHasMore,
     cancelContentSearch,
     holderOf,
     listedSessions,
@@ -570,7 +571,9 @@ export function SessionSupervisor({
       ? t('session-search-indexing')
       : contentSearchPhase === 'error'
         ? (contentSearchError !== undefined && contentSearchError !== '' ? contentSearchError : t('session-search-failed-generic'))
-        : undefined
+        : contentSearchHasMore === true
+          ? t('session-search-more')
+          : undefined
   const searchRowWidth = Math.max(8, sessionWidth - 2)
   const searchStatusWidth = searchStatus === undefined
     ? 0

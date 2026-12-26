@@ -18,13 +18,22 @@
 import { stringWidth } from '../ink/stringWidth.js'
 import { getGraphemeSegmenter } from '../utils/intl.js'
 
+/**
+ * Complete ANSI OSC and CSI control sequences. The OSC branch stops at BEL or
+ * ST (`ESC \`) and excludes ESC from its body so an ST-terminated OSC (such as
+ * OSC 8) cannot greedily swallow visible text up to a later BEL.
+ */
+const ANSI_SEQUENCE_RE = /\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u001B\[[0-?]*[ -/]*[@-~]/gu
+
+function stripAnsiSequences(value: string): string {
+  return value.replace(ANSI_SEQUENCE_RE, '')
+}
+
 /** Sanitize an already-string value for the render path. */
 export function cleanRenderText(value: string, maxCells: number): string {
   // Remove complete ANSI control sequences before stripping control bytes.
   // Otherwise an SGR such as ESC[31m becomes the visible garbage "[31m".
-  const withoutAnsi = value
-    .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/gu, '')
-    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/gu, '')
+  const withoutAnsi = stripAnsiSequences(value)
   // eslint-disable-next-line no-control-regex -- deliberate: sanitize untrusted render-path text
   const flat = withoutAnsi.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim()
   if (stringWidth(flat) <= maxCells) return flat
@@ -118,14 +127,11 @@ export function flattenInline(value: string): string {
  * ANSI/OSC sequences first (paste content is user-controlled bytes — a
  * smuggled ESC[… would otherwise break out of the render path), then flatten
  * every remaining C0/C1 control char to a space. Unlike {@link flattenInline},
- * this never leaves `[31m`-style residue behind; the two regexes mirror
- * {@link cleanRenderText}'s strip, and the final pass covers the rest.
+ * this never leaves `[31m`-style residue behind; the shared sequence strip
+ * mirrors {@link cleanRenderText}, and the final pass covers the rest.
  */
 export function flattenPasteInline(value: string): string {
-  const withoutAnsi = value
-    .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/gu, '')
-    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/gu, '')
-  return flattenInline(withoutAnsi)
+  return flattenInline(stripAnsiSequences(value))
 }
 
 /** Bidi overrides/isolates and invisible separators: invisible, and a single
@@ -133,11 +139,24 @@ export function flattenPasteInline(value: string): string {
  *  direction of the text that follows it. Footer fields sit immediately
  *  beside those provenance tags, so they strip this class first.
  *
+ *  Includes ALM (U+061C), MVS (U+180E), SHY (U+00AD), deprecated format
+ *  controls (U+206A–U+206F), and Unicode tag characters (U+E0000–U+E007F).
+ *
  *  The joiners U+200C (ZWNJ) and U+200D (ZWJ) are deliberately NOT in it:
  *  they are orthographic (Persian, Indic) and compose emoji sequences, so
  *  stripping them would rewrite the plugin's text and inflate its cell
  *  width (a ZWJ family emoji measures 2 cells, 6 without the joiners). */
-const BIDI_AND_INVISIBLE_MARKS = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/gu
+const BIDI_AND_INVISIBLE_MARKS = /[\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u{E0000}-\u{E007F}]/gu
+
+/**
+ * Remove bidi overrides/isolates and invisible formatting characters (the
+ * shared class documented above) while leaving ordinary spaces untouched.
+ * @param value - String to clean.
+ * @returns The string without invisible marks.
+ */
+export function stripBidiAndInvisibleMarks(value: string): string {
+  return value.replace(BIDI_AND_INVISIBLE_MARKS, '')
+}
 
 /**
  * Footer-field ingress: the common render cleanup PLUS bidi controls and
@@ -148,7 +167,7 @@ const BIDI_AND_INVISIBLE_MARKS = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\
  */
 export function cleanStatusFieldText(value: unknown, maxCells: number): string {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return ''
-  return cleanRenderText(String(value).replace(BIDI_AND_INVISIBLE_MARKS, ''), maxCells)
+  return cleanRenderText(stripBidiAndInvisibleMarks(String(value)), maxCells)
 }
 
 /** Toast-bound plugin text (veto reasons, handled notices, rewind summaries)
@@ -173,7 +192,7 @@ export interface SanitizedSnippet {
  * snippet must never paint: they are removed (not replaced by spaces) so a
  * highlight spanning one keeps pointing at the visible text beside it.
  */
-const SNIPPET_REMOVED_RE = /\u001B\][^\u0007]*(?:\u0007|\u001B\\)|\u001B\[[0-?]*[ -/]*[@-~]|[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/gu
+const SNIPPET_REMOVED_RE = new RegExp(`${ANSI_SEQUENCE_RE.source}|${BIDI_AND_INVISIBLE_MARKS.source}`, 'gu')
 // eslint-disable-next-line no-control-regex -- deliberate: sanitize untrusted render-path text
 const SNIPPET_SPACE_RE = /[\s\x00-\x1f\x7f-\x9f]/u
 
@@ -263,7 +282,7 @@ export function sanitizeHighlightedSnippet(
     if (endUnit <= startUnit) continue
     const start = mapped(boundary[startUnit])
     const end = mapped(boundary[endUnit])
-    if (end > start) ranges.push({ start, end })
+    if (end > start && trimmed.slice(start, end).trim() !== '') ranges.push({ start, end })
   }
   ranges.sort((left, right) => left.start - right.start || left.end - right.end)
   const merged: SanitizedSnippetHighlight[] = []

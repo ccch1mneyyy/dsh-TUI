@@ -27,7 +27,7 @@ import type { ChannelUi as Channel } from '../../adapter/channel/ui-policy.js'
 import type { ResumeResult } from '../../adapter/ports/channel-view.js'
 import type { SessionContentHit, SessionContentSearchMatch, SessionContentSearchResult } from '../../adapter/ports/channel-session.js'
 import { resumeFailureText } from '../../sessions/resumeFailure.js'
-import { RAIL_CHROME_ROWS, WORKSPACE_ROW_LINES, RAIL_MIN_TOTAL_COLUMNS, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX, SESSION_ROW_LINES, SESSION_PANE_CHROME_ROWS, CONTENT_SEARCH_DEBOUNCE_MS, noticeLines, menuActionsFor, SupervisorLiveState, SupervisorSessionRow, RailEntry, UNREGISTERED_RAIL_ID, message, samePath, sessionMatchesQuery } from './model.js'
+import { RAIL_CHROME_ROWS, WORKSPACE_ROW_LINES, RAIL_MIN_TOTAL_COLUMNS, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX, SESSION_ROW_LINES, SESSION_PANE_CHROME_ROWS, CONTENT_SEARCH_DEBOUNCE_MS, contentSearchShouldRetry, contentSearchRetryDelay, contentSearchWorkspacePaths, hiddenContentSearchSessionIds, noticeLines, menuActionsFor, SupervisorLiveState, SupervisorSessionRow, RailEntry, UNREGISTERED_RAIL_ID, message, samePath, sessionMatchesQuery } from './model.js'
 
 /**
  * The last successful listing, per channel, carried across mounts of this
@@ -74,6 +74,7 @@ interface ContentSearchState {
   readonly key: string
   readonly hits: ReadonlyMap<string, SessionContentSearchMatch>
   readonly phase: ContentSearchPhase
+  readonly hasMore: boolean
   readonly error?: string
 }
 
@@ -316,13 +317,26 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     ? contentSearch
     : undefined
   const activeContentMatches = activeContentSearch?.hits ?? EMPTY_CONTENT_MATCHES
+  // Scope spellings and locally hidden ids are refreshed on every render and
+  // read by each attempt, so listing updates and retries see the current
+  // visibility set without restarting the query.
+  const contentSearchPathsRef = useRef<readonly string[]>([])
+  const contentSearchExcludedIdsRef = useRef<readonly string[]>([])
+  contentSearchPathsRef.current = contentSearchEntry === undefined
+    ? []
+    : contentSearchWorkspacePaths(contentSearchEntry, sessions)
+  contentSearchExcludedIdsRef.current = contentSearchEntry === undefined
+    ? []
+    : hiddenContentSearchSessionIds(sessions, channel.agentId, contentSearchEntry.path)
 
   /**
    * Debounced workspace-scoped content search. Local metadata filtering is
    * synchronous and never waits on this effect; the effect only layers
    * streamed matches on top. Every query/workspace/channel change cancels the
-   * pending debounce and aborts the previous request; a late batch or result
-   * from an older generation is dropped before it can touch the new state.
+   * pending debounce/retry and aborts the previous request; a late batch or
+   * result from an older generation is dropped before it can touch the new
+   * state. Incomplete-index retries are bounded and follow only a provider's
+   * `indexing` progress state (2s doubling to 30s, matching the Web client).
    */
   React.useEffect(() => {
     contentSearchGenerationRef.current += 1
@@ -347,7 +361,8 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     const queryText = trimmedQuery
     const controller = new AbortController()
     contentSearchAbortRef.current = controller
-    setContentSearch({ key, hits: new Map(), phase: 'searching' })
+    setContentSearch({ key, hits: new Map(), phase: 'searching', hasMore: false })
+    let retries = 0
 
     const mergeBatch = (batch: readonly SessionContentHit[]): void => {
       if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
@@ -364,14 +379,20 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       })
     }
 
-    contentSearchTimerRef.current = setTimeout(() => {
-      contentSearchTimerRef.current = undefined
+    const run = (continuation: boolean): void => {
       if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
       let request: Promise<SessionContentSearchResult>
+      const workspacePaths = contentSearchPathsRef.current.length > 0 ? contentSearchPathsRef.current : [entry.path]
+      const excluded = contentSearchExcludedIdsRef.current
       try {
         request = searchSessions.call(
           channel,
-          { query: queryText, workspacePaths: [entry.path] },
+          {
+            query: queryText,
+            workspacePaths,
+            ...(continuation ? { continuation: true } : {}),
+            ...(excluded.length === 0 ? {} : { excludeSessionIds: excluded }),
+          },
           mergeBatch,
           controller.signal,
         )
@@ -380,11 +401,38 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       }
       void request.then((result) => {
         if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
+        if (result.error !== undefined) {
+          setContentSearch((current) => {
+            if (current === undefined || current.key !== key) return current
+            return {
+              ...current,
+              phase: 'error',
+              error: result.error,
+              hasMore: current.hasMore || result.hasMore,
+            }
+          })
+          return
+        }
+        const retryable = contentSearchShouldRetry(result)
         setContentSearch((current) => {
           if (current === undefined || current.key !== key) return current
-          if (result.error !== undefined) return { ...current, phase: 'error', error: result.error }
-          return { ...current, phase: result.complete ? 'ready' : 'indexing', error: undefined }
+          return {
+            ...current,
+            phase: retryable ? 'indexing' : 'ready',
+            hasMore: result.complete === true ? result.hasMore : current.hasMore || result.hasMore,
+            error: undefined,
+          }
         })
+        if (!retryable) return
+        const delay = contentSearchRetryDelay(retries)
+        // Retry budget spent: stop polling but keep the incomplete state and
+        // already-merged hits visible rather than clearing them.
+        if (delay === undefined) return
+        retries += 1
+        contentSearchTimerRef.current = setTimeout(() => {
+          contentSearchTimerRef.current = undefined
+          run(true)
+        }, delay)
       }, (error: unknown) => {
         if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
         setContentSearch((current) => {
@@ -392,6 +440,11 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
           return { ...current, phase: 'error', error: message(error) }
         })
       })
+    }
+
+    contentSearchTimerRef.current = setTimeout(() => {
+      contentSearchTimerRef.current = undefined
+      run(false)
     }, CONTENT_SEARCH_DEBOUNCE_MS)
 
     return () => {
@@ -959,6 +1012,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     setQuery,
     contentSearchPhase: activeContentSearch?.phase === 'ready' ? undefined : activeContentSearch?.phase,
     contentSearchError: activeContentSearch?.phase === 'error' ? activeContentSearch.error : undefined,
+    contentSearchHasMore: activeContentSearch?.phase === 'ready' ? activeContentSearch.hasMore : undefined,
     cancelContentSearch,
     holderOf,
     listedSessions,

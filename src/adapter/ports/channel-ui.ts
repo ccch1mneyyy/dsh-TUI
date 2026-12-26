@@ -780,7 +780,10 @@ export interface ChannelUi {
   /**
    * Search the stored content of sessions under the given workspace
    * directories, streaming sanitized hits through `onBatch`. `workspacePaths`
-   * is required and must be non-empty: the port has no global scope.
+   * is required and must be non-empty: the port has no global scope. The
+   * resolved result reports coverage (`progress`), whether more hits exist
+   * (`hasMore`), and localized failure text (`error`); repeat the same query
+   * with `continuation: true` only while `progress.state === 'indexing'`.
    */
   searchSessions?(query: SessionContentSearchQuery, onBatch: (hits: readonly SessionContentHit[]) => void, signal?: AbortSignal): Promise<SessionContentSearchResult>
   /** Other coding agents on this machine that have conversations (a cheap

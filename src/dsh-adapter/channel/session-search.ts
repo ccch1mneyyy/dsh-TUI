@@ -7,7 +7,11 @@
  * `{ kind: 'workspace', paths }`, and an empty path list returns an empty
  * result instead of letting the provider fall back to its global default.
  * Provider failures become controlled result text rather than uncaught
- * rejections; snippets are sanitized before they leave this boundary.
+ * rejections; snippets are sanitized before they leave this boundary. Done
+ * frames expose their coverage `progress` state so the UI can retry only while
+ * the host reports `indexing`; archived/subagent rows are excluded before
+ * ranking where the host contract allows it, so they do not consume the
+ * visible result quota.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { t } from '../../i18n.js'
@@ -15,6 +19,7 @@ import { sanitizeHighlightedSnippet } from '../../channel/sanitize.js'
 import type {
   SessionContentField,
   SessionContentHit,
+  SessionContentSearchProgress,
   SessionContentSearchQuery,
   SessionContentSearchResult,
 } from '../../adapter/ports/channel-session.js'
@@ -31,6 +36,16 @@ export const SESSION_CONTENT_SEARCH_FIELDS: readonly SessionContentField[] = Obj
 ])
 
 const FIELD_SET: ReadonlySet<string> = new Set(SESSION_CONTENT_SEARCH_FIELDS)
+
+/** Product result cap, matching the official Web initial search window. */
+export const SESSION_CONTENT_SEARCH_LIMIT = 20
+
+/**
+ * DSH's closed `SessionOrigin` union, minus subagent children. The session
+ * list hides subagents but keeps root, rewind-fork, and side sessions, so the
+ * provider can drop subagents before ranking without hiding listable rows.
+ */
+const SESSION_CONTENT_SEARCH_ORIGINS = Object.freeze([null, 'rewind', 'side'] as const)
 
 interface ProviderHighlight {
   readonly start: number
@@ -56,24 +71,40 @@ interface ProviderFrame {
   readonly items?: unknown
   readonly hasMore?: unknown
   readonly complete?: unknown
+  readonly progress?: unknown
 }
 
 interface ProviderCapabilities {
   readonly enabled?: unknown
+  readonly maxLimit?: unknown
 }
 
 interface SessionSearchQueryLike {
   readonly query: string
   readonly scope: { readonly kind: 'workspace'; readonly paths: readonly string[] }
   readonly fields: readonly SessionContentField[]
+  readonly limit: number
+  readonly origins: readonly (string | null)[]
+  readonly excludeSessionIds?: readonly string[]
+}
+
+interface SessionSearchOptionsLike {
+  readonly signal?: AbortSignal
+  readonly preferContentExcerpt?: boolean
+  readonly continuation?: boolean
 }
 
 interface SessionSearchServiceLike {
   capabilities(): ProviderCapabilities
   stream(
     query: SessionSearchQueryLike,
-    options?: { readonly signal?: AbortSignal },
+    options?: SessionSearchOptionsLike,
   ): AsyncIterable<ProviderFrame>
+}
+
+interface ResolvedSearchService {
+  readonly service: SessionSearchServiceLike
+  readonly maxLimit: number
 }
 
 /** Live bridge for one channel: availability at attach plus the search call. */
@@ -94,7 +125,7 @@ export interface SessionContentSearchBridge {
 }
 
 /** Resolve and validate the optional host service; absent/disabled/partial is unavailable. */
-function resolveService(ctx: Context): SessionSearchServiceLike | undefined {
+function resolveService(ctx: Context): ResolvedSearchService | undefined {
   let candidate: unknown
   try {
     candidate = ctx.get('sessionSearch')
@@ -107,10 +138,13 @@ function resolveService(ctx: Context): SessionSearchServiceLike | undefined {
   try {
     const capabilities = service.capabilities()
     if (capabilities === null || typeof capabilities !== 'object' || capabilities.enabled !== true) return undefined
+    const maxLimit = typeof capabilities.maxLimit === 'number' && Number.isFinite(capabilities.maxLimit) && capabilities.maxLimit >= 1
+      ? Math.floor(capabilities.maxLimit)
+      : SESSION_CONTENT_SEARCH_LIMIT
+    return { service: service as SessionSearchServiceLike, maxLimit }
   } catch {
     return undefined
   }
-  return service as SessionSearchServiceLike
 }
 
 /**
@@ -193,6 +227,39 @@ function normalizeHit(raw: unknown): SessionContentHit | undefined {
   }
 }
 
+function normalizeProgress(value: unknown): SessionContentSearchProgress | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const state = (value as { readonly state?: unknown }).state
+  if (state !== 'indexing' && state !== 'settled' && state !== 'failed') return undefined
+  const rawCounts = (value as { readonly counts?: unknown }).counts
+  let counts: { readonly indexed: number; readonly total: number } | undefined
+  if (rawCounts !== null && typeof rawCounts === 'object') {
+    const indexed = (rawCounts as { readonly indexed?: unknown }).indexed
+    const total = (rawCounts as { readonly total?: unknown }).total
+    if (typeof indexed === 'number' && Number.isFinite(indexed) && typeof total === 'number' && Number.isFinite(total)) {
+      counts = { indexed, total }
+    }
+  }
+  return { state, ...(counts === undefined ? {} : { counts }) }
+}
+
+/**
+ * Archived sessions are excluded from the sidebar but still indexed; exclude
+ * them provider-side (like the official Web list) so they never consume the
+ * visible result limit. A missing or failing registry degrades to no extra
+ * ids; the UI still filters its own visible rows.
+ */
+function archivedSessionIds(ctx: Context): readonly string[] {
+  try {
+    const registry = ctx.get('workspaceRegistry') as { readonly archivedSessionIds?: unknown } | undefined
+    const ids = registry?.archivedSessionIds
+    if (!Array.isArray(ids)) return []
+    return ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+  } catch {
+    return []
+  }
+}
+
 /**
  * Create the session-content search bridge for one channel lifetime.
  * @param ctx - Plugin context used to probe the optional host service.
@@ -220,20 +287,32 @@ export function createSessionContentSearch(
 
     const signal = callerSignal === undefined ? owner.signal : AbortSignal.any([callerSignal, owner.signal])
     if (signal.aborted) return { complete: false, hasMore: false }
-    const service = resolveService(ctx)
-    if (service === undefined) {
+    const resolved = resolveService(ctx)
+    if (resolved === undefined) {
       return { complete: false, hasMore: false, error: t('session-search-unavailable') }
     }
+    const excluded = [...new Set([
+      ...(query.excludeSessionIds ?? []).filter(id => typeof id === 'string' && id.length > 0),
+      ...archivedSessionIds(ctx),
+    ])]
 
     try {
       let complete = false
       let hasMore = false
       let sawDone = false
-      const stream = service.stream({
+      let progress: SessionContentSearchProgress | undefined
+      const stream = resolved.service.stream({
         query: text,
         scope: { kind: 'workspace', paths: workspacePaths },
         fields: SESSION_CONTENT_SEARCH_FIELDS,
-      }, { signal })
+        limit: Math.min(SESSION_CONTENT_SEARCH_LIMIT, resolved.maxLimit),
+        origins: SESSION_CONTENT_SEARCH_ORIGINS,
+        ...(excluded.length === 0 ? {} : { excludeSessionIds: excluded }),
+      }, {
+        signal,
+        preferContentExcerpt: true,
+        ...(query.continuation === true ? { continuation: true } : {}),
+      })
       for await (const frame of stream) {
         if (signal.aborted || !owner.current()) return { complete: false, hasMore: false }
         if (frame === null || typeof frame !== 'object') continue
@@ -250,6 +329,7 @@ export function createSessionContentSearch(
         if (frame.type === 'done') {
           complete = frame.complete === true
           hasMore = frame.hasMore === true
+          progress = normalizeProgress(frame.progress)
           sawDone = true
           break
         }
@@ -257,7 +337,10 @@ export function createSessionContentSearch(
       if (!sawDone) {
         return { complete: false, hasMore: false, error: t('session-search-failed-generic') }
       }
-      return { complete, hasMore }
+      if (progress?.state === 'failed') {
+        return { complete, hasMore, progress, error: t('session-search-index-failed') }
+      }
+      return { complete, hasMore, ...(progress === undefined ? {} : { progress }) }
     } catch (error) {
       if (isAbort(error, signal)) return { complete: false, hasMore: false }
       return failureResult(error)

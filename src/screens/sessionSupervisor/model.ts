@@ -8,7 +8,7 @@
  */
 
 import type { SessionSummary } from '../../dsh-adapter/sessions/index.js'
-import type { SessionContentSearchMatch } from '../../adapter/ports/channel-session.js'
+import type { SessionContentSearchMatch, SessionContentSearchResult } from '../../adapter/ports/channel-session.js'
 import type { TuiWorkspaceEntry } from '../../workspaces.js'
 import wrapAnsi from 'wrap-ansi'
 import { normalizeWorkspaceCwd } from '../../sessions/view.js'
@@ -38,6 +38,15 @@ export const SESSION_ROW_LINES = 2
  * coalesces a burst without making the list feel lagged.
  */
 export const CONTENT_SEARCH_DEBOUNCE_MS = 150
+/**
+ * Incomplete-index retry cadence, mirroring the official Web client defaults
+ * (`searchRetryMs: 2_000`, doubling up to `searchRetryMaxMs: 30_000`). The
+ * retry budget stops a provider that keeps reporting `indexing` from being
+ * polled forever.
+ */
+export const CONTENT_SEARCH_RETRY_INITIAL_MS = 2_000
+export const CONTENT_SEARCH_RETRY_MAX_MS = 30_000
+export const CONTENT_SEARCH_MAX_RETRIES = 5
 /** Chrome the right pane spends on banner, filter, new-session card, notice and hints. */
 export const SESSION_PANE_CHROME_ROWS = 8
 /**
@@ -123,6 +132,82 @@ export function message(error: unknown): string {
 /** Case-insensitive path equality, matching the workspace ledger's own rule. */
 export function samePath(left: string, right: string): boolean {
   return normalizeWorkspaceCwd(left) === normalizeWorkspaceCwd(right)
+}
+
+/**
+ * Retry delay for the nth follow-up request, or undefined once the bounded
+ * retry budget is spent.
+ * @param retryIndex - 0-based index of the retry about to be scheduled.
+ * @returns Delay in milliseconds, or undefined when no further retry is allowed.
+ */
+export function contentSearchRetryDelay(retryIndex: number): number | undefined {
+  if (!Number.isInteger(retryIndex) || retryIndex < 0 || retryIndex >= CONTENT_SEARCH_MAX_RETRIES) return undefined
+  return Math.min(CONTENT_SEARCH_RETRY_INITIAL_MS * 2 ** retryIndex, CONTENT_SEARCH_RETRY_MAX_MS)
+}
+
+/**
+ * Whether a completed search attempt should be repeated automatically.
+ * Only a provider-reported `indexing` state is retryable: `settled`, a missing
+ * `progress` (older/other providers), `complete`, and errors all stop.
+ * @param result - Controlled adapter result of one attempt.
+ * @returns True only while the provider still reports indexing.
+ */
+export function contentSearchShouldRetry(result: SessionContentSearchResult): boolean {
+  return result.error === undefined && result.complete !== true && result.progress?.state === 'indexing'
+}
+
+/**
+ * Workspace paths sent to the provider for one selected workspace.
+ *
+ * The provider matches `session.cwd` by exact string equality, while upstream
+ * canonicalizes workspace directories through `fs.realpath` and accepts any
+ * absolute session cwd. Include the exact raw cwds of local sessions the
+ * screen already groups under this workspace (`samePath` ignores Windows case
+ * and trailing slashes) so those rows are searchable without expanding the
+ * scope to another workspace.
+ * @param entry - Selected registered workspace row.
+ * @param sessions - Current session listing.
+ * @returns Canonical workspace path first, then distinct grouped session spellings.
+ */
+export function contentSearchWorkspacePaths(entry: RailEntry, sessions: readonly SessionSummary[]): readonly string[] {
+  const paths = [entry.path]
+  for (const session of sessions) {
+    if (session.cwd === '' || paths.includes(session.cwd) || !samePath(session.cwd, entry.path)) continue
+    paths.push(session.cwd)
+  }
+  return paths
+}
+
+/**
+ * Locally hidden sessions excluded before provider ranking so they cannot
+ * consume the visible result quota. Mirrors `visibleWorkspaceSessions`:
+ * archived, empty, subagent runs in this workspace and the current session's
+ * fork ancestors. Subagents are also excluded through the provider `origins`
+ * filter; archived ids are merged from the registry in the adapter.
+ * @param sessions - Current session listing.
+ * @param currentId - Attached session id whose fork ancestors stay hidden.
+ * @param workspacePath - Selected workspace path.
+ * @returns Distinct hidden session ids.
+ */
+export function hiddenContentSearchSessionIds(
+  sessions: readonly SessionSummary[],
+  currentId: string,
+  workspacePath: string,
+): readonly string[] {
+  const byId = new Map(sessions.map(session => [session.id, session]))
+  const hidden = new Set<string>()
+  let cursor = byId.get(currentId)
+  while (cursor?.kind.kind === 'fork') {
+    const parent = cursor.kind.parent
+    if (parent === undefined || hidden.has(parent)) break
+    hidden.add(parent)
+    cursor = byId.get(parent)
+  }
+  for (const session of sessions) {
+    if (!samePath(session.cwd, workspacePath)) continue
+    if (session.archived === true || !session.hasPrompt || session.kind.kind === 'subagent') hidden.add(session.id)
+  }
+  return [...hidden]
 }
 
 /**

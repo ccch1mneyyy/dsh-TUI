@@ -107,7 +107,11 @@ export function clipHighlightedSnippet(
   highlights: readonly { readonly start: number; readonly end: number }[],
   maxCells: number,
 ): ClippedHighlightedSnippet {
-  const budget = Math.max(0, Math.floor(maxCells))
+  // Keep non-finite budgets safe: NaN/negative mean "nothing fits", Infinity
+  // means "no clipping" and must still yield a finite reported width.
+  const budget = Number.isFinite(maxCells)
+    ? Math.max(0, Math.floor(maxCells))
+    : maxCells === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : 0
   if (budget === 0) return { segments: [], width: 0 }
   const clean = sanitizeHighlightedSnippet(snippet, highlights)
   if (clean.text === '') return { segments: [], width: 0 }
