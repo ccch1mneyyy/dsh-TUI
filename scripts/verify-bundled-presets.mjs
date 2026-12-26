@@ -1,5 +1,9 @@
 /** Registry bridge regression, including real Loader/AgentPresetRegistry registration. Run after build. */
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import AgentPresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
@@ -7,9 +11,11 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { settled } from './lib/term-test.mjs'
 import { registerBundledPresets } from '../lib/types/dsh-adapter/bundled-presets.js'
-import { SessionData } from './lib/dsh-runtime.mjs'
+import { NativeTools, SessionData } from './lib/dsh-runtime.mjs'
+import { agentCapabilityEvidence, resolveAgentCapabilities } from '../lib/types/dsh-adapter/channel/capabilities.js'
+import { filterMinimalPresetTools } from '../lib/types/dsh-adapter/presets.js'
 
-const BUNDLED = ['standard', 'ptc', 'minimal', 'cordis']
+const BUNDLED = ['standard', 'chat', 'ptc', 'minimal', 'cordis']
 
 function harness(declared = []) {
   const registrations = []
@@ -37,6 +43,24 @@ assert.equal(await registerBundledPresets({ get: () => ({ list() {} }) }), false
 const fresh = harness()
 assert.equal(await registerBundledPresets(fresh.ctx), true)
 assert.deepEqual(fresh.registrations.map(row => row.definition.id), BUNDLED)
+const chat = fresh.registrations.find(row => row.definition.id === 'chat')
+const config = chat.definition.plugins.find(row => row.id === 'tool-registry-native').config
+const entries = ['web_search', 'web_fetch', 'ask_user_question', 'session_search', 'create_worktree'].map(name => ({ name }))
+let tools
+NativeTools.apply({ tools: { setRoot(root) { tools = root } } }, config)
+tools.include({ get: name => entries.find(tool => tool.name === name), getAll: () => entries })
+const agent = { session: { header: { agentPreset: 'chat' }, events: [] } }
+assert.deepEqual(tools.getAll(agent).map(tool => tool.name), ['web_search', 'web_fetch'])
+const evidence = agentCapabilityEvidence({ get: key => key === 'tools' ? tools : undefined }, agent)
+assert.equal(resolveAgentCapabilities(evidence).questionTool, false, 'Chat does not advertise the host questionnaire')
+const prompt = { sections: [{ name: 'tool:session-query' }, { name: 'persona' }] }
+assert.deepEqual(filterMinimalPresetTools(prompt, 'chat', !evidence.toolPresent('session_search')).sections, [{ name: 'persona' }])
+assert.equal(filterMinimalPresetTools(prompt, 'chat', false), prompt, 'a custom root may offer session search')
+for (const id of ['minimal', 'chat']) {
+  const group = fresh.registrations.find(row => row.definition.id === id).definition.plugins.find(row => row.id === 'compaction')
+  assert.ok(group.config.some(row => row.id === 'compaction-basic'), id)
+  assert.ok(group.config.some(row => row.id === 'command-compact'), id)
+}
 const standard = fresh.registrations[0]
 assert.match(standard.baseUrl, /standard\.patch\.yml$/u)
 assert.equal(typeof standard.definition.plugins.find(row => row.id === 'tool-bash').disabled.__jsExpr, 'string',
@@ -49,9 +73,26 @@ const mixed = harness(BUNDLED.map(id => ({
 })))
 assert.equal(await registerBundledPresets(mixed.ctx), true)
 assert.deepEqual(mixed.registrations, [], 'profile declarations own their seats before activation completes')
+// An older web-app need not export Chat. The other four seats are owned
+// by this profile, so discovering the missing declaration is the only I/O.
+const oldRoot = mkdtempSync(join(tmpdir(), 'dsh-tui-old-presets-'))
+try {
+  const web = join(oldRoot, 'node_modules', '@deepseek-ai', 'dsh-web-app')
+  mkdirSync(web, { recursive: true })
+  writeFileSync(join(web, 'package.json'), JSON.stringify({ exports: {} }))
+  const older = harness(BUNDLED.filter(id => id !== 'chat').map(id => ({
+    disabled: false, options: { name: '@deepseek-ai/dsh-agent-preset', config: { id } },
+  })))
+  older.ctx.baseUrl = pathToFileURL(join(oldRoot, 'cordis.patch.yml')).href
+  assert.equal(await registerBundledPresets(older.ctx, { priorityId: 'chat', deferRest: true }), true)
+  assert.deepEqual(older.registrations, [], 'a missing optional preset must not block legacy startup')
+} finally {
+  rmSync(oldRoot, { recursive: true, force: true })
+}
+
 const disabled = harness([{ disabled: true, options: { name: '@deepseek-ai/dsh-agent-preset', config: { id: 'standard' } } }])
 await registerBundledPresets(disabled.ctx)
-assert.equal(disabled.registrations.length, 4)
+assert.equal(disabled.registrations.length, BUNDLED.length)
 // Agent Teams leaves the presets alone: per-agent restrictions (or the legacy
 // assembly filter) choose one delegation surface, including for joined sessions
 // when the bundle is toggled at run time.
@@ -79,7 +120,7 @@ try {
 } finally {
   await delayed.fiber.dispose()
 }
-assert.deepEqual(delayedDisposals.sort(), ['cordis', 'minimal', 'ptc', 'standard'])
+assert.deepEqual(delayedDisposals.sort(), [...BUNDLED].sort())
 
 // Register the real upstream preset patches into a real Loader +
 // AgentPresetRegistry instance, verify readable documents, and confirm child

@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import type { AgentEvent } from '../src/agent/events.js'
 import { t } from '../src/i18n.js'
 import { prependHistoryRows, projectHistorySlice } from '../src/channel/history-restore.js'
+import { WORKING_DIRECTORY_EVENT } from '../src/dsh-adapter/compat/liveSession.js'
 import { createDshTranslator, dshPricingWindow } from '../src/dsh-adapter/backend/translate.js'
 import { resetSessionProjection } from '../src/dsh-adapter/channel/session-reset.js'
 import { sessionWorkingDirectory } from '../src/channel/working-directory.js'
@@ -495,15 +496,15 @@ check('compaction bracket → compaction.start/end', of(live, 'compaction.start'
   check('an empty present declaration stays on the raw fallback', presentationOf(empty) === undefined)
 }
 
-// DSH 0.2.1 `working-directory/change` (issue #1724): the durable move
+// DSH working directory (issue #1724): the durable move
 // projects as the session's current directory while `cwd` stays the project;
 // replay keeps the last move and an adoption reset forgets it.
 {
   const translator = createDshTranslator({ tools: () => undefined, scope: () => ({}), attachments: () => undefined })
-  const move = (seq: number, cwd: unknown) => translator.translateEvent({ type: 'working-directory/change', seq, time: 0, data: { cwd } } as unknown as Parameters<Translator['translateEvent']>[0])
+  const move = (seq: number, cwd: unknown) => translator.translateEvent({ type: WORKING_DIRECTORY_EVENT, seq, time: 0, data: { cwd } } as unknown as Parameters<Translator['translateEvent']>[0])
   const [moved] = move(1, '/fixture/.agents/worktrees/try')
-  check('working-directory/change → session.cwd', moved?.type === 'session.cwd' && moved.cwd === '/fixture/.agents/worktrees/try')
-  check('working-directory/change without a cwd → nothing', move(2, '').length === 0 && move(3, undefined).length === 0)
+  check('a directory move → session.cwd', moved?.type === 'session.cwd' && moved.cwd === '/fixture/.agents/worktrees/try')
+  check('a move without a cwd → nothing', move(2, '').length === 0 && move(3, undefined).length === 0)
   const harness = createProjectorHarness()
   check('no recorded move = the project', harness.state.workingDirectory === undefined && sessionWorkingDirectory(harness.state) === '/fixture')
   harness.apply([{ type: 'session.cwd', cwd: '/fixture/src' }, { type: 'session.cwd', cwd: '/fixture/.agents/worktrees/try' }], true)

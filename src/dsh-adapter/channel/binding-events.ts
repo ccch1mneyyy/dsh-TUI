@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import type { ChannelProjection } from '../../channel/projection.js'
 import { t } from '../../i18n.js'
+import { WORKING_DIRECTORY_EVENT } from '../compat/liveSession.js'
 import { runningPresetOf } from '../presets.js'
 import { agentCapabilityEvidence, resolveAgentCapabilities } from './capabilities.js'
 import { createSessionBatchRouter, createSessionBinder, type BindingFeedHooks, type BindingScope } from './core/binding-feed.js'
@@ -76,7 +77,7 @@ export function createBindingEvents(ctx: Context, deps: {
    *  Optional for direct/embed constructors that never emit inbox discards;
    *  channel.ts always wires it. */
   retireAttachment?(messageId: string): void
-  /** The session's current directory moved (DSH `working-directory/change`),
+  /** The session's current directory moved,
    *  called once the projector has folded the move. Directory-scoped views
    *  (skill commands, loaded context) re-read against it. */
   onWorkingDirectoryChange?(): void
@@ -234,7 +235,7 @@ export function createBindingEvents(ctx: Context, deps: {
             }
           })
         }
-        if ((event as { type: string }).type === 'working-directory/change') {
+        if ((event as { type: string }).type === WORKING_DIRECTORY_EVENT) {
           // The projector folds this event later in the same dispatch; only a
           // move to a different directory refreshes.
           const before = sessionWorkingDirectory(deps.state)

@@ -27,6 +27,10 @@ npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui
 dsh-tui   # or short alias: dst
 ```
 
+> **Before upgrading to DSH `0.4.0-rc.1`**, back up `<DSH_HOME>/storages/workspace.json` and `schedule.json` and upgrade all processes sharing that directory together. The first launch migrates both files to v3. DSH 0.3 cannot read them after migration. Starting with TUI 0.22, `/update` asks before upgrading the engine across this boundary. Older updaters cannot show this prompt.
+
+On DSH 0.4, use `/preset chat` for conversation with web search and page fetching, or `/preset minimal` for a persistent shell and `read_image`. Both support `/compact`. Resuming or branching a Chat session requires a working Chat preset on the receiving host.
+
 Sign in via `/auth` or `/provider` (or set `DEEPSEEK_API_KEY`), and run `/update` anytime for a one-shot aligned upgrade. Full setup and troubleshooting: [Getting started](docs/getting-started.en.md).
 
 > **Windows security note**: the default Windows profile runs with `danger-full-access` and `never` approval. Tighten it before launching near sensitive credentials or untrusted repos — see [Permissions and security boundary](docs/architecture.en.md#permissions-and-security-boundary).

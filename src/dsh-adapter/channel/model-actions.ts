@@ -353,15 +353,22 @@ export function createModelActions(
   const listPresets = async (): Promise<readonly PresetOption[]> => {
     const presets = rosterOf(ctx)
     if (presets === undefined) return []
-    const localized = getLang() === 'en'
     try {
-      return (await presets.list()).map(preset => ({
-        id: preset.id,
-        ...(preset.name === undefined ? {} : { name: localized ? tOr(`preset-name-${presetDisplayId(preset.id)}`, preset.name) : preset.name }),
-        ...(preset.description === undefined ? {} : { description: localized ? tOr(`preset-desc-${presetDisplayId(preset.id)}`, preset.description) : preset.description }),
-        ...(preset.broken === undefined ? {} : { broken: preset.broken }),
-        isDefault: preset.id === presets.defaultId,
-      }))
+      return (await presets.list()).map(preset => {
+        // Current declarations leave built-in labels to the client. Older
+        // system presets ship Chinese labels. Preserve authored metadata.
+        const id = presetDisplayId(preset.id)
+        const localize = getLang() === 'en' && preset.trust === 'system'
+        const name = localize || preset.name === undefined ? tOr(`preset-name-${id}`, preset.name ?? '') : preset.name
+        const description = localize || preset.description === undefined ? tOr(`preset-desc-${id}`, preset.description ?? '') : preset.description
+        return {
+          id: preset.id,
+          ...(name ? { name } : {}),
+          ...(description ? { description } : {}),
+          ...(preset.broken === undefined ? {} : { broken: preset.broken }),
+          isDefault: preset.id === presets.defaultId,
+        }
+      })
     } catch { return [] }
   }
   const switchPreset = async (presetId: string): Promise<boolean> => {

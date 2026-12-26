@@ -28,6 +28,10 @@ npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui
 dsh-tui   # 或短别名 dst
 ```
 
+> **升级 DSH `0.4.0-rc.1` 前**，请备份 `<DSH_HOME>/storages/` 下的 `workspace.json` 和 `schedule.json`，共享该目录的进程请一起升级。首次启动会把这两个文件单向升级到 v3，DSH 0.3 无法读取升级后的文件。从 TUI 0.22 起，`/update` 跨过这一版本时会先询问。旧版更新器没有这一步。
+
+DSH 0.4 下，`/preset chat` 支持日常对话、搜索和读取网页，`/preset minimal` 提供持久 Shell 和 `read_image`。两者都支持 `/compact`。恢复或分支 Chat 会话要求当前宿主提供可用的 Chat 预设。
+
 启动后通过 `/auth`、`/provider` 登录账号（或配置 `DEEPSEEK_API_KEY`），有更新时输入 `/update` 一键对齐整套版本。详见 [安装与快速开始](docs/getting-started.md)。
 
 > **Windows 安全提示**：Windows 默认 profile 策略为 `danger-full-access` 且免审批，操作敏感凭证或不可信仓库前请先收紧权限。详见 [权限与安全边界](docs/architecture.md#权限与安全边界)。

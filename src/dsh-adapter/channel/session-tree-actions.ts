@@ -9,7 +9,7 @@ import { appendInterruptedTurnEnd, createSeededAgent, liveSessionOffset, snapsho
 import { readPersistedSession, type SessionReader } from '../compat/persistence.js'
 import { closeLiveForkTurn } from '../compat/liveSession.js'
 import { createFreshAgent, isUnstoredFreshSession } from '../fresh-agent.js'
-import { composePreset, resolvePersistedPreset, runningPresetOf } from '../presets.js'
+import { type PresetComposition, composePreset, runningPresetOf } from '../presets.js'
 import { holdsNoConversation, latestPolicyFacts, replayPolicyFacts } from '../session-seed.js'
 import { attachForkToWorkspace } from '../workspace.js'
 import { reserveNewSession } from '../../sessionMounts.js'
@@ -58,6 +58,7 @@ export function createTreeRewindAction(
     const childId = SessionId(randomUUID())
     let sourceEvents: readonly SessionEvent[]
     let sourceCwd = state.cwd
+    let sourcePreset = runningPresetOf(entrySession)
     let forkFromLive = true
     if (sessionId === currentId) {
       sourceEvents = snapshotLiveSessionEvents(entrySession)
@@ -72,6 +73,7 @@ export function createTreeRewindAction(
         const loaded = await readPersistedSession(persistence, SessionId(sessionId))
         sourceEvents = loaded.events
         sourceCwd = loaded.meta.cwd ?? state.cwd
+        sourcePreset = runningPresetOf({ header: loaded.meta, events: loaded.events }) ?? sourcePreset
       } catch (error) {
         deps.notify(t('rewind-load-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
         return null
@@ -89,10 +91,13 @@ export function createTreeRewindAction(
       return null
     }
     const restoredText = mode === 'fork' ? '' : turnUserText(sourceEvents, seq)
-    const sourcePreset = forkFromLive
-      ? runningPresetOf(entrySession)
-      : ((await resolvePersistedPreset(ctx, SessionId(sessionId))) ?? runningPresetOf(entrySession))
-    const composed = await composePreset(ctx, sourcePreset)
+    let composed: PresetComposition
+    try {
+      composed = await composePreset(ctx, sourcePreset, 'recorded')
+    } catch (error) {
+      deps.notify(t('rewind-fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
+      return null
+    }
     if (!deps.owner.current() || deps.binding.agent.session !== entrySession) {
       deps.notify(t('rewind-session-changed'), { color: 'error' })
       return null

@@ -336,10 +336,19 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `unavailable(resources)` 提供。`workspaces.ts` 的 `workspaceMainPath` /
   `workspacePathPresent` 形状探测两代形状；缺 `unavailable` 时回退 `statSync`
   （`ENOENT`/`ENOTDIR` 判不存在，其余读失败沿用「不可读不等于不存在」），环境记录损坏
-  的条目安全跳过。`verify-workspace-attachment.mjs` 覆盖真实 0.4.0 registry 的
+  的条目安全跳过。会话的 `header.cwd` 可以与所属工作区的默认目录不同。恢复时先用
+  `workspaceRegistry.resolveBySession` 确认归属，尚未登记的会话才按目录查找或创建工作区。
+  `verify-workspace-attachment.mjs` 覆盖真实 0.4.0 registry 的跨目录恢复、
   `listRegistry`/`rename`/`list`/`describe`/`remove` 与 v2 假 registry、stat 回退。
   **单向升级**：0.4.0 启动后会把 `<DSH_HOME>/storages/workspace.json` 与
   `schedule.json` 升到 v3，退回 0.3.0 将报 version-mismatch；升级前备份或同机进程一起升级。
+- **会话工作目录**随宿主的 `dsh-working-directory` 投影变化。事件目录包含
+  `workspace-root/change` 时，实时更新和历史回放都只采纳这类宿主操作，忽略旧日志中
+  模型触发的 `working-directory/change`。旧宿主继续读取旧事件。
+  `verify-working-directory.ts` 覆盖目录切换后的 `@` 补全、技能刷新、分叉和冷恢复。
+- **模型切换提示**与上游 `installModelSelection` 保持相同顺序。宿主未插入提示时，
+  TUI 把它放在本步输入之后、首条上下文快照之前。`verify-durable-model-selection.ts`
+  对照两种组合，检查顺序并确保每次切换只记录一条提示。
 - **类型与契约**：`MessageSourceMap` 扩充迁至 `@deepseek-ai/dsh-llm/types`，
   `renderer-shims.d.ts` 的 `SessionEventMap` 同步改挂 `@deepseek-ai/dsh-session/types`；
   `ResolvedPiAiProviderProfile` 同时写入 `maxImageBytes`（0.3.0-alpha.1 起的可选 cap，

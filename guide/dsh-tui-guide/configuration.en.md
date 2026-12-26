@@ -265,9 +265,10 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 
 | ID | Name | Capability |
 | --- | --- | --- |
-| `standard` | Standard (default) | Editing, shell, search, skills, planning, goals, subagents, and workflows |
+| `standard` | Standard (default) | Editing, shell, search, skills, planning, goals, and subagents |
 | `ptc` (0.1.2) / `code` (legacy 0.1.1) | PTC | Standard plus the PTC SDK presentation for composing operations in TypeScript; both names resolve compatibly across versions |
-| `minimal` | Minimal | Kernel agent preset: a single persistent-shell tool (bash on POSIX, pwsh on Windows), with no compaction, no plan mode and no runtime context. `str_replace_editor` has been opt-in since 0.1.3-alpha.2, so this preset does not include it. The cost is stated up front: no compaction and no tool-result pruning (a long session can hit the context limit, oversized tool output stays in full), and `/compact` plus the questionnaire are unavailable — Help and `/` completion mark the entry, and entering/resuming the preset says so once |
+| `chat` | Chat (DSH 0.4) | Conversation, web search, page fetching and compaction. No questionnaire |
+| `minimal` | Minimal | Persistent shell. DSH 0.4 adds `read_image` and `/compact`. No plan mode or questionnaire |
 | `cordis` | Creation | Standard plus runtime inspection and plugin-experimentation tools |
 
 > ⚠️ Do not confuse the 「极简模式」 (Minimal) preset here with `/settings → Appearance → 极简界面`
@@ -278,12 +279,13 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 ### Selecting and switching
 
 - `/preset` opens the picker.
+- Resuming or branching a Chat session requires a working Chat preset on the receiving host.
 - `/preset <id>` selects directly; `/preset status` reports the current state.
 - Picker names and descriptions come from registry declarations (from
   `preset.yml` on older hosts).
 - Under the `en` UI language (`/lang en`), the built-in presets show localized
   English names and descriptions.
-- Built-in presets: `standard` / `minimal` / `ptc` (legacy `code`) / `cordis`;
+- Built-in presets: `standard` / `chat` (DSH 0.4) / `minimal` / `ptc` (legacy `code`) / `cordis`;
   custom presets are shown as-is.
 - Built-in presets removed in 0.22.0 no longer ship with the package: their
   ids in a stored preference, `DSH_TUI_PRESET` and old session logs resolve

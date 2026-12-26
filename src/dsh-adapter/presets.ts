@@ -13,12 +13,13 @@
  * A deployment without the roster (bare `dsh --config cordis.yml` boots,
  * older CLI without the shipped preset root) composes nothing: callers get
  * no `setup` and every session shares the host composition — the behavior
- * before presets existed.
+ * before presets existed. Recorded Chat sessions require their restricted preset.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentSetup } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { t } from '../i18n.js'
 import { recordedModelRoute, type ModelRoute } from '../modelRoute.js'
 import { snapshotLiveSessionEvents } from './compat/liveSession.js'
 import { readPersistedSession, type SessionReader } from './compat/persistence.js'
@@ -81,27 +82,46 @@ export interface PresetComposition {
   readonly setup?: AgentSetup
 }
 
+// A missing restricted preset is a host capability error, not a damaged log.
+export class ChatPresetUnavailableError extends Error {
+  constructor(cause?: unknown) {
+    super(t('preset-chat-required'), { cause })
+  }
+}
+
 /**
  * Resolve the preset one new/resumed session will run under and the setup
  * that installs it. `requested` undefined adopts the roster default.
  *
  * Resolution failures (unknown/broken preset id, an empty roster that cannot
  * supply even the default) degrade to the rosterless composition with a loud
- * log line: a session that cannot start at all is worse than one running on
- * the host composition.
+ * log line for ordinary preferences. Never silently broaden a recorded
+ * Chat session's tools when its preset is unavailable.
  *
  * @param ctx - The plugin context (roster lookup + logging).
  * @param requested - The preset id the caller wants, or undefined for the default.
+ * @param origin - Recorded sessions include resume, fork and rewind.
  * @returns The header value + setup hook, or an empty composition.
  */
-export async function composePreset(ctx: Context, requested?: string): Promise<PresetComposition> {
+export async function composePreset(
+  ctx: Context, requested?: string, origin: 'preference' | 'recorded' = 'preference',
+): Promise<PresetComposition> {
+  const requireChat = origin === 'recorded' && requested === 'chat'
   const presets = rosterOf(ctx)
-  if (presets === undefined) return {}
+  if (presets === undefined) {
+    if (requireChat) throw new ChatPresetUnavailableError()
+    return {}
+  }
   await awaitBundledPresetsReady(ctx, requested ?? presets.defaultId)
   let resolvedId: string
   try {
-    resolvedId = (await resolveCompatiblePreset(presets, requested)).id
+    const resolved = await resolveCompatiblePreset(presets, requested)
+    if (requireChat && (resolved.id !== requested || resolved.broken !== undefined)) {
+      throw new Error(resolved.broken ?? resolved.id)
+    }
+    resolvedId = resolved.id
   } catch (error) {
+    if (requireChat) throw new ChatPresetUnavailableError(error)
     ctx.logger.warn(
       `dsh-tui: agent preset ${requested === undefined ? '(default)' : `"${requested}"`} unavailable ` +
         `(${error instanceof Error ? error.message : String(error)}) — composing the session without a preset`,
@@ -202,13 +222,10 @@ export async function resolvePersistedRoute(ctx: Context, sessionId: SessionId):
  * Whether the host-layer `ask_user_question` tool must stay invisible to one
  * preset's model-facing catalog.
  *
- * The official Minimal preset is a single-persistent-shell trajectory
- * (`@deepseek-ai/dsh-web-app/presets/minimal.patch.yml`: `persona` +
- * `persistent-shell`, i.e. bash on POSIX / pwsh on Windows — `str_replace_editor`
- * has been opt-in since 0.1.3-alpha.2), while the TUI mounts
- * ask_user_question at the HOST layer so every other preset (including user
- * presets) can use its questionnaire UI; that host-layer tool otherwise merges
- * into Minimal's scoped catalog as an extra tool.
+ * The official Minimal preset includes a persistent shell and, on
+ * 0.4, image reading. Neither version declares ask_user_question. The TUI
+ * mounts it on the host for other presets, so Minimal explicitly denies it.
+ * Chat's own native root already filters inherited tools by allowlist.
  *
  * The recorded preset id is the only signal available at the assembly
  * boundary: the composition exposes no per-tool manifest, and a host tool's
@@ -225,9 +242,9 @@ export function presetHidesHostAskTool(presetId: string | undefined): boolean {
 }
 
 /**
- * Keep the official Minimal preset's model-facing catalog minimal: it declares
- * exactly one persistent shell tool, and host-layer contributors the person
- * switched on elsewhere must not become extra ones.
+ * Prevent host-layer contributors from adding tools or instructions to the
+ * official Minimal catalog. Chat also needs the section filter when its
+ * native root excludes session search.
  *
  * The carve-outs live in two places since 0.2.2 split the prompt assembly
  * from the tool declarations: this section filter, and `presetToolDeny`
@@ -237,7 +254,7 @@ export function presetHidesHostAskTool(presetId: string | undefined): boolean {
  * - `@deepseek-ai/dsh-experimental-session-search`, which registers five
  *   read-only tools AND a usage-guidance section. The upstream bundle promises
  *   "every preset including minimal"; this app intentionally deviates, because
- *   Minimal's published promise is one persistent shell and a TUI process runs
+ *   Minimal has a limited catalog and a TUI process runs
  *   sessions under several presets at once — hence a per-agent scope
  *   restriction rather than a global registry decision that would leak;
  * - `@deepseek-ai/dsh-experimental-tool-worktree`'s `create_worktree` (one
@@ -250,10 +267,11 @@ export function presetHidesHostAskTool(presetId: string | undefined): boolean {
  *
  * @param assembly - Prompt presentation for one model request.
  * @param presetId - Preset recorded for the requesting session.
+ * @param hideSessionSearch - Whether the root itself excludes session search.
  * @returns The original presentation when nothing is carved out, else the filtered copy.
  */
-export function filterMinimalPresetSections<T extends { readonly sections: readonly { readonly name: string }[] }>(assembly: T, presetId: string | undefined): T {
-  if (!isMinimalPreset(presetId)) return assembly
+export function filterMinimalPresetSections<T extends { readonly sections: readonly { readonly name: string }[] }>(assembly: T, presetId: string | undefined, hideSessionSearch = false): T {
+  if (!isMinimalPreset(presetId) && !hideSessionSearch) return assembly
   const sections = assembly.sections.filter(section => section.name !== SESSION_SEARCH_SECTION)
   if (sections.length === assembly.sections.length) return assembly
   return { ...assembly, sections }
@@ -267,8 +285,8 @@ export function filterMinimalPresetSections<T extends { readonly sections: reado
 export function filterMinimalPresetTools<T extends {
   readonly sections: readonly { readonly name: string }[]
   readonly tools?: readonly { readonly name: string }[]
-}>(assembly: T, presetId: string | undefined): T {
-  const presentation = filterMinimalPresetSections(assembly, presetId)
+}>(assembly: T, presetId: string | undefined, hideSessionSearch = false): T {
+  const presentation = filterMinimalPresetSections(assembly, presetId, hideSessionSearch)
   if (presentation.tools === undefined) return presentation
   const deny = new Set(presetToolDeny(presetId))
   const tools = presentation.tools.filter(tool => !deny.has(tool.name))

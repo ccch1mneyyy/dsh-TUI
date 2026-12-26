@@ -57,7 +57,7 @@ const compaction = (definition: Definition | undefined): Row | undefined =>
 
 // 2. baseline
 const baseline = await register([])
-assert.deepEqual([...baseline.defs.keys()].sort(), ['cordis', 'minimal', 'ptc', 'standard'])
+assert.deepEqual([...baseline.defs.keys()].sort(), ['chat', 'cordis', 'minimal', 'ptc', 'standard'])
 assert.equal(compaction(baseline.defs.get('standard'))?.config, undefined)
 assert.deepEqual(baseline.warnings, [])
 
@@ -68,6 +68,7 @@ const patched = await register([
   marker({ preset: 'ptc', config: { 'compaction-basic': { auto: true } } }, true),
   marker({ preset: removedPreset, config: { 'compaction-basic': { auto: false } } }),
   marker({ preset: 'cordis', config: { 'no-such-row': {} } }),
+  marker({ preset: 'chat', config: { 'compaction-basic': { auto: true } } }),
   marker({ preset: 'minimal', config: { 'compaction-basic': { auto: false } } }),
   marker({ preset: 'no-such-preset', config: { 'compaction-basic': { auto: false } } }),
   marker({ preset: 'standard' }),
@@ -80,6 +81,7 @@ assert.equal(compaction(baseline.defs.get('standard'))?.config, undefined, 'a la
 const unchanged = (definition: Definition) => JSON.stringify(walk(definition.plugins).filter(row => row.group !== true && row.id !== 'compaction-basic' && row.id !== 'tool-result-pruner'))
 assert.equal(unchanged(standard), unchanged(baseline.defs.get('standard')!), 'other standard rows unchanged')
 assert.equal(compaction(patched.defs.get('ptc'))?.config, undefined, 'disabled row ignored')
+assert.deepEqual(compaction(patched.defs.get('chat'))?.config, { auto: true }, 'Chat accepts preset patches')
 assert.equal(patched.defs.has('minimal'), false, 'profile-declared preset is not registered here')
 assert.equal(patched.defs.has(removedPreset), false, 'a removed preset is no longer registered')
 assert.ok(patched.warnings.some(warning => warning.includes('"no-such-row"') && warning.includes('"cordis"')), 'unknown row warned')
@@ -90,7 +92,7 @@ assert.ok(unknownPreset('no-such-preset'), 'unknown preset warned')
 assert.ok(unknownPreset(removedPreset), 'a preset-patch row naming a removed preset now warns')
 // Registered and profile-declared presets keep quiet: a declared preset's
 // patch is inert by contract, not a typo.
-for (const preset of ['standard', 'ptc', 'minimal', 'cordis']) {
+for (const preset of ['standard', 'chat', 'ptc', 'minimal', 'cordis']) {
   assert.ok(!unknownPreset(preset), `no unknown-preset warning for ${preset}`)
 }
 

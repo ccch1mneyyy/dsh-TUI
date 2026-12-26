@@ -25,6 +25,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
+// Hosts with workspace roots retain the legacy event for decoding old logs,
+// but only host-authorized moves change the working directory.
+export const WORKING_DIRECTORY_EVENT = dshSession.KNOWN_SESSION_EVENT_TYPES.has('workspace-root/change')
+  ? 'workspace-root/change' : 'working-directory/change'
+
 interface LiveSessionShape {
   readonly seq?: unknown
   readonly events?: readonly SessionEvent[]

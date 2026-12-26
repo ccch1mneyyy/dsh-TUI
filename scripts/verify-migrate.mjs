@@ -454,23 +454,24 @@ const root = mkdtempSync(join(tmpdir(), 'verify-migrate-'))
   const enginePreamble = engineOpen === undefined
     ? undefined
     : constant('CHECKPOINT_PREAMBLE')?.replaceAll('${SUMMARY_OPEN_TAG}', engineOpen)
-  // Up to 0.3.0 the engine inlined the preamble in its template; 0.4.0 stores
-  // it in `head` (which may append a recent-messages note) and interpolates
-  // `${head}\n\n${SUMMARY_OPEN_TAG}`. Accept either framing expression, but
-  // still require the exact preamble and tag constants from the installed
-  // engine.
-  const framesSummary = engineSource.includes('${CHECKPOINT_PREAMBLE}\\n\\n${SUMMARY_OPEN_TAG}')
-    || (engineSource.includes('let head = CHECKPOINT_PREAMBLE')
-      && engineSource.includes('${head}\\n\\n${SUMMARY_OPEN_TAG}'))
+  // The importer writes the current preamble even when running with a
+  // legacy engine. Check each known engine frame against its own wording,
+  // and verify the imported checkpoint and shared delimiters independently.
+  const inlineFrame = engineSource.includes('${CHECKPOINT_PREAMBLE}\\n\\n${SUMMARY_OPEN_TAG}')
+  const framesSummary = inlineFrame || (engineSource.includes('let head = CHECKPOINT_PREAMBLE')
+    && engineSource.includes('${head}\\n\\n${SUMMARY_OPEN_TAG}'))
+  const expectedPreamble = inlineFrame
+    ? 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.'
+    : CHECKPOINT_PREAMBLE
   const checkpoint = ckpts[0].data.content
-  check("4c''7. 检查点包装与已安装的压缩引擎一致（前言、开闭标签、三段结构，摘要事件仍存裸摘要）",
-    enginePreamble === CHECKPOINT_PREAMBLE
+  check("4c''7. 检查点包装与已安装的压缩引擎兼容（前言、开闭标签、三段结构，摘要事件仍存裸摘要）",
+    enginePreamble === expectedPreamble
     && engineOpen === SUMMARY_OPEN_TAG && constant('SUMMARY_CLOSE_TAG') === SUMMARY_CLOSE_TAG
     && framesSummary
     && checkpoint.length === 3 && checkpoint[0].text === `${CHECKPOINT_PREAMBLE}\n\n${SUMMARY_OPEN_TAG}`
     && checkpoint[1].text === '第一次压缩摘要' && checkpoint[2].text === SUMMARY_CLOSE_TAG
     && summaries[0].data.summary[0].text === '第一次压缩摘要',
-    `preamble=${enginePreamble === CHECKPOINT_PREAMBLE} open=${engineOpen} close=${constant('SUMMARY_CLOSE_TAG')}`)
+    `preamble=${enginePreamble === expectedPreamble} open=${engineOpen} close=${constant('SUMMARY_CLOSE_TAG')}`)
 }
 
 // ── 4d. 单会话失败不中断批次（deep-review M6：容错路径必须被触发）────────
