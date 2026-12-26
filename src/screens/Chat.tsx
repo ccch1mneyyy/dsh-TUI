@@ -2070,9 +2070,8 @@ export function Chat({
     setJobsPanelOpen(true)
   }, [])
   // A job card / the panel keeps its output tail fresh while on screen, when
-  // the backend reads output on demand. The control is re-projected on every
-  // read; this handler keeps one identity per channel capability so the
-  // memoized rows are not re-rendered by it.
+  // the backend reads output on demand. Keep the handler stable across
+  // control replacements so it doesn't re-render memoized rows.
   const jobControlRef = React.useRef(channel.jobControl)
   jobControlRef.current = channel.jobControl
   const jobOutputWatchable = typeof channel.jobControl?.watchOutput === 'function'
