@@ -36,7 +36,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 
 let failed = 0
 function check(name, ok, extra = '') {

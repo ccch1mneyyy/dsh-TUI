@@ -70,11 +70,11 @@ const capabilityChannel = createChannel({ on: () => () => {}, get: () => undefin
   history: async () => [], subscribe: () => () => {}, dispose: async () => {},
 } as never, { model: 'declared', provider: 'claude', cwd: process.cwd(), activity: false })
 // Run the production settings watcher, including its boot/live distinction.
-const [{ readFileSync }, { default: ts }] = await Promise.all([import('node:fs'), import('typescript')])
+const [{ readFileSync }, { default: ts }] = await Promise.all([import('node:fs'), import('./lib/typescript-api.mjs')])
 const pluginSource = ts.createSourceFile('plugin.ts', readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
 const watcherDeclarations = new Map<string, string>()
 let readinessStatement = ''
-const findWatcher = (node: import('typescript').Node): void => {
+const findWatcher = (node: import('typescript/ast').Node): void => {
   if (ts.isIfStatement(node) && node.expression.getText(pluginSource).startsWith('backendStart !== undefined') && node.getText(pluginSource).includes('applyEffortDefault(scope.get())')) readinessStatement = node.getText(pluginSource)
   if (ts.isVariableStatement(node)) for (const declaration of node.declarationList.declarations) {
     const name = declaration.name.getText(pluginSource)

@@ -24,7 +24,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import {
   BACKEND_CHANNEL_COMMAND,
   GRAY_ZONE_EXEMPT_COMMANDS,

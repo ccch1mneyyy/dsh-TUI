@@ -760,20 +760,20 @@ await root.fiber.dispose()
   // from the syntax tree. The defer is the statement right after `ctx` is
   // bound, so nothing (whatever it is called) can resolve the composition root
   // first; comments and other functions' text cannot stand in for it.
-  const { default: ts } = await import('typescript')
+  const { default: ts } = await import('./lib/typescript-api.mjs')
   const entryPath = new URL('../src/dsh-adapter/host-entry.ts', import.meta.url)
   const source = ts.createSourceFile(entryPath.pathname, readFileSync(entryPath, 'utf8'), ts.ScriptTarget.Latest, true)
-  const runInEntry = source.statements.find((node): node is import('typescript').FunctionDeclaration =>
+  const runInEntry = source.statements.find((node): node is import('typescript/ast').FunctionDeclaration =>
     ts.isFunctionDeclaration(node) && node.name?.text === 'runInEntry')
   const statements = runInEntry?.body?.statements ?? ts.factory.createNodeArray()
-  const bindsCtx = (statement: import('typescript').Statement): boolean => ts.isVariableStatement(statement)
+  const bindsCtx = (statement: import('typescript/ast').Statement): boolean => ts.isVariableStatement(statement)
     && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === 'ctx')
   const ctxAt = statements.findIndex(bindsCtx)
   const next = statements[ctxAt + 1]
   // The call counts only where a host root reaches it: a conditional expression
   // or `if` on `root` only on its root-present branch; other conditionals'
   // branches, the right of a short circuit and deferred functions not at all.
-  const rootPresentWhen = (condition: import('typescript').Expression): boolean | undefined => {
+  const rootPresentWhen = (condition: import('typescript/ast').Expression): boolean | undefined => {
     if (!ts.isBinaryExpression(condition) || !ts.isIdentifier(condition.left) || condition.left.text !== 'root'
       || !ts.isIdentifier(condition.right) || condition.right.text !== 'undefined') return undefined
     if (condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) return false
@@ -782,7 +782,7 @@ await root.fiber.dispose()
   }
   const shortCircuits = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken])
   let defers = false
-  const visit = (node: import('typescript').Node): void => {
+  const visit = (node: import('typescript/ast').Node): void => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'deferRootCapabilityGuard'
       && node.arguments.length === 1 && ts.isIdentifier(node.arguments[0]!) && node.arguments[0].text === 'ctx') defers = true
     else if (ts.isConditionalExpression(node)) {

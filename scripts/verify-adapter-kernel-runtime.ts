@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import { KernelRuntime } from '../src/adapter/kernel/kernel-runtime.js'
 import { ADAPTER_KERNEL_SLICES } from '../src/adapter/kernel/slices/index.js'
 import { hostDescriptorDriver } from '../src/adapter/upstream/host-descriptor-driver.js'
