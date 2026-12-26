@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import type { AgentSession, CancelOutcome } from '../../agent/session.js'
 import { t } from '../../i18n.js'
 import { touchSession } from '../../sessionHistory.js'
-import type { AttachedContext, ChannelState, ComposerImageRef, ComposerSubmission, PendingMessage } from './types.js'
+import type { createInputDelivery } from './input-delivery.js'
+import type { ChannelState, ComposerImageRef, ComposerSubmission, PendingMessage } from './types.js'
 
 export interface InputConvergence {
   cancelInFlight: boolean
@@ -33,12 +34,12 @@ export interface InputConvergence {
 type InputActions = Pick<ChannelState, 'submit' | 'steer' | 'removePending' | 'cancel' | 'interruptAndDeliver' | 'interruptAndDock' | 'deliverDocked' | 'swapDockedForDraft' | 'holdInputs'>
 
 export function createInputActions(
-  getState: () => Pick<ChannelState, 'agentId' | 'pending' | 'cancelPending' | 'emit' | 'notify' | 'backendCapabilities' | 'status'>,
+  getState: () => Pick<ChannelState, 'agentId' | 'agentBindingGeneration' | 'pending' | 'cancelPending' | 'emit' | 'notify' | 'backendCapabilities' | 'status'>,
   getSession: () => AgentSession,
   owner: { assertActive(): void },
   input: InputConvergence,
   composer: { includeLegacyImageRefs(text: string, images: readonly ComposerImageRef[]): readonly ComposerImageRef[] },
-  dispatchUserText: (text: string, placement: 'steer' | 'followup', images?: readonly ComposerImageRef[], attach?: never, contexts?: readonly AttachedContext[]) => void,
+  delivery: Pick<ReturnType<typeof createInputDelivery>, 'dispatchUserText' | 'deliverGeneratedText' | 'submittingRelayId'>,
   runLocalCommand: (command: string, includeInContext: boolean) => Promise<void>,
   /** Move the used session to the front of the `/resume` MRU (DSH session
    *  history); a backend whose sessions that list cannot open passes a no-op. */
@@ -52,6 +53,37 @@ export function createInputActions(
   },
   retireSerialAttachment?: (id: string) => void,
 ): InputActions {
+  const { dispatchUserText, deliverGeneratedText } = delivery
+  const redeliver = (entry: Pick<PendingMessage, 'text' | 'images' | 'contexts' | 'generated' | 'relayGeneration'>): void => {
+    if (entry.generated) void deliverGeneratedText(entry.text, 'followup', entry.relayGeneration === undefined ? undefined : 'retry')
+    else dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
+  }
+  // Both Enter and Ctrl+Enter drain the dock. Ordinary drafts can travel
+  // across sessions, but the child address in an old relay cannot.
+  const takeDocked = (state: ReturnType<typeof getState>, warnPending: boolean): PendingMessage[] => {
+    const ready: PendingMessage[] = []
+    let waiting = 0
+    const kept = state.pending.filter(item => {
+      if (!item.docked) return true
+      if (item.relayGeneration !== undefined && item.relayGeneration !== state.agentBindingGeneration) return true
+      if (item.id === delivery.submittingRelayId) {
+        if (warnPending) state.notify(t('input-relay-confirming'), { color: 'warning', timeoutMs: 4000 })
+        return true
+      }
+      if (input.provisionalDockIds?.includes(item.id)) {
+        waiting += 1
+        return true
+      }
+      ready.push(item)
+      return false
+    })
+    if (ready.length > 0) {
+      state.pending = kept
+      state.emit()
+    }
+    if (warnPending && waiting > 0) state.notify(t('input-dock-confirming', { n: waiting }), { color: 'warning', timeoutMs: 4000 })
+    return ready
+  }
   const actions = {
     submit(text, images = []) {
       owner.assertActive()
@@ -108,7 +140,7 @@ export function createInputActions(
       const state = getState()
       const session = getSession()
       const index = state.pending.findIndex(item => item.id === id)
-      if (index === -1) return false
+      if (index === -1 || id === delivery.submittingRelayId) return false
       // A docked preview is a channel-side asset: the backend dropped its
       // queued copy with the aborted turn, so pulling it back is purely
       // local and works on every backend, including backends without
@@ -193,7 +225,10 @@ export function createInputActions(
       const abortTurn = !input.cancelInFlight
       const retraction = session.capabilities.pendingRetraction
       const targeted = retraction?.interrupt !== undefined
-      const shouldDock = (item: PendingMessage): boolean => item.docked !== true && (only === undefined || only.has(item.id))
+      // An interrupt can snapshot the backend queue before a reconnecting
+      // submit registers the relay. Only a later drop can park that copy.
+      const shouldDock = (item: PendingMessage): boolean => item.docked !== true
+        && item.id !== delivery.submittingRelayId && (only === undefined || only.has(item.id))
       const dockable = state.pending.filter(shouldDock)
       const dockedNow = dockable.map(item => item.id)
       if (dockable.length > 0) {
@@ -350,27 +385,14 @@ export function createInputActions(
     deliverDocked(): number {
       owner.assertActive()
       const state = getState()
-      const held = (id: string): boolean => input.provisionalDockIds?.includes(id) === true
-      const docked = state.pending.filter(item => item.docked === true)
-      if (docked.length === 0) return 0
-      // The session ended: nothing would run them, and a refused send would
-      // lose them. They stay docked for the next session.
       if (state.status === 'disposed') {
-        state.notify(t('input-dock-session-disposed'), { color: 'warning', timeoutMs: 6000 })
+        if (state.pending.some(item => item.docked)) state.notify(t('input-dock-session-disposed'), { color: 'warning', timeoutMs: 6000 })
         return 0
       }
-      // Provisional rows are always the newest dock batches, so the confirmed
-      // remainder is a FIFO prefix; holding the tail never reorders anyone.
-      const ready = docked.filter(item => !held(item.id))
-      if (ready.length < docked.length) {
-        state.notify(t('input-dock-confirming', { n: docked.length - ready.length }), { color: 'warning', timeoutMs: 4000 })
-      }
-      if (ready.length === 0) return 0
-      state.pending = state.pending.filter(item => item.docked !== true || held(item.id))
-      state.emit()
+      const ready = takeDocked(state, true)
       for (const entry of ready) {
         touch(state.agentId)
-        dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
+        redeliver(entry)
       }
       return ready.length
     },
@@ -390,7 +412,7 @@ export function createInputActions(
       owner.assertActive()
       const state = getState()
       const index = state.pending.findIndex(item => item.id === id)
-      if (index === -1 || state.pending[index]!.docked !== true) return false
+      if (index === -1 || state.pending[index]!.docked !== true || id === delivery.submittingRelayId) return false
       // The clicked row's backend copy may still run while its receipt
       // is in flight; swapping its text into the composer now would hand
       // the user a second copy the late revocation cannot reach.
@@ -453,11 +475,22 @@ export function createInputActions(
       owner.assertActive()
       const state = getState()
       const session = getSession()
+      // Capture the origin before cancellation withdraws the pending rows.
+      const pending = new Map(state.pending.map(item => [item.id, item]))
+      // Until the backend registers a relay, a cancel cannot cover it.
+      if (delivery.submittingRelayId !== undefined && pending.has(delivery.submittingRelayId)) {
+        state.notify(t('input-relay-confirming'), { color: 'warning', timeoutMs: 4000 })
+        return 0
+      }
       const queued = inputs
         .map(input => typeof input === 'string'
           ? { text: input.trim(), images: [] as readonly ComposerImageRef[], contexts: undefined, pendingId: undefined }
-          : { text: input.text.trim(), images: [...(input.images ?? [])], contexts: input.contexts, pendingId: input.pendingId })
-        .filter(input => input.text !== '')
+          : {
+              text: input.text.trim(), images: [...(input.images ?? [])], contexts: input.contexts, pendingId: input.pendingId,
+              generated: input.pendingId === undefined ? undefined : pending.get(input.pendingId)?.generated,
+              relayGeneration: input.pendingId === undefined ? undefined : pending.get(input.pendingId)?.relayGeneration,
+            })
+        .filter(input => input.text !== '' && (input.relayGeneration === undefined || input.relayGeneration === state.agentBindingGeneration))
       if (queued.length === 0) return 0
       // An `interrupt` cancel drops the parked copies (their discard events
       // retire the preview), then each message is re-queued as a fresh
@@ -473,6 +506,11 @@ export function createInputActions(
       // owner before docking, observation, or any synchronous inbox callback.
       const token = ++input.interruptSeq
       const scoped = session.capabilities.pendingRetraction?.interrupt !== undefined
+      // A parent may keep its queue even after an interrupt (e.g. a CLI
+      // without cancel-queued support). Abort just the turn and keep the
+      // accepted FIFO in place instead of submitting its relays twice.
+      const keepQueue = !scoped && session.inputConcurrency !== 'serial'
+        && state.pending.some(item => !item.docked && item.relayGeneration !== undefined)
       const needsCancel = !input.cancelInFlight || input.cancelCause === 'user'
       if (serialQueue !== undefined && serialQueue.size > 0) {
         // On the initial interrupt (or upgrading a 'user' cancel), withdraw
@@ -491,7 +529,9 @@ export function createInputActions(
           state.emit()
         }
       }
-      if (scoped) {
+      if (keepQueue) {
+        actions.cancel()
+      } else if (scoped) {
         // Use the same confirmed dock as Esc. It holds the withdrawn rows
         // even if another Ctrl+Enter supersedes this draft before deliver().
         const selected = new Set(queued.flatMap(entry => entry.pendingId === undefined ? [] : [entry.pendingId]))
@@ -514,16 +554,11 @@ export function createInputActions(
         // of the given inputs, since docked rows are the oldest texts (FIFO).
         // Rows still awaiting their receipt stay parked for the verdict:
         // their backend copies may still run.
-        const heldHere = (id: string): boolean => input.provisionalDockIds?.includes(id) === true
-        const docked = state.pending.filter(item => item.docked === true && !heldHere(item.id))
-        if (docked.length > 0) {
-          state.pending = state.pending.filter(item => item.docked !== true || heldHere(item.id))
-          state.emit()
-        }
+        const docked = takeDocked(state, false)
         // On a targeted backend the confirmed dock already owns the
         // withdrawn inputs. A racing claim removed its row and cannot be
         // re-sent from the composer's older snapshot.
-        const send = scoped ? queued.filter(entry => entry.pendingId === undefined) : queued
+        const send = scoped || keepQueue ? queued.filter(entry => entry.pendingId === undefined) : queued
         for (const entry of [...docked, ...send]) {
           touch(state.agentId)
           // Same tui/input decision pass as a typed submit: Ctrl+Enter must
@@ -532,7 +567,7 @@ export function createInputActions(
           // row carries the "send to Chat" contexts its original submission
           // did, and their chips are gone: forward them or the model loses
           // that context.
-          dispatchUserText(entry.text, 'followup', entry.images, undefined, entry.contexts)
+          redeliver(entry)
         }
       }
       // Let cancel finish its synchronous inbox bookkeeping before waking.

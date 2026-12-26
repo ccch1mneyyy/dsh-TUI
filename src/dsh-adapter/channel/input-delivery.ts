@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentSession } from '../../agent/session.js'
 import { t } from '../../i18n.js'
@@ -57,14 +58,20 @@ export interface UserTextOrigin {
   /** Text the channel generated itself (see `deliverGeneratedText`): it took
    *  none of the composer's staged context and carries no `@` references. */
   readonly generated?: true
+  /** Only the initial relay has a caller retaining the draft on refusal.
+   *  Once accepted, any later drop or dock retry belongs to the channel. */
+  readonly relay?: 'initial' | 'retry'
 }
+
+/** An initial relay can lose its acknowledgement after the parent started. */
+type InputAdmission = boolean | 'unconfirmed'
 
 /** Input FIFO, staged attachments and decision notice timers share one lifetime. */
 export function createInputDelivery(
  ctx: ChannelHost, owner: ChannelOwner, binding: { readonly session: AgentSession },
  state: () => Pick<ChannelState, 'cwd' | 'workingDirectory' | 'agentId' | 'agentBindingGeneration'>,
  notify: ChannelState['notify'],
- trackPending: (message: PendingTrackInput, placement: PendingMessage['placement']) => void,
+ trackPending: (message: PendingTrackInput, placement: PendingMessage['placement'], hold?: boolean) => void,
  untrackPending: (id: string, hold?: boolean) => void,
  composer: ComposerImages,
  selection: () => ChannelSelection | undefined,
@@ -93,6 +100,9 @@ export function createInputDelivery(
    * through this chain to keep the send order FIFO.
    */
   let inputChain: Promise<void> = Promise.resolve()
+  // Only one submit can be at the head of the FIFO. Neither a fresh relay
+  // nor a dock retry can be withdrawn before the backend registers it.
+  let submittingRelayId: string | undefined
   /** Monotonic: inputs that entered the FIFO, and how many of them have
    *  left it (delivered, dropped or failed). `/new` compares them. */
   let dispatched = 0
@@ -184,15 +194,15 @@ export function createInputDelivery(
   }
 
   /**
-   * The origin of text the channel generates itself (a timeline request or
-   * note): the same session binding and generation as a typed submit, so the
+   * The origin of text the channel generates (a timeline request, note or
+   * relay): the same session binding and generation as a typed submit, so the
    * stale fence and the `tui/input` admission apply unchanged — but none of
    * the composer's staged context. Staged images, the IDE selection and the
    * "Send to Chat" chips are neither read nor consumed (they stay for the
    * user's next submit), and with no fs surface the text's `@` tokens (plan
    * titles quote paths) never resolve into file attachments.
    */
-  const captureGeneratedOrigin = (): UserTextOrigin => ({
+  const captureGeneratedOrigin = (relay: UserTextOrigin['relay']): UserTextOrigin => ({
     session: binding.session,
     agentId: state().agentId,
     generation: state().agentBindingGeneration,
@@ -204,6 +214,7 @@ export function createInputDelivery(
     selection: undefined,
     attachedContexts: [],
     generated: true,
+    relay,
   })
 
   /**
@@ -219,7 +230,7 @@ export function createInputDelivery(
     images: readonly ComposerImageRef[],
     origin: UserTextOrigin,
     attach?: UserMessage,
-  ): Promise<boolean> => {
+  ): Promise<InputAdmission> => {
     const orderedImages = orderedComposerImages(text, images, origin.stagedImages)
     // A `[Image #N]` placeholder whose staging was evicted (FIFO cap) or
     // whose draft capability was lost (history/rewind/session switch) would
@@ -267,8 +278,12 @@ export function createInputDelivery(
     // the message is claimed or discarded. Serial-concurrency sessions always
     // queue as followups (no mid-turn steer).
     const effectivePlacement: PendingMessage['placement'] = origin.session.inputConcurrency === 'serial' ? 'followup' : placement
-    trackPending({ id: message.id, text, images, contexts: origin.attachedContexts }, effectivePlacement)
+    if (origin.relay !== undefined) submittingRelayId = message.id
     try {
+      trackPending({
+        id: message.id, text, images, contexts: origin.attachedContexts, generated: origin.generated,
+        relayGeneration: origin.relay === undefined ? undefined : origin.generation,
+      }, effectivePlacement)
       // The message id IS the clientMessageId every ledger above keys on; the
       // DSH session delivers this exact message (steer/followup).
       // A session that takes images itself reads them through their
@@ -288,6 +303,7 @@ export function createInputDelivery(
       }
       // Capture the startup backstop before submit can await a session change.
       const starting = origin.session.status === 'starting'
+      const canDock = origin.relay !== 'initial'
       const useSerialQueue = serialQueue !== undefined
         && origin.session.inputConcurrency === 'serial'
         && origin.session.status !== 'disposed'
@@ -297,8 +313,8 @@ export function createInputDelivery(
         const queued = serialQueue.enqueue({ id: message.id, input: agentInput, origin })
         if (!queued.ok) {
           if (attach !== undefined) attachedByMessageId.delete(message.id)
-          untrackPending(message.id, true)
-          notify(t('input-queue-full', { max: queued.max }), { color: 'warning', timeoutMs: 5000 })
+          untrackPending(message.id, canDock)
+          notify(t(canDock ? 'input-queue-full' : 'input-queue-full-draft', { max: queued.max }), { color: 'warning', timeoutMs: 5000 })
           return false
         }
         if (origin.session.status === 'idle') onSerialEnqueuedIdle?.()
@@ -306,27 +322,26 @@ export function createInputDelivery(
         const result = await origin.session.submit(agentInput, effectivePlacement)
         // A backend refusal need not emit pending.changed. Retire its preview
         // and attached context here, and show the refusal instead of queuing it.
-        // An ended session refuses every retry: its text stays as a held dock
-        // row instead (#1651), sent only when the user sends the dock.
         if (!result.accepted) {
           if (attach !== undefined) attachedByMessageId.delete(message.id)
-          // `dropped` states that the input never ran. Ordinary input stays in
-          // the dock, while command refusals keep their notice. An ended
-          // session retains every refused input for retry.
-          const hold = origin.session.status === 'disposed' || (result.dropped === true && !starting && result.command !== true)
+          // Hold undelivered input (#1651) unless its editor still owns it.
+          const hold = canDock && (origin.session.status === 'disposed'
+            || (result.dropped === true && !starting && result.command !== true))
           untrackPending(message.id, hold)
-          // A refusal with no reason is still a refusal: say so, or the send
-          // looks successful while nothing was queued.
-          const reason = result.reason !== undefined && result.reason !== '' ? result.reason : t('input-not-accepted')
+          // Only a known drop proves that resending the child's draft is safe.
+          const unconfirmed = origin.relay === 'initial' && result.dropped !== true
+          const reason = result.reason || t(unconfirmed ? 'agent-message-unconfirmed' : 'input-not-accepted')
           if (hold) notify(t('input-refused-held', { reason }), { color: 'warning', timeoutMs: 6000 })
           else notify(reason, { color: 'warning', timeoutMs: 4000 })
-          return false
+          return unconfirmed ? 'unconfirmed' : false
         }
       }
     } catch (error) {
       if (attach !== undefined) attachedByMessageId.delete(message.id)
       untrackPending(message.id)
       throw error
+    } finally {
+      if (submittingRelayId === message.id) submittingRelayId = undefined
     }
     if (current(origin)) {
       for (const { path, adjustment } of expansion.imageAdjustments ?? []) {
@@ -427,7 +442,7 @@ export function createInputDelivery(
     images: readonly ComposerImageRef[],
     origin: UserTextOrigin,
     attach?: UserMessage,
-  ): Promise<boolean> => {
+  ): Promise<InputAdmission> => {
     // Stale detection compares the SESSION REFERENCE, not the id: session ids
     // are reusable (A → /new → /resume A lands back on the same id with a
     // fresh session), so an id check has an ABA hole. Both origin values are
@@ -456,6 +471,11 @@ export function createInputDelivery(
       // typed line vanish silently (the host-localized fallback mirrors the
       // other decision events' ext-action-cancelled handling).
       if ('cancel' in decision) {
+        // A retry has left the dock and no editor owns it. A veto, unlike
+        // a handled input, leaves it unsent; restore it under a local id.
+        if (origin.relay === 'retry') {
+          trackPending({ id: `dock-held-${randomUUID()}`, text, generated: true, relayGeneration: origin.generation }, placement, true)
+        }
         notify(decision.reason ?? t('ext-action-cancelled'), { color: 'warning', timeoutMs: 4000 })
         return false
       }
@@ -505,16 +525,18 @@ export function createInputDelivery(
     })
   }
   /**
-   * Deliver text the channel generated itself (a timeline request or note):
+   * Deliver text the channel generated (a timeline request, note or relay):
    * the same FIFO, stale fence, `tui/input` decision and session submit as a
    * typed line, from {@link captureGeneratedOrigin} — the composer's staged
    * context is left alone for the user's next submit.
    * @returns whether the session accepted the message: false when a plugin
    *   cancelled or handled it, the session changed, the backend refused it,
-   *   or the send failed (each already notified on the way).
+   *   or the send failed. Only a relay with a draft can be unconfirmed.
    */
-  const deliverGeneratedText = (text: string, placement: PendingMessage['placement']): Promise<boolean> => {
-    const origin = captureGeneratedOrigin()
+  const deliverGeneratedText = (
+    text: string, placement: PendingMessage['placement'], relay?: UserTextOrigin['relay'],
+  ): Promise<InputAdmission> => {
+    const origin = captureGeneratedOrigin(relay)
     dispatched += 1
     inFlight.push(text)
     const run = inputChain.then(() => runUserTextDecision(text, placement, [], origin))
@@ -545,11 +567,13 @@ export function createInputDelivery(
       for (const entry of serialQueue.takeAll()) retireAttachment(entry.id)
     }
     inputChain = Promise.resolve()
+    submittingRelayId = undefined
     for (const cleanup of [...pendingDecisionCleanups]) cleanup()
   }
 
   return {
     dispatchUserText,
+    get submittingRelayId() { return submittingRelayId },
     /** Inputs dispatched so far, and whether any is still in the FIFO (a
      *  parked decision, an `@` read, an IDE-selection read). */
     activity: (): { readonly dispatched: number; readonly unsettled: boolean; readonly parked?: string } => ({

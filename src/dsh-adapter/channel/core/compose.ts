@@ -384,7 +384,7 @@ export function createCoreChannel(
     () => currentSelection, (messageId, info) => selectionAttachments.remember(messageId, info),
     files.fallbackFs, localImages, () => contextRegistry.consume(),
     serialQueue, () => drainSerialQueue())
-  const { dispatchUserText, withDecisionPending, clearStagedImages } = inputDelivery
+  const { withDecisionPending, clearStagedImages } = inputDelivery
   /** Monotonic token: only the latest `interruptAndDeliver` re-queues, so a
    *  second interrupt while the abort settles cannot double-deliver. */
   const inputConvergence: InputConvergence = { interruptSeq: 0, cancelInFlight: false, cancelCause: undefined }
@@ -447,7 +447,7 @@ export function createCoreChannel(
    */
   const subagentControlFor = (session: AgentSession): ChannelState['subagentControl'] => {
     const messaging = session.capabilities.subagents?.messaging
-    return {
+    const subagentControl: ChannelState['subagentControl'] = {
       interrupt: agentId => {
         const control = binding.session.capabilities.subagents
         if (control === undefined) { unavailable('agents'); return false }
@@ -485,26 +485,30 @@ export function createCoreChannel(
             ...(sub.mode === undefined ? {} : { mode: sub.mode }),
             status: sub.status,
           }))),
-          submit: (input: AgentMessageSubmitInput): Promise<AgentMessageSubmitResult> => {
+          submit: async (input: AgentMessageSubmitInput): Promise<AgentMessageSubmitResult> => {
+            // Each adoption installs a fresh control, even if it reuses the session object.
+            if (state.subagentControl !== subagentControl || binding.session !== session) return { ok: false, reason: 'parent-unavailable' }
             const text = input.text.trim()
-            if (text === '') return Promise.resolve({ ok: false, reason: 'failed', message: 'empty text' })
+            if (text === '') return { ok: false, reason: 'failed', message: 'empty text' }
             const name = input.targetName !== undefined && input.targetName.trim() !== '' ? input.targetName.trim() : input.targetId
             const tool = binding.session.capabilities.subagents?.messagingTool
             const envelope = tool === undefined ? t('agent-message-envelope', { name, id: input.targetId, text }) : t('agent-message-native-envelope', { tool, name, id: input.targetId, text })
             const intentId = `agent-message-${(agentMessageIntents += 1)}`
-            dispatchUserText(envelope, 'followup', [], undefined)
-            return Promise.resolve({ ok: true, intentId, state: 'issued' })
+            // The relay belongs to the child composer, not the staged chat draft.
+            const accepted = await inputDelivery.deliverGeneratedText(envelope, 'followup', 'initial')
+            if (accepted === 'unconfirmed') return { ok: false, reason: 'unconfirmed' }
+            return accepted ? { ok: true, intentId, state: 'issued' } : { ok: false, reason: 'failed' }
           },
           messages: () => activity.agentMessages(),
         },
       }),
     }
+    return subagentControl
   }
 
   const state: ChannelState = {
     ...createInputActions(() => state, () => binding.session, owner, inputConvergence,
-      composer,
-      (text, placement, images, attach, contexts) => dispatchUserText(text, placement, images, attach, contexts),
+      composer, inputDelivery,
       (command, includeInContext) => getReadyActions().runLocalCommand(command, includeInContext),
       sessionId => { extension.touchSession?.(sessionId) },
       session => feed.watchCancellation(session),
@@ -585,7 +589,7 @@ export function createCoreChannel(
           // title never reads as a `!` shell route, the chat draft's staged
           // attachments stay for the user's own next submit, and the result is
           // the real admission (a cancelled or refused message is not posted).
-          return inputDelivery.deliverGeneratedText(text, state.working ? 'steer' : 'followup')
+          return inputDelivery.deliverGeneratedText(text, state.working ? 'steer' : 'followup').then(result => result === true)
         },
       })
     },

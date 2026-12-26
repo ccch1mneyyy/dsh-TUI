@@ -101,6 +101,48 @@ function fixture(jobs?: unknown, options: { throwOnEvent?: string; effectCleanup
   return { ctx, raw, writes, services, agent, listeners, get creates() { return creates } }
 }
 
+// A child transcript and a message transport are independent capabilities.
+for (const mode of ['new', 'passive-shadow', 'replay-shadow'] as const) {
+  const { ctx, raw, services, writes } = fixture()
+  services.subagents = {
+    listChildren: async () => [{ id: 'child', mode: 'continuable' }],
+    prompt: async (request: { childSessionId: string; delivery: string }) => {
+      writes.push(`${request.childSessionId}:${request.delivery}`)
+      return { messageId: 'receipt' }
+    },
+  }
+  const unregister = registerTuiChannel(ctx, raw)
+  const mount = mountChannelUi(ctx, raw, undefined, mode)
+  try {
+    assert.ok(raw.subagentControl.message)
+    const { message, history } = mount.channel.subagentControl
+    assert.equal(history, undefined)
+    assert.ok(message, 'mount must preserve messaging without a transcript source')
+    assert.notEqual(message, raw.subagentControl.message)
+    assert.ok(Object.isFrozen(message))
+    assert.equal(message.via, 'direct-continuable')
+    assert.equal(message.steer, true)
+    const targets = await message.listTargets()
+    assert.equal(targets[0]?.agentId, 'child')
+    assert.ok(Object.isFrozen(targets[0]))
+    const before = message.messages()
+    const submit = () => message.submit({ targetId: 'child', delivery: 'steer', text: 'hello' })
+    if (mode === 'new') {
+      const result = await submit()
+      assert.ok(result.ok && result.state === 'queued' && Object.isFrozen(result))
+      const feed = message.messages()
+      assert.equal(feed[0]?.messageId, 'receipt')
+      assert.ok(Object.isFrozen(feed) && Object.isFrozen(feed[0]))
+    } else assert.throws(submit, /shadow policy/)
+    assert.deepEqual(before, [])
+    const pending = message.listTargets()
+    mount.dispose()
+    await assert.rejects(pending, /lifetime/)
+    for (const call of [submit, message.listTargets, message.messages]) assert.throws(call, /lifetime/)
+    assert.deepEqual(writes, mode === 'new' ? ['child:steer'] : [])
+  } finally { mount.dispose(); unregister(); raw.releaseContributions() }
+}
+
 // Real bare production startup, not raw createChannel passed to a renderer.
 {
   const { ctx, raw, writes } = fixture()
@@ -474,6 +516,7 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
     ctx.logger.warn = () => undefined
     const fiber = ctx.plugin({ name: 'channel-ui-host', apply(child: Context) { new TuiPluginHostRuntime(child) } })
     const live = fixture()
+    live.services.subagents = { prompt: async () => ({ messageId: 'receipt' }) }
     const { raw } = live
     const unregister = registerTuiChannel(ctx, raw)
     await tick()
@@ -524,6 +567,8 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
     // then dispose only the outer mount. The kernel remains live: each leaf
     // must nevertheless retain the outer lease, including read-only settings
     // conversions as well as workspace executable choices/input.
+    const message = mount.channel.subagentControl.message!
+    assert.deepEqual(message.messages(), [])
     const choices = await mount.channel.runWorkspaceCommand('outer-lifetime', '')
     const field = mount.channel.settingsSections()[0]!.fields[0]!
     assert.equal(field.format?.('x'), 'formatted')
@@ -564,6 +609,7 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
     assert.throws(() => { (beforeTool as { argsFull?: string }).argsFull = 'mutate' }, TypeError)
     mount.dispose()
     assert.throws(() => mount.channel.version, /lifetime/)
+    assert.throws(message.messages, /lifetime/)
     if (choices?.kind === 'choices') {
       assert.throws(() => choices.choices[0]!.choose(), /lifetime/)
       assert.throws(() => choices.choices[0]!.input!.submit('x'), /lifetime/)

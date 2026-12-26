@@ -729,6 +729,10 @@ export interface LoadedContextTool {
  *  `followup` waits for the turn to end. */
 export interface PendingMessage {
   id: string
+  /** Re-queue without consuming the parent composer's staged draft. */
+  generated?: true
+  /** An addressed relay is only valid in the binding that chose its child. */
+  relayGeneration?: number
   text: string
   images: readonly ComposerImageRef[]
   placement: 'steer' | 'followup'
@@ -825,7 +829,10 @@ export interface AgentMessageView {
   /** Back-reference to the fact this view came from: a parent tool call id,
    *  a durable session seq, or a prompt receipt's message id. */
   readonly sourceRef?: string
+  /** Time of the latest accepted observation, including receipts. */
   readonly observedAt: number
+  /** Original transcript position once a receipt refreshes observedAt. */
+  readonly firstObservedAt?: number
   /** The parent session the observation rode; absent when unknown. */
   readonly parentSessionId?: string
 }
@@ -849,7 +856,7 @@ export interface AgentMessageSubmitInput {
  *  render, so no raw provider error text is needed. */
 export type AgentMessageSubmitResult =
   | { readonly ok: true; readonly intentId: string; readonly messageId?: string; readonly state: AgentMessageState }
-  | { readonly ok: false; readonly reason: 'not-resumable' | 'unauthorized' | 'delivery-unavailable' | 'parent-unavailable' | 'target-ambiguous' | 'unavailable' | 'cancelled' | 'failed'; readonly message?: string }
+  | { readonly ok: false; readonly reason: 'not-resumable' | 'unauthorized' | 'delivery-unavailable' | 'parent-unavailable' | 'target-ambiguous' | 'unavailable' | 'cancelled' | 'unconfirmed' | 'failed'; readonly message?: string }
 
 /** The user→agent message capability a channel may serve. Present only
  *  when the backend has a real transport; without it the composer is not
@@ -866,7 +873,8 @@ export interface AgentMessageControl {
    *  read fails, so a failed read is never mistaken for an empty roster. */
   listTargets(): Promise<readonly AgentIdentity[]>
   /** Submit one composer text. Resolves once the transport accepted it or
-   *  failed with a stable reason (the draft stays with the caller). */
+   *  failed with a stable reason (the draft stays with the caller). An
+   *  unconfirmed relay may already be running in the parent. */
   submit(input: AgentMessageSubmitInput): Promise<AgentMessageSubmitResult>
   /** Observed relay facts of this session, oldest first (from → to
    *  summaries, the Messages page). Only messages with a real source: a DSH

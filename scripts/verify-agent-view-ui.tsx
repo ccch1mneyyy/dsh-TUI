@@ -98,7 +98,7 @@ const NOW = Date.now()
 
 class FakeStdout extends Writable {
   columns: number
-  rows = ROWS
+  get rows(): number { return this.term.rows }
   isTTY = true
   constructor(private term: InstanceType<typeof XTerm>, cols = COLS) { super(); this.columns = cols }
   _write(chunk: unknown, _e: unknown, cb: () => void): void { this.term.write(String(chunk), cb) }
@@ -124,14 +124,14 @@ interface Frame {
   stdin: Input
   term: InstanceType<typeof XTerm>
 }
-async function withTerminal(make: () => React.ReactNode, run: (frame: Frame) => Promise<void>, cols = COLS): Promise<void> {
-  const term = new XTerm({ cols, rows: ROWS, scrollback: 0, allowProposedApi: true })
+async function withTerminal(make: () => React.ReactNode, run: (frame: Frame) => Promise<void>, cols = COLS, rows = ROWS): Promise<void> {
+  const term = new XTerm({ cols, rows, scrollback: 0, allowProposedApi: true })
   const stdout = new FakeStdout(term, cols) as unknown as NodeJS.WriteStream
   const stdin = new Input()
   const instance = await render(React.createElement(AlternateScreen, null, React.createElement(RawMode, null), make()), {
     stdout, stdin: stdin as unknown as NodeJS.ReadStream, exitOnCtrlC: false, patchConsole: false,
   })
-  const lines = (): string[] => viewportLines(term, ROWS)
+  const lines = (): string[] => viewportLines(term, rows)
   try {
     await run({ screen: () => lines().join('\n'), lines, rerender: node => { instance.rerender(React.createElement(AlternateScreen, null, React.createElement(RawMode, null), node)) }, stdin, term })
   } finally {
@@ -194,6 +194,7 @@ function makeControl(log: Array<Record<string, unknown>>, over: Record<string, u
     messages: () => over.feed ?? [],
     submit: async (input: Record<string, unknown>) => {
       log.push(input)
+      if (over.wait !== undefined) await over.wait
       if (over.fail === true) return { ok: false, reason: over.reason ?? 'failed' }
       return { ok: true, intentId: 'intent-fx-' + (log.length), state: over.state ?? 'issued' }
     },
@@ -222,6 +223,66 @@ console.log('--- S1: fold interleave + key uniqueness ---')
   const m1Idx = leaves.findIndex(l => l.kind === 'agent-message' && (l as { message: { messageId: string } }).message.messageId === 'm1')
   check('S1 消息落在 text 与 tool 之间', textIdx >= 0 && m1Idx === textIdx + 1 && toolIdx === m1Idx + 1, JSON.stringify(kinds))
   check('S1 尾部消息在最后', kinds[kinds.length - 1] === 'agent-message', JSON.stringify(kinds))
+  // Receipt updates keep their slot; newly observed messages can arrive out
+  // of order, including between live lines, without a second history read.
+  const live = makeSubagent({ outputEvents: [
+    { kind: 'text', text: 'first', at: NOW - 4_000 },
+    { kind: 'text', text: 'last', at: NOW - 2_000 },
+  ] })
+  const feed = [
+    msg({ messageId: 'm1', observedAt: NOW, state: 'delivered' }),
+    msg({ messageId: 'tail', observedAt: NOW - 3_000 }),
+    msg({ messageId: 'tie', observedAt: NOW - 30_000 }),
+    msg({ messageId: 'early', observedAt: NOW - 40_000 }),
+  ]
+  const rows = foldMod.mergeLiveWindow(leaves as never, live as never, true, feed as never, NOW - 40_000)
+  const order = rows.map(row => row.kind === 'live' ? row.line.text : row.key)
+  check('S1 晚到消息按时间插入历史和实时尾部，回执不移动原行',
+    order.join(',') === 'am-early,a1,am-m1,am-tie,c1,first,am-tail,last', JSON.stringify(order))
+  const liveTool = { id: 'read', name: 'Read', startedAt: NOW - 2_500, status: 'running' }
+  const mixed = foldMod.mergeLiveWindow(leaves as never, { ...live, toolCalls: [liveTool] } as never, true, feed as never)
+    .map(row => row.kind === 'live' ? row.line.text : row.key)
+  check('S1 实时工具前的消息不越过更早的输出行', mixed.slice(-4).join(',') === 'first,am-tail,read,last', mixed.join(','))
+  const later = { kind: 'text', key: 'later', text: 'persisted', at: NOW - 2_200 }
+  const overlap = (messages: typeof feed) => foldMod.mergeLiveWindow([later] as never, { ...live, toolCalls: [liveTool] } as never, true, messages as never)
+    .map(row => row.kind === 'live' ? row.line.text : row.key)
+  check('S1 历史末行不让消息越过更早的实时输出或工具', overlap([feed[1]!]).join(',') === 'first,am-tail,read,later,last')
+  check('S1 没有子代理消息时保留原来的历史与实时尾部边界', overlap([]).join(',') === 'later,first,read,last')
+  const reloaded: typeof leaves = []
+  foldTranscriptLeaves(events as never, reloaded as never, feed as never)
+  check('S1 重新加载按时间插入乱序消息', reloaded.map(row => row.key).join(',') === 'am-early,a1,am-tie,c1,am-tail,am-m1')
+  const { foldAgentMessage, MAX_AGENT_MESSAGES } = await import('../src/agent/messages.js')
+  const observations: import('../src/components/messages/agentTeam.js').AgentMessageView[] = []
+  const record = (messageId: string, observedAt: number, state: 'issued' | 'refused' | 'delivered' = 'issued') =>
+    foldAgentMessage(observations, { messageId, via: 'parent-mediated', text: state === 'issued' ? messageId : '', state, observedAt })
+  const page = historyPage(events) as never
+  const newest = () => foldMod.foldNewestPage('child', page, observations).leaves
+  const timeline = (history: ReturnType<typeof newest>) => foldMod.mergeLiveWindow(history, live as never, true, observations)
+    .map(row => row.kind === 'live' ? row.line.text : row.key).join(',')
+  const emptyFeedPage = newest()
+  record('A', NOW - 30_000)
+  const withA = newest()
+  record('B', NOW - 30_000)
+  check('S1 已加载与晚到的同时间消息保持流内顺序，先于同时间的工具',
+    timeline(withA) === 'a1,am-A,am-B,c1,first,last' && timeline(withA) === timeline(newest()), timeline(withA))
+  record('B', NOW - 1_000, 'refused')
+  record('A', NOW, 'delivered')
+  check('S1 逆序回执刷新状态而不把新消息移到实时输出之后',
+    timeline(emptyFeedPage) === 'a1,am-A,am-B,c1,first,last' && timeline(emptyFeedPage) === timeline(newest()), timeline(emptyFeedPage))
+  record('C', NOW - 3_000)
+  check('S1 重载也按首次观察时间与实时行交错', timeline(newest()) === 'a1,am-A,am-B,c1,first,am-C,last', timeline(newest()))
+  // The bounded feed can forget both the timestamps and the order of ties.
+  const withBoth = newest()
+  for (let i = 0; i < MAX_AGENT_MESSAGES; i++) record(`filler-${i}`, NOW + i)
+  const indexOfA = () => timeline(withA).split(',').indexOf('am-A')
+  check('S1 淘汰的消息不从历史复活', indexOfA() === -1)
+  record('B', NOW, 'refused')
+  record('A', NOW, 'delivered')
+  const replayed = indexOfA()
+  record('A', NOW, 'delivered')
+  check('S1 重放已淘汰消息的回执复用原历史位置', replayed === 1 && indexOfA() === replayed, `${replayed} → ${indexOfA()}`)
+  const restored = timeline(withBoth).split(',').slice(0, 4).join(',')
+  check('S1 同时间的两条消息被淘汰后逆序重放仍按历史顺序显示', restored === 'a1,am-A,am-B,c1', restored)
   // repeated anchors keep unique render keys
   const repeated = uniqueRenderKeys([
     { kind: 'text', key: 'a1', text: 'x' },
@@ -238,23 +299,24 @@ console.log('--- S1: fold interleave + key uniqueness ---')
 // ── S2: scene with Claude history ─────────────────────────────────────────
 console.log('--- S2: scene renders history + header ---')
 {
-  let olderClicks = 0
+  let reads = 0
   const page1 = historyPage([
     ev('assistant.message', { anchor: 'a1', time: NOW - 40_000, blocks: [{ type: 'reasoning', text: 'hmm' }] }),
     ev('assistant.message', { anchor: 'a1', time: NOW - 39_000, blocks: [{ type: 'text', text: 'the answer is 42' }] }),
     ev('tool.call', { callId: 'c1', name: 'Read', argsJson: '{"path":"a.md"}', time: NOW - 30_000, seq: 1, turn: 1, step: 1 }),
     ev('tool.result', { callId: 'c1', isError: false, text: 'file body', time: NOW - 20_000, seq: 2, turn: 1, step: 1, content: [] }),
   ], { hasOlder: true, skippedFromStart: 500 })
-  const load = async (): Promise<Record<string, unknown> | null> => page1
+  const load = async (): Promise<Record<string, unknown>> => ++reads === 1 ? page1 : historyPage([])
   const messages = [msg({ messageId: 'm1', observedAt: NOW - 35_000 })]
+  const scene = (feed: typeof messages) => React.createElement(AgentTranscriptScene, {
+    subagent: makeSubagent(),
+    source: { kind: 'transcript-card', rowId: 7 },
+    onExit: () => {},
+    loadTranscript: load,
+    messages: feed,
+  })
   await withTerminal(
-    () => React.createElement(AgentTranscriptScene, {
-      subagent: makeSubagent(),
-      source: { kind: 'transcript-card', rowId: 7 },
-      onExit: () => {},
-      loadTranscript: load as never,
-      messages: messages as never,
-    }),
+    () => scene(messages),
     async frame => {
       check('S2 顶栏含描述与只读/短 id', await settled(() => frame.screen().includes('research the spec') && frame.screen().includes('read-only') && frame.screen().includes('id agent-ch')), frame.lines().slice(0, 3).join('|'))
       check('S2 历史态标注 history', frame.screen().includes('history'), frame.lines()[1] ?? '')
@@ -263,10 +325,56 @@ console.log('--- S2: scene renders history + header ---')
       check('S2 工具卡渲染', frame.screen().includes('Read'))
       check('S2 消息流叶子渲染（from → to）', frame.screen().includes('parent → child'))
       check('S2 消息流状态徽标', frame.screen().includes('queued'))
-      check('S2 载入更早可见且可点', await settled(() => frame.screen().includes('Load 400 older')) && await click(frame, 'Load 400 older'))
-      await settled(() => { olderClicks += 0; return true })
+      frame.rerender(scene([
+        msg({ messageId: 'old', text: 'older relay', observedAt: NOW - 55_000 }),
+        msg({ messageId: 'm1', state: 'delivered', observedAt: NOW - 10_000 }),
+        msg({ messageId: 'new', state: 'issued', text: 'live relay', observedAt: NOW }),
+      ]))
+      check('S2 新消息和同 ID 回执原地更新，不重读历史或提前显示旧页', await settled(() => {
+        const screen = frame.screen()
+        return reads === 1 && screen.includes('delivered') && screen.includes('issued') && !screen.includes('queued') && !screen.includes('older relay')
+          && screen.split('please focus on').length === 2 && screen.split('live relay').length === 2
+      }))
+      check('S2 载入更早可见且可点', await settled(() => frame.screen().includes('▸ Load 400 older')) && await click(frame, '▸ Load 400 older'))
+      check('S2 翻页后新旧消息均只显示一次', await settled(() => {
+        const screen = frame.screen()
+        return reads === 2 && ['older relay', 'live relay', 'please focus on'].every(text => screen.split(text).length === 2)
+      }))
+      // The channel evicts older rows at its bounded feed limit. A loaded
+      // page must not resurrect the initial queued receipt after eviction.
+      frame.rerender(scene([msg({ messageId: 'new', text: 'live relay', state: 'issued', observedAt: NOW })]))
+      check('S2 消息离开窗口后不回退到加载时的旧回执', await settled(() => {
+        const screen = frame.screen()
+        return reads === 2 && screen.includes('live relay') && screen.includes('the answer is 42')
+          && !screen.includes('please focus on') && !screen.includes('older relay')
+      }))
     },
   )
+  // A single assistant anchor can span multiple pages and tools. Inserting
+  // a late message before repeated keys used to leave ghost copies behind.
+  const text = (time: number, text: string) => ev('assistant.message', { anchor: 'x', time, blocks: [{ type: 'text', text }] })
+  const tool = (time: number, callId: string) => ev('tool.call', { callId, time, name: 'Read', argsJson: '{}' })
+  const recent = historyPage([text(20, 'rowBBB'), tool(23, 'V'), text(30, 'rowCCC')], { hasOlder: true, skippedFromStart: 2 })
+  const older = historyPage([text(10, 'rowAAA'), tool(15, 'U')])
+  const paged = (feed: typeof messages) => React.createElement(AgentTranscriptScene, {
+    subagent: makeSubagent({ status: 'running' }), source: { kind: 'chat', returnFocus: 'prompt' }, onExit: () => {},
+    loadTranscript: async (_id: string, window?: unknown) => window ? older : recent, messages: feed,
+  })
+  await withTerminal(() => paged([]), async frame => {
+    check('S2 跨页重复锚点：最新页可见', await settled(() => frame.screen().includes('rowCCC')))
+    frame.stdin.write('o')
+    check('S2 跨页重复锚点：更早页可见', await settled(() => frame.screen().includes('rowAAA')))
+    const feed: typeof messages = []
+    for (const observedAt of [12, 11]) {
+      const label = `late-${observedAt}`
+      feed.push(msg({ messageId: label, text: label, observedAt }))
+      frame.rerender(paged(feed.slice()))
+      const visible = await settled(() => frame.screen().includes(label))
+      const screen = frame.screen()
+      check(`S2 跨页插入 ${label} 不重影`, visible && ['rowAAA', 'rowBBB', 'rowCCC', label].every(s => screen.split(s).length === 2),
+        screen.match(/row[A-C]+|late-\d+/g)?.join(','))
+    }
+  }, 100, 48)
   // history read failure → unavailable, not empty
   await withTerminal(
     () => React.createElement(AgentTranscriptScene, {
@@ -274,10 +382,12 @@ console.log('--- S2: scene renders history + header ---')
       source: { kind: 'chat', returnFocus: 'prompt' },
       onExit: () => {},
       loadTranscript: (async (): Promise<Record<string, unknown> | null> => { throw new Error('disk gone') }) as never,
+      messages: [msg({ text: 'known relay' })],
     }),
     async frame => {
       check('S2 history 失败显示 unavailable 而非空历史', await settled(() => frame.screen().includes('unavailable')), frame.lines().slice(0, 6).join('|'))
       check('S2 不出现「为空」伪装', !frame.screen().includes('empty'))
+      check('S2 历史不可用时消息仍然可见', frame.screen().includes('known relay'))
     },
   )
 }
@@ -316,7 +426,8 @@ console.log('--- S4: esc layering + queue/steer ---')
 {
   const dispatchLog: Array<Record<string, unknown>> = []
   let exited = 0
-  const control = makeControl(dispatchLog)
+  const pending = Promise.withResolvers<void>()
+  const control = makeControl(dispatchLog, { wait: pending.promise })
   await withTerminal(
     () => React.createElement(AgentTranscriptScene, {
       subagent: makeSubagent(),
@@ -333,8 +444,14 @@ console.log('--- S4: esc layering + queue/steer ---')
       // Enter submits as queue (followup semantics)
       frame.stdin.write('\r')
       check('S4 Enter 提交为 queue', await settled(() => dispatchLog.length === 1 && dispatchLog[0]!.delivery === 'queue'), JSON.stringify(dispatchLog))
+      check('S4 发送中不误报无名称', await settled(() => frame.screen().includes('Sending…') && !frame.screen().includes(t('agent-message-hint-nameless'))))
+      frame.stdin.write('\r')
+      await new Promise(resolve => setImmediate(resolve))
+      pending.resolve()
       check('S4 提交后草稿清空', await settled(() => !frame.screen().includes('hello child')))
+      check('S4 等待回执期间不重复发送', dispatchLog.length === 1)
       check('S4 状态行只认通道给的 issued', frame.screen().includes('submitted') && frame.screen().includes('issued'))
+      check('S4 issued 不是入队回执', !frame.screen().includes(t('agent-message-inbox-note')))
       // Ctrl+Enter on a mediated capability stays followup (queue)
       frame.stdin.write('second')
       await settled(() => frame.screen().includes('second'))
@@ -347,6 +464,11 @@ console.log('--- S4: esc layering + queue/steer ---')
       frame.stdin.write('\x1b')
       await sleep(60) // 固定窗:pacing Esc 分层步间
       check('S4 Esc#1 让焦不退场（草稿保留）', exited === 0 && frame.screen().includes('keep draft'), 'exited=' + exited)
+      frame.stdin.write('\r\x1b[13;5u')
+      check('S4 同批次 Enter 重新聚焦后 Ctrl+Enter 提交保留的草稿', await settled(() =>
+        dispatchLog.length === 3 && dispatchLog[2]?.text === 'keep draft' && !frame.screen().includes('keep draft')))
+      frame.stdin.write('\x1b')
+      await settled(() => frame.term.buffer.active.cursorY !== frame.lines().findIndex(line => line.includes('Send to research the spec')) + 1)
       // Esc #2: the scene exits to source
       frame.stdin.write('\x1b')
       check('S4 Esc#2 退场回来源', await settled(() => exited === 1), 'exited=' + exited)
@@ -359,15 +481,38 @@ console.log('--- S4: esc layering + queue/steer ---')
       subagent: makeSubagent(),
       source: { kind: 'chat', returnFocus: 'prompt' },
       onExit: () => {},
+      messages: Array.from({ length: 10 }, (_, i) => msg({ messageId: 'earlier-' + i })),
       compose: { control: makeControl(steerLog, { steer: true, via: 'direct-continuable', state: 'queued' }), target: { agentId: 'agent-child-0001', name: 'research the spec' } } as never,
     }),
     async frame => {
       await settled(() => frame.screen().includes('direct to child'))
       frame.stdin.write('steer me')
-      await settled(() => frame.screen().includes('steer me'))
+      check('S4 短屏长转录不挤掉输入行', await settled(() => frame.screen().includes('steer me') && frame.screen().includes('Agent transcript')))
       frame.stdin.write('\x1b[13;5u')
       check('S4 DSH 直发 Ctrl+Enter = steer', await settled(() => steerLog.length === 1 && steerLog[0]!.delivery === 'steer'), JSON.stringify(steerLog))
+      check('S4 窄屏保留标题、完整回执与输入提示', await settled(() => {
+        const screen = frame.screen()
+        return screen.includes('Subagent: research the spec') && screen.includes('submitted: queued')
+          && screen.includes('in the inbox') && screen.includes('Esc leave input')
+      }))
       check('S4 receipt 只升到 queued（不伪造 delivered）', frame.screen().includes('queued') && !frame.screen().includes('delivered'))
+    },
+    54, 18,
+  )
+  // A shadow policy refusal is synchronous, before the transport runs.
+  await withTerminal(
+    () => React.createElement(AgentTranscriptScene, {
+      subagent: makeSubagent(), source: { kind: 'chat' }, onExit: () => {},
+      compose: { control: { ...makeControl([]), submit() { throw new Error('shadow policy') } }, target: { agentId: 'agent-child-0001', name: 'helper' } },
+    }),
+    async frame => {
+      frame.stdin.write('keep this')
+      await settled(() => frame.screen().includes('keep this'))
+      frame.stdin.write('\r')
+      check('S4 同步拒绝也保留草稿并显示失败', await settled(() => {
+        const screen = frame.screen()
+        return screen.includes('keep this') && screen.includes(t('agent-message-dispatch-failed')) && screen.includes(t('agent-message-draft-retained'))
+      }))
     },
   )
   // failure keeps draft + notice
@@ -385,6 +530,27 @@ console.log('--- S4: esc layering + queue/steer ---')
       frame.stdin.write('\r')
       check('S4 失败保留草稿', await settled(() => failLog.length === 1 && frame.screen().includes('draft stays')), 'log=' + JSON.stringify(failLog))
       check('S4 失败 notice 稳定理由 + 草稿保留说明', frame.screen().includes(t('agent-message-target-not-resumable')) && frame.screen().includes(t('agent-message-draft-retained')))
+    },
+  )
+  const uncertainLog: Array<Record<string, unknown>> = []
+  await withTerminal(
+    () => React.createElement(AgentTranscriptScene, {
+      subagent: makeSubagent(), source: { kind: 'chat', returnFocus: 'prompt' }, onExit: () => {},
+      compose: { control: makeControl(uncertainLog, { fail: true, reason: 'unconfirmed' }), target: { agentId: 'agent-child-0001', name: 'helper' } } as never,
+    }),
+    async frame => {
+      frame.stdin.write('uncertain draft')
+      await settled(() => frame.screen().includes('uncertain draft'))
+      frame.stdin.write('\r')
+      check('S4 未确认的转发保留草稿并提示核对父会话', await settled(() =>
+        frame.screen().includes('uncertain draft') && frame.screen().includes(t('agent-message-unconfirmed'))))
+      frame.stdin.write('\r\x1b[13;5u')
+      await new Promise(resolve => setImmediate(resolve))
+      frame.stdin.write(' edited')
+      await settled(() => frame.screen().includes('uncertain draft edited'))
+      frame.stdin.write('\r')
+      check('S4 未确认时连续回车不能重发原文，编辑后可发送', await settled(() =>
+        uncertainLog.length === 2 && uncertainLog[1]?.text === 'uncertain draft edited'), JSON.stringify(uncertainLog))
     },
   )
   // no composer → Esc exits immediately
@@ -521,6 +687,47 @@ console.log('--- S8: detail messages page + view action ---')
       check('S8 composer 挂载', frame.screen().includes('Send to research the spec'))
     },
   )
+  const agentId = 'narrow-child'
+  await withTerminal(
+    () => React.createElement(SubagentDetailScene, {
+      subagent: makeSubagent({ agentId, description: 'Helper', status: 'running', completedAt: undefined, mode: undefined }),
+      onBack: () => {}, onInterrupt: () => {}, loadTranscript: async () => historyPage([]),
+      messages: [msg({ to: agentId })],
+      compose: { control: makeControl(log), target: { agentId, name: 'Helper' } },
+    }),
+    async frame => {
+      await settled(() => frame.screen().includes('Send to Helper'))
+      frame.stdin.write('i')
+      await settled(() => frame.term.buffer.active.cursorY === frame.lines().findIndex(line => line.includes('Send to Helper')) + 1)
+      frame.stdin.write('ping')
+      await settled(() => frame.screen().includes('ping'))
+      frame.stdin.write('\x1b')
+      await settled(() => frame.term.buffer.active.cursorY !== frame.lines().findIndex(line => line.includes('Send to Helper')) + 1)
+      frame.stdin.write('i\x1b[13;5u')
+      check('S8 详情页同批次 i 和 Ctrl+Enter 只转发一次', await settled(() =>
+        log.length === 1 && log[0]?.text === 'ping' && log[0]?.delivery === 'queue'))
+      check('S8 短屏详情保留页签、正文、回执和快捷键', await settled(() => {
+        const screen = frame.screen()
+        return ['Output', 'Messages 1', 'Status', 'submitted: issued', 'X interrupt', 'i compose', 'Esc back'].every(s => screen.includes(s))
+      }), frame.screen())
+    },
+    54, 18,
+  )
+  await withTerminal(
+    () => React.createElement(SubagentDetailScene, {
+      variant: 'panel', subagent: makeSubagent({ agentId, description: 'Helper', status: 'running', completedAt: undefined }),
+      onBack: () => {}, onInterrupt: () => {}, loadTranscript: async () => historyPage([]),
+      messages: [msg({ to: agentId })],
+      compose: { control: makeControl(log), target: { agentId, name: 'Helper' } },
+    }),
+    async frame => {
+      check('S8 最窄分栏仍有正文和输入栏', await settled(() => {
+        const screen = frame.screen()
+        return screen.includes('Status') && screen.includes('Send to Helper') && screen.includes('Messages 1')
+      }), frame.screen())
+    },
+    28, 18,
+  )
   // no feed → no messages tab
   await withTerminal(
     () => React.createElement(SubagentDetailScene, {
@@ -594,6 +801,8 @@ console.log('--- Chat: source stack + parent state preservation ---')
   void chatScope
 
   const dispatchLog: Array<Record<string, unknown>> = []
+  const questionStore = new QuestionStore()
+  const receipt = Promise.withResolvers<void>()
   const listeners = new Set<() => void>()
   const EMPTY: readonly never[] = Object.freeze([])
   const subagent = {
@@ -662,7 +871,7 @@ console.log('--- Chat: source stack + parent state preservation ---')
       interrupt: () => true,
       history: async () => historyPageData,
       agentMessages: () => feed,
-      message: makeControl(dispatchLog, { feed }),
+      message: makeControl(dispatchLog, { feed, wait: receipt.promise, fail: true }),
     },
     backgroundCurrent: async () => ({ ok: true, backgroundedSessionId: 'probe' }),
     agentViewRows: () => EMPTY,
@@ -689,7 +898,7 @@ console.log('--- Chat: source stack + parent state preservation ---')
     React.createElement(AlternateScreen, null,
       React.createElement(Chat as unknown as React.ComponentType<Record<string, unknown>>, {
         channel,
-        questionStore: new QuestionStore(),
+        questionStore,
         fullscreen: true,
       })),
     {
@@ -719,6 +928,17 @@ console.log('--- Chat: source stack + parent state preservation ---')
     await settled(() => screen().includes('to the child'))
     stdin.write('\r')
     check('C1 场景 composer 提交（queue）', await settled(() => dispatchLog.length === 1 && (dispatchLog[0] as { delivery: string }).delivery === 'queue'), JSON.stringify(dispatchLog))
+    const answer = questionStore.ask({ questions: [{ id: 'q1', question: 'Choose now', options: [{ label: 'Continue' }] }] })
+    check('C1 问卷独占键盘与屏幕', await settled(() => screen().includes('Choose now') && !screen().includes('to the child')))
+    stdin.write('\r')
+    check('C1 问卷结束恢复待发送草稿', await settled(() => screen().includes('to the child') && screen().includes('Sending…')))
+    if (questionStore.getSnapshot() !== null) questionStore.cancelCurrent()
+    await answer
+    stdin.write('\r!')
+    await settled(() => screen().includes('to the child!'))
+    receipt.resolve()
+    check('C1 被问卷打断的提交只发送一次，失败时保留草稿', await settled(() =>
+      screen().includes('to the child!') && screen().includes('draft retained')) && dispatchLog.length === 1, JSON.stringify(dispatchLog))
     // Esc → blur; Esc → exit to chat
     stdin.write('\x1b')
     await sleep(80) // 固定窗:pacing Esc 分层步间
