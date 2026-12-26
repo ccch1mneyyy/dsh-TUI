@@ -151,6 +151,25 @@ try {
     })
   }
 
+  await test('missing Chat refuses a row rewind before interrupting the current turn', async () => {
+    const { createRewindToAction } = await import('../src/dsh-adapter/channel/session-rewind.js')
+    const f = fixture()
+    try {
+      Object.assign(f.source.session.header, { agentPreset: 'chat' })
+      let cancelled = false
+      f.binding.session.cancel = () => { cancelled = true; throw new Error('unexpected cancellation') }
+      const notices: string[] = []
+      const rewind = createRewindToAction(f.ctx, { working: true, cwd: home, model: 'test', provider: 'test' }, {
+        owner: f.owner, binding: f.binding, settleCompaction: async () => {},
+        notify: text => { notices.push(text) }, adoptForkedAgent: fail, notifySessionSwitched: fail,
+      })
+      assert.equal(await rewind({ id: 1, seq: 1, kind: 'user', text: 'retry' }), null)
+      assert.equal(cancelled, false)
+      assert.match(notices.join(' '), /Chat/)
+      assert.equal(f.binding.agent, f.source)
+    } finally { await f.close() }
+  })
+
   await test('missing Chat never opens the session with host tools or leaves a reservation', async () => {
     const f = fixture({ recordedPreset: 'chat' })
     try {

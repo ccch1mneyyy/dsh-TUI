@@ -56,18 +56,32 @@ export function createRewindToAction(
       deps.notify(t('rewind-unavailable'), { color: 'error' })
       return null
     }
+    // A running Chat may have lost its preset during a profile reload.
+    // Check before cancelling the turn and discarding pending inputs.
+    const source = deps.binding.agent.session
+    let composed: PresetComposition | undefined
+    if (state.working && runningPresetOf(source) === 'chat') {
+      try {
+        composed = await composePreset(ctx, 'chat', 'recorded')
+      } catch (error) {
+        deps.notify(t('rewind-fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
+        return null
+      }
+      if (!deps.binding.isCurrent(adoption)) return null
+    }
     const wasWorking = state.working
-    const cancelSeq = liveSessionOffset(deps.binding.agent.session)
+    const cancelSeq = liveSessionOffset(source)
     // Through the session: the queue it drops is this client's own discard,
     // not inputs the backend lost (those the channel would keep for the user).
     if (wasWorking) void deps.binding.session.cancel('switch')
-    if (wasWorking && !await waitForTurnEnd(deps.binding.agent.session, cancelSeq, 30000)) {
+    if (wasWorking && !await waitForTurnEnd(source, cancelSeq, 30000)) {
       deps.notify(t('rewind-settling'), { color: 'error' })
       return null
     }
     await deps.settleCompaction()
+    if (!deps.binding.isCurrent(adoption)) return null
     const childId = SessionId(randomUUID())
-    const events = snapshotLiveSessionEvents(deps.binding.agent.session)
+    const events = snapshotLiveSessionEvents(source)
     let boundary = row.seq
     for (let i = row.seq; i >= 0; i--) {
       const event = events[i]
@@ -75,16 +89,14 @@ export function createRewindToAction(
       if (event.type === 'turn/start') { boundary = event.seq - 1; break }
       if (event.type === 'turn/end') break
     }
-    const source = deps.binding.agent.session
     let seed: readonly SessionEvent[]
-    let composed: PresetComposition
     let cut: readonly SessionEvent[]
     const neverUsed = isUnstoredFreshSession(source)
     try {
       if (boundary < 0) throw new Error('cannot rewind to the very first message')
       cut = neverUsed ? snapshotLiveSessionEvents(source) : sliceLiveSessionSeed(source, boundary)
       seed = neverUsed || holdsNoConversation(cut) ? [] : cut
-      composed = await composePreset(ctx, runningPresetOf(source), 'recorded')
+      composed ??= await composePreset(ctx, runningPresetOf(source), 'recorded')
     } catch (error) {
       deps.notify(t('rewind-fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
       return null
