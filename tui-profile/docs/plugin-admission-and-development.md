@@ -823,7 +823,7 @@ ctx.inject(['tuiSettingsSections'], (settingsCtx) => {
 
 Agent preset 里的行（如 `standard` 的 `compaction-basic`）运行在 preset 自己的
 realm 里，按 id 的 patch 够不到。dsh-TUI 注册的 preset（`standard` / `ptc` /
-`minimal` / `cordis` / `liangshen`）改用 preset-patch 行：
+`minimal` / `cordis`）改用 preset-patch 行：
 
 ```yaml
 - insert:

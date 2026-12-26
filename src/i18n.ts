@@ -135,15 +135,11 @@ const dict = {
   'preset-desc-code': { zh: '具备标准模式的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。', en: 'Everything standard mode offers, with tools exposed through the Code Mode SDK so the model composes multi-step operations in one TypeScript program.' },
   'preset-name-cordis': { zh: '创造模式', en: 'Creation' },
   'preset-desc-cordis': { zh: '用于创建自定义 Agent preset：具备标准模式的全部能力，并提供运行时检查、插件实验和 preset 创作指导。', en: 'For authoring custom agent presets: everything standard mode offers plus runtime inspection, plugin experiments and preset-authoring guidance.' },
-  'preset-name-liangshen': { zh: '梁神模式', en: 'Liangshen mode' },
-  'preset-desc-liangshen': { zh: '主 Agent 与子 Agent 首轮均保持极简模式的最小工具面，首次工具调用后开放完整目录，压缩后重新锚定。', en: 'Root and delegated agents keep the Minimal preset\'s minimal tool surface on the first turn; the full catalog opens after the first tool call and re-anchors after compaction.' },
-  // 0.21 deprecation surface. The prefix heads the description (completion
-  // truncates from the tail); the notices cover the one-time toast (exact vs
-  // read-side fallback) and the `/preset status` addendum. 0.22 removes the
-  // 0.21-only prefix/notice with DEPRECATED_PRESETS.
-  'preset-deprecated-prefix': { zh: '【即将弃用，{{removeIn}} 移除；完整能力用 standard，省上下文用 minimal】', en: '[deprecated, removed in {{removeIn}}; use standard for the full catalog, minimal for less context] ' },
-  'preset-deprecated-notice': { zh: '「梁神模式」已弃用，将在 {{removeIn}} 移除；完整能力请用 {{replacement}}，省上下文请用 minimal', en: 'Liangshen mode is deprecated and will be removed in {{removeIn}}; use {{replacement}} for the full catalog or minimal for less context' },
-  'preset-deprecated-fallback-notice': { zh: '「梁神模式」已弃用（将在 {{removeIn}} 移除），当前名册未提供，本次已回退为 {{resolved}}；省上下文可用 minimal', en: 'Liangshen mode is deprecated (removed in {{removeIn}}) and absent from the active roster; this run fell back to {{resolved}} (or use minimal for less context)' },
+  // Removed-preset migration notices. The generic copy covers paths that only
+  // save the replacement as the future default (a locked session did not
+  // switch); the fallback copy names the concrete preset this run resolved.
+  'preset-removed-notice': { zh: '「{{id}}」预设已移除；完整能力请用 {{replacement}}，省上下文请用 minimal', en: 'Preset "{{id}}" was removed; use {{replacement}} for the full catalog or minimal for less context' },
+  'preset-removed-fallback-notice': { zh: '「{{id}}」预设已移除，本次已回退为 {{resolved}}；省上下文可用 minimal', en: 'Preset "{{id}}" was removed; this run fell back to {{resolved}} (or use minimal for less context)' },
   // The preset picker's header names the AGENT PRESET explicitly, so it can
   // never be read as the /settings 「极简界面」 (Minimal UI) display switch.
   'preset-picker-title': { zh: '内核 Agent 预设', en: 'Kernel agent preset' },

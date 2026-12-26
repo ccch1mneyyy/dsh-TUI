@@ -4,13 +4,13 @@
  * Legacy rc.2 exports `resolveSessionPreset` and ships `code`; the 0.1.2 line
  * replaces the helper with a projection definition and renames that preset to `ptc`.
  * Keeping both compatibility decisions here prevents composition and channel
- * code from acquiring prerelease-specific branches. The deprecated-preset
+ * code from acquiring prerelease-specific branches. The removed-preset
  * read-side fallback (`PRESET_FALLBACKS`) lives here for the same reason: one
  * exact-first lookup serves startup, resume and `/preset` alike.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { PRESET_FALLBACKS } from '../preset-deprecation.js'
+import { PRESET_FALLBACKS } from '../preset-migration.js'
 
 /** One roster entry, as returned by `agentPresets.list()`/`resolve()`. */
 export interface AgentPresetInfo {
@@ -55,11 +55,11 @@ export function resolveRecordedPreset(session: {
 
 /**
  * Resolve an exact roster id first, then bridge the official rename in either
- * direction and the deprecated-preset migration table. A successful list is
+ * direction and the removed-preset migration table. A successful list is
  * required before aliasing so roster I/O or a broken exact preset can never
- * be mistaken for an unknown id. Exact hits always win: 0.21 keeps running
- * `liangshen` while the roster still supplies it, and only a roster without
- * it falls back to `standard` (0.22, or an older/hand-built roster).
+ * be mistaken for an unknown id. Exact hits always win: a roster that still
+ * supplies the requested id (a profile-declared or user copy) keeps running
+ * it, and only a roster without it falls back to the replacement.
  */
 export async function resolveCompatiblePreset(
   presets: AgentPresetsLike,

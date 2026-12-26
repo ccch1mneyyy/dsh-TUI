@@ -2,15 +2,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
-import { packagedPresetRoot } from './packaged-presets.js'
 import { PRESET_PATCH_MODULE } from '../preset-patch.js'
 
-/** Upstream presets copied into the roster by id; liangshen ships in this package. */
+/** Upstream presets copied into the roster by id. */
 const UPSTREAM_PRESET_IDS: readonly string[] = ['standard', 'ptc', 'minimal', 'cordis']
-const BUNDLED_PRESET_IDS: ReadonlySet<string> = new Set([...UPSTREAM_PRESET_IDS, 'liangshen'])
 const CORDIS_ORIGINAL = Symbol.for('cordis.original')
 
 interface DeclarativePresets {
@@ -43,7 +40,7 @@ function unwrapService(service: unknown): object | undefined {
 function canonicalBundledId(id: string | undefined): string | undefined {
   if (id === undefined) return undefined
   if (id === 'code') return 'ptc'
-  return BUNDLED_PRESET_IDS.has(id) ? id : undefined
+  return UPSTREAM_PRESET_IDS.includes(id) ? id : undefined
 }
 
 /**
@@ -164,30 +161,12 @@ export async function registerBundledPresets(ctx: Context, options?: RegisterBun
   const require = createRequire(ctx.baseUrl ?? import.meta.url)
 
   const registerOne = async (id: string): Promise<() => Promise<void>> => {
-    if (id === 'liangshen') {
-      const root = join(packagedPresetRoot(), 'liangshen')
-      const metadata: Pick<PresetDefinition, 'name' | 'description' | 'order'> = parse(readFileSync(join(root, 'preset.yml'), 'utf8'))
-      return await declarativePresets(ctx)!.register({
-        id: 'liangshen',
-        name: metadata.name,
-        description: metadata.description,
-        order: metadata.order,
-        plugins: [{
-          id: 'liangshen-plugins',
-          name: '@deepseek-ai/cordis-plugin-include',
-          config: {
-            path: pathToFileURL(join(root, 'agent.cordis.yml')).href,
-            patches: [...patches.get('liangshen') ?? []].map(([rowId, config]) => ({ id: rowId, config })),
-          },
-        }],
-      })
-    }
     const path = require.resolve(`@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`)
     const owner = ctx.extend({ baseUrl: pathToFileURL(path).href })
     return await declarativePresets(owner)!.register(patchDefinition(ctx, readPresetPatch(path), patches.get(id)))
   }
 
-  const allIds = [...UPSTREAM_PRESET_IDS, 'liangshen'].filter(id => !declared.has(id))
+  const allIds = UPSTREAM_PRESET_IDS.filter(id => !declared.has(id))
 
   if (options?.deferRest !== true) {
     for (const id of allIds) {
@@ -245,7 +224,7 @@ export async function registerBundledPresets(ctx: Context, options?: RegisterBun
   // A typo in `preset` would otherwise be a silent no-op (row ids warn inside
   // patchDefinition). Profile-declared presets are the profile's own seats.
   for (const preset of patches.keys()) {
-    if (preset === 'liangshen' || UPSTREAM_PRESET_IDS.includes(preset) || declared.has(preset)) continue
+    if (UPSTREAM_PRESET_IDS.includes(preset) || declared.has(preset)) continue
     ctx.logger.warn(`dsh-tui: preset-patch row names a preset dsh-tui does not register: "${preset}"`)
   }
   return true

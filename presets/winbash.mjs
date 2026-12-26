@@ -13,8 +13,7 @@
  * so `run_in_background`, `job_output`/`job_kill`, and the
  * still-running-hand-off work exactly like the official bash/pwsh tools.
  *
- * Lineage: presets/liangshen/custom-bash.mjs (foreground-only; that copy is
- * untouched and keeps serving the liangshen preset's bootstrap anchor). The
+ * Lineage: an earlier foreground-only custom-bash plugin. The
  * executable-resolution chain below is carried over verbatim from it.
  *
  * Semantics (aligned with the official tool where noted):
@@ -28,7 +27,7 @@
  *   to interpret, not surfaced as tool errors; only infrastructure failures
  *   (spawn errors, aborts) throw.
  * - Without a job registry the tool is foreground-only and the registered
- *   tool-level timeout kills the command (the liangshen behavior).
+ *   tool-level timeout kills the command.
  *
  * Self-contained by design: node: built-ins only. `presentCall` and
  * `presentResult` are native `ctx.tools.register` fields (same shape the
@@ -62,21 +61,30 @@ const DEFAULT_MAX_OUTPUT_BYTES = 64000
 const GRACE_MS = 3000
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Git Bash executable resolution (carried over verbatim from the liangshen
-// preset's custom-bash; explicit override first, then the git tree, then the
+// Git Bash executable resolution (carried over verbatim from the earlier
+// foreground-only custom-bash; explicit override first, then the git tree, then the
 // conventional roots; the WSL launcher is always rejected).
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * The explicit override, if any: `config.bashPath`, else the winbash
- * environment variable, else (for compatibility) the liangshen one.
+ * environment variable, else the deprecated legacy alias.
  */
-function explicitBashPath(config, environment) {
-  const names = [config.bashPath, environment.DSH_TUI_WINBASH_BASH_PATH, environment.DSH_TUI_LIANGSHEN_BASH_PATH]
-  for (const value of names) {
-    if (typeof value === 'string' && value.length > 0) return value
+function explicitBashOverride(config, environment) {
+  if (typeof config.bashPath === 'string' && config.bashPath.length > 0) {
+    return { path: config.bashPath, deprecatedEnv: false }
+  }
+  if (typeof environment.DSH_TUI_WINBASH_BASH_PATH === 'string' && environment.DSH_TUI_WINBASH_BASH_PATH.length > 0) {
+    return { path: environment.DSH_TUI_WINBASH_BASH_PATH, deprecatedEnv: false }
+  }
+  if (typeof environment.DSH_TUI_LIANGSHEN_BASH_PATH === 'string' && environment.DSH_TUI_LIANGSHEN_BASH_PATH.length > 0) {
+    return { path: environment.DSH_TUI_LIANGSHEN_BASH_PATH, deprecatedEnv: true }
   }
   return undefined
+}
+
+function explicitBashPath(config, environment) {
+  return explicitBashOverride(config, environment)?.path
 }
 
 function addCandidate(candidates, seen, candidate) {
@@ -407,6 +415,9 @@ function withNotices(delta, lossy) {
 /** Register the model-facing `bash` tool. */
 export async function apply(ctx, config) {
   const source = config === undefined ? {} : config
+  if (explicitBashOverride(source, process.env)?.deprecatedEnv === true) {
+    warn(ctx, 'custom-bash: DSH_TUI_LIANGSHEN_BASH_PATH is deprecated; set DSH_TUI_WINBASH_BASH_PATH or config.bashPath instead')
+  }
   const defaultTimeoutMs = Number.isSafeInteger(source.timeoutMs) && source.timeoutMs > 0 ? source.timeoutMs : DEFAULT_TIMEOUT_MS
   const maxTimeoutMs = Number.isSafeInteger(source.maxTimeoutMs) && source.maxTimeoutMs > 0
     ? Math.max(source.maxTimeoutMs, defaultTimeoutMs)
@@ -420,10 +431,9 @@ export async function apply(ctx, config) {
   try {
     bashPath = await resolveWindowsBash(ctx.subprocess, source)
   } catch (error) {
-    // Skip registration on a miss: an absent `bash` in the assembled catalog
-    // makes tool-bootstrap fail open to the full catalog, while a registered
-    // tool that cannot spawn would fail on every call mid-session.
-    warn(ctx, `custom-bash: ${error instanceof Error ? error.message : String(error)} — the Windows bash tool is not registered; the bootstrap filter will expose the full catalog`)
+    // Skip registration on a miss: a registered tool that cannot spawn would
+    // fail on every call mid-session.
+    warn(ctx, `custom-bash: ${error instanceof Error ? error.message : String(error)} — the Windows bash tool is not registered`)
     return
   }
 
@@ -640,7 +650,7 @@ export async function apply(ctx, config) {
         }
 
         // Foreground without a registry (or when registration was refused):
-        // the liangshen behavior — spawn, wait, report.
+        // spawn, wait, report.
         const signal = exec?.signal
         let handle
         let outcome

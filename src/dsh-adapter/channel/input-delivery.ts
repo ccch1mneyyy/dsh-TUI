@@ -134,8 +134,8 @@ export function createInputDelivery(
    * Resident `agent/pre-step` listener (D3/D4): `await next()` lets every
    * later transform run first; the waterfall applies AFTER-next transforms in
    * registration order, so registering at channel construction keeps this
-   * append LAST (范例: presets/liangshen/instruction-hint.mjs). A rejected
-   * step never claims — no context message without its admitted user line —
+   * append LAST (after every other transform). A rejected step never claims —
+   * no context message without its admitted user line —
    * and a released owner returns the decision untouched. One `owner.own`
    * lifetime covers both the subscription and the whole registry (D5).
    */

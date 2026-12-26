@@ -177,8 +177,8 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
   不依赖可被用户禁用的 inventory 行;预设 roster 在 rc.2 显式恢复 dsh CLI
   roots,0.1.2 线则省略 roots 并使用包内 `includeShippedRoot`
   (`dsh web` 不再 `duplicate loader entry id`)。0.1.7 禁用旧目录 roster/code-runtime
-  行，经官方 registry 注册 web-app 导出的 standard/ptc/minimal/cordis bundle
-  与包内 liangshen；已有 profile preset 声明优先，不重复注册。
+  行，经官方 registry 注册 web-app 导出的 standard/ptc/minimal/cordis bundle；
+  已有 profile preset 声明优先，不重复注册。
 
 上游发版后如果 patch 面变化,`pnpm run verify:patch-surface` 会在 CI 先爆;
 确认差异后执行 `node --import tsx/esm scripts/verify-patch-surface.ts --snapshot`
@@ -294,8 +294,8 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `searchBilling` / `fetchBilling`（auto|account|api-key），旧 `baseURL` / `apiKeyEnv` 删除。
   `/settings` 的搜索页按 namespace 形状显示新控件，旧宿主保留旧表单；Messages 搜索段不受影响。
 - **中断工具默认关闭**：`tool-subagent-control` 新增 `Config { interrupt: boolean = true }`，
-  rc.2 的 base 与官方 preset 都显式 `interrupt: false`；`presets/liangshen/agent.cordis.yml`
-  重挂该行时补齐同一配置，避免与上游默认分叉。
+  rc.2 的 base 与官方 preset 都显式 `interrupt: false`；自定义 preset 重挂该行时
+  补齐同一配置，避免与上游默认分叉。
 - **宿主复刻面**：`runProfile` 首行新增 `process.env.DSH_USER_AGENT_SUFFIX =
   'dsh-profile/' + userAgentProfile(profile)`。入口的 `prepareHostRoot` 只在所选 DSH 内核
   导出 `userAgentProfile` 时按官方编码写入同一行；旧宿主与外部内核保持既有归属（不写），
@@ -339,8 +339,8 @@ pi-ai 仍是 `^1.9.0`。相对 rc.2 的适配面：
   `Config.required`（默认 true），`dsh-tool-registry-native` 新增 `Config.allow`
   名单；只有官方 `chat` preset 补了 `optional-working-directory-context` 与
   `tool-registry-native { allow: [web_search, web_fetch] }` 两行。TUI 注册的
-  `standard`/`ptc`/`minimal`/`cordis` 与自带的 `liangshen` 均未引用 `chat`
-  preset，也不重挂这两行，因此 preset 组合不变。
+  `standard`/`ptc`/`minimal`/`cordis` 均未引用 `chat` preset，也不重挂这两行，
+  因此 preset 组合不变。
 - **其余**：`dsh-user-questions` 的协议与 Remote 目录、`dsh-tool-bash`/`dsh-tool-pwsh`、
   `dsh-tool-registry-native`、`dsh-working-directory-context` 有实现改动
   （`dsh-working-directory` 仅更新 JSDoc 注释）；`dsh-cordis-host-runner` 的 API
