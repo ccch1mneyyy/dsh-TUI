@@ -60,15 +60,15 @@ export function createRewindToAction(
     // Check before cancelling the turn and discarding pending inputs.
     const source = deps.binding.agent.session
     let composed: PresetComposition | undefined
-    if (state.working && runningPresetOf(source) === 'chat') {
-      try {
+    try {
+      if (state.working && runningPresetOf(source) === 'chat') {
         composed = await composePreset(ctx, 'chat', 'recorded')
-      } catch (error) {
-        deps.notify(t('rewind-fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
-        return null
       }
-      if (!deps.binding.isCurrent(adoption)) return null
+    } catch (error) {
+      deps.notify(t('rewind-fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
+      return null
     }
+    if (!deps.binding.isCurrent(adoption)) return null
     const wasWorking = state.working
     const cancelSeq = liveSessionOffset(source)
     // Through the session: the queue it drops is this client's own discard,
