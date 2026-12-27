@@ -130,6 +130,14 @@ export function attachDshExtensions(
   // The DSH specialists read the binding through its DSH view (the bound
   // session is a DSH session for this whole composition).
   const binding = dshChannelBinding(core.binding)
+  // Set once the lazy loaded-context module is ready; `reset` invalidates any
+  // in-flight snapshot on `/clear` / conversation reset.
+  let resetLoadedContext: (() => void) | undefined
+  let loadedContextResetPending = false
+  const invalidateLoadedContext = (): void => {
+    if (resetLoadedContext === undefined) loadedContextResetPending = true
+    else resetLoadedContext()
+  }
   /** The bound session's DSH escape hatch. */
   const dshNative = (): DshNative => {
     const native = binding.session.capabilities.native.dsh
@@ -413,6 +421,7 @@ export function attachDshExtensions(
     dropRows: () => {
       subagentProjection.dropRows()
       jobProjection.dropRows()
+      invalidateLoadedContext()
     },
     touchSession: sessionId => { touchSession(sessionId) },
     // A session log records no branch; note it so the browser can show it.
@@ -556,20 +565,31 @@ export function attachDshExtensions(
   })
   // Lazy-load `loaded-context.ts` (pulls dsh-agent-instructions & dsh-system-prompt)
   // and reuse skillCatalog's shared snapshot so startup never runs a 3rd scan.
-  let loadedContextPromise: Promise<{ refresh(): Promise<void> }> | undefined
+  let loadedContextPromise: Promise<{ refresh(): Promise<void>; reset(): void }> | undefined
   const refreshLoadedContext = (): Promise<void> => {
     if (!owner.current()) return Promise.resolve()
     return (loadedContextPromise ??= import('./loaded-context.js')
       .then(({ createLoadedContextRefresher }) => createLoadedContextRefresher(ctx, {
         owner,
         agent: () => binding.agent,
+        bindingGeneration: () => binding.generation,
         cwd: () => sessionWorkingDirectory(state),
         skillRegistryFor: sharedSkillRegistryFor,
         skillViewOptions,
         publish(context) { state.loadedContext = context; state.emit() },
       }))
+      .then(refresher => {
+        resetLoadedContext = refresher.reset
+        if (loadedContextResetPending) {
+          loadedContextResetPending = false
+          refresher.reset()
+        }
+        return refresher
+      })
       .catch(error => {
         loadedContextPromise = undefined
+        resetLoadedContext = undefined
+        loadedContextResetPending = false
         throw error
       }))
       .then(refresher => refresher.refresh())

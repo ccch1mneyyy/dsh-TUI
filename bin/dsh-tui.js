@@ -2078,8 +2078,11 @@ if (subcommand === 'update') {
       }
       collectingWorkspaceExtras = true
     } else {
+      // An unknown app flag stops every later path/workspace scan too:
+      // `dsh-tui --fullscreen src/missing.ts` is an app flag plus a prompt,
+      // not a malformed path1. DSH/backend/resume flags were handled above.
       if (a.startsWith('-')) collectingWorkspaceExtras = false
-      else promptStarted = true
+      promptStarted = true
       args.push(a)
     }
   }

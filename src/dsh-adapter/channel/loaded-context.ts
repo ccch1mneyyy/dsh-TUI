@@ -21,15 +21,37 @@ export function createLoadedContextRefresher(
   deps: {
     owner: Pick<ChannelOwner, 'current'>
     agent(): Agent
+    /** Binding generation of the current session; a rebind invalidates an in-flight snapshot. */
+    bindingGeneration?(): number
     cwd(): string
     publish(context: { sections: LoadedContextEntry[]; contexts: LoadedContextEntry[]; files: LoadedContextFile[]; skills: LoadedContextSkill[]; tools: LoadedContextTool[] }): void
     skillRegistryFor(agent: Agent): SkillRegistry | undefined
     skillViewOptions(agent: Agent): { scope: Agent; cwd: string }
   },
 ) {
+  // Every refresh takes a new sequence number; only the latest one may
+  // publish. A newer refresh (e.g. the first-step pre-step refresh after the
+  // session-environment changed) therefore cannot be overwritten by an older
+  // startup snapshot that was paused on disk I/O. `reset` advances the
+  // sequence on `/clear`/conversation reset, and the binding generation plus
+  // agent identity guard session rebinds.
+  let sequence = 0
+  let lastAgent: Agent | undefined
+  const reset = (): void => { sequence += 1 }
   const refresh = async (): Promise<void> => {
     if (!deps.owner.current()) return
     const target = deps.agent()
+    if (lastAgent !== target) {
+      lastAgent = target
+      sequence += 1
+    }
+    const bindingGeneration = deps.bindingGeneration?.()
+    const run = ++sequence
+    const current = (): boolean =>
+      run === sequence
+      && deps.owner.current()
+      && target === deps.agent()
+      && (bindingGeneration === undefined || deps.bindingGeneration?.() === bindingGeneration)
     const sections: LoadedContextEntry[] = []
     const contexts: LoadedContextEntry[] = []
     const files: LoadedContextFile[] = []
@@ -39,7 +61,7 @@ export function createLoadedContextRefresher(
       const systemPrompt = ctx.get('systemPrompt')
       if (systemPrompt !== undefined) {
         const assembly = await systemPrompt.assemble(assembleContextFor(target))
-        if (!deps.owner.current() || target !== deps.agent()) return
+        if (!current()) return
         for (const section of assembly.sections) {
           // One section rendered alone; 0.2.3+ assemblies also carry Session writes,
           // which a display render never commits. Bound first: older assembly types
@@ -54,7 +76,7 @@ export function createLoadedContextRefresher(
       const renderedInstructions = await loadBaselineInstructions({
         cwd: deps.cwd(), maxBytes: 1024 * 1024, maxSourceBytes: 1024 * 1024,
       }, ctx.get('fs'))
-      if (!deps.owner.current() || target !== deps.agent()) return
+      if (!current()) return
       const sources = renderedInstructions as (typeof renderedInstructions & { represented?: readonly { displayPath: string }[] })
       const paths = new Set([
         ...(sources?.represented ?? []).map(file => file.displayPath),
@@ -65,7 +87,7 @@ export function createLoadedContextRefresher(
       const registry = tools.some(tool => tool.name === 'skill') ? deps.skillRegistryFor(target) : undefined
       if (registry !== undefined) {
         const observation = await registry.snapshot(deps.skillViewOptions(target))
-        if (!deps.owner.current() || target !== deps.agent()) return
+        if (!current()) return
         if (observation.complete) {
           skills.push(...observation.skills.filter(isModelInvocable).map(skill => ({ name: skill.name, description: skill.description })))
         }
@@ -74,8 +96,8 @@ export function createLoadedContextRefresher(
       ctx.logger.warn('loaded-context snapshot failed: %o', error)
       return
     }
-    if (!deps.owner.current() || target !== deps.agent()) return
+    if (!current()) return
     deps.publish({ sections, contexts, files, skills, tools })
   }
-  return { refresh }
+  return { refresh, reset }
 }

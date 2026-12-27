@@ -133,7 +133,7 @@ export function WorkspaceDirsEditor({
         return
       }
       if (isPlainReturnInput(input, key)
-        || (!key.ctrl && !key.meta && !key.shift && !key.super && /[\r\n]/u.test(input))) {
+        || (key.isPasted !== true && !key.ctrl && !key.meta && !key.shift && !key.super && /[\r\n]/u.test(input))) {
         // Some terminals deliver typed text and Return together in one chunk
         // (the parser folds it into one mixed InputEvent whose name is '').
         // Take the text before the first line break as the committed suffix.

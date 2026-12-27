@@ -281,6 +281,13 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
       && JSON.stringify(out?.argv) === JSON.stringify(['--fullscreen', 'src/missing.ts']),
     JSON.stringify({ status: r.status, out, stderr: r.stderr }))
 
+  r = run(['--fullscreen', 'src/missing.ts'])
+  out = parsed(r)
+  check('R4: an unknown app flag before any path stops path1 detection too',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['--fullscreen', 'src/missing.ts']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
   r = run(['./alpha', '--some-flag', './docs'])
   out = parsed(r)
   check('R4: a directory after an unknown app flag stays prompt text, not an extra folder',
@@ -1188,15 +1195,57 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
   }
 
   {
+    // A pasted path with a trailing newline is text input, not a Return key:
+    // it must stay in add mode with the newline stripped instead of committing.
+    const editor = await mountEditor({ directories: [main], unavailableDirectories: [] })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      await editor.write('a')
+      await editor.write('\x1b[200~pasted/api\n\x1b[201~')
+      check('R8: a pasted path with a trailing newline stays in add mode as text',
+        await settled(() => editor.text().includes('pasted/api')
+          && editor.text().includes('Enter add') && !editor.text().includes('Enter save')
+          && editor.calls.length === 0, { timeoutMs: 1_500 }),
+        editor.text())
+      await editor.write('\r')
+      check('R8: an explicit Return commits the pasted folder',
+        await settled(() => editor.text().includes('Enter save') && !editor.text().includes('Enter add')
+          && editor.text().includes('pasted'), { timeoutMs: 1_500 }),
+        editor.text())
+      await editor.write('\r')
+      check('R8: saving after the pasted folder submits the list',
+        await settled(() => editor.calls.length === 1 && editor.closed() === 1, { timeoutMs: 1_500 })
+          && JSON.stringify(editor.calls[0]?.dirs) === JSON.stringify([main, join(main, 'pasted/api')]),
+        JSON.stringify({ calls: editor.calls, text: editor.text() }))
+    } finally {
+      editor.close()
+    }
+  }
+
+  {
     const editor = await mountEditor({ cols: 60, rows: 20, directories: [main], unavailableDirectories: [] })
     try {
       await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
       await editor.write('a')
-      await editor.write('/a-very-long-folder-name-that-needs-tail-truncation-in-the-add-row')
+      await editor.write('/a-very-long-folder-name-that-needs-tail-truncation-in-the-add-row-TAIL')
       const lines = viewportLines(editor.term)
-      check('R8: typing a long folder path at 60 columns stays within the terminal width',
-        lines.every(line => stringWidth(line) <= 60),
-        lines.map(line => `${stringWidth(line)}:${line}`).join('\n'))
+      const row = lines.findIndex(line => line.includes('＋'))
+      const buffer = editor.term.buffer.active
+      const rowLine = row >= 0 ? buffer.getLine(buffer.baseY + row) : undefined
+      const cell = (col: number): string => rowLine?.getCell(col)?.getChars() ?? ''
+      const tailShown = row >= 0 && lines[row]!.includes('…') && lines[row]!.includes('add-row-TAIL')
+      const bordersShown = cell(1) === '│' && cell(58) === '│'
+      const caretShown = buffer.cursorY === row && buffer.cursorX === 56 && cell(56) === ' '
+      check('R8: long add input keeps its tail, caret cell and both borders visible at 60 columns',
+        lines.every(line => stringWidth(line) <= 60) && tailShown && bordersShown && caretShown,
+        JSON.stringify({
+          row,
+          line: row >= 0 ? lines[row] : null,
+          tailShown,
+          bordersShown,
+          caret: { col: buffer.cursorX, row: buffer.cursorY, cell: cell(buffer.cursorX) },
+          cells: Array.from({ length: 60 }, (_, col) => cell(col)),
+        }))
     } finally {
       editor.close()
     }
@@ -1373,6 +1422,179 @@ console.log('/context: session-environment:other-directories block is rendered')
         && entry.text.includes(apiDir)), { timeoutMs: 4_000 })
         && assembleCalls > beforeCalls,
       JSON.stringify({ beforeCalls, assembleCalls, loaded: raw.loadedContext }))
+  } finally {
+    raw.releaseContributions()
+  }
+}
+
+// R9/loaded-context: refresh ordering, reset on clear, and agent/binding
+// changes. Only the newest refresh may publish.
+{
+  const { createLoadedContextRefresher } = await import('../src/dsh-adapter/channel/loaded-context.js')
+  const makeAgent = (id: string) => ({
+    id, status: 'idle', options: {},
+    session: { id: `${id}-session`, seq: 0, events: [], header: { cwd: alphaDir } },
+    ctx: { on: () => () => undefined },
+    followup() {}, steer() {}, cancel() {}, inbox: { remove: () => true },
+  })
+  const agentA = makeAgent('refresh-agent-a')
+  const agentB = makeAgent('refresh-agent-b')
+  let currentAgent = agentA
+  let bindingGeneration = 1
+  let call = 0
+  const pending = new Map<number, (assembly: unknown) => void>()
+  const systemPrompt = {
+    assemble: () => new Promise<unknown>(resolve => {
+      call += 1
+      pending.set(call, resolve)
+    }),
+  }
+  const fakeFs = {
+    async resolve(path: string) { return { path } },
+    async stat() { return undefined },
+    async streamText() { return [] },
+  }
+  const ctx = {
+    get: (name: string) => (name === 'systemPrompt' ? systemPrompt : name === 'fs' ? fakeFs : undefined),
+    logger: { warn() {}, info() {}, debug() {} },
+  } as never
+  const published: Array<{ name: string; text: string } | undefined> = []
+  const refresher = createLoadedContextRefresher(ctx, {
+    owner: { current: () => true },
+    agent: () => currentAgent as never,
+    bindingGeneration: () => bindingGeneration,
+    cwd: () => alphaDir,
+    skillRegistryFor: () => undefined,
+    skillViewOptions: () => ({ scope: currentAgent as never, cwd: alphaDir }),
+    publish: context => { published.push(context.contexts[0]) },
+  })
+  const assemblyFor = (text: string) => ({
+    sections: [],
+    contexts: [{ name: 'session-environment:other-directories', order: 1, interpolate: false, text }],
+    tools: [], variables: {}, systemUpdates: () => [],
+  })
+  const resolveCall = (index: number, text: string): void => {
+    const resolve = pending.get(index)
+    if (resolve === undefined) throw new Error(`missing assemble call ${index}`)
+    resolve(assemblyFor(text))
+  }
+
+  const slow = refresher.refresh()
+  const fast = refresher.refresh()
+  resolveCall(2, 'new')
+  await fast
+  resolveCall(1, 'old')
+  await slow
+  check('R9/loaded-context: an older refresh cannot overwrite a newer published snapshot',
+    published.length === 1 && published[0]?.text === 'new', JSON.stringify(published))
+
+  const inFlight = refresher.refresh()
+  refresher.reset()
+  resolveCall(3, 'cleared')
+  await inFlight
+  check('R9/loaded-context: reset (clear) invalidates an in-flight refresh',
+    published.length === 1, JSON.stringify(published))
+
+  const staleAgent = refresher.refresh()
+  currentAgent = agentB
+  bindingGeneration = 2
+  resolveCall(4, 'old-agent')
+  await staleAgent
+  check('R9/loaded-context: agent/binding change invalidates an in-flight refresh',
+    published.length === 1, JSON.stringify(published))
+
+  const fresh = refresher.refresh()
+  resolveCall(5, 'agent-b')
+  await fresh
+  check('R9/loaded-context: a refresh after an agent change publishes for the new binding',
+    published.length === 2 && published[1]?.text === 'agent-b', JSON.stringify(published))
+}
+
+// R9/loaded-context: a delayed startup snapshot must not overwrite the newer
+// first-step pre-step snapshot through the real channel extensions path.
+{
+  setLang('en')
+  let directoriesReady = false
+  let assembleCalls = 0
+  let releaseStartup: (() => void) | undefined
+  const startupGate = new Promise<void>(resolve => { releaseStartup = resolve })
+  let startupReached: (() => void) | undefined
+  const startupReachedPromise = new Promise<void>(resolve => { startupReached = resolve })
+  const systemPrompt = {
+    async assemble() {
+      assembleCalls += 1
+      const callIndex = assembleCalls
+      const text = directoriesReady ? `Other directories of this session: ${JSON.stringify([apiDir])}.` : ''
+      if (callIndex === 1) {
+        startupReached?.()
+        await startupGate
+      }
+      return {
+        sections: [],
+        contexts: [{ name: 'session-environment:other-directories', order: 1, interpolate: false, text }],
+        tools: [], variables: {}, systemUpdates: () => [],
+      }
+    },
+  }
+  const fakeFs = {
+    async resolve(path: string) { return { path } },
+    async stat() { return undefined },
+    async streamText() { return [] },
+  }
+  const listeners = new Map<string, Array<(...args: never[]) => unknown>>()
+  const services: Record<string, unknown> = {
+    systemPrompt,
+    fs: fakeFs,
+    settings: { describe: () => [], get: () => ({}), mutate: async () => undefined },
+    credentials: { resolve: async () => undefined, set: async () => undefined, unset: async () => undefined },
+    llm: { listConfigurableProviders: () => [], discoverModels: async () => [] },
+  }
+  const channelCtx = {
+    on(event: string, listener: (...args: never[]) => unknown) {
+      const list = listeners.get(event) ?? []
+      list.push(listener)
+      listeners.set(event, list)
+      return () => {
+        const at = list.indexOf(listener)
+        if (at >= 0) list.splice(at, 1)
+      }
+    },
+    effect: (setup: () => () => void) => setup(),
+    get: (name: string) => services[name],
+    logger: { warn() {}, info() {}, debug() {} },
+  } as never
+  const agent = {
+    id: 'race-pre-step-agent', status: 'idle', options: {},
+    session: { id: 'race-pre-step-session', seq: 0, events: [], header: { cwd: alphaDir } },
+    ctx: { on: () => () => undefined },
+    followup() {}, steer() {}, cancel() {}, inbox: { remove: () => true },
+  }
+  const raw = createChannel(channelCtx, agent as never, { model: 'm', provider: 'p', cwd: alphaDir, activity: false, initialHistory: [] } as never)
+  try {
+    await startupReachedPromise
+    const preStep = listeners.get('agent/pre-step') ?? []
+    directoriesReady = true
+    const payload = {
+      agent, step: 1, turn: 1, messages: [],
+      signal: new AbortController().signal,
+      modelSelection: { provider: 'mock', model: 'mock' },
+    }
+    const invoke = (index: number): Promise<unknown> => index >= preStep.length
+      ? Promise.resolve({ kind: 'enter', messages: [] })
+      : Promise.resolve(preStep[index]!(payload as never, (() => invoke(index + 1)) as never))
+    await invoke(0)
+    check('R9/loaded-context: the fresh pre-step refresh publishes before the delayed startup refresh finishes',
+      await settled(() => raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'
+        && entry.text.includes(apiDir)), { timeoutMs: 4_000 }),
+      JSON.stringify(raw.loadedContext))
+    releaseStartup?.()
+    // Drain the resumed startup refresh (the fake fs answers in microtasks).
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    check('R9/loaded-context: delayed startup refresh does not overwrite the first-step result',
+      raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'
+        && entry.text.includes(apiDir)),
+      JSON.stringify(raw.loadedContext))
   } finally {
     raw.releaseContributions()
   }

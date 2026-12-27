@@ -477,7 +477,8 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `DSH_TUI_WORKSPACE_TARGET` 仍存 `path1`，新增 `DSH_TUI_EXTRA_WORKSPACES`（JSON 数组，
   同步加入救援剥离清单）。绝对、`~`、`./`、`../` 或无空白含分隔符的显式路径不存在/非
   目录时在启动器与插件侧响亮报错，含空白且非已存在目录的参数（如 `"fix src/index.ts"`）
-  按提示词处理；无 `path1` 时首个普通词停止后续路径扫描，未知应用 flag 停止附加目录收集。
+  按提示词处理；无 `path1` 时首个普通词停止后续路径扫描，未知应用 flag 同时停止主目录与
+  附加目录收集（DSH/backend/resume 参数保持各自语义）。
   插件读取后从环境删除，避免 `/restart` 重放覆盖后续编辑；安全模式崩溃重试命中本次启动
   写入的 `last-run.json` 时也不再透传已消费的 `DSH_TUI_EXTRA_WORKSPACES`（首启前无新记录
   分支保持原样）。DSH 0.4.0+ 且
@@ -516,7 +517,8 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   经首步 pre-step 后的 loaded-context 刷新展示
   `session-environment:other-directories`（仅当前绑定 agent 的每 turn `step === 1` 触发一次
   loaded-context 快照刷新——包含一次 system prompt 组装与基线指令扫描，其他 agent 或后续
-  step 不触发；未做专门性能基准测试）。`verify-workspace-environments.tsx` 在真实
+  step 不触发；刷新带序号/绑定代次保护，只允许最新刷新发布，`/clear` 或会话 rebind 使在途
+  刷新失效；未做专门性能基准测试）。`verify-workspace-environments.tsx` 在真实
   0.4.0 `WorkspaceRegistry` + `TuiWorkspaceRuntime` 上覆盖 CLI 解析、同步/覆盖/去重/失效
   标注、旧宿主与非 DSH 降级、代表写归属、会话唯一性与 `History only` 分桶口径、弹层
   交互与审批互斥/跨工作区 key/批量输入、symlink 与并发竞态、启动目录解析与同步失败仍归属、
