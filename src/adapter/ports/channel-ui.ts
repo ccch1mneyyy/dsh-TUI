@@ -820,8 +820,10 @@ export interface ChannelUi {
   recapRecent(options?: { signal?: AbortSignal; onText?: (delta: string) => void }): Promise<RecapOutcome>
   /** Delete a persisted session (`/resume` picker ctrl+d): removes its log
    *  directory, its last-used entry, and the resume marker when it points
-   *  here. False for the live session or a missing/unwritable log. */
-  deleteSession(sessionId: string): Promise<boolean>
+   *  here. False for the live session or a missing/unwritable log. With
+   *  `options.onError`, a mapped deletion failure is reported only to that
+   *  callback instead of also posting a Channel notification. */
+  deleteSession(sessionId: string, options?: { onError?: (message: string) => void }): Promise<boolean>
   /** Rename any persisted session (`/resume` picker ctrl+r): appends a
    *  `session/title` event to its log (live sessions go through the normal
    *  rename path). False when the log is absent or undecodable. */

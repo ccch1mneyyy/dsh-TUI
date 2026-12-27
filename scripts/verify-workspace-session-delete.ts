@@ -511,6 +511,7 @@ try {
     try {
       await createStoredSession(slowHost.persistence, 'bound-4')
       await createStoredSession(slowHost.persistence, 'slow-4')
+      await createStoredSession(slowHost.persistence, 'slow-4-callback')
       await slowHost.mountRegistry()
       const slow = slowHost.ctx.on('workspace/session-stop' as never, (() => new Promise<void>(resolve => {
         const timer = setTimeout(resolve, 250)
@@ -533,6 +534,17 @@ try {
             && metadata.cachedSessions()?.some(row => row.id === 'slow-4') === true
             && 'slow-4' in sessionHistory.readLastUsed()
             && sessionHistory.readResumeTarget() === 'slow-4')
+        const callbackErrors: string[] = []
+        const noticesBeforeCallback = notices.length
+        const callbackResult = await metadata.deleteSession('slow-4-callback', {
+          onError: message => { callbackErrors.push(message) },
+        })
+        check('release timeout with onError reports the mapped reason and skips the duplicate notice',
+          callbackResult === false
+            && callbackErrors.length === 1
+            && callbackErrors[0] === t('session-delete-release-timeout')
+            && notices.length === noticesBeforeCallback,
+          JSON.stringify({ callbackResult, callbackErrors, notices }))
       } finally {
         await slow()
       }
@@ -570,6 +582,28 @@ try {
       const result = await metadata.deleteSession('u-1')
       check('unsupported storage returns false with unsupported notice',
         result === false && notices.length === 1 && notices[0] === t('session-delete-unsupported'), JSON.stringify(notices))
+    }
+    {
+      const notices: string[] = []
+      const genericCtx = {
+        get: (name: string) => name === 'workspaceRegistry'
+          ? { deleteSession: async () => { throw new Error('storage offline') } }
+          : undefined,
+      }
+      const metadata = makeMetadata(genericCtx, {
+        boundId: 'bound-generic',
+        notify: text => { notices.push(text); return () => undefined },
+      })
+      const callbackErrors: string[] = []
+      const result = await metadata.deleteSession('generic-1', {
+        onError: message => { callbackErrors.push(message) },
+      })
+      check('generic host failure with onError reports the mapped error and emits no notice',
+        result === false
+          && callbackErrors.length === 1
+          && callbackErrors[0] === t('session-delete-failed', { err: 'storage offline' })
+          && notices.length === 0,
+        JSON.stringify({ result, callbackErrors, notices }))
     }
   }
 
@@ -917,6 +951,16 @@ try {
       check('foreign TUI occupancy refuses deletion before touching host state',
         blocked === false && notices.length === 1 && notices[0] === t('session-delete-occupied', { pid: foreignPid! }),
         JSON.stringify({ blocked, notices }))
+      const occupiedErrors: string[] = []
+      const occupiedBlocked = await metadata.deleteSession('foreign-1', {
+        onError: message => { occupiedErrors.push(message) },
+      })
+      check('occupied refusal with onError reports through the callback without a duplicate notice',
+        occupiedBlocked === false
+          && occupiedErrors.length === 1
+          && occupiedErrors[0] === t('session-delete-occupied', { pid: foreignPid! })
+          && notices.length === 1,
+        JSON.stringify({ occupiedBlocked, occupiedErrors, notices }))
       check('foreign refusal leaves storage, cache, MRU, resume target and foreign claim intact',
         (await host.persistence.list()).some(snapshot => String(snapshot.header.id) === 'foreign-1')
           && metadata.cachedSessions()?.some(row => row.id === 'foreign-1') === true

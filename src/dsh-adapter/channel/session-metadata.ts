@@ -199,8 +199,8 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     }))
   }
 
-  /** Turn a host deletion refusal into an explicit, localized notification. */
-  const reportDeleteFailure = (sessionId: string, error: unknown): void => {
+  /** Turn a host deletion refusal into an explicit, localized failure report. */
+  const reportDeleteFailure = (sessionId: string, error: unknown, onError?: (message: string) => void): void => {
     let message: string
     switch (errorNameOf(error)) {
       case 'SessionAlreadyOwnedError': {
@@ -226,7 +226,8 @@ export function createSessionMetadataActions(ctx: Context, deps: {
         message = t('session-delete-failed', { err: errorMessageOf(error) })
         break
     }
-    deps.notify?.(message, { color: 'error', timeoutMs: 8000 })
+    if (onError !== undefined) onError(message)
+    else deps.notify?.(message, { color: 'error', timeoutMs: 8000 })
   }
 
   const preview = async (sessionId: string) => {
@@ -418,14 +419,17 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     deps.setSessionColor(color)
     deps.emit()
   }
-  const deleteSession = async (sessionId: string): Promise<boolean> => {
+  const deleteSession = async (sessionId: string, options?: { onError?: (message: string) => void }): Promise<boolean> => {
+    const onError = options?.onError
     const capture = deps.binding.capture()
     if (sessionId === capture.agent.session.id || !current(capture)) return false
     // Another TUI terminal holding the Session will also refuse the host's
     // write lock; fail fast with its pid and leave local state untouched.
     const occupancy = occupancyOf(sessionId, readSessionOwners())
     if (occupancy.kind === 'occupied') {
-      deps.notify?.(t('session-delete-occupied', { pid: occupancy.pid }), { color: 'error', timeoutMs: 8000 })
+      const message = t('session-delete-occupied', { pid: occupancy.pid })
+      if (onError !== undefined) onError(message)
+      else deps.notify?.(message, { color: 'error', timeoutMs: 8000 })
       return false
     }
     const registry = ctx.get('workspaceRegistry') as SessionDeleteWorkspaceRegistry | undefined
@@ -434,7 +438,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
       try {
         deleted = await registry.deleteSession(sessionId)
       } catch (error) {
-        if (deps.owner.current()) reportDeleteFailure(sessionId, error)
+        if (deps.owner.current()) reportDeleteFailure(sessionId, error, onError)
         return false
       }
       // The host returns every cascaded member (root first); clean them all.
