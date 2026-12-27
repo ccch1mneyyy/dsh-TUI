@@ -118,7 +118,11 @@ try {
       screen.write('\u0004')
       check('archive refusal requests confirmation', await screen.appears('Archive session stored conversation?'))
       screen.write('\r')
-      check(current ? 'current-session archive refusal uses archive copy' : 'backend archive failure never says deleted', await screen.appears(current ? 'cannot be archived' : 'Could not archive stored conversation'))
+      check(
+        current ? 'current-session archive refusal uses archive copy' : 'backend archive failure shows the specific reason and never reports success',
+        await screen.appears(current ? 'cannot be archived' : 'Archiving the session failed · fixture removal failed')
+          && (current || (!screen.text().includes('Archived session stored conversation') && !screen.text().includes('Deleted session stored conversation'))),
+      )
       check('refused archive retains the transcript', screen.kept && screen.calls === (current ? 0 : 1))
     } finally { screen.close() }
   }
