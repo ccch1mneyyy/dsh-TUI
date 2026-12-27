@@ -174,7 +174,9 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
   ] : []
   const events = new Map<string, Set<() => void>>()
   const providerResponders: Array<() => Promise<readonly { id: string; name: string }[]>> = []
-  const resolveResponders: Array<() => Promise<unknown>> = []
+  const resolveRouteResponders = new Map<string, Array<() => Promise<unknown>>>()
+  const resolveCalls: string[] = []
+  const failResolveRoutes = new Set<string>()
   const ctx = {
     get(name: string) {
       if (name === 'llm') return llm
@@ -203,8 +205,11 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
       return (MODELS[provider as keyof typeof MODELS] ?? []).map(id => ({ id, name: id }))
     },
     async resolveModelInfo(provider: string, model: string) {
-      const responder = resolveResponders.shift()
+      const route = `${provider}/${model}`
+      resolveCalls.push(route)
+      const responder = resolveRouteResponders.get(route)?.shift()
       if (responder !== undefined) return await responder()
+      if (failResolveRoutes.has(route)) throw new Error(`resolve failed for ${route}`)
       const efforts = REASONING[`${provider}/${model}` as keyof typeof REASONING]
       if (efforts === undefined) throw new Error(`unknown model ${provider}/${model}`)
       return { provider, id: model, name: model, reasoning: { efforts } }
@@ -259,7 +264,9 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
     fire,
     catalogFailures,
     providerResponders,
-    resolveResponders,
+    resolveRouteResponders,
+    resolveCalls,
+    failResolveRoutes,
     setDescriptors(next: Record<string, unknown>[]) { descriptors = next },
   }
 }
@@ -947,36 +954,77 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     fixture.controller.dispose()
   }
 
-  // Route metadata failure: visible degraded hint, no permanent negative
-  // cache, and the next read retries and recovers effort options.
+  // R9: route metadata failure must surface through the real Settings screen
+  // without any external event or direct controller read: the failure notify
+  // re-reads sections (showing the degraded hint and starting one retry).
   const routeFixture = createFixture({ auxiliary: true })
+  const retryGate = Promise.withResolvers<unknown>()
+  routeFixture.resolveRouteResponders.set('deepseek-account/deepseek-flash', [
+    () => Promise.reject(new Error('resolveModelInfo first failure')),
+    () => retryGate.promise,
+  ])
+  const routeUi = await openSettings(routeFixture)
   try {
-    await waitFor(() => routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')
-      ?.fields[1]?.options?.length === 4,
-    'route-metadata scenario loads its initial effort options', () => '')
-    const rejectGate = Promise.withResolvers<unknown>()
-    routeFixture.resolveResponders.push(() => rejectGate.promise)
-    routeFixture.fire('llm/models-updated')
-    await waitFor(() => routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')
-      ?.fields[0]?.options?.some(option => option.value === 'deepseek-account/deepseek-flash') === true,
-    'catalog refresh reloads routes before metadata resolves', () => '')
-    rejectGate.reject(new Error('resolveModelInfo first failure'))
-    await new Promise<void>(resolve => setImmediate(resolve))
-    const failedShared = routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
-    assert(failedShared.fields[1]?.options?.length === 1,
-      'failed route metadata leaves only the default effort option', JSON.stringify(failedShared.fields[1]?.options))
-    assert(failedShared.fields[1]?.hint?.includes('Could not read reasoning tiers') === true
-      && failedShared.fields[1]?.hintDescriptions?.zh?.includes('无法读取有效模型的推理档位') === true,
-    'failed route metadata exposes a degraded hint', JSON.stringify(failedShared.fields[1]?.hintDescriptions))
-    await waitFor(() => routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')
-      ?.fields[1]?.options?.length === 4,
-    'the next read retries failed route metadata and recovers efforts', () => '')
-    const recoveredShared = routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
-    assert(!recoveredShared.fields[1]?.hint?.includes('Could not read reasoning tiers')
-      && !recoveredShared.fields[1]?.hintDescriptions?.zh?.includes('无法读取有效模型的推理档位'),
-    'the degraded route-metadata hint clears after recovery', JSON.stringify(recoveredShared.fields[1]?.hintDescriptions))
+    await waitFor(() => routeUi.screen().includes('辅助模型'), 'route-metadata scenario renders the tab strip', routeUi.screen)
+    routeUi.stdin.write('\t')
+    await waitFor(() => routeUi.screen().includes('共享辅助模型'), 'route-metadata scenario opens the auxiliary page', routeUi.screen)
+    // The initial resolve fails, notifies the screen once, and that re-read
+    // starts the second resolve without any external event or direct read.
+    await waitFor(() => routeFixture.resolveCalls.filter(route => route === 'deepseek-account/deepseek-flash').length === 2,
+      'route metadata failure notify starts exactly one automatic retry', routeUi.screen)
+    await routeUi.focusTo(2)
+    await waitFor(() => routeUi.screen().includes('无法读取有效模型的推理档位'),
+      'route metadata failure surfaces on the real Settings screen', routeUi.screen)
+    retryGate.resolve({
+      provider: 'deepseek-account',
+      id: 'deepseek-flash',
+      name: 'deepseek-flash',
+      reasoning: { efforts: REASONING['deepseek-account/deepseek-flash'] },
+    })
+    await waitFor(() => !routeUi.screen().includes('无法读取有效模型的推理档位'),
+      'the bounded retry clears the route-metadata degraded hint', routeUi.screen)
+    routeUi.stdin.write('\x1b[C')
+    await waitFor(() => routeFixture.host.writes.length === 1,
+      'effort edits save through the real screen after route metadata recovers', routeUi.screen)
+    assert(lastWrite(routeFixture.host)?.ops[0]?.op === 'set'
+      && lastWrite(routeFixture.host)?.ops[0]?.path.join('.') === 'reasoningEffort'
+      && lastWrite(routeFixture.host)?.ops[0]?.value === 'low',
+    'recovered effort options reach settings.mutate', JSON.stringify(lastWrite(routeFixture.host)))
   } finally {
+    routeUi.unmount()
     routeFixture.controller.dispose()
+  }
+
+  // Permanent route failure: one bounded retry and no notify/retry loop.
+  const permanentFixture = createFixture({ auxiliary: true })
+  permanentFixture.failResolveRoutes.add('deepseek-account/deepseek-flash')
+  const permanentUi = await openSettings(permanentFixture)
+  try {
+    await waitFor(() => permanentUi.screen().includes('辅助模型'), 'permanent-failure scenario renders the tab strip', permanentUi.screen)
+    permanentUi.stdin.write('\t')
+    await waitFor(() => permanentUi.screen().includes('共享辅助模型'), 'permanent-failure scenario opens the auxiliary page', permanentUi.screen)
+    await permanentUi.focusTo(2)
+    await waitFor(() => permanentUi.screen().includes('无法读取有效模型的推理档位'),
+      'permanent route metadata failure shows the degraded hint', permanentUi.screen)
+    const failuresBefore = permanentFixture.resolveCalls.filter(route => route === 'deepseek-account/deepseek-flash').length
+    await settle(() => permanentFixture.resolveCalls.filter(route => route === 'deepseek-account/deepseek-flash').length > failuresBefore, { timeoutMs: 220 })
+    const failuresAfter = permanentFixture.resolveCalls.filter(route => route === 'deepseek-account/deepseek-flash').length
+    assert(failuresBefore === 2 && failuresAfter === 2,
+      'permanent route failure stops after one bounded retry without notify/retry looping',
+      JSON.stringify(permanentFixture.resolveCalls))
+    // Recovery after a later event clears the hint and restores tiers.
+    permanentFixture.failResolveRoutes.clear()
+    permanentFixture.fire('llm/models-updated')
+    await waitFor(() => !permanentUi.screen().includes('无法读取有效模型的推理档位'),
+      'a later event clears the permanent failure hint after recovery', permanentUi.screen)
+    permanentUi.stdin.write('\x1b[C')
+    await waitFor(() => permanentFixture.host.writes.length === 1,
+      'effort edits save after the later-event recovery', permanentUi.screen)
+    assert(lastWrite(permanentFixture.host)?.ops[0]?.value === 'low',
+      'later-event recovery restores effort options')
+  } finally {
+    permanentUi.unmount()
+    permanentFixture.controller.dispose()
   }
 }
 

@@ -442,8 +442,14 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   仅 `ctx.llm` 可用的 ≤0.3.0 宿主只展示 Recap，非 DSH 后端不挂载该页。目录按 owner
   惰性缓存 `listProviders`/`listModels`/`resolveModelInfo`，`llm/models-updated`、
   `llm/adapters-updated`、`auxiliary-model/changed` 失效重拉并通知
-  `subscribeSettingsSections`；共享节按 `previewAutomatic` 实时标注 `automatic` 命中，
-  模型切换经 `extraOps` 在同一次 `settings.mutate` 中原子 `unset reasoningEffort`。
+  `subscribeSettingsSections`；共享节与 Recap 共用 `auxiliary-route.ts` 的目录/预览解析：
+  `automatic` 用 `listProviders`/`listModels` 构造与设置页同源的 provider/model 目录
+  （listing 失败记 `null`），调用公开 `ctx.auxiliaryModel.previewAutomatic(catalog)`，
+  候选命中使用该路由、`'primary'` 与 blocked `null` 均回退主模型，页面分别标注
+  `Automatic (provider/model)` / `Automatic (primary)` /
+  `Automatic (unavailable; primary fallback)`；模型切换经 `extraOps` 在同一次
+  `settings.mutate` 中原子 `unset reasoningEffort`。目录/有效路由元数据失败不永久缓存，
+  页面显示目录或推理档位降级提示并按读取/事件重试。
   `TuiSettingsSection.id` 与 `TuiSettingsFieldWrite.extraOps` 是最小基础设施增强；
   `Settings.tsx` 以 `id ?? ns` 索引表单/焦点/暂存，使通用页 `dsh-tui` 卡片与「辅助模型」
   页 Recap 卡片共享同一命名空间而不互覆。Recap 偏好写入 TUI 自有
@@ -451,8 +457,9 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   声明，`EDITABLE_CONFIG_KEYS` 追加 `recap`；共享辅助模型与任务槽仍经宿主
   `settings.mutate` 写入 profile 配置，不向 `cordis.patch.yml` 新增 Recap/slot 行）；
   `recapRecent()` 每次调用前经 `channel/recap-model.ts` 解析：0.4+ 未配置默认跟随共享
-  辅助模型（固定路由、`automatic` 候选探测与全不可用回退主模型），≤0.3.0 默认主模型
-  保持既有请求路径；未设置推理强度取目标模型最低档，不继承共享
+  辅助模型（固定路由；`automatic` 经同一 `previewAutomatic` 目录解析，候选命中或
+  `'primary'`/blocked `null` 回退主模型），≤0.3.0 默认主模型保持既有请求路径；未设置
+  推理强度取目标模型最低档，不继承共享
   `auxiliary-model.reasoningEffort`。除旧宿主默认主模型路径外，回顾经
   `ctx.llm.prepareCall`（旧宿主无该接口时按最小字段构造）走独立请求，不继承主会话的
   `reasoningEffort`/`temperature`/`maxTokens`/`stop`，只借用 `system`/`sessionId`/`signal`；

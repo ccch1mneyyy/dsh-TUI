@@ -141,6 +141,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
   const routeInfo = new Map<string, readonly Effort[]>()
   const routePending = new Set<string>()
   const routeFailures = new Set<string>()
+  const routeFailureNotified = new Set<string>()
   const eventDisposers: Array<() => void> = []
 
   const lookup = <T>(name: string): T | undefined => {
@@ -210,6 +211,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
     routeInfo.clear()
     routePending.clear()
     routeFailures.clear()
+    routeFailureNotified.clear()
     logForDebugging(`auxiliary-models: reloading model directory (${reason})`)
     ensureCatalog()
   }
@@ -236,6 +238,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         if (disposed || token !== fetchSeq) return
         routePending.delete(key)
         routeFailures.delete(key)
+        routeFailureNotified.delete(key)
         routeInfo.set(key, normalizeReasoning(info?.reasoning, standardEfforts()) ?? [])
         notify()
       }, (error: unknown) => {
@@ -244,6 +247,13 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         // Do not cache the failure: the next section read retries it.
         routeFailures.add(key)
         logForDebugging(`auxiliary-models: resolveModelInfo(${route.provider}/${route.model}) failed (${errorMessage(error)})`)
+        // Notify once per route/generation so the settings screen re-reads
+        // this failed state (showing the degraded hint and starting one
+        // retry); a permanently failing route stays silent after that.
+        if (!routeFailureNotified.has(key)) {
+          routeFailureNotified.add(key)
+          notify()
+        }
       })
     return []
   }
