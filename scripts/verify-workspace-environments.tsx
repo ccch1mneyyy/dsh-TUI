@@ -1228,16 +1228,27 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
       await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
       await editor.write('a')
       await editor.write('/a-very-long-folder-name-that-needs-tail-truncation-in-the-add-row-TAIL')
-      const lines = viewportLines(editor.term)
-      const row = lines.findIndex(line => line.includes('＋'))
-      const buffer = editor.term.buffer.active
-      const rowLine = row >= 0 ? buffer.getLine(buffer.baseY + row) : undefined
-      const cell = (col: number): string => rowLine?.getCell(col)?.getChars() ?? ''
-      const tailShown = row >= 0 && lines[row]!.includes('…') && lines[row]!.includes('add-row-TAIL')
-      const bordersShown = cell(1) === '│' && cell(58) === '│'
-      const caretShown = buffer.cursorY === row && buffer.cursorX === 56 && cell(56) === ' '
+      const readSnapshot = () => {
+        const lines = viewportLines(editor.term)
+        const row = lines.findIndex(line => line.includes('＋'))
+        const buffer = editor.term.buffer.active
+        const rowLine = row >= 0 ? buffer.getLine(buffer.baseY + row) : undefined
+        const cell = (col: number): string => rowLine?.getCell(col)?.getChars() ?? ''
+        const tailShown = row >= 0 && lines[row]!.includes('…') && lines[row]!.includes('add-row-TAIL')
+        const bordersShown = cell(1) === '│' && cell(58) === '│'
+        const caretShown = buffer.cursorY === row && buffer.cursorX === 56 && cell(56) === ' '
+        const widthFits = lines.every(line => stringWidth(line) <= 60)
+        return { lines, row, buffer, cell, tailShown, bordersShown, caretShown, widthFits }
+      }
+      // `editor.write()` resolves when a frame is queued, before xterm finishes
+      // parsing it; wait until the live screen, cells and cursor all settle.
+      await settled(() => {
+        const snapshot = readSnapshot()
+        return snapshot.widthFits && snapshot.tailShown && snapshot.bordersShown && snapshot.caretShown
+      }, { timeoutMs: 2_000 })
+      const { lines, row, buffer, cell, tailShown, bordersShown, caretShown, widthFits } = readSnapshot()
       check('R8: long add input keeps its tail, caret cell and both borders visible at 60 columns',
-        lines.every(line => stringWidth(line) <= 60) && tailShown && bordersShown && caretShown,
+        widthFits && tailShown && bordersShown && caretShown,
         JSON.stringify({
           row,
           line: row >= 0 ? lines[row] : null,
@@ -1596,6 +1607,100 @@ console.log('/context: session-environment:other-directories block is rendered')
         && entry.text.includes(apiDir)),
       JSON.stringify(raw.loadedContext))
   } finally {
+    raw.releaseContributions()
+  }
+}
+
+// R9/loaded-context: `/clear` invalidates a stalled startup refresh and
+// schedules a replacement snapshot through the real channel clear path.
+{
+  setLang('en')
+  let assembleCalls = 0
+  let releaseStartup: (() => void) | undefined
+  const startupGate = new Promise<void>(resolve => { releaseStartup = resolve })
+  let startupReached: (() => void) | undefined
+  const startupReachedPromise = new Promise<void>(resolve => { startupReached = resolve })
+  const systemPrompt = {
+    async assemble() {
+      assembleCalls += 1
+      const callIndex = assembleCalls
+      if (callIndex === 1) {
+        startupReached?.()
+        await startupGate
+      }
+      const text = callIndex === 1
+        ? `Other directories of this session: ${JSON.stringify([docsDir])} (stale startup).`
+        : `Other directories of this session: ${JSON.stringify([apiDir])}.`
+      return {
+        sections: [],
+        contexts: [{ name: 'session-environment:other-directories', order: 1, interpolate: false, text }],
+        tools: [], variables: {}, systemUpdates: () => [],
+      }
+    },
+  }
+  const fakeFs = {
+    async resolve(path: string) { return { path } },
+    async stat() { return undefined },
+    async streamText() { return [] },
+  }
+  const listeners = new Map<string, Array<(...args: never[]) => unknown>>()
+  const services: Record<string, unknown> = {
+    systemPrompt,
+    fs: fakeFs,
+    settings: { describe: () => [], get: () => ({}), mutate: async () => undefined },
+    credentials: { resolve: async () => undefined, set: async () => undefined, unset: async () => undefined },
+    llm: { listConfigurableProviders: () => [], discoverModels: async () => [] },
+  }
+  const channelCtx = {
+    on(event: string, listener: (...args: never[]) => unknown) {
+      const list = listeners.get(event) ?? []
+      list.push(listener)
+      listeners.set(event, list)
+      return () => {
+        const at = list.indexOf(listener)
+        if (at >= 0) list.splice(at, 1)
+      }
+    },
+    effect: (setup: () => () => void) => setup(),
+    get: (name: string) => services[name],
+    logger: { warn() {}, info() {}, debug() {} },
+  } as never
+  const agent = {
+    id: 'clear-refresh-agent', status: 'idle', options: {},
+    session: { id: 'clear-refresh-session', seq: 0, events: [], header: { cwd: alphaDir } },
+    ctx: { on: () => () => undefined },
+    followup() {}, steer() {}, cancel() {}, inbox: { remove: () => true },
+  }
+  const raw = createChannel(channelCtx, agent as never, { model: 'm', provider: 'p', cwd: alphaDir, activity: false, initialHistory: [] } as never)
+  try {
+    await startupReachedPromise
+    raw.clear()
+    check('R9/loaded-context: /clear schedules a replacement refresh while the startup assemble is stalled',
+      await settled(() => assembleCalls >= 2, { timeoutMs: 2_000 }),
+      JSON.stringify({ assembleCalls }))
+    check('R9/loaded-context: the replacement refresh publishes the current snapshot after /clear',
+      await settled(() => raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'
+        && entry.text.includes(apiDir) && !entry.text.includes('stale startup')), { timeoutMs: 2_000 }),
+      JSON.stringify(raw.loadedContext))
+    releaseStartup?.()
+    // Drain the resumed startup refresh (the fake fs answers in microtasks).
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    check('R9/loaded-context: the invalidated startup refresh cannot overwrite the replacement snapshot',
+      raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'
+        && entry.text.includes(apiDir) && !entry.text.includes('stale startup'))
+        && assembleCalls === 2,
+      JSON.stringify({ assembleCalls, loaded: raw.loadedContext }))
+    const callsBeforeRelease = assembleCalls
+    raw.clear()
+    raw.releaseContributions()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    check('R9/loaded-context: a scheduled refresh does not start after owner release',
+      assembleCalls === callsBeforeRelease,
+      JSON.stringify({ callsBeforeRelease, assembleCalls }))
+  } finally {
+    releaseStartup?.()
     raw.releaseContributions()
   }
 }

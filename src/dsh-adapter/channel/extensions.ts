@@ -134,9 +134,21 @@ export function attachDshExtensions(
   // in-flight snapshot on `/clear` / conversation reset.
   let resetLoadedContext: (() => void) | undefined
   let loadedContextResetPending = false
+  let loadedContextPromise: Promise<{ refresh(): Promise<void>; reset(): void }> | undefined
+  // Assigned once `refreshLoadedContext` is built below; reset hooks can run
+  // earlier during construction, where there is no refresher to schedule yet.
+  let refreshLoadedContextReady: (() => Promise<void>) | undefined
   const invalidateLoadedContext = (): void => {
-    if (resetLoadedContext === undefined) loadedContextResetPending = true
-    else resetLoadedContext()
+    if (resetLoadedContext === undefined) {
+      loadedContextResetPending = true
+      // The lazy load in flight consumes the pending reset and runs its own
+      // refresh after module creation; scheduling another would duplicate it.
+      if (loadedContextPromise !== undefined) return
+    } else {
+      resetLoadedContext()
+    }
+    if (!owner.current()) return
+    void refreshLoadedContextReady?.()
   }
   /** The bound session's DSH escape hatch. */
   const dshNative = (): DshNative => {
@@ -565,7 +577,6 @@ export function attachDshExtensions(
   })
   // Lazy-load `loaded-context.ts` (pulls dsh-agent-instructions & dsh-system-prompt)
   // and reuse skillCatalog's shared snapshot so startup never runs a 3rd scan.
-  let loadedContextPromise: Promise<{ refresh(): Promise<void>; reset(): void }> | undefined
   const refreshLoadedContext = (): Promise<void> => {
     if (!owner.current()) return Promise.resolve()
     return (loadedContextPromise ??= import('./loaded-context.js')
@@ -594,6 +605,7 @@ export function attachDshExtensions(
       }))
       .then(refresher => refresher.refresh())
   }
+  refreshLoadedContextReady = refreshLoadedContext
   // The session-environment plugin registers a session's other folders during
   // the first pre-step of a turn; refresh the /context snapshot after that
   // transform so `session-environment:other-directories` appears once the
