@@ -431,7 +431,11 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   文件名字符，不会把 `/repo\proj` 当作 `/repo/proj`；**win32 归一 `/` 与 `\` 分隔符、
   大小写不敏感并归一尾斜杠**（含 UNC 与混合分隔符）；根路径/空串有显式边界，platform
   可注入以便测试而不篡改 `process.platform`。`hiddenContentSearchSessionIds` 使用同一
-  判定保持隐藏 id 下推与 scope 口径一致。
+  判定保持隐藏 id 下推与 scope 口径一致。冷启动时若 registry 先返回而 listing 后到，
+  界面用 `contentSearchWorkspacePaths` 派生的稳定路径集合键（canonical 首项 + 排序后的
+  变体拼写）驱动搜索 effect：集合扩大/变化时补发一次搜索，集合未变不重启（registry
+  刷新导致 entry 对象重建也不算变化）。provider 在 abort 后不抛错、不产 `done` 直接
+  结束时按取消返回，不报通用失败。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
   压缩阈值、PTC `scoped-repl`、`dsh-auxiliary-model` 等宿主能力由后续 PR 接入；
   `dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与

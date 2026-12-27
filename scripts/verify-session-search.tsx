@@ -566,7 +566,8 @@ const ctxWithSearch = (service: unknown, extra: Readonly<Record<string, unknown>
   check('adapter: a throwing capabilities probe degrades to unavailable', broken.available === false && brokenCalled === 0)
 }
 {
-  const { controller, owner } = ownerFixture()
+  const { controller: ownerController, owner } = ownerFixture()
+  const caller = new AbortController()
   let linked: AbortSignal | undefined
   let releaseStream!: () => void
   const gate = new Promise<void>(resolve => { releaseStream = resolve })
@@ -581,15 +582,16 @@ const ctxWithSearch = (service: unknown, extra: Readonly<Record<string, unknown>
   }
   const bridge = createSessionContentSearch(ctxWithSearch(service), owner)
   const seen: string[] = []
-  const pending = bridge.search({ query: 'q', workspacePaths: ['/w/a'] }, batch => seen.push(...batch.map(hit => hit.sessionId)), controller.signal)
+  const pending = bridge.search({ query: 'q', workspacePaths: ['/w/a'] }, batch => seen.push(...batch.map(hit => hit.sessionId)), caller.signal)
   await settled(() => seen.length === 1)
-  controller.abort()
+  caller.abort()
   releaseStream()
   const result = await pending
   check(
-    'adapter: aborting the caller signal reaches the provider and is not an error',
-    linked?.aborted === true && result.error === undefined && result.complete === false,
-    JSON.stringify({ aborted: linked?.aborted, result }),
+    'adapter: aborting an independent caller signal reaches the provider, leaves the channel owner live, and is not an error',
+    linked?.aborted === true && result.error === undefined && result.complete === false
+      && owner.signal.aborted === false && owner.current() === true && ownerController.signal.aborted === false,
+    JSON.stringify({ linked: linked?.aborted, ownerAborted: owner.signal.aborted, ownerCurrent: owner.current(), result }),
   )
 }
 {
@@ -609,6 +611,37 @@ const ctxWithSearch = (service: unknown, extra: Readonly<Record<string, unknown>
   controller.abort()
   const result = await pending
   check('adapter: aborting the channel owner cancels the provider call', linked?.aborted === true && result.error === undefined, JSON.stringify({ aborted: linked?.aborted, result }))
+}
+{
+  // A provider that observes the abort and returns silently — no done frame,
+  // no thrown abort error — is a cancelled search, not a generic failure.
+  const { controller: ownerController, owner } = ownerFixture()
+  const caller = new AbortController()
+  let started!: () => void
+  const startedPromise = new Promise<void>(resolve => { started = resolve })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const service = {
+    capabilities: () => ({ enabled: true }),
+    async *stream(_query: unknown, options?: { signal?: AbortSignal }) {
+      started()
+      await gate
+      if (options?.signal?.aborted) return
+      yield { type: 'done', complete: true, hasMore: false }
+    },
+  }
+  const bridge = createSessionContentSearch(ctxWithSearch(service), owner)
+  const pending = bridge.search({ query: 'q', workspacePaths: ['/w/a'] }, () => {}, caller.signal)
+  await startedPromise
+  caller.abort()
+  release()
+  const result = await pending
+  check(
+    'adapter: provider returning silently after abort yields cancellation, not a generic failure',
+    result.error === undefined && result.complete === false && result.hasMore === false
+      && owner.signal.aborted === false && owner.current() === true && ownerController.signal.aborted === false,
+    JSON.stringify({ result, ownerAborted: owner.signal.aborted }),
+  )
 }
 
 // Real `createChannel`: only a DSH session whose host mounts an enabled
@@ -816,6 +849,8 @@ function makeSearchStub() {
 
 interface StubConfig {
   readonly sessions?: readonly unknown[]
+  /** Custom listing provider (e.g. a deferred cold-start listing). */
+  readonly listSessionsImpl?: () => Promise<readonly unknown[]>
   readonly registry?: readonly unknown[]
   readonly cwd?: string
   readonly agentId?: string
@@ -865,7 +900,7 @@ function makeChannel(config: StubConfig) {
       backendCapabilities: { backendId: config.backendId, backendLabel: config.backendId, commands: [] },
     }),
     listWorkspaceRegistry: async () => stubRegistry,
-    listSessions: async () => sessions,
+    listSessions: config.listSessionsImpl ?? (async () => sessions),
     resumeTo: async (id: string) => { calls.push(`resumeTo:${id}`); return { ok: true } },
     switchWorkspace: async () => true,
     resolveWorkspace: async (reference: string) => {
@@ -1745,6 +1780,105 @@ console.log('content search: workspace path spelling bridge (Q1)')
     'win32',
   )
   check('path bridge hidden ids win32: case/separator/trailing variant matched', JSON.stringify(hiddenWin) === JSON.stringify(['arch-win']), JSON.stringify(hiddenWin))
+}
+
+// 3.7b R1: a cold-start listing that arrives after the first search completes
+// can add a platform-equivalent cwd spelling; the active search must re-run
+// once with the expanded scope, while a same-path listing update must not
+// restart it.
+console.log('content search: cold-start listing path expansion (R1)')
+{
+  const trailing = `${alphaDir}/`
+  const deferredSessions = [
+    session({ id: 'current-ses', title: { text: 'Current conversation', source: 'prompt' }, updatedAt: now - 500 }),
+    session({ id: 'local-one', cwd: alphaDir, title: { text: 'local zebra notes', source: 'prompt' }, updatedAt: now - 2_000 }),
+    session({ id: 'trailing-one', cwd: trailing, title: { text: 'trailing zebra notes', source: 'prompt' }, updatedAt: now - 1_500 }),
+  ]
+  let releaseListing!: () => void
+  const listingGate = new Promise<readonly unknown[]>(resolve => { releaseListing = () => resolve(deferredSessions) })
+  let listingCalls = 0
+  const search = makeSearchStub()
+  const screen = await mountScreen({
+    search,
+    registry: [{ id: 'w-alpha', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0 }],
+    listSessionsImpl: async () => {
+      listingCalls += 1
+      return listingCalls === 1 ? await listingGate : deferredSessions
+    },
+  })
+  try {
+    await settled(() => screen.text().includes('Sessions in Alpha'), { timeoutMs: 5_000 })
+    screen.write('zebra')
+    await settled(() => search.calls.length === 1, { timeoutMs: 4_000 })
+    check(
+      'R1 cold start: first search runs with canonical workspace path while listing is pending',
+      JSON.stringify(search.calls[0]!.workspacePaths) === JSON.stringify([alphaDir]),
+      JSON.stringify(search.calls[0]!.workspacePaths),
+    )
+    search.calls[0]!.resolve({ complete: true, hasMore: false })
+    await settled(() => !screen.text().includes(t('session-search-searching'))
+      && !screen.text().includes(t('session-search-indexing')), { timeoutMs: 2_000 })
+    releaseListing()
+    await settled(() => search.calls.length === 2, { timeoutMs: 5_000 })
+    check(
+      'R1 cold start: late variant-cwd listing triggers exactly one supplemental search with the expanded scope',
+      search.calls.length === 2 && search.calls[1]!.query === 'zebra'
+        && search.calls[1]!.continuation === false
+        && JSON.stringify(search.calls[1]!.workspacePaths) === JSON.stringify([alphaDir, trailing]),
+      JSON.stringify({ calls: search.calls.map(call => ({ paths: call.workspacePaths, continuation: call.continuation })) }),
+    )
+    search.calls[1]!.onBatch([hit('trailing-one', 'response', 'VARIANT zebra hit', 'zebra')])
+    check(
+      'R1 cold start: body-only hit for the late variant cwd renders on its grouped row',
+      await settled(() => screen.text().includes('VARIANT zebra hit') && screen.text().includes('[Reply]'), { timeoutMs: 2_000 }),
+      screen.text(),
+    )
+    search.calls[1]!.resolve({ complete: true, hasMore: false })
+    await sleep(200) // 固定窗:探针 补充搜索完成后不得再自动重启
+    check('R1 cold start: no search is restarted after the supplemental request settles', search.calls.length === 2, `calls=${search.calls.length}`)
+  } finally {
+    releaseListing()
+    screen.close()
+  }
+}
+{
+  const first = [
+    session({ id: 'current-ses', title: { text: 'Current conversation', source: 'prompt' }, updatedAt: now - 500 }),
+    session({ id: 'local-one', cwd: alphaDir, title: { text: 'local zebra notes', source: 'prompt' }, updatedAt: now - 2_000 }),
+  ]
+  let listing = first
+  let listingCalls = 0
+  const search = makeSearchStub()
+  const screen = await openReady({
+    search,
+    sessions: first,
+    registry: [{ id: 'w-alpha', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0 }],
+    listSessionsImpl: async () => {
+      listingCalls += 1
+      return listing
+    },
+  })
+  try {
+    screen.write('zebra')
+    await settled(() => search.calls.length === 1, { timeoutMs: 4_000 })
+    search.calls[0]!.onBatch([hit('local-one', 'response', 'KEEP zebra hit', 'zebra')])
+    search.calls[0]!.resolve({ complete: true, hasMore: false })
+    await settled(() => screen.text().includes('KEEP zebra hit'), { timeoutMs: 2_000 })
+    listing = [
+      ...first,
+      session({ id: 'local-two', cwd: alphaDir, title: { text: 'second zebra notes', source: 'prompt' }, updatedAt: now - 1_000 }),
+    ]
+    screen.write('\u000c')
+    await settled(() => listingCalls >= 2 && screen.text().includes('second zebra notes'), { timeoutMs: 4_000 })
+    await sleep(200) // 固定窗:探针 同路径 listing 更新不得重启搜索
+    check(
+      'R1 same-path listing update does not restart the search or drop existing hits',
+      search.calls.length === 1 && screen.text().includes('KEEP zebra hit'),
+      JSON.stringify({ calls: search.calls.length, listingCalls, text: screen.text() }),
+    )
+  } finally {
+    screen.close()
+  }
 }
 
 // 3.8 60-column inline/fullscreen rendering with a long CJK+emoji match.

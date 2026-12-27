@@ -308,6 +308,10 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     && trimmedQuery.length > 0
     ? selected
     : undefined
+  // Registry reloads recreate entry objects; key the effect by stable
+  // id/path (plus the path-set key below) so only real scope changes restart.
+  const contentSearchEntryPath = contentSearchEntry?.path
+  const contentSearchEntryId = contentSearchEntry?.id
   const activeContentSearchKey = contentSearchEntry === undefined
     ? undefined
     : contentSearchKey(contentSearchEntry, trimmedQuery)
@@ -318,13 +322,19 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     : undefined
   const activeContentMatches = activeContentSearch?.hits ?? EMPTY_CONTENT_MATCHES
   // Scope spellings and locally hidden ids are refreshed on every render and
-  // read by each attempt, so listing updates and retries see the current
-  // visibility set without restarting the query.
-  const contentSearchPathsRef = useRef<readonly string[]>([])
-  const contentSearchExcludedIdsRef = useRef<readonly string[]>([])
-  contentSearchPathsRef.current = contentSearchEntry === undefined
+  // read by each attempt. Hidden ids change without restarting the query; the
+  // path set is part of the effect key below so a late listing that adds a
+  // variant cwd spelling re-runs the active search with the expanded scope.
+  const contentSearchPaths = contentSearchEntry === undefined
     ? []
     : contentSearchWorkspacePaths(contentSearchEntry, sessions)
+  const [canonicalSearchPath, ...variantSearchPaths] = contentSearchPaths
+  const contentSearchPathsKey = canonicalSearchPath === undefined
+    ? ''
+    : JSON.stringify([canonicalSearchPath, ...variantSearchPaths.sort()])
+  const contentSearchPathsRef = useRef<readonly string[]>([])
+  const contentSearchExcludedIdsRef = useRef<readonly string[]>([])
+  contentSearchPathsRef.current = contentSearchPaths
   contentSearchExcludedIdsRef.current = contentSearchEntry === undefined
     ? []
     : hiddenContentSearchSessionIds(sessions, channel.agentId, contentSearchEntry.path)
@@ -332,10 +342,12 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
   /**
    * Debounced workspace-scoped content search. Local metadata filtering is
    * synchronous and never waits on this effect; the effect only layers
-   * streamed matches on top. Every query/workspace/channel change cancels the
-   * pending debounce/retry and aborts the previous request; a late batch or
-   * result from an older generation is dropped before it can touch the new
-   * state. Incomplete-index retries are bounded and follow only a provider's
+   * streamed matches on top. Every query/workspace/channel change — and any
+   * expansion/change of the workspace's effective path set, such as a late
+   * listing bringing a trailing-slash cwd spelling — cancels the pending
+   * debounce/retry and aborts the previous request; a late batch or result
+   * from an older generation is dropped before it can touch the new state.
+   * Incomplete-index retries are bounded and follow only a provider's
    * `indexing` progress state (2s doubling to 30s, matching the Web client).
    */
   React.useEffect(() => {
@@ -347,7 +359,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     }
     contentSearchAbortRef.current?.abort()
     contentSearchAbortRef.current = undefined
-    if (contentSearchEntry === undefined || activeContentSearchKey === undefined) {
+    if (contentSearchEntryPath === undefined || activeContentSearchKey === undefined) {
       setContentSearch(current => (current === undefined ? current : undefined))
       return
     }
@@ -356,7 +368,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       setContentSearch(current => (current === undefined ? current : undefined))
       return
     }
-    const entry = contentSearchEntry
+    const entryPath = contentSearchEntryPath
     const key = activeContentSearchKey
     const queryText = trimmedQuery
     const controller = new AbortController()
@@ -382,7 +394,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     const run = (continuation: boolean): void => {
       if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
       let request: Promise<SessionContentSearchResult>
-      const workspacePaths = contentSearchPathsRef.current.length > 0 ? contentSearchPathsRef.current : [entry.path]
+      const workspacePaths = contentSearchPathsRef.current.length > 0 ? contentSearchPathsRef.current : [entryPath]
       const excluded = contentSearchExcludedIdsRef.current
       try {
         request = searchSessions.call(
@@ -454,7 +466,15 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       controller.abort()
       if (contentSearchAbortRef.current === controller) contentSearchAbortRef.current = undefined
     }
-  }, [channel, contentSearchEntry, activeContentSearchKey, trimmedQuery, contentSearchAvailable])
+  }, [
+    channel,
+    contentSearchEntryId,
+    contentSearchEntryPath,
+    activeContentSearchKey,
+    trimmedQuery,
+    contentSearchAvailable,
+    contentSearchPathsKey,
+  ])
 
   /** Cancel a pending/in-flight content search immediately (Esc clearing the filter). */
   const cancelContentSearch = useCallback((): void => {

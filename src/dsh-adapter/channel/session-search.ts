@@ -334,6 +334,9 @@ export function createSessionContentSearch(
           break
         }
       }
+      // A provider may observe the abort and simply return without a done
+      // frame; that is cancellation, not an incomplete/failed response.
+      if (signal.aborted || !owner.current()) return { complete: false, hasMore: false }
       if (!sawDone) {
         return { complete: false, hasMore: false, error: t('session-search-failed-generic') }
       }
