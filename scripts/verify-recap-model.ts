@@ -28,6 +28,8 @@ const [
   { Context },
   { LlmRuntime, LlmAdapter },
   { default: Schema },
+  { default: Loader },
+  { default: DshSettings },
   { mkdtempSync, rmSync },
   { tmpdir },
   { join },
@@ -39,6 +41,7 @@ const [
   { EDITABLE_CONFIG_KEYS },
   { createChannelOwner },
   { createSessionMetadataActions, resolveRecapModel },
+  { createAuxiliaryModels },
 ] = await Promise.all([
   import('node:assert/strict'),
   import('node:stream'),
@@ -47,6 +50,8 @@ const [
   import('@deepseek-ai/cordis'),
   import('@deepseek-ai/dsh-llm'),
   import('@deepseek-ai/schemastery'),
+  import('@deepseek-ai/cordis-plugin-loader'),
+  import('@deepseek-ai/dsh-settings'),
   import('node:fs'),
   import('node:os'),
   import('node:path'),
@@ -58,6 +63,7 @@ const [
   import('../src/settings/definitions.js'),
   import('../src/dsh-adapter/channel/owner.js'),
   import('../src/dsh-adapter/channel/session-metadata.js'),
+  import('../src/dsh-adapter/channel/auxiliary-models.js'),
 ])
 
 let failures = 0
@@ -108,6 +114,7 @@ interface RecordedCall {
 class RecordingAdapter extends LlmAdapter {
   readonly calls: RecordedCall[] = []
   readonly unavailable = new Set<string>()
+  readonly failProviders = new Set<string>()
   readonly summaryText: string
 
   constructor(options: { summaryText?: string }) {
@@ -120,6 +127,7 @@ class RecordingAdapter extends LlmAdapter {
   }
 
   override async listModels(provider: string) {
+    if (this.failProviders.has(provider)) throw new Error(`fixture catalog failed for ${provider}`)
     return Object.entries(MODEL_SPECS[provider] ?? {})
       .filter(([model]) => !this.unavailable.has(`${provider}/${model}`))
       .map(([id]) => ({ provider, id, name: id }))
@@ -202,16 +210,45 @@ function createFixture(options: FixtureOptions = {}) {
     value: options.auxiliary ?? {},
     revision: 1,
   }
+  const auxiliaryEnabled = options.auxiliary !== undefined
+  const auxiliaryCandidates = Array.isArray(options.auxiliary?.candidates)
+    ? options.auxiliary.candidates
+      .filter((candidate): candidate is { provider: string; model: string } =>
+        typeof candidate === 'object' && candidate !== null
+        && typeof (candidate as { provider?: unknown }).provider === 'string'
+        && typeof (candidate as { model?: unknown }).model === 'string')
+      .map(candidate => ({ provider: candidate.provider, model: candidate.model }))
+    : []
+  // Real SettingsForms.describe() runs volatileForm(schema) then projectForm:
+  // AuxiliaryModel.Config marks only model/reasoningEffort volatile, so
+  // `candidates` never appears in the projected value.
+  const projectedAuxiliaryValue = (value: Record<string, unknown>): Record<string, unknown> => {
+    const projected: Record<string, unknown> = { model: value.model ?? 'automatic' }
+    if (typeof value.reasoningEffort === 'string') projected.reasoningEffort = value.reasoningEffort
+    return projected
+  }
   const hostDelegate = {
-    describe: () => (options.auxiliary === undefined ? [] : [{
+    describe: () => (auxiliaryEnabled ? [{
       ns: 'auxiliary-model',
       revision: auxiliaryDoc.revision,
       applies: 'live' as const,
-      value: structuredClone(auxiliaryDoc.value),
+      value: projectedAuxiliaryValue(structuredClone(auxiliaryDoc.value)),
       user: {},
-    }]),
+    }] : []),
     mutate: async () => undefined,
   }
+  const auxiliaryService = auxiliaryEnabled
+    ? {
+        previewAutomatic(catalog: ReadonlyMap<string, readonly { id: string }[] | null>) {
+          for (const candidate of auxiliaryCandidates) {
+            const listing = catalog.get(candidate.provider)
+            if (listing === null) return null
+            if (listing?.some(item => item.id === candidate.model)) return candidate
+          }
+          return 'primary' as const
+        },
+      }
+    : undefined
   const settingsFile = join(dir, 'tui-settings.json')
   const tuiSettings = createTuiSettingsService({
     ns: 'dsh-tui',
@@ -229,8 +266,8 @@ function createFixture(options: FixtureOptions = {}) {
   }))
   const wrappedLlm = {
     stream: llm.stream.bind(llm),
+    listProviders: llm.listProviders.bind(llm),
     listModels: llm.listModels.bind(llm),
-    isModelInCatalog: llm.isModelInCatalog.bind(llm),
     resolveModelInfo: llm.resolveModelInfo.bind(llm),
     prepareCall: llm.prepareCall.bind(llm),
   }
@@ -239,9 +276,11 @@ function createFixture(options: FixtureOptions = {}) {
   const ctx = {
     get(name: string) {
       if (name === 'llm') return hostLlm
+      if (name === 'auxiliaryModel') return auxiliaryService
       if (name === 'settings') return tuiSettings
       return undefined
     },
+    on: () => () => undefined,
   }
   const headerConfig = {
     provider: 'deepseek-official',
@@ -317,6 +356,9 @@ function createFixture(options: FixtureOptions = {}) {
     prepareCounter,
     auxiliaryDoc,
     wrappedLlm,
+    auxiliaryService,
+    auxiliaryCandidates,
+    settingsNamespaces: () => tuiSettings.describe(),
     setHostLlm(next: Record<string, unknown>) { hostLlm = next },
     setRecap,
     recap,
@@ -334,6 +376,90 @@ async function scenario(name: string, run: () => Promise<void>): Promise<void> {
   } catch (error) {
     failures += 1
     console.log(`FAIL — ${name}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Read the shared automatic option label through the real auxiliary-models
+ * controller, so runtime and UI parity is checked end to end.
+ */
+async function uiAutomaticLabel(fixture: ReturnType<typeof createFixture>): Promise<string | undefined> {
+  const controller = createAuxiliaryModels({
+    ctx: fixture.ctx as never,
+    settingsNamespace: 'dsh-tui',
+    namespaces: () => fixture.settingsNamespaces() as never,
+    primaryRoute: () => ({ provider: fixture.headerConfig.provider, model: fixture.headerConfig.model }),
+    onChange: () => undefined,
+  })
+  const labelOf = (): string | undefined => controller.sections()
+    .find(section => section.ns === 'auxiliary-model')
+    ?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh
+  try {
+    let label: string | undefined
+    await settled(() => {
+      label = labelOf()
+      return label !== undefined && label !== '自动'
+    }, { timeoutMs: 5000 })
+    return label ?? labelOf()
+  } finally {
+    controller.dispose()
+  }
+}
+
+/**
+ * Prove against the real installed `@deepseek-ai/dsh-settings@0.4.0-rc.1`
+ * `SettingsForms` that an AuxiliaryModel-shaped Config projects only its
+ * volatile fields: `candidates` is absent from describe().value.
+ */
+async function realVolatileProjectionProbe(): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), 'verify-recap-projection-'))
+  const root = new Context()
+  try {
+    await root.plugin(Loader)
+    root.provide('profileContext', { home })
+    root.provide('configEditor', {
+      entries: () => [...root.loader.entries()],
+      configuration: () => [...root.loader.entries()].map(entry => ({
+        entry,
+        inherited: {},
+        override: entry.options.config ?? {},
+      })),
+      async edit(entry, change) {
+        await root.loader.update(entry.options.id, { config: change(entry.options.config ?? {}, {}) })
+        await root.loader.await()
+      },
+    })
+    await root.plugin(DshSettings)
+    const exact = Schema.object({
+      provider: Schema.string().min(1).required(),
+      model: Schema.string().min(1).required(),
+    })
+    // Mirrors @deepseek-ai/dsh-auxiliary-model/src/index.ts Config: only
+    // model/reasoningEffort are volatile; candidates stays a plain field.
+    const AuxiliaryShapedConfig = Schema.object({
+      model: Schema.union(['automatic', exact]).default('automatic').volatile(),
+      reasoningEffort: Schema.string().min(1).volatile(),
+      candidates: Schema.array(exact).default([{ provider: 'deepseek-account', model: 'deepseek-flash' }]),
+    })
+    root.loader.builtins.auxiliaryFixture = { Config: AuxiliaryShapedConfig, apply() {} }
+    await root.loader.create({
+      id: 'auxiliary-model',
+      name: 'cordis:auxiliaryFixture',
+      config: { model: { provider: 'deepseek-account', model: 'deepseek-pro' } },
+    })
+    await root.loader.await()
+    const view = root.settings.describe({ redactSecrets: true }).find(row => row.ns === 'auxiliary-model')
+    const value = view?.value as Record<string, unknown> | undefined
+    check(view !== undefined && value !== undefined, 'real 0.4.0-rc.1 SettingsForms exposes the auxiliary-shaped namespace')
+    check(JSON.stringify(value?.model) === JSON.stringify({ provider: 'deepseek-account', model: 'deepseek-pro' }),
+      'real projection keeps the volatile model route', JSON.stringify(value?.model))
+    check(value !== undefined && !('candidates' in value),
+      'real projection omits non-volatile candidates from describe().value', JSON.stringify(value))
+    check(value !== undefined && Object.keys(value).every(key => key === 'model' || key === 'reasoningEffort'),
+      'real projection exposes only volatile fields for auxiliary model config', JSON.stringify(Object.keys(value ?? {})))
+  } finally {
+    await root.fiber.dispose()
+    rmSync(home, { recursive: true, force: true })
   }
 }
 
@@ -381,7 +507,7 @@ await scenario('0.4+ auxiliary fixed route + isolation', async () => {
   }
 })
 
-// ── 3. Automatic candidate probe, listModels fallback, all-unavailable fallback ─
+// ── 3. Automatic resolution through previewAutomatic + UI parity/fallbacks ──
 await scenario('0.4+ auxiliary automatic probe + fallbacks', async () => {
   const fixture = createFixture({
     auxiliary: {
@@ -393,47 +519,83 @@ await scenario('0.4+ auxiliary automatic probe + fallbacks', async () => {
     },
   })
   try {
-    // First candidate unavailable through the catalog: probe moves to candidate 2.
-    fixture.adapter.unavailable.add('deepseek-account/deepseek-flash')
+    // Projected describe() intentionally has no `candidates`: the runtime must
+    // resolve automatic through ctx.auxiliaryModel.previewAutomatic(catalog).
+    const projected = fixture.settingsNamespaces().find(row => row.ns === 'auxiliary-model')?.value as Record<string, unknown> | undefined
+    assert.ok(projected !== undefined && !('candidates' in projected), 'fixture models real volatile projection without candidates')
+
+    // Candidate 1 available: runtime and the settings page preview agree.
     {
       const { calls } = await fixture.recap()
       const call = calls[0]!
-      check(call.provider === 'deepseek-account' && call.model === 'deepseek-pro',
-        'automatic probes candidates in order and picks the first available', JSON.stringify(call))
+      const uiLabel = await uiAutomaticLabel(fixture)
+      check(call.provider === 'deepseek-account' && call.model === 'deepseek-flash',
+        'automatic picks the first available candidate through previewAutomatic', JSON.stringify(call))
+      check(uiLabel === '自动（deepseek-account/deepseek-flash）',
+        'settings page preview matches the automatic candidate-1 route', String(uiLabel))
       check(call.reasoningEffort === 'low' && call.temperature === undefined && call.maxTokens === undefined && call.stop === undefined,
         'automatic recap uses the chosen target lowest tier and isolated sampling', JSON.stringify(call))
     }
 
-    // Restricted host: isModelInCatalog throws, listModels still finds the model.
-    const throwingProbe = {
-      stream: fixture.llm.stream.bind(fixture.llm),
-      listModels: fixture.llm.listModels.bind(fixture.llm),
-      isModelInCatalog: async () => { throw new Error('catalog probe restricted') },
-      resolveModelInfo: fixture.llm.resolveModelInfo.bind(fixture.llm),
-      prepareCall: fixture.llm.prepareCall.bind(fixture.llm),
-    }
-    fixture.setHostLlm(throwingProbe)
-    fixture.adapter.unavailable.delete('deepseek-account/deepseek-flash')
+    // Candidate 1 unavailable in the listing: candidate 2 wins on both sides.
+    fixture.adapter.unavailable.add('deepseek-account/deepseek-flash')
     {
       const { calls } = await fixture.recap()
       const call = calls[0]!
-      check(call.provider === 'deepseek-account' && call.model === 'deepseek-flash',
-        'restricted catalog probe falls back to listModels', JSON.stringify(call))
+      const uiLabel = await uiAutomaticLabel(fixture)
+      check(call.provider === 'deepseek-account' && call.model === 'deepseek-pro',
+        'automatic skips an unavailable candidate and picks the next one', JSON.stringify(call))
+      check(uiLabel === '自动（deepseek-account/deepseek-pro）',
+        'settings page preview matches the candidate-2 fallback', String(uiLabel))
     }
+
+    // Provider listing failure becomes a blocked lookup (`null`): upstream
+    // previewAutomatic reports null and the product falls back to primary,
+    // matching the settings page's unavailable label.
+    fixture.adapter.unavailable.delete('deepseek-account/deepseek-flash')
+    fixture.adapter.failProviders.add('deepseek-account')
+    {
+      const { calls } = await fixture.recap()
+      const call = calls[0]!
+      const uiLabel = await uiAutomaticLabel(fixture)
+      check(call.provider === 'deepseek-official' && call.model === 'deepseek-flash',
+        'blocked automatic lookup falls back to the primary route', JSON.stringify(call))
+      check(uiLabel === '自动（不可用，回退主模型）',
+        'settings page shows the unavailable/primary-fallback state', String(uiLabel))
+      check(call.reasoningEffort === 'low' && call.temperature === undefined && call.maxTokens === undefined && call.stop === undefined,
+        'blocked lookup fallback remains isolated and applies lowest tier', JSON.stringify(call))
+    }
+    fixture.adapter.failProviders.delete('deepseek-account')
 
     // All candidates unavailable: 0.4+ falls back to the primary route, still
     // prepared independently with the recap effort policy.
-    fixture.setHostLlm(fixture.wrappedLlm)
     fixture.adapter.unavailable.add('deepseek-account/deepseek-flash')
     fixture.adapter.unavailable.add('deepseek-account/deepseek-pro')
     {
       const { calls } = await fixture.recap()
       const call = calls[0]!
+      const uiLabel = await uiAutomaticLabel(fixture)
       check(call.provider === 'deepseek-official' && call.model === 'deepseek-flash',
         'all automatic candidates unavailable falls back to primary', JSON.stringify(call))
+      check(uiLabel === '自动（主模型）', 'settings page preview reports the primary fallback', String(uiLabel))
       check(call.reasoningEffort === 'low' && call.temperature === undefined && call.maxTokens === undefined && call.stop === undefined,
         'primary fallback on 0.4+ remains isolated and applies lowest tier', JSON.stringify(call))
     }
+
+    // listProviders failure cannot build a catalog: runtime falls back to the
+    // primary route instead of throwing.
+    fixture.adapter.unavailable.clear()
+    fixture.setHostLlm({
+      ...fixture.wrappedLlm,
+      listProviders: async () => { throw new Error('fixture listProviders failed') },
+    })
+    {
+      const { outcome, calls } = await fixture.recap()
+      const call = calls[0]!
+      check(outcome.summary === 'fixture summary' && call.provider === 'deepseek-official' && call.model === 'deepseek-flash',
+        'listProviders failure falls back to the primary route', JSON.stringify({ outcome, call }))
+    }
+    fixture.setHostLlm(fixture.wrappedLlm)
   } finally {
     await fixture.dispose()
   }
@@ -559,8 +721,8 @@ await scenario('old host without prepareCall', async () => {
     // sampling controls).
     fixture.setHostLlm({
       stream: fixture.llm.stream.bind(fixture.llm),
+      listProviders: fixture.llm.listProviders.bind(fixture.llm),
       listModels: fixture.llm.listModels.bind(fixture.llm),
-      isModelInCatalog: fixture.llm.isModelInCatalog.bind(fixture.llm),
       resolveModelInfo: undefined,
       prepareCall: undefined,
     })
@@ -621,6 +783,11 @@ await scenario('resolveRecapModel direct contract', async () => {
   } finally {
     await fixture.dispose()
   }
+})
+
+// ── 7b. Real installed 0.4.0-rc.1 settings projection probe ─────────────────
+await scenario('real 0.4.0-rc.1 SettingsForms projection probe', async () => {
+  await realVolatileProjectionProbe()
 })
 
 // ── 8. Both Chat entry points (autoRecapOnOpen + manual /recap) ─────────────

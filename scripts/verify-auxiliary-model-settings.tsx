@@ -27,7 +27,9 @@ const [
   { SETTING_DEFINITIONS },
   { createAuxiliaryModels, AUXILIARY_MODELS_PAGE, mergeSettingsSections },
   { SettingsForm },
-  { settled, sleep, viewportLines },
+  { getLocalSettingsSectionsHost },
+  { stringWidth },
+  { settle, settled, sleep, viewportLines },
 ] = await Promise.all([
   import('node:stream'),
   import('react'),
@@ -37,6 +39,8 @@ const [
   import('../src/settings/definitions.js'),
   import('../src/dsh-adapter/channel/auxiliary-models.js'),
   import('../src/dsh-adapter/settingsEditor.js'),
+  import('../src/dsh-adapter/settings-sections.js'),
+  import('../src/ink/stringWidth.js'),
   import('./lib/term-test.mjs'),
 ])
 
@@ -107,7 +111,11 @@ function createHost(initial: Record<string, { value: Record<string, unknown>; us
       ns,
       revision: doc.revision,
       applies: 'live' as const,
-      value: structuredClone(doc.value),
+      // Mirrors DSH 0.4 SettingsForms.describe(): only volatile fields survive
+      // projectForm, so AuxiliaryModel's `candidates` is never in the value.
+      value: ns === 'auxiliary-model'
+        ? Object.fromEntries(Object.entries(structuredClone(doc.value)).filter(([key]) => key === 'model' || key === 'reasoningEffort'))
+        : structuredClone(doc.value),
       user: structuredClone(doc.user),
     })),
     write: async (ns: string, ops: readonly PathOp[], expectedRevision?: number) => {
@@ -165,6 +173,8 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
     { id: 'orphan', settingsNs: 'auxiliary-model-orphan', label: { en: 'Orphan', zh: '孤儿' }, defaultModel: 'auxiliary', defaultEffort: 'lowest' },
   ] : []
   const events = new Map<string, Set<() => void>>()
+  const providerResponders: Array<() => Promise<readonly { id: string; name: string }[]>> = []
+  const resolveResponders: Array<() => Promise<unknown>> = []
   const ctx = {
     get(name: string) {
       if (name === 'llm') return llm
@@ -184,6 +194,8 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
   const catalogFailures = new Set<string>()
   const llm = {
     async listProviders() {
+      const responder = providerResponders.shift()
+      if (responder !== undefined) return await responder()
       return PROVIDERS
     },
     async listModels(provider: string) {
@@ -191,6 +203,8 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
       return (MODELS[provider as keyof typeof MODELS] ?? []).map(id => ({ id, name: id }))
     },
     async resolveModelInfo(provider: string, model: string) {
+      const responder = resolveResponders.shift()
+      if (responder !== undefined) return await responder()
       const efforts = REASONING[`${provider}/${model}` as keyof typeof REASONING]
       if (efforts === undefined) throw new Error(`unknown model ${provider}/${model}`)
       return { provider, id: model, name: model, reasoning: { efforts } }
@@ -244,6 +258,8 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
     emit,
     fire,
     catalogFailures,
+    providerResponders,
+    resolveResponders,
     setDescriptors(next: Record<string, unknown>[]) { descriptors = next },
   }
 }
@@ -557,6 +573,29 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     fixture.fire('auxiliary-model/changed')
     await waitFor(() => ui.screen().includes('自定义槽'), 'auxiliary-model/changed adds a new slot card', ui.screen)
     await waitFor(() => ui.focusPosition().total === 14, 'the new slot adds two focusable fields', ui.screen)
+    assert(!ui.screen().includes('命名空间未注册'),
+      'the dynamically registered slot namespace refreshes with its card', ui.screen)
+    await ui.focusTo(11)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 20, 'the new slot model is editable and saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'auxiliary-model-custom-slot' && write.ops.length === 2
+        && write.ops[0]?.op === 'set' && write.ops[0].path.join('.') === 'model' && write.ops[0].value === 'auxiliary'
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'reasoningEffort',
+      'the new slot writes its own settings namespace with an atomic effort clear', JSON.stringify(write))
+    }
+    await ui.focusTo(12)
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model-custom-slot')
+      ?.fields[1]?.options?.length === 4, 'the new slot effort catalog loads', ui.screen)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 21, 'the new slot effort is editable and saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'auxiliary-model-custom-slot' && write.ops.length === 1 && write.ops[0]?.op === 'set'
+        && write.ops[0].path.join('.') === 'reasoningEffort' && write.ops[0].value === 'low',
+      'the new slot effort saves after the dynamic registration', JSON.stringify(write))
+    }
 
     fixture.host.docs.delete('auxiliary-model-custom-slot')
     fixture.setDescriptors([
@@ -668,7 +707,7 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     fixture.catalogFailures.add('deepseek-account')
     fixture.fire('llm/models-updated')
     await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
-      ?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（不可用）',
+      ?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（不可用，回退主模型）',
     'automatic preview reports an unavailable candidate lookup', () => '')
     fixture.catalogFailures.delete('deepseek-account')
     fixture.fire('llm/models-updated')
@@ -723,6 +762,222 @@ function lastWrite(host: ReturnType<typeof createHost>) {
   )
   assert(merged.map(section => section.id ?? section.ns).join(',') === 'dsh-tui,auxiliary-model,dsh-tui:recap',
     'mergeSettingsSections keeps first-wins dedupe and same-namespace recap cards', JSON.stringify(merged.map(section => section.title)))
+  // The public registry keeps one section per namespace even when ids differ;
+  // `id` only identifies host-assembled cards in the merged settings list.
+  const registry = getLocalSettingsSectionsHost()
+  const disposeRegistrySection = registry.register({ id: 'card-a', ns: 'registry-shared', title: 'Card A', fields: [] })
+  try {
+    let sameNamespaceRejected = false
+    try {
+      registry.register({ id: 'card-b', ns: 'registry-shared', title: 'Card B', fields: [] })
+    } catch (error) {
+      sameNamespaceRejected = error instanceof Error && /already registered/u.test(error.message)
+    }
+    assert(sameNamespaceRejected, 'the public registry rejects a second section for the same namespace')
+    let duplicateIdRejected = false
+    try {
+      registry.register({ id: 'card-a', ns: 'registry-other', title: 'Card C', fields: [] })
+    } catch (error) {
+      duplicateIdRejected = error instanceof Error && /already registered/u.test(error.message)
+    }
+    assert(duplicateIdRejected, 'a duplicate section id is rejected across namespaces')
+  } finally {
+    disposeRegistrySection()
+  }
+}
+
+// ── 3b. First-open effort saves, catalog tier refresh, no-op confirms ───────
+{
+  const fixture = createFixture({ auxiliary: true })
+  const ui = await openSettings(fixture)
+  const sharedEfforts = REASONING['deepseek-account/deepseek-flash'] as { id: string; name: string }[]
+  const originalSharedEfforts = sharedEfforts.slice()
+  try {
+    await waitFor(() => ui.screen().includes('辅助模型'), 'first-open scenario renders the tab strip', ui.screen)
+    ui.stdin.write('\t')
+    await waitFor(() => ui.screen().includes('共享辅助模型'), 'first-open scenario switches to the auxiliary page', ui.screen)
+    await waitFor(() => {
+      const sections = fixture.controller.sections()
+      return sections.find(section => section.ns === 'auxiliary-model')?.fields[1]?.options?.length === 4
+        && sections.find(section => section.ns === 'auxiliary-model-session-title')?.fields[1]?.options?.length === 4
+        && sections.find(section => section.id === 'dsh-tui:recap')?.fields[1]?.options?.length === 4
+    }, 'shared, slot and recap effort catalogs load before the first edit', ui.screen)
+
+    // R2: edit each effort field directly on first open, before any model save.
+    await ui.focusTo(2)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 1, 'first-open shared effort saves', ui.screen)
+    assert(lastWrite(fixture.host)?.ns === 'auxiliary-model'
+      && lastWrite(fixture.host)?.ops[0]?.op === 'set' && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'reasoningEffort'
+      && lastWrite(fixture.host)?.ops[0]?.value === 'low', 'first-open shared effort reaches settings.mutate', JSON.stringify(lastWrite(fixture.host)))
+    await ui.focusTo(4)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 2, 'first-open slot effort saves', ui.screen)
+    assert(lastWrite(fixture.host)?.ns === 'auxiliary-model-session-title'
+      && lastWrite(fixture.host)?.ops[0]?.value === 'low', 'first-open slot effort reaches settings.mutate', JSON.stringify(lastWrite(fixture.host)))
+    await ui.focusTo(12)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 3, 'first-open recap effort saves', ui.screen)
+    assert(lastWrite(fixture.host)?.ns === 'dsh-tui'
+      && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'recap.reasoningEffort'
+      && lastWrite(fixture.host)?.ops[0]?.value === 'low', 'first-open recap effort reaches settings.mutate', JSON.stringify(lastWrite(fixture.host)))
+
+    // R3: confirming unchanged model text must not clear the saved effort.
+    await ui.focusTo(11)
+    ui.stdin.write('\r')
+    await waitFor(() => ui.screen().includes('▌'), 'recap model editor opens', ui.screen)
+    ui.stdin.write('\r')
+    await waitFor(() => !ui.screen().includes('▌'), 'recap model confirm closes the editor', ui.screen)
+    await settle(() => fixture.host.writes.length > 3, { timeoutMs: 180 })
+    assert(fixture.host.writes.length === 3,
+      'confirming unchanged recap model neither mutates nor clears effort', JSON.stringify(lastWrite(fixture.host)))
+    assert(fixture.host.docs.get('dsh-tui')?.value.recap?.reasoningEffort === 'low',
+      'recap effort survives an unchanged model confirm')
+    await ui.focusTo(1)
+    ui.stdin.write('\r')
+    await waitFor(() => ui.screen().includes('▌'), 'shared model editor opens', ui.screen)
+    ui.stdin.write('\r')
+    await waitFor(() => !ui.screen().includes('▌'), 'shared model confirm closes the editor', ui.screen)
+    await settle(() => fixture.host.writes.length > 3, { timeoutMs: 180 })
+    assert(fixture.host.writes.length === 3,
+      'confirming unchanged shared model does not clear its effort', JSON.stringify(lastWrite(fixture.host)))
+    assert(fixture.host.docs.get('auxiliary-model')?.value.reasoningEffort === 'low',
+      'shared effort survives an unchanged model confirm')
+
+    // R2: a catalog refresh adds a tier; the reused form must save it.
+    sharedEfforts.push({ id: 'ultra', name: 'Ultra' })
+    fixture.fire('llm/models-updated')
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.options?.some(option => option.value === 'ultra') === true,
+    'catalog refresh adds the ultra tier', ui.screen)
+    await ui.focusTo(2)
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 4, 'stepping off the saved tier clears effort', ui.screen)
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 5, 'the newly added tier saves after refresh', ui.screen)
+    assert(lastWrite(fixture.host)?.ops[0]?.op === 'set'
+      && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'reasoningEffort'
+      && lastWrite(fixture.host)?.ops[0]?.value === 'ultra',
+    'the refreshed catalog tier reaches settings.mutate', JSON.stringify(lastWrite(fixture.host)))
+
+    // Removing a tier makes the stored value unsupported; the next cycle must
+    // choose a currently valid option and save.
+    sharedEfforts.splice(0, sharedEfforts.length, ...originalSharedEfforts)
+    fixture.fire('llm/models-updated')
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.options?.some(option => option.value === 'ultra') === false,
+    'catalog refresh removes the ultra tier', ui.screen)
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.parse?.('ultra') === undefined,
+    'the refreshed field rejects the removed tier', ui.screen)
+    await ui.focusTo(2)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 6, 'cycling off a removed tier saves a valid option', ui.screen)
+    assert(lastWrite(fixture.host)?.ops[0]?.op === 'unset'
+      && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'reasoningEffort',
+    'a removed tier is cleared instead of written back', JSON.stringify(lastWrite(fixture.host)))
+  } finally {
+    sharedEfforts.splice(0, sharedEfforts.length, ...originalSharedEfforts)
+    ui.unmount()
+    fixture.controller.dispose()
+  }
+}
+
+// ── 3c. Single-option model cycle is a no-op; catalog failure stays visible ─
+{
+  const fixture = createFixture({ auxiliary: true })
+  for (const provider of PROVIDERS) fixture.catalogFailures.add(provider.id)
+  const ui = await openSettings(fixture)
+  try {
+    await waitFor(() => ui.screen().includes('辅助模型'), 'partial-failure scenario renders the tab strip', ui.screen)
+    ui.stdin.write('\t')
+    await waitFor(() => ui.screen().includes('自动（不可用，回退主模型）'),
+      'failed provider listings show the unavailable/primary-fallback automatic option', ui.screen)
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.options?.length === 4,
+    'primary fallback effort options load while listings are down', ui.screen)
+    await ui.focusTo(2)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 1, 'shared effort saves during catalog failure', ui.screen)
+    assert(fixture.host.docs.get('auxiliary-model')?.value.reasoningEffort === 'low', 'shared effort persisted')
+    // Shared model options collapse to the single `automatic` choice; cycling
+    // it must be a no-op and preserve the saved effort.
+    await ui.focusTo(1)
+    ui.stdin.write('\x1b[C')
+    await settle(() => fixture.host.writes.length > 1, { timeoutMs: 180 })
+    assert(fixture.host.writes.length === 1,
+      'cycling a single-option model does not clear effort or mutate', JSON.stringify(lastWrite(fixture.host)))
+    assert(fixture.host.docs.get('auxiliary-model')?.value.reasoningEffort === 'low',
+      'single-option model cycle preserves the saved effort')
+    await waitFor(() => ui.screen().includes('部分 provider 模型目录加载失败'),
+      'partial provider listing failure is visible in the focused hint', ui.screen)
+  } finally {
+    ui.unmount()
+    fixture.controller.dispose()
+  }
+}
+
+// ── 3d. Catalog failure retries on the next read; route metadata retries ────
+{
+  const fixture = createFixture({ auxiliary: true })
+  const gate = Promise.withResolvers<readonly { id: string; name: string }[]>()
+  fixture.providerResponders.push(
+    () => Promise.reject(new Error('listProviders first failure')),
+    () => gate.promise,
+  )
+  const ui = await openSettings(fixture)
+  try {
+    await waitFor(() => ui.screen().includes('辅助模型'), 'catalog-failure scenario renders the tab strip', ui.screen)
+    ui.stdin.write('\t')
+    await waitFor(() => ui.screen().includes('自动（不可用，回退主模型）'),
+      'directory failure shows the unavailable automatic status', ui.screen)
+    await waitFor(() => ui.screen().includes('模型目录加载失败'),
+      'directory failure shows a visible failure hint', ui.screen)
+    assert(fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[0]?.options?.map(option => option.value).join(',') === 'automatic',
+    'route options stay empty while the directory is down')
+    gate.resolve(PROVIDERS)
+    await waitFor(() => ui.screen().includes('自动（deepseek-account/deepseek-flash）'),
+      'the automatic retry recovers the directory and preview', ui.screen)
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[0]?.options?.some(option => option.value === 'deepseek-account/deepseek-flash') === true,
+    'route options appear after the directory retry', ui.screen)
+  } finally {
+    ui.unmount()
+    fixture.controller.dispose()
+  }
+
+  // Route metadata failure: visible degraded hint, no permanent negative
+  // cache, and the next read retries and recovers effort options.
+  const routeFixture = createFixture({ auxiliary: true })
+  try {
+    await waitFor(() => routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.options?.length === 4,
+    'route-metadata scenario loads its initial effort options', () => '')
+    const rejectGate = Promise.withResolvers<unknown>()
+    routeFixture.resolveResponders.push(() => rejectGate.promise)
+    routeFixture.fire('llm/models-updated')
+    await waitFor(() => routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[0]?.options?.some(option => option.value === 'deepseek-account/deepseek-flash') === true,
+    'catalog refresh reloads routes before metadata resolves', () => '')
+    rejectGate.reject(new Error('resolveModelInfo first failure'))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const failedShared = routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
+    assert(failedShared.fields[1]?.options?.length === 1,
+      'failed route metadata leaves only the default effort option', JSON.stringify(failedShared.fields[1]?.options))
+    assert(failedShared.fields[1]?.hint?.includes('Could not read reasoning tiers') === true
+      && failedShared.fields[1]?.hintDescriptions?.zh?.includes('无法读取有效模型的推理档位') === true,
+    'failed route metadata exposes a degraded hint', JSON.stringify(failedShared.fields[1]?.hintDescriptions))
+    await waitFor(() => routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.options?.length === 4,
+    'the next read retries failed route metadata and recovers efforts', () => '')
+    const recoveredShared = routeFixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
+    assert(!recoveredShared.fields[1]?.hint?.includes('Could not read reasoning tiers')
+      && !recoveredShared.fields[1]?.hintDescriptions?.zh?.includes('无法读取有效模型的推理档位'),
+    'the degraded route-metadata hint clears after recovery', JSON.stringify(recoveredShared.fields[1]?.hintDescriptions))
+  } finally {
+    routeFixture.controller.dispose()
+  }
 }
 
 // ── 4. 60-column fullscreen + inline screen captures ───────────────────────
@@ -738,7 +993,8 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     await ui.focusTo(12)
     await waitFor(() => ui.screen().includes('会话回顾'), '60-col fullscreen scrolls to the recap card', ui.screen)
     console.log('SCREEN 60col fullscreen auxiliary page (recap)\n' + ui.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
-    assert(ui.screen().split('\n').every(line => line.length <= 60), '60-col fullscreen frame stays within the terminal width')
+    assert(ui.screen().split('\n').every(line => stringWidth(line) <= 60),
+      '60-col fullscreen frame stays within 60 display cells')
   } finally {
     ui.unmount()
     fixture.controller.dispose()
@@ -770,6 +1026,8 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     narrowInline.stdin.write('\t')
     await waitFor(() => narrowInline.screen().includes('共享辅助模型'), '60-col inline mode opens the auxiliary page', narrowInline.screen)
     console.log('SCREEN 60col inline auxiliary page\n' + narrowInline.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
+    assert(narrowInline.screen().split('\n').every(line => stringWidth(line) <= 60),
+      '60-col inline frame stays within 60 display cells')
   } finally {
     narrowInline.unmount()
     narrowInlineFixture.controller.dispose()
