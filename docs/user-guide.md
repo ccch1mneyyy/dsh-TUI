@@ -649,7 +649,7 @@ DSH 会话的 `/settings` 顶部多一个 **辅助模型** 页，用 `Tab`/`Shif
 
 - **共享辅助模型**（DSH 0.4+）：模型可选「自动」或固定路由；「自动」按宿主配置的候选顺序、在与设置页同源的目录里选首个可用模型，命中时显示路由；宿主返回主模型回退或候选 provider 目录读取失败（blocked）时回退当前主模型，分别显示 `自动（主模型）` / `自动（不可用，回退主模型）` 与目录失败提示。也可按 `Enter` 输入自定义 `provider/model`。推理强度选项跟随当前有效模型的档位目录；切换模型会在同一次保存中原子清空推理强度。
 - **宿主任务槽**（DSH 0.4+）：会话标题、时间线报告、翻译、自动审查，以及插件声明的活跃槽。默认项跟随槽声明的 `auxiliary`/`primary` 来源，也可固定 `auxiliary`、`primary` 或 `provider/model`；只有宿主设置中存在对应命名空间的槽才显示；`history` / `fullAccess` / `sessionLog` 槽会显示对应的数据或权限提示。切换模型会原子清空本槽推理强度。
-- **会话回顾（Recap）**：同时作用于手动 `/recap` 与打开会话自动回顾（`recapOnOpen`），偏好保存在 `dsh-tui.recap.*`（`~/.dsh-tui/settings.json`），修改后下一次回顾立即使用新设置。DSH 0.4+ 未配置时默认跟随共享辅助模型、推理强度取目标模型最低档（选项标注共享解析预览）；DSH ≤0.3.0 默认跟随当前主模型，只显示本卡片并隐藏 `auxiliary` 与宿主槽。可选 `primary` 或自定义 `provider/model`；显式不支持的推理档位会被拒绝（字段标无效并阻止保存）。使用跨 provider 模型时，最近对话摘录会发往所选模型。
+- **会话回顾（Recap）**：同时作用于手动 `/recap` 与打开会话自动回顾（`recapOnOpen`），偏好保存在 `dsh-tui.recap.*`（`~/.dsh-tui/settings.json`），修改后下一次回顾立即使用新设置。DSH 0.4+ 未配置时默认跟随共享辅助模型、推理强度取目标模型最低档（选项标注共享解析预览）；DSH ≤0.3.0 默认跟随当前主模型，未设置显式推理强度时沿用主会话（默认项标「默认（沿用主会话）」，切固定路由后改为目标模型最低档），只显示本卡片并隐藏 `auxiliary` 与宿主槽。可选 `primary` 或自定义 `provider/model`；显式不支持的推理档位会被拒绝（字段标无效并阻止保存）。使用跨 provider 模型时，最近对话摘录会发往所选模型。
 
 **生效与边界**：模型/档位修改即时保存、无需重启；共享辅助模型与任务槽经宿主 settings 服务写入当前 profile 配置（DSH 0.4 即 `cordis.patch.yml` 用户层），Recap 偏好写入 `~/.dsh-tui/settings.json`，不新增宿主 patch 行；`recapOnOpen` 开关仍在「通用 → 对话」。Recap 解析为 `auxiliary` 或显式 `provider/model` 时与主会话采样参数隔离（不继承主会话的推理强度、temperature、maxTokens、stop），DSH ≤0.3.0 且未显式设置 recap 推理强度时保持原有主模型请求路径。Claude / Codex 等非 DSH 后端不挂载该页，也不消费 `dsh-tui.recap` 中的 DSH 路由。详细规则见[配置参考](configuration.md#辅助模型与会话回顾dsh-04)。
 

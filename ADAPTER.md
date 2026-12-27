@@ -459,7 +459,8 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `recapRecent()` 每次调用前经 `channel/recap-model.ts` 解析：0.4+ 未配置默认跟随共享
   辅助模型（固定路由；`automatic` 经同一 `previewAutomatic` 目录解析，候选命中或
   `'primary'`/blocked `null` 回退主模型），≤0.3.0 默认主模型保持既有请求路径；未设置
-  推理强度取目标模型最低档，不继承共享
+  推理强度时，0.4+ 或固定/显式路由取目标模型最低档，≤0.3.0 默认主模型沿用主会话设置
+  （设置页默认项标「默认（沿用主会话）」），不继承共享
   `auxiliary-model.reasoningEffort`。除旧宿主默认主模型路径外，回顾经
   `ctx.llm.prepareCall`（旧宿主无该接口时按最小字段构造）走独立请求，不继承主会话的
   `reasoningEffort`/`temperature`/`maxTokens`/`stop`，只借用 `system`/`sessionId`/`signal`；
