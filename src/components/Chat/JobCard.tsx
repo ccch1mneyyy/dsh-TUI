@@ -3,6 +3,7 @@ import { Box, Text, useAnimationFrame, useTerminalSize } from '../../ui.js'
 import { formatJobDuration, type BackgroundJobStatus } from '../../dsh-adapter/jobs.js'
 import type { JobRow } from '../../dsh-adapter/channel.js'
 import type { BackgroundJobOutputLine } from '../../adapter/ports/channel-view.js'
+import { jobDisplayTitle } from '../../channel/job-format.js'
 import type { Theme } from '../../theme.js'
 import { t } from '../../i18n.js'
 import { wrapTextLines } from '../../ink/wrap-text.js'
@@ -104,11 +105,7 @@ export function jobCommandRows(text: string, width: number, expanded: boolean): 
   return expanded ? rows : rows.slice(0, 1)
 }
 
-/** Primary job title: the trimmed description when non-blank, else the label. */
-export function jobDisplayTitle(job: { readonly description?: string | undefined; readonly label: string }): string {
-  const description = job.description?.trim()
-  return description !== undefined && description !== '' ? description : job.label
-}
+export { jobDisplayTitle }
 
 /** Whether a job carries a non-blank description summary. */
 export function jobHasDescription(job: { readonly description?: string | undefined }): boolean {

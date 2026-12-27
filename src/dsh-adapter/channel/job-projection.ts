@@ -1,6 +1,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { markChannelReadDirty } from '../../adapter/channel/read-view.js'
 import { t } from '../../i18n.js'
+import { jobDisplayTitle } from '../../channel/job-format.js'
 import { BackgroundJobStore, formatJobDuration, type BackgroundJobState, type JobsRuntime } from '../jobs.js'
 import type { ChannelOwner } from './owner.js'
 import { toolCommandOf } from './projection-helpers.js'
@@ -79,7 +80,7 @@ export function createJobProjection(
   const materializeRow = (state: Pick<ChannelState, 'rows'>, job: BackgroundJobState): void => {
     let row = jobRowsByJobId.get(job.id)
     if (!row) {
-      row = { id: deps.rowIds.value++, kind: 'job', text: jobSummaryOf(job), job: undefined }
+      row = { id: deps.rowIds.value++, kind: 'job', text: jobDisplayTitle(job), job: undefined }
       jobRowsByJobId.set(job.id, row)
       state.rows.push(row)
     }
@@ -96,15 +97,9 @@ export function createJobProjection(
       ...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }),
       outputLines: job.outputLines,
     }
-    row.text = jobSummaryOf(job)
+    row.text = jobDisplayTitle(job)
     markChannelReadDirty(row)
     markChannelReadDirty(state.rows)
-  }
-
-  /** Primary card text: the trimmed description when present, else label. */
-  const jobSummaryOf = (job: Pick<BackgroundJobState, 'description' | 'label'>): string => {
-    const description = job.description?.trim()
-    return description !== undefined && description !== '' ? description : job.label
   }
 
   /**
@@ -134,7 +129,7 @@ export function createJobProjection(
       deps.notify(
         t(job.status === 'completed' ? 'jobs-toast-completed' : job.status === 'failed' ? 'jobs-toast-failed' : 'jobs-toast-killed', {
           id: job.id,
-          label: job.label,
+          label: jobDisplayTitle(job),
           duration: formatJobDuration(job),
           detail: job.detail ?? '',
         }),
@@ -162,7 +157,7 @@ export function createJobProjection(
         return false
       }
       if (job !== undefined && (job.status === 'running' || job.status === 'stopping')) {
-        deps.steer(t('jobs-steer-killed', { id, label: job.label }))
+        deps.steer(t('jobs-steer-killed', { id, label: jobDisplayTitle(job) }))
       }
       return true
     },
