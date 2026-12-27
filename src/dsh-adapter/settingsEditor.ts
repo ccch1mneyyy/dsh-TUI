@@ -121,6 +121,8 @@ interface StagedEdit {
   text: string
   /** True when this edit clears the field whatever text it shows. */
   clear: boolean
+  /** Monotonic user-edit sequence used to order dependent writes. */
+  seq: number
 }
 
 /**
@@ -130,6 +132,7 @@ interface StagedEdit {
  */
 export class SettingsForm {
   private readonly edits = new Map<string, StagedEdit>()
+  private editSeq = 0
   saving = false
   failed = false
   failureMessage: string | undefined = undefined
@@ -204,13 +207,13 @@ export class SettingsForm {
 
   /** Stage draft text for one field. */
   edit(field: TuiSettingsField, text: string): void {
-    this.edits.set(fieldKey(field), { text, clear: false })
+    this.edits.set(fieldKey(field), { text, clear: false, seq: ++this.editSeq })
     this.clearFailure()
   }
 
   /** Stage a clear, so saving lets the field re-inherit the composition layer. */
   resetField(field: TuiSettingsField): void {
-    this.edits.set(fieldKey(field), { text: '', clear: true })
+    this.edits.set(fieldKey(field), { text: '', clear: true, seq: ++this.editSeq })
     this.clearFailure()
   }
 
@@ -286,7 +289,7 @@ export class SettingsForm {
     const ns = baseView.ns
     const snapshot = new Map(this.edits)
     const secrets: { ref: string; text: string; field: TuiSettingsField }[] = []
-    const entries: { field: TuiSettingsField; staged: StagedEdit; write: TuiSettingsFieldWrite }[] = []
+    const entries: { field: TuiSettingsField; staged: StagedEdit; write: TuiSettingsFieldWrite; seq: number }[] = []
     for (const field of this.fields) {
       const staged = snapshot.get(fieldKey(field))
       if (staged === undefined) continue
@@ -297,7 +300,7 @@ export class SettingsForm {
       }
       const write: TuiSettingsFieldWrite | undefined = staged.clear ? { kind: 'clear' } : defaultParse(field, staged.text)
       if (write === undefined) return false
-      entries.push({ field, staged, write })
+      entries.push({ field, staged, write, seq: staged.seq })
     }
     const skipped = new Set<TuiSettingsField>()
     for (const entry of entries) {
@@ -306,31 +309,40 @@ export class SettingsForm {
         skipped.add(entry.field)
       }
     }
-    // Collect `extraOps` separately: model extra clears (unset effort) must
-    // land after field ops, and a stale effort draft from an earlier failed
-    // save must not re-set the path the model change is clearing.
-    const extraOps: SettingsPathOp[] = []
-    const seenExtra = new Set<string>()
-    const extraUnsetPaths = new Set<string>()
+    // A model change atomically unsets its dependent effort. Only effort
+    // drafts OLDER than that model edit are stale and must be dropped; a
+    // newer effort pick (e.g. after a failed model save left a model draft)
+    // must land AFTER the unset so the user's latest choice wins.
+    const extraUnsetOwnerSeq = new Map<string, number>()
     for (const entry of entries) {
       if (skipped.has(entry.field)) continue
       for (const op of entry.write.extraOps ?? []) {
-        const key = `${op.op}:${op.path.join('.')}`
-        if (op.op === 'unset') extraUnsetPaths.add(op.path.join('.'))
-        if (seenExtra.has(key)) continue
-        seenExtra.add(key)
-        extraOps.push(op)
+        if (op.op !== 'unset') continue
+        const path = op.path.join('.')
+        const current = extraUnsetOwnerSeq.get(path)
+        if (current === undefined || entry.seq > current) extraUnsetOwnerSeq.set(path, entry.seq)
       }
     }
+    const seenExtra = new Set<string>()
     const ops: SettingsPathOp[] = []
-    for (const entry of entries) {
+    for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
       if (skipped.has(entry.field)) continue
-      if (entry.write.extraOps === undefined && extraUnsetPaths.has(fieldKey(entry.field))) continue
+      if (entry.write.extraOps === undefined) {
+        const ownerSeq = extraUnsetOwnerSeq.get(fieldKey(entry.field))
+        if (ownerSeq !== undefined && entry.seq < ownerSeq) continue
+      }
       ops.push(entry.write.kind === 'clear'
         ? { op: 'unset', path: entry.field.path }
         : { op: 'set', path: entry.field.path, value: entry.write.value })
+      // Attach dependents right after the field that owns them, before any
+      // newer staged draft for the same path.
+      for (const op of entry.write.extraOps ?? []) {
+        const key = `${op.op}:${op.path.join('.')}`
+        if (seenExtra.has(key)) continue
+        seenExtra.add(key)
+        ops.push(op)
+      }
     }
-    ops.push(...extraOps)
     this.saving = true
     this.clearFailure()
     try {

@@ -1241,6 +1241,19 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       'R2(a) second write restores automatic', JSON.stringify(second))
     assert(fixture.host.docs.get('auxiliary-model')?.value.model === 'automatic',
       'R2(a) persistence returns to automatic', JSON.stringify(fixture.host.docs.get('auxiliary-model')?.value))
+    // (c) unchanged model confirmation still skips the write and keeps effort.
+    const effortField = shared.fields[1]!
+    form.edit(effortField, 'low')
+    assert(await form.save() === true, 'F1(c) effort save resolves')
+    assert(fixture.host.writes.length === 3
+      && fixture.host.docs.get('auxiliary-model')?.value.reasoningEffort === 'low',
+    'F1(c) effort persisted before the unchanged model confirm')
+    form.edit(modelField, 'automatic')
+    assert(await form.save() === true, 'F1(c) unchanged model confirm resolves')
+    assert(fixture.host.writes.length === 3,
+      'F1(c) unchanged model confirm produces no write', JSON.stringify(fixture.host.writes))
+    assert(fixture.host.docs.get('auxiliary-model')?.value.reasoningEffort === 'low',
+      'F1(c) unchanged model confirm keeps effort')
   } finally {
     fixture.controller.dispose()
   }
@@ -1283,6 +1296,49 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       'R2(b) stale effort draft is cleared after the model save')
   } finally {
     effortFixture.controller.dispose()
+  }
+
+  // (d) F1 reverse order: a failed model write leaves a staged model draft;
+  // a new effort picked AFTER that model edit is newer and must be written
+  // after the model's unset instead of being dropped as stale.
+  let failModelWrite = true
+  const reverseFixture = createFixture({
+    auxiliary: true,
+    beforeWriteApply: async () => {
+      if (failModelWrite) {
+        failModelWrite = false
+        throw new Error('simulated model write failure')
+      }
+    },
+  })
+  try {
+    const reverseDoc = reverseFixture.host.docs.get('auxiliary-model')!
+    reverseDoc.value.reasoningEffort = 'low'
+    reverseDoc.user.reasoningEffort = 'low'
+    await waitFor(() => reverseFixture.controller.sections().find(section => section.ns === 'auxiliary-model')?.fields[1]?.options?.length === 4,
+      'F1(b) shared effort catalog loads', () => '')
+    const shared = reverseFixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
+    const [modelField, effortField] = shared.fields
+    const view = reverseFixture.host.listNamespaces().find(entry => entry.ns === 'auxiliary-model')!
+    const form = new SettingsForm(reverseFixture.host as never, view, shared.fields)
+    form.edit(modelField!, 'deepseek-official/deepseek-flash')
+    assert(await form.save() === false, 'F1(b) model write failure reports failure')
+    assert(form.shell().dirty && form.isStaged(modelField!), 'F1(b) failed model draft stays staged')
+    // Newer effort pick after the failed model edit.
+    form.edit(effortField!, 'high')
+    assert(await form.save() === true, 'F1(b) model retry plus newer effort saves')
+    const write = reverseFixture.host.writes.at(-1)!
+    const ops = write.ops.map(op => op.op === 'set'
+      ? `set:${op.path.join('.')}=${typeof op.value === 'string' ? op.value : JSON.stringify(op.value)}`
+      : `unset:${op.path.join('.')}`)
+    assert(ops.join(',') === 'set:model={"provider":"deepseek-official","model":"deepseek-flash"},unset:reasoningEffort,set:reasoningEffort=high',
+      'F1(b) newer effort lands after the model unset instead of being dropped', JSON.stringify(write.ops))
+    const persisted = reverseFixture.host.docs.get('auxiliary-model')!
+    assert(persisted.value.model?.provider === 'deepseek-official' && persisted.value.reasoningEffort === 'high',
+      'F1(b) persisted model route and newer effort=high win', JSON.stringify(persisted.value))
+    assert(!form.shell().dirty, 'F1(b) both drafts clear after the successful save')
+  } finally {
+    reverseFixture.controller.dispose()
   }
 }
 
@@ -1366,6 +1422,107 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     PROVIDERS.splice(0, PROVIDERS.length, ...originalProviders)
     officialEfforts.splice(0, officialEfforts.length, ...originalOfficialEfforts)
     officialModels.pop()
+    fixture.controller.dispose()
+  }
+}
+
+// ── 3i. F2: hostile model id selected, failed save, edit/fallback display ───
+{
+  let blockWrites = true
+  const fixture = createFixture({
+    auxiliary: true,
+    beforeWriteApply: async () => {
+      if (blockWrites) throw new Error('F2 simulated first save failure')
+    },
+  })
+  const officialModels = MODELS['deepseek-official']
+  const evilModelId = '\x1b[31mEvil\nModel\x1b[0m'
+  const evilRouteKey = `deepseek-official/${evilModelId}`
+  try {
+    officialModels.push(evilModelId)
+    REASONING[evilRouteKey] = [{ id: 'low', name: 'Low' }]
+    const ui = await openSettings(fixture)
+    try {
+      await waitFor(() => ui.screen().includes('辅助模型'), 'F2 scenario renders the tab strip', ui.screen)
+      ui.stdin.write('\t')
+      await waitFor(() => ui.screen().includes('共享辅助模型'), 'F2 scenario opens the auxiliary page', ui.screen)
+      await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+        ?.fields[0]?.options?.some(option => String(option.value).includes('Evil')) === true,
+      'F2 hostile model option loads in the catalog', ui.screen)
+      const shared = fixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
+      const values = (shared.fields[0]?.options ?? []).map(option => String(option.value))
+      assert(values.at(-1) === evilRouteKey,
+        'F2 hostile model id is the last option (left-arrow wraps to it)', JSON.stringify(values))
+
+      // Select the hostile route: save fails, leaving the raw staged draft.
+      ui.stdin.write('\x1b[D')
+      await waitFor(() => fixture.host.writes.length === 1, 'F2 hostile route reaches the write path', ui.screen)
+      await waitFor(() => ui.screen().includes('F2 simulated first save failure'),
+        'F2 failed save leaves the hostile route staged', ui.screen)
+      await waitFor(() => ui.lineOf('deepseek-official/Evil Model').length > 0,
+        'F2 list state renders the sanitized option label', ui.screen)
+      const listLine = ui.lineOf('deepseek-official/Evil Model')
+      assert(listLine.startsWith('│') && listLine.endsWith('│'),
+        'F2 list row stays within closed card borders', listLine)
+      assert(!ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
+        'F2 list state leaks no escape/SGR bytes', ui.screen)
+      assert(ui.screen().split('\n').filter(line => line.includes('Evil')).length === 1,
+        'F2 hostile model id stays on one list row', ui.screen)
+
+      // Drop the option from the catalog: the still-staged raw draft now takes
+      // the selectLabel fallback, which must be sanitized too.
+      officialModels.splice(officialModels.indexOf(evilModelId), 1)
+      fixture.fire('llm/models-updated')
+      await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+        ?.fields[0]?.options?.some(option => String(option.value).includes('Evil')) === false,
+      'F2 catalog refresh drops the hostile option', ui.screen)
+      await waitFor(() => ui.lineOf('deepseek-official/Evil Model').length > 0,
+        'F2 fallback selectLabel sanitizes the staged raw text', ui.screen)
+      const fallbackLine = ui.lineOf('deepseek-official/Evil Model')
+      assert(fallbackLine.startsWith('│') && fallbackLine.endsWith('│')
+        && !ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
+      'F2 fallback row is sanitized and border-closed', fallbackLine)
+
+      // Enter opens the editor with the raw draft internally; the editing row
+      // must strip ANSI/newline and keep the cursor visible on one line.
+      ui.stdin.write('\r')
+      await waitFor(() => ui.screen().includes('▌'), 'F2 Enter opens the hostile draft editor', ui.screen)
+      const editLine = ui.screen().split('\n').find(line => line.includes('▌')) ?? ''
+      assert(editLine.includes('deepseek-official/Evil Model▌'),
+        'F2 editing draft renders sanitized text with a visible cursor', editLine)
+      assert(editLine.startsWith('│') && editLine.endsWith('│'),
+        'F2 editing row stays single-line within closed borders', editLine)
+      assert(!ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
+        'F2 editing state leaks no escape/SGR bytes', ui.screen)
+      assert(ui.screen().split('\n').filter(line => line.includes('Evil')).length === 1,
+        'F2 editing draft does not split into extra rows', ui.screen)
+
+      // Confirming unchanged preserves the raw protocol id on write-back.
+      blockWrites = false
+      ui.stdin.write('\r')
+      await waitFor(() => fixture.host.writes.length === 2, 'F2 retry writes the selected hostile route', ui.screen)
+      await waitFor(() => {
+        const persistedModel = fixture.host.docs.get('auxiliary-model')?.value.model as { provider?: string; model?: string } | undefined
+        return persistedModel?.provider === 'deepseek-official' && persistedModel?.model === evilModelId
+      }, 'F2 raw protocol model id lands in persistence', ui.screen)
+      const write = fixture.host.writes[1]!
+      const modelWrite = write.ops[0]?.op === 'set' ? write.ops[0].value as { provider?: string; model?: string } : undefined
+      assert(write.ops[0]?.op === 'set' && write.ops[0]?.path.join('.') === 'model'
+        && modelWrite?.provider === 'deepseek-official' && modelWrite?.model === evilModelId,
+      'F2 write-back keeps the raw protocol model id', JSON.stringify(write.ops))
+      const persisted = fixture.host.docs.get('auxiliary-model')!.value.model as { provider?: string; model?: string }
+      assert(persisted.provider === 'deepseek-official' && persisted.model === evilModelId,
+        'F2 persisted route keeps the raw protocol model id', JSON.stringify(persisted))
+      await waitFor(() => ui.screen().includes('已保存 auxiliary-model'), 'F2 save success notice appears', ui.screen)
+      assert(!ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
+        'F2 post-save frame leaks no escape/SGR bytes', ui.screen)
+    } finally {
+      ui.unmount()
+    }
+  } finally {
+    const evilIndex = officialModels.indexOf(evilModelId)
+    if (evilIndex >= 0) officialModels.splice(evilIndex, 1)
+    delete (REASONING as Record<string, unknown>)[evilRouteKey]
     fixture.controller.dispose()
   }
 }

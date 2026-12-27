@@ -7,6 +7,7 @@ import { isMod, isPlainReturn } from '../utils/modifiers.js'
 import { truncateWidth } from '../sessions/format.js'
 import { stringWidth } from '../ink/stringWidth.js'
 import { POINTER, TICK, MULTIPLICATION_X } from '../terminal-utils/figures.js'
+import { capCells, cleanRenderText, flattenPasteInline } from '../channel/sanitize.js'
 import type { Theme } from '../theme.js'
 import { getLang, t, type I18nKey } from '../i18n.js'
 import { SettingsForm } from '../dsh-adapter/settingsEditor.js'
@@ -743,6 +744,12 @@ export function Settings({
   // Explicit terminal size (not flexGrow) — the same rule the full-screen
   // session views follow inside the alternate screen's fixed-height box.
   const { columns, rows } = useTerminalSize()
+  // Render-boundary hygiene for field rows: staged drafts and stored raw
+  // values stay untouched internally for parsing/writes, while every rendered
+  // value strips ANSI/OSC, flattens control bytes/newlines and caps cells.
+  const fieldDisplayCells = Math.max(8, columns - 10)
+  const safeLine = (text: string): string => capCells(flattenPasteInline(text), fieldDisplayCells)
+  const safeLabel = (text: string): string => cleanRenderText(text, fieldDisplayCells)
   // channel caches the host — a fresh object per call would re-fire the
   // host-keyed effects below on every render (an endless render loop).
   const host = channel.settingsHost()
@@ -1270,11 +1277,11 @@ export function Settings({
         value = configured ? t('settings-secret-set') : t('settings-secret-unset')
       }
     } else if (isEditing) {
-      value = `${editing?.draft ?? ''}▌`
+      value = `${safeLine(editing?.draft ?? '')}▌`
     } else if (state.text === '') {
       value = t('settings-field-empty')
     } else {
-      value = state.text
+      value = safeLine(state.text)
     }
 
     // Options-bearing values render as chips: use the option's localized
@@ -1286,10 +1293,11 @@ export function Settings({
     // the list still renders verbatim as before.
     const hasOptions = field.kind === 'select' || (field.options?.length ?? 0) > 0
     const selectedOption = field.options?.find(entry => entry.value === state.text)
+    const safeStateText = safeLine(state.text)
     const selectLabel = hasOptions && !isEditing
       ? selectedOption !== undefined
-        ? pick(selectedOption.label, selectedOption.descriptions)
-        : state.text !== '' ? state.text : undefined
+        ? safeLabel(pick(selectedOption.label, selectedOption.descriptions)) || (safeStateText !== '' ? safeStateText : undefined)
+        : state.text !== '' ? (safeStateText !== '' ? safeStateText : undefined) : undefined
       : undefined
 
     return (
@@ -1425,7 +1433,7 @@ export function Settings({
           <FieldRow
             label={t('settings-panels-advanced')}
             kind="text"
-            value={advEditing ? `${editing?.draft ?? ''}▌` : state.text === '' ? t('settings-field-empty') : state.text}
+            value={advEditing ? `${safeLine(editing?.draft ?? '')}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text)}
             selectLabel={undefined}
             focused={advFocused}
             editing={advEditing}
@@ -1524,7 +1532,7 @@ export function Settings({
           <FieldRow
             label={t('settings-fields-advanced')}
             kind="text"
-            value={advEditing ? `${editing?.draft ?? ''}▌` : state.text === '' ? t('settings-field-empty') : state.text}
+            value={advEditing ? `${safeLine(editing?.draft ?? '')}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text)}
             selectLabel={undefined}
             focused={advFocused}
             editing={advEditing}
