@@ -390,13 +390,14 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
       // a switch/dispose never resumes the old queue. keepInbox is only for
       // the user-cancel and normal turn-end paths.
       if (cause === 'user') {
-        const keptQueued = pending.size > 0
+        const keptQueued = !disposed && agent.status === 'running' && pending.size > 0
         agent.cancel({ kind: 'user' }, { keepInbox: true })
         // A plain user cancel keeps this session's queued follow-up/steer
         // messages, but 0.4 leaves them parked after the turn converges. Wake
-        // only when this session actually had queued work (the driver latches
-        // it behind an aborting turn and runs the queue in order); a cancelled
-        // pre-step prompt or an Esc dock that withdrew its own ids stays parked.
+        // only when a running turn was interrupted with queued work (the
+        // driver latches it and runs the queue in order); idle/maintenance
+        // phases, a cancelled pre-step prompt and an Esc dock that withdrew
+        // its own ids all stay parked.
         if (keptQueued) wakeQueuedInbox(agent)
       } else {
         dropOwn(() => agent.cancel({ kind: 'user' }))

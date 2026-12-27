@@ -980,9 +980,10 @@ const GROUPS = {
 // 未知）与回执在途时的门控。UI 键位在 verify-queue.mjs。
     ["verify-docked-queue", ['node', 'scripts/verify-docked-queue.mjs']],
 // Agent.wake() 与停机 dock（PR 5 / #2314）：真实 0.4.0 AgentLoop 下验证
-// cancel keepInbox 停放语义、外部取消/普通用户取消后空闲唤醒保留队列、真实
-// PromptInput+Channel 的 Esc 停机停靠不自动重放且空输入 ⏎ 交付恰好一次，
-// 以及旧宿主无 wake() 时形状探测保持惰性。
+// 外部 keepInbox 取消保持停放、普通用户取消有排队时经上游锁存有序续跑、
+// preStep/LLM 错误负例与停机 dock（真实 PromptInput+Channel 的 Esc 停机
+// 停靠不自动重放且空输入 ⏎ 交付恰好一次），以及旧宿主无 wake() 时形状探测
+// 保持惰性。
     ["verify-agent-wake", ['node', '--import', 'tsx/esm', 'scripts/verify-agent-wake.ts']],
 // 回合运行中的命令影响度真源表（issue #1072）：门禁提示与 `/` 浮窗灰区分区
 // 读同一张表——表里的命令名必须是真命令、提示 key 必须在字典里、会打断

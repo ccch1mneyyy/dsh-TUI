@@ -2,7 +2,7 @@ import type { DshBindingCapture, DshChannelBinding } from './binding.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
-import { clearResumeTarget, forgetSession, readResumeTarget, touchSession, writeResumeTarget } from '../../sessionHistory.js'
+import { clearResumeTarget, forgetAgentViewSession, forgetSession, readResumeTarget, touchSession, writeResumeTarget } from '../../sessionHistory.js'
 import { occupancyOf, readSessionOwners } from '../../sessionMounts.js'
 import { t } from '../../i18n.js'
 import { appendSessionTitle, deleteSessionLog, userTitleData } from '../compat/index.js'
@@ -177,6 +177,9 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     if (resumeTarget !== undefined && deleted.has(resumeTarget)) clearResumeTarget()
     for (const id of fresh) {
       forgetSession(id)
+      // The disk ledger is global and idempotent; only the live Channel's
+      // in-memory folds/notify callback depends on owner lifetime.
+      forgetAgentViewSession(id)
       if (deps.owner.current()) deps.forgetAgentView(id)
     }
   }
