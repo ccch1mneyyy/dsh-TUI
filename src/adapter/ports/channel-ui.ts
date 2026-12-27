@@ -3,7 +3,7 @@ import type { ChatRow, AgentStatus, TokenUsage, TurnUsageSummary, TurnOutcome, S
 import type { SpinnerMode, ToolBackground, ScrollGutterMode, PageMarginSetting, StatusBarConfig, SessionModeSpec, SplashFontSetting, JobGroupFoldMode, BrandSetting } from './channel-display.js'
 import type { LocalCommand, CommandCompletion, BalanceResult, FileCandidate, RecapOutcome } from './channel-catalog.js'
 import type { AgentCapabilities } from './channel-capabilities.js'
-import type { TuiRewindMode, SessionTreeData, SessionSummary, PreviewEntry, ForeignSource, ForeignSessionRow, ForeignImportOutcome } from './channel-session.js'
+import type { TuiRewindMode, SessionTreeData, SessionSummary, PreviewEntry, ForeignSource, ForeignSessionRow, ForeignImportOutcome, SessionContentHit, SessionContentSearchQuery, SessionContentSearchResult } from './channel-session.js'
 import type { TuiWorkspaceTarget, TuiWorkspaceCommand, TuiWorkspaceCommandResult, TuiWorkspaceEntry } from './channel-workspace.js'
 import type { ProviderSetupHost, OAuthProviderStatus, OAuthSetupHost, SettingsHost, TuiSettingsSection } from './channel-settings.js'
 
@@ -771,6 +771,21 @@ export interface ChannelUi {
   /** Last successful source-scoped listing for first paint; never authoritative. */
   cachedSessions(): readonly SessionSummary[] | undefined
   listSessions(onEnriched?: (summary: SessionSummary) => void, onPartial?: (rows: readonly SessionSummary[]) => void): Promise<readonly SessionSummary[]>
+  /**
+   * True when the bound backend can search stored session content beyond
+   * metadata (`searchSessions`). Absent on legacy DSH hosts and non-DSH
+   * backends; the session manager then keeps its local metadata filter only.
+   */
+  readonly sessionContentSearchAvailable?: boolean
+  /**
+   * Search the stored content of sessions under the given workspace
+   * directories, streaming sanitized hits through `onBatch`. `workspacePaths`
+   * is required and must be non-empty: the port has no global scope. The
+   * resolved result reports coverage (`progress`), whether more hits exist
+   * (`hasMore`), and localized failure text (`error`); repeat the same query
+   * with `continuation: true` only while `progress.state === 'indexing'`.
+   */
+  searchSessions?(query: SessionContentSearchQuery, onBatch: (hits: readonly SessionContentHit[]) => void, signal?: AbortSignal): Promise<SessionContentSearchResult>
   /** Other coding agents on this machine that have conversations (a cheap
    *  presence probe; nothing is read or remembered). */
   listForeignSources(): Promise<readonly ForeignSource[]>

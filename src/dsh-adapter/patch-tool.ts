@@ -28,7 +28,7 @@
  * @module
  */
 import type { ToolCallView, ToolResultView } from './channel/types.js'
-import { capCells, flattenPasteInline } from './sanitize.js'
+import { capCells, flattenPasteInline, stripBidiAndInvisibleMarks } from './sanitize.js'
 
 /** The model-facing tool id. */
 export const APPLY_PATCH_TOOL = 'apply_patch'
@@ -59,9 +59,6 @@ const UPSTREAM_TITLE = 'Apply patch'
 const UPSTREAM_STOPPED = 'Apply patch (stopped)'
 const UPSTREAM_CALL = /^Apply patch \(\d+ files?\)$/u
 
-/** Bidi overrides/isolates and invisible separators that could spoof a path. */
-const BIDI_AND_INVISIBLE = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/gu
-
 /** Display-cell cap per path segment in the one-line card header. */
 const PATH_DISPLAY_MAX_CELLS = 200
 
@@ -89,10 +86,7 @@ function patchInput(rawArgs: string): string | undefined {
  * then bound its width in terminal cells.
  */
 function displayPathOf(raw: string): string {
-  // Strip ST- or BEL-terminated OSC sequences non-greedily before handing off
-  // to flattenPasteInline (whose OSC regex stops only at BEL).
-  const withoutOsc = raw.replace(/\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)/gu, '')
-  const plain = flattenPasteInline(withoutOsc).replace(BIDI_AND_INVISIBLE, '')
+  const plain = stripBidiAndInvisibleMarks(flattenPasteInline(raw))
   const capped = capCells(plain, PATH_DISPLAY_MAX_CELLS)
   return capped === plain ? plain : `${capCells(plain, PATH_DISPLAY_MAX_CELLS - 1)}…`
 }

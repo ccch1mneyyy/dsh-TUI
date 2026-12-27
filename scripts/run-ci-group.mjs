@@ -754,6 +754,10 @@ const GROUPS = {
 // 会话可见但不可进入（点击绝不落到 channel.resumeTo，否则两个进程会交错写
 // 同一份 append-only 会话日志）。
     ["verify-session-supervisor", ['node', '--import', 'tsx/esm', 'scripts/verify-session-supervisor.tsx']],
+// 工作区内会话全文搜索（PR 2 / #2311）：sanitize 与宽字符/emoji 高亮裁剪、
+// 适配器固定 workspace scope（绝不 global）与错误/取消、真实 SessionSupervisor
+// 的防抖/批次合并/仅正文命中的补充行（可见性与占用过滤）/竞态取消/降级/60 列渲染。
+    ["verify-session-search", ['node', '--import', 'tsx/esm', 'scripts/verify-session-search.tsx']],
 // 输入历史草稿回归（issue #287）：首次 ↑ 保存未提交草稿，遍历历史后
 // ↓ 回到末尾必须恢复原文，重复越界不能把草稿清空。
     ["verify-prompt-history-draft", ['node', 'scripts/verify-prompt-history-draft.mjs']],

@@ -18,13 +18,22 @@
 import { stringWidth } from '../ink/stringWidth.js'
 import { getGraphemeSegmenter } from '../utils/intl.js'
 
+/**
+ * Complete ANSI OSC and CSI control sequences. The OSC branch stops at BEL or
+ * ST (`ESC \`) and excludes ESC from its body so an ST-terminated OSC (such as
+ * OSC 8) cannot greedily swallow visible text up to a later BEL.
+ */
+const ANSI_SEQUENCE_RE = /\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u001B\[[0-?]*[ -/]*[@-~]/gu
+
+function stripAnsiSequences(value: string): string {
+  return value.replace(ANSI_SEQUENCE_RE, '')
+}
+
 /** Sanitize an already-string value for the render path. */
 export function cleanRenderText(value: string, maxCells: number): string {
   // Remove complete ANSI control sequences before stripping control bytes.
   // Otherwise an SGR such as ESC[31m becomes the visible garbage "[31m".
-  const withoutAnsi = value
-    .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/gu, '')
-    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/gu, '')
+  const withoutAnsi = stripAnsiSequences(value)
   // eslint-disable-next-line no-control-regex -- deliberate: sanitize untrusted render-path text
   const flat = withoutAnsi.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').replace(/\s+/g, ' ').trim()
   if (stringWidth(flat) <= maxCells) return flat
@@ -118,14 +127,11 @@ export function flattenInline(value: string): string {
  * ANSI/OSC sequences first (paste content is user-controlled bytes — a
  * smuggled ESC[… would otherwise break out of the render path), then flatten
  * every remaining C0/C1 control char to a space. Unlike {@link flattenInline},
- * this never leaves `[31m`-style residue behind; the two regexes mirror
- * {@link cleanRenderText}'s strip, and the final pass covers the rest.
+ * this never leaves `[31m`-style residue behind; the shared sequence strip
+ * mirrors {@link cleanRenderText}, and the final pass covers the rest.
  */
 export function flattenPasteInline(value: string): string {
-  const withoutAnsi = value
-    .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/gu, '')
-    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/gu, '')
-  return flattenInline(withoutAnsi)
+  return flattenInline(stripAnsiSequences(value))
 }
 
 /** Bidi overrides/isolates and invisible separators: invisible, and a single
@@ -133,11 +139,24 @@ export function flattenPasteInline(value: string): string {
  *  direction of the text that follows it. Footer fields sit immediately
  *  beside those provenance tags, so they strip this class first.
  *
+ *  Includes ALM (U+061C), MVS (U+180E), SHY (U+00AD), deprecated format
+ *  controls (U+206A–U+206F), and Unicode tag characters (U+E0000–U+E007F).
+ *
  *  The joiners U+200C (ZWNJ) and U+200D (ZWJ) are deliberately NOT in it:
  *  they are orthographic (Persian, Indic) and compose emoji sequences, so
  *  stripping them would rewrite the plugin's text and inflate its cell
  *  width (a ZWJ family emoji measures 2 cells, 6 without the joiners). */
-const BIDI_AND_INVISIBLE_MARKS = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/gu
+const BIDI_AND_INVISIBLE_MARKS = /[\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\u{E0000}-\u{E007F}]/gu
+
+/**
+ * Remove bidi overrides/isolates and invisible formatting characters (the
+ * shared class documented above) while leaving ordinary spaces untouched.
+ * @param value - String to clean.
+ * @returns The string without invisible marks.
+ */
+export function stripBidiAndInvisibleMarks(value: string): string {
+  return value.replace(BIDI_AND_INVISIBLE_MARKS, '')
+}
 
 /**
  * Footer-field ingress: the common render cleanup PLUS bidi controls and
@@ -148,10 +167,132 @@ const BIDI_AND_INVISIBLE_MARKS = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\
  */
 export function cleanStatusFieldText(value: unknown, maxCells: number): string {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return ''
-  return cleanRenderText(String(value).replace(BIDI_AND_INVISIBLE_MARKS, ''), maxCells)
+  return cleanRenderText(stripBidiAndInvisibleMarks(String(value)), maxCells)
 }
 
 /** Toast-bound plugin text (veto reasons, handled notices, rewind summaries)
  *  and single-line transcript notices are render-path data too: same
  *  sanitization, toast-width cap. */
 export const NOTICE_CELLS = 200
+
+/** One highlight interval over a sanitized snippet. */
+export interface SanitizedSnippetHighlight {
+  readonly start: number
+  readonly end: number
+}
+
+/** Terminal-safe single-line snippet with highlight offsets remapped onto it. */
+export interface SanitizedSnippet {
+  readonly text: string
+  readonly highlights: readonly SanitizedSnippetHighlight[]
+}
+
+/**
+ * Complete ANSI OSC / CSI sequences and invisible bidi controls that a search
+ * snippet must never paint: they are removed (not replaced by spaces) so a
+ * highlight spanning one keeps pointing at the visible text beside it.
+ */
+const SNIPPET_REMOVED_RE = new RegExp(`${ANSI_SEQUENCE_RE.source}|${BIDI_AND_INVISIBLE_MARKS.source}`, 'gu')
+// eslint-disable-next-line no-control-regex -- deliberate: sanitize untrusted render-path text
+const SNIPPET_SPACE_RE = /[\s\x00-\x1f\x7f-\x9f]/u
+
+/**
+ * Sanitize an untrusted search snippet for single-line terminal rendering and
+ * remap its highlight ranges onto the sanitized output.
+ *
+ * Mirrors {@link cleanRenderText}: complete ANSI/OSC sequences are stripped,
+ * C0/C1 controls and any whitespace collapse to single spaces, leading and
+ * trailing spaces are trimmed, and bidi/invisible controls are removed. The
+ * returned intervals are non-overlapping ascending UTF-16 offsets into the
+ * returned text, so a renderer can colour the matched span without ever
+ * slicing the raw log text. Ranges that lose all visible text drop out.
+ *
+ * @param raw - Untrusted snippet from a session search provider.
+ * @param highlights - Provider highlight ranges over `raw`.
+ * @returns Sanitized single-line text plus remapped highlight ranges.
+ */
+export function sanitizeHighlightedSnippet(
+  raw: string,
+  highlights: readonly { readonly start: number; readonly end: number }[],
+): SanitizedSnippet {
+  const source = typeof raw === 'string' ? raw : ''
+  const skipRanges: { readonly start: number; readonly end: number }[] = []
+  for (const match of source.matchAll(SNIPPET_REMOVED_RE)) {
+    const start = match.index
+    if (start === undefined || match[0].length === 0) continue
+    skipRanges.push({ start, end: start + match[0].length })
+  }
+
+  // boundary[i] is the UTF-16 offset in the sanitized output that raw offset
+  // `i` maps to. Boundaries inside a removed sequence collapse to one spot;
+  // a surrogate pair is copied whole and both of its boundaries land after it,
+  // so a raw interval can never split a scalar value or grapheme boundary.
+  const boundary = new Array<number>(source.length + 1)
+  boundary[0] = 0
+  let out = ''
+  let i = 0
+  let skipIndex = 0
+  while (i < source.length) {
+    const skip = skipRanges[skipIndex]
+    if (skip !== undefined && skip.start === i) {
+      for (let at = i; at < skip.end; at++) boundary[at] = out.length
+      boundary[skip.end] = out.length
+      i = skip.end
+      skipIndex += 1
+      continue
+    }
+    if (skip !== undefined && skip.end <= i) {
+      skipIndex += 1
+      continue
+    }
+    const unit = source.charCodeAt(i)
+    let step = 1
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < source.length) {
+      const next = source.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) step = 2
+    }
+    const chunk = source.slice(i, i + step)
+    boundary[i] = out.length
+    if (SNIPPET_SPACE_RE.test(chunk)) {
+      if (out.length > 0 && out.charCodeAt(out.length - 1) !== 0x20) out += ' '
+    } else {
+      out += chunk
+    }
+    for (let at = i; at < i + step; at++) boundary[at + 1] = out.length
+    i += step
+  }
+
+  const trimmed = out.trim()
+  const maxOffset = trimmed.length
+  const mapped = (offset: number | undefined): number => {
+    if (offset === undefined) return 0
+    if (offset <= 0) return 0
+    if (offset >= maxOffset) return maxOffset
+    return offset
+  }
+
+  const ranges: SanitizedSnippetHighlight[] = []
+  for (const highlight of highlights ?? []) {
+    if (highlight === null || typeof highlight !== 'object') continue
+    const rawStart = Number(highlight.start)
+    const rawEnd = Number(highlight.end)
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue
+    const startUnit = Math.max(0, Math.min(source.length, Math.trunc(rawStart)))
+    const endUnit = Math.max(startUnit, Math.min(source.length, Math.trunc(rawEnd)))
+    if (endUnit <= startUnit) continue
+    const start = mapped(boundary[startUnit])
+    const end = mapped(boundary[endUnit])
+    if (end > start && trimmed.slice(start, end).trim() !== '') ranges.push({ start, end })
+  }
+  ranges.sort((left, right) => left.start - right.start || left.end - right.end)
+  const merged: SanitizedSnippetHighlight[] = []
+  for (const range of ranges) {
+    const last = merged[merged.length - 1]
+    if (last !== undefined && range.start <= last.end) {
+      if (range.end > last.end) merged[merged.length - 1] = { start: last.start, end: range.end }
+    } else {
+      merged.push(range)
+    }
+  }
+  return { text: trimmed, highlights: merged }
+}

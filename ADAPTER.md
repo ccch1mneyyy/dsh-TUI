@@ -392,9 +392,53 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 - **迁移检查点前言**：`migrate/sessionize.ts` 的 `CHECKPOINT_PREAMBLE` 跟随 0.4.0
   `dsh-compaction-basic` 的 `frameSummary` 更新（标签与三段结构不变；`verify-migrate`
   继续与已装引擎源码逐字比对，兼容 0.3.0 的内联模板形态）。
+- **工作区内会话全文搜索（#2311）**：`dsh-base` 的 `session-search-sqlite` 提供可选的
+  `ctx.sessionSearch`（0.4.0+）。`channel/session-search.ts` 按形状探测
+  `ctx.get('sessionSearch')` 并校验 `capabilities().enabled === true`，不新增
+  `@deepseek-ai/*` 依赖；仅 DSH 会话在能力启用时于 `ChannelUi` 暴露
+  `sessionContentSearchAvailable` / `searchSessions`，旧 DSH 宿主与 Claude/Codex/ACP
+  保持 `undefined`。可选方法在 `createChannelUi` 中是动态可枚举 getter：占位会话挂载
+  `mountChannelUi` 时返回 `undefined`，采纳真实 DSH 会话后同一已挂载 UI/facade 视图立即
+  可见，不缓存方法存在性。请求 scope 恒为 `{ kind: 'workspace', paths }`（空路径直接返回
+  空结果，绝不回退 global），固定检索六个语义字段，显式传 `limit: min(20, maxLimit)`
+  与 `preferContentExcerpt: true`（与官方 Web 初窗一致，标题+正文命中优先展示正文摘录）；
+  `matches` 批次流式回调、`done` 结束并暴露 `progress.state`：`failed` 转为受控本地化
+  错误，`indexing` 由界面按 Web 的 2s 起步、翻倍至 30s 上限的退避自动续查，带
+  `continuation: true`；**最多 5 次重试是 TUI 自加的有界预算**（官方 Web 只按
+  `indexing` 状态持续续查、无 5 次上限），`settled`/无 `progress`/`complete`/错误均不
+  重试。预算耗尽后停止轮询、保留已合并命中，并把阶段切为 `incomplete`，筛选栏提示
+  「索引未完成，改词刷新」/`Indexing incomplete — refine to refresh`（不再显示会持续
+  存在的「索引中…」）；改词、切工作区或 Esc 重新查询并清除该状态。结果按 `sessionId`
+  去重合并，`hasMore` 在筛选栏旁提示缩小查询。DSH 的
+  `origin: 'subagent'` 在 provider 侧用 `origins: [null, 'rewind', 'side']` 排除，本地
+  隐藏的归档/空/子代理/当前分叉祖先 id 与 `workspaceRegistry.archivedSessionIds` 合并为
+  `excludeSessionIds` 下推，避免占用可见配额（列表尚未加载或刷新失败时未知的隐藏 id
+  无法提前排除，仍可能占用配额，本地可见性过滤不变）。`SESSION_SEARCH_ABORTED` 与
+  `owner.signal`/调用方 signal 联动取消，`SESSION_SEARCH_DISABLED` /
+  `SESSION_SEARCH_INDEX_FAILED` 等转为受控 `error` 文本。
+  `snippet`/`highlights` 经 `channel/sanitize.ts` 的 `sanitizeHighlightedSnippet` 净化并
+  重映射偏移（共享非贪婪 ANSI/OSC 与扩展 bidi/不可见字符集，控制字符高亮折叠后丢弃）；
+  会话管理界面只对已登记工作区做 150ms 防抖搜索，保留本地元数据筛选的即时响应，仅正文
+  命中的补充行只从 `visibleWorkspaceSessions` 过滤后的当前工作区列表取，保持子代理/
+  分叉祖先隐藏与跨进程占用限制；行副行渲染本地化字段标签与按 `stringWidth` 围绕首个
+  高亮居中裁剪的片段。
+  **路径归一化（Q1）**：上游 workspace 路径经 `realpathNormalize`（`fs.realpath`）规范化
+  存储，而 session header 的 `cwd` 只校验绝对路径并原样保存，provider 的 workspace scope
+  按 `s.cwd IN (...)` 精确匹配；因此界面在传入规范主目录 `entry.path` 的同时，会把本地
+  等价于该工作区的会话原始 `cwd` 拼写加入 `workspacePaths`，不扩大工作区范围。搜索
+  路径桥使用独立的平台感知判定 `sameContentSearchWorkspacePath`（不沿用 ledger 历史
+  `samePath` 在 POSIX 也把 `\` 当分隔符的行为）：**POSIX 只归一尾斜杠**，反斜杠是普通
+  文件名字符，不会把 `/repo\proj` 当作 `/repo/proj`；**win32 归一 `/` 与 `\` 分隔符、
+  大小写不敏感并归一尾斜杠**（含 UNC 与混合分隔符）；根路径/空串有显式边界，platform
+  可注入以便测试而不篡改 `process.platform`。`hiddenContentSearchSessionIds` 使用同一
+  判定保持隐藏 id 下推与 scope 口径一致。冷启动时若 registry 先返回而 listing 后到，
+  界面用 `contentSearchWorkspacePaths` 派生的稳定路径集合键（canonical 首项 + 排序后的
+  变体拼写）驱动搜索 effect：集合扩大/变化时补发一次搜索，集合未变不重启（registry
+  刷新导致 entry 对象重建也不算变化）。provider 在 abort 后不抛错、不产 `done` 直接
+  结束时按取消返回，不报通用失败。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
-  压缩阈值、PTC `scoped-repl`、`ctx.sessionSearch`、`dsh-auxiliary-model` 等宿主能力由
-  后续 PR 接入；`dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与
+  压缩阈值、PTC `scoped-repl`、`dsh-auxiliary-model` 等宿主能力由后续 PR 接入；
+  `dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与
   `vendor/sqlite-island` 的 `0.1.1-rc.2` 选择器互不冲突。
 
 ## 0.3.0-rc.5

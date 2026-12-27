@@ -25,8 +25,9 @@ import type { SessionSummary } from '../../dsh-adapter/sessions/index.js'
 import type { TuiWorkspaceEntry, TuiWorkspaceTarget } from '../../workspaces.js'
 import type { ChannelUi as Channel } from '../../adapter/channel/ui-policy.js'
 import type { ResumeResult } from '../../adapter/ports/channel-view.js'
+import type { SessionContentHit, SessionContentSearchMatch, SessionContentSearchResult } from '../../adapter/ports/channel-session.js'
 import { resumeFailureText } from '../../sessions/resumeFailure.js'
-import { RAIL_CHROME_ROWS, WORKSPACE_ROW_LINES, RAIL_MIN_TOTAL_COLUMNS, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX, SESSION_ROW_LINES, SESSION_PANE_CHROME_ROWS, noticeLines, menuActionsFor, SupervisorLiveState, RailEntry, UNREGISTERED_RAIL_ID, message, samePath, sessionMatchesQuery } from './model.js'
+import { RAIL_CHROME_ROWS, WORKSPACE_ROW_LINES, RAIL_MIN_TOTAL_COLUMNS, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX, SESSION_ROW_LINES, SESSION_PANE_CHROME_ROWS, CONTENT_SEARCH_DEBOUNCE_MS, contentSearchShouldRetry, contentSearchRetryDelay, contentSearchWorkspacePaths, hiddenContentSearchSessionIds, noticeLines, menuActionsFor, SupervisorLiveState, SupervisorSessionRow, RailEntry, UNREGISTERED_RAIL_ID, message, samePath, sessionMatchesQuery } from './model.js'
 
 /**
  * The last successful listing, per channel, carried across mounts of this
@@ -61,6 +62,29 @@ interface ListingSnapshotSlot {
 
 const listingSnapshots = new WeakMap<Channel, ListingSnapshotSlot>()
 
+type ContentSearchPhase = 'searching' | 'indexing' | 'incomplete' | 'ready' | 'error'
+
+/**
+ * One active content-search state. `key` binds the hits to the exact workspace
+ * entry and trimmed query that produced them: a render after typing or
+ * switching workspace immediately stops trusting an older key, even before
+ * the effect aborts its in-flight request.
+ */
+interface ContentSearchState {
+  readonly key: string
+  readonly hits: ReadonlyMap<string, SessionContentSearchMatch>
+  readonly phase: ContentSearchPhase
+  readonly hasMore: boolean
+  readonly error?: string
+}
+
+const EMPTY_CONTENT_MATCHES: ReadonlyMap<string, SessionContentSearchMatch> = new Map()
+
+/** Identity of one workspace-scoped content query. */
+function contentSearchKey(entry: RailEntry, query: string): string {
+  return JSON.stringify([entry.id, entry.path, query])
+}
+
 /**
  * The snapshot slot for one channel, created on first use.
  * @param channel - The screen's channel, which owns the rows.
@@ -90,6 +114,8 @@ export interface SessionSupervisorInput {
   liveStateOf(sessionId: string): SupervisorLiveState | undefined
   readonly columns: number
   readonly rows: number
+  /** False while a foreign source tab owns the screen; its query is not a DSH workspace query. */
+  readonly contentSearchEnabled?: boolean
 }
 
 /**
@@ -98,7 +124,7 @@ export interface SessionSupervisorInput {
  * @returns Every value the screen renders from, plus the action callbacks.
  */
 export function useSessionSupervisor(input: SessionSupervisorInput) {
-  const { channel, home, onOpenSession, onNewSession, onStopSession, liveStateOf, columns, rows } = input
+  const { channel, home, onOpenSession, onNewSession, onStopSession, liveStateOf, columns, rows, contentSearchEnabled = true } = input
   /**
    * The bound backend: the screen lists ITS sessions. A DSH
    * channel (or a partial headless one without a snapshot) keeps today's
@@ -134,6 +160,10 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
   /** Live status and occupancy are re-read on their own clock, not the listing's. */
   const [pulse, setPulse] = useState(0)
   const [query, setQuery] = useState('')
+  const [contentSearch, setContentSearch] = useState<ContentSearchState | undefined>(undefined)
+  const contentSearchGenerationRef = useRef(0)
+  const contentSearchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const contentSearchAbortRef = useRef<AbortController | undefined>(undefined)
 
   /**
    * Cross-process occupancy, re-read on the SAME tick as the live state.
@@ -264,16 +294,211 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     return railEntries.find(entry => samePath(entry.path, channel.cwd)) ?? railEntries[0]
   }, [railEntries, selectedPath, selectedUnregisteredId, channel.cwd])
 
+  const trimmedQuery = query.trim()
+  // Content search stays opt-in per channel and workspace: only a registered
+  // workspace row may search its own history, never the synthetic unregistered
+  // group (and never a global scope).
+  const contentSearchAvailable = contentSearchEnabled
+    && channel.sessionContentSearchAvailable === true
+    && typeof channel.searchSessions === 'function'
+  const contentSearchEntry = contentSearchAvailable
+    && selected !== undefined
+    && selected.from === 'registry'
+    && selected.path !== UNREGISTERED_RAIL_ID
+    && trimmedQuery.length > 0
+    ? selected
+    : undefined
+  // Registry reloads recreate entry objects; key the effect by stable
+  // id/path (plus the path-set key below) so only real scope changes restart.
+  const contentSearchEntryPath = contentSearchEntry?.path
+  const contentSearchEntryId = contentSearchEntry?.id
+  const activeContentSearchKey = contentSearchEntry === undefined
+    ? undefined
+    : contentSearchKey(contentSearchEntry, trimmedQuery)
+  const activeContentSearch = activeContentSearchKey !== undefined
+    && contentSearch !== undefined
+    && contentSearch.key === activeContentSearchKey
+    ? contentSearch
+    : undefined
+  const activeContentMatches = activeContentSearch?.hits ?? EMPTY_CONTENT_MATCHES
+  // Scope spellings and locally hidden ids are refreshed on every render and
+  // read by each attempt. Hidden ids change without restarting the query; the
+  // path set is part of the effect key below so a late listing that adds a
+  // variant cwd spelling re-runs the active search with the expanded scope.
+  const contentSearchPaths = contentSearchEntry === undefined
+    ? []
+    : contentSearchWorkspacePaths(contentSearchEntry, sessions)
+  const [canonicalSearchPath, ...variantSearchPaths] = contentSearchPaths
+  const contentSearchPathsKey = canonicalSearchPath === undefined
+    ? ''
+    : JSON.stringify([canonicalSearchPath, ...variantSearchPaths.sort()])
+  const contentSearchPathsRef = useRef<readonly string[]>([])
+  const contentSearchExcludedIdsRef = useRef<readonly string[]>([])
+  contentSearchPathsRef.current = contentSearchPaths
+  contentSearchExcludedIdsRef.current = contentSearchEntry === undefined
+    ? []
+    : hiddenContentSearchSessionIds(sessions, channel.agentId, contentSearchEntry.path)
+
+  /**
+   * Debounced workspace-scoped content search. Local metadata filtering is
+   * synchronous and never waits on this effect; the effect only layers
+   * streamed matches on top. Every query/workspace/channel change — and any
+   * expansion/change of the workspace's effective path set, such as a late
+   * listing bringing a trailing-slash cwd spelling — cancels the pending
+   * debounce/retry and aborts the previous request; a late batch or result
+   * from an older generation is dropped before it can touch the new state.
+   * Incomplete-index retries are bounded and follow only a provider's
+   * `indexing` progress state (2s doubling to 30s, matching the Web client).
+   */
+  React.useEffect(() => {
+    contentSearchGenerationRef.current += 1
+    const generation = contentSearchGenerationRef.current
+    if (contentSearchTimerRef.current !== undefined) {
+      clearTimeout(contentSearchTimerRef.current)
+      contentSearchTimerRef.current = undefined
+    }
+    contentSearchAbortRef.current?.abort()
+    contentSearchAbortRef.current = undefined
+    if (contentSearchEntryPath === undefined || activeContentSearchKey === undefined) {
+      setContentSearch(current => (current === undefined ? current : undefined))
+      return
+    }
+    const searchSessions = channel.searchSessions
+    if (typeof searchSessions !== 'function') {
+      setContentSearch(current => (current === undefined ? current : undefined))
+      return
+    }
+    const entryPath = contentSearchEntryPath
+    const key = activeContentSearchKey
+    const queryText = trimmedQuery
+    const controller = new AbortController()
+    contentSearchAbortRef.current = controller
+    setContentSearch({ key, hits: new Map(), phase: 'searching', hasMore: false })
+    let retries = 0
+
+    const mergeBatch = (batch: readonly SessionContentHit[]): void => {
+      if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
+      setContentSearch((current) => {
+        if (current === undefined || current.key !== key) return current
+        let hits: Map<string, SessionContentSearchMatch> | undefined
+        for (const hit of batch) {
+          if (typeof hit.sessionId !== 'string' || hit.sessionId === '') continue
+          if (hits?.has(hit.sessionId) === true || current.hits.has(hit.sessionId)) continue
+          hits ??= new Map(current.hits)
+          hits.set(hit.sessionId, hit.match)
+        }
+        return hits === undefined ? current : { ...current, hits }
+      })
+    }
+
+    const run = (continuation: boolean): void => {
+      if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
+      let request: Promise<SessionContentSearchResult>
+      const workspacePaths = contentSearchPathsRef.current.length > 0 ? contentSearchPathsRef.current : [entryPath]
+      const excluded = contentSearchExcludedIdsRef.current
+      try {
+        request = searchSessions.call(
+          channel,
+          {
+            query: queryText,
+            workspacePaths,
+            ...(continuation ? { continuation: true } : {}),
+            ...(excluded.length === 0 ? {} : { excludeSessionIds: excluded }),
+          },
+          mergeBatch,
+          controller.signal,
+        )
+      } catch (error) {
+        request = Promise.resolve({ complete: false, hasMore: false, error: message(error) })
+      }
+      void request.then((result) => {
+        if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
+        if (result.error !== undefined) {
+          setContentSearch((current) => {
+            if (current === undefined || current.key !== key) return current
+            return {
+              ...current,
+              phase: 'error',
+              error: result.error,
+              hasMore: current.hasMore || result.hasMore,
+            }
+          })
+          return
+        }
+        const retryable = contentSearchShouldRetry(result)
+        const delay = retryable ? contentSearchRetryDelay(retries) : undefined
+        setContentSearch((current) => {
+          if (current === undefined || current.key !== key) return current
+          return {
+            ...current,
+            // Retry budget spent: keep the merged hits and show an explicit
+            // incomplete state instead of a forever-spinning Indexing indicator.
+            phase: !retryable ? 'ready' : delay === undefined ? 'incomplete' : 'indexing',
+            hasMore: result.complete === true ? result.hasMore : current.hasMore || result.hasMore,
+            error: undefined,
+          }
+        })
+        if (delay === undefined) return
+        retries += 1
+        contentSearchTimerRef.current = setTimeout(() => {
+          contentSearchTimerRef.current = undefined
+          run(true)
+        }, delay)
+      }, (error: unknown) => {
+        if (contentSearchGenerationRef.current !== generation || controller.signal.aborted) return
+        setContentSearch((current) => {
+          if (current === undefined || current.key !== key) return current
+          return { ...current, phase: 'error', error: message(error) }
+        })
+      })
+    }
+
+    contentSearchTimerRef.current = setTimeout(() => {
+      contentSearchTimerRef.current = undefined
+      run(false)
+    }, CONTENT_SEARCH_DEBOUNCE_MS)
+
+    return () => {
+      if (contentSearchTimerRef.current !== undefined) {
+        clearTimeout(contentSearchTimerRef.current)
+        contentSearchTimerRef.current = undefined
+      }
+      controller.abort()
+      if (contentSearchAbortRef.current === controller) contentSearchAbortRef.current = undefined
+    }
+  }, [
+    channel,
+    contentSearchEntryId,
+    contentSearchEntryPath,
+    activeContentSearchKey,
+    trimmedQuery,
+    contentSearchAvailable,
+    contentSearchPathsKey,
+  ])
+
+  /** Cancel a pending/in-flight content search immediately (Esc clearing the filter). */
+  const cancelContentSearch = useCallback((): void => {
+    contentSearchGenerationRef.current += 1
+    if (contentSearchTimerRef.current !== undefined) {
+      clearTimeout(contentSearchTimerRef.current)
+      contentSearchTimerRef.current = undefined
+    }
+    contentSearchAbortRef.current?.abort()
+    contentSearchAbortRef.current = undefined
+    setContentSearch(undefined)
+  }, [])
+
   // Recency chooses the default even when an older live row sorts above it.
   const mostRecentIn = useCallback((path: string): string | undefined => {
     const needle = query.trim().toLowerCase()
+    const matches = selected !== undefined && samePath(selected.path, path) ? activeContentMatches : EMPTY_CONTENT_MATCHES
     let recent: SessionSummary | undefined
     for (const session of groupedEntries.get(path) ?? []) {
-      if (sessionMatchesQuery(session, needle)
+      if ((sessionMatchesQuery(session, needle) || matches.has(session.id))
         && (recent === undefined || session.updatedAt > recent.updatedAt)) recent = session
     }
     return recent?.id
-  }, [groupedEntries, query])
+  }, [groupedEntries, query, selected, activeContentMatches])
   const recentSessionId = useMemo(() => selected === undefined ? undefined : mostRecentIn(selected.path), [selected?.path, mostRecentIn])
   /**
    * The session column's cursor, as ONE fact.
@@ -498,19 +723,22 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
    * recency: what this terminal is currently running is what the user is
    * most likely switching between.
    */
-  const visibleSessions = useMemo(() => {
+  const visibleSessions = useMemo<readonly SupervisorSessionRow[]>(() => {
     if (selected === undefined) return []
     const needle = query.trim().toLowerCase()
     void pulse
-    return (groupedEntries.get(selected.path) ?? [])
-      .filter(session => sessionMatchesQuery(session, needle))
-      .slice()
-      .sort((left, right) => {
-        const leftLive = liveStateOf(left.id)?.live === true ? 1 : 0
-        const rightLive = liveStateOf(right.id)?.live === true ? 1 : 0
-        return rightLive - leftLive || right.updatedAt - left.updatedAt
-      })
-  }, [groupedEntries, selected, query, liveStateOf, pulse])
+    const rows: SupervisorSessionRow[] = []
+    for (const session of groupedEntries.get(selected.path) ?? []) {
+      const match = activeContentMatches.get(session.id)
+      if (!sessionMatchesQuery(session, needle) && match === undefined) continue
+      rows.push(match === undefined ? session : { ...session, match })
+    }
+    return rows.sort((left, right) => {
+      const leftLive = liveStateOf(left.id)?.live === true ? 1 : 0
+      const rightLive = liveStateOf(right.id)?.live === true ? 1 : 0
+      return rightLive - leftLive || right.updatedAt - left.updatedAt
+    })
+  }, [groupedEntries, selected, query, liveStateOf, pulse, activeContentMatches])
 
   /**
    * Cursor identity: rows reorder on every reload and filter, so the cursor
@@ -801,6 +1029,10 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     setNotice,
     query,
     setQuery,
+    contentSearchPhase: activeContentSearch?.phase === 'ready' ? undefined : activeContentSearch?.phase,
+    contentSearchError: activeContentSearch?.phase === 'error' ? activeContentSearch.error : undefined,
+    contentSearchHasMore: activeContentSearch?.phase === 'ready' ? activeContentSearch.hasMore : undefined,
+    cancelContentSearch,
     holderOf,
     listedSessions,
     railEntries,
