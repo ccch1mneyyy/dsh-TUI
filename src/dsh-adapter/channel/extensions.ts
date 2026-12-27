@@ -47,6 +47,7 @@ import { awaitBundledPresetsReady } from '../bundled-presets.js'
 import { noteBranch } from '../sessions/index.js'
 import type { ChannelActionDelegates } from './action-readiness.js'
 import { createAgentViewProjection } from './agent-view-projection.js'
+import { createAuxiliaryModels, mergeSettingsSections } from './auxiliary-models.js'
 import { createBackgroundCurrentAction } from './background-action.js'
 import { dshChannelBinding } from './binding.js'
 import { createBindingEvents } from './binding-events.js'
@@ -111,11 +112,18 @@ export function attachDshExtensions(
   const { workspaceService, commandTrees } = host
   const adapterRuntime = host.adapterRuntime
   const registeredSettingsSections = state.settingsSections
+  const auxiliaryModels = createAuxiliaryModels({
+    ctx,
+    settingsNamespace: state.settingsNamespace,
+    namespaces: () => state.settingsHost()?.listNamespaces() ?? [],
+    primaryRoute: () => ({ provider: state.provider, model: state.model }),
+    onChange: () => { if (owner.current()) state.emit() },
+  })
+  owner.own(() => auxiliaryModels.dispose())
   state.settingsSections = () => {
     const registered = registeredSettingsSections()
-    const claimed = new Set(registered.map(section => section.ns))
-    return [...registered, ...webSettingsSections(ctx, state.settingsHost()?.listNamespaces() ?? [])
-      .filter(section => !claimed.has(section.ns))]
+    const namespaces = state.settingsHost()?.listNamespaces() ?? []
+    return mergeSettingsSections(registered, webSettingsSections(ctx, namespaces), auxiliaryModels.sections())
   }
   const pluginBundleListeners = new Set<() => void>()
   owner.own(() => { pluginBundleListeners.clear() })
@@ -535,6 +543,8 @@ export function attachDshExtensions(
     cwd: () => state.cwd,
     provider: () => state.provider,
     model: () => state.model,
+    settingsNamespace: state.settingsNamespace,
+    settingsService: options.settingsService ?? ctx.get('settings'),
     emit: () => state.emit(),
     sessionTitle: () => state.sessionTitle,
     setSessionTitle: title => { state.sessionTitle = title },
