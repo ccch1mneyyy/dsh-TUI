@@ -182,6 +182,26 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
       && JSON.stringify(out?.argv) === JSON.stringify(['fix bug', './api']),
     JSON.stringify({ status: r.status, out, stderr: r.stderr }))
 
+  r = run(['./alpha', '--', 'src/missing'])
+  out = parsed(r)
+  check('-- turns a path-shaped token into literal prompt text',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['--', 'src/missing']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', 'fix', 'bug'])
+  out = parsed(r)
+  check('bare prompt words stay prompt text',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['fix', 'bug']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['alpha'])
+  out = parsed(r)
+  check('a bare existing directory still works as path1',
+    r.status === 0 && out?.target === 'alpha' && out?.extra === null,
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
   r = run(['./alpha'])
   out = parsed(r)
   check('single folder launch leaves DSH_TUI_EXTRA_WORKSPACES unset',
@@ -201,8 +221,10 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
   for (const [label, args] of [
     ['absolute missing extra', ['./alpha', missingPath]],
     ['relative missing extra', ['./alpha', './missing']],
+    ['path-shaped missing extra', ['./alpha', 'src/missing']],
     ['tilde missing extra', ['./alpha', tildeMissing]],
     ['explicit existing file extra', ['./alpha', filePath]],
+    ['explicit relative existing file extra', ['./alpha', './not-a-dir.txt']],
     ['explicit missing path1', [missingPath]],
     ['explicit file path1', [filePath]],
   ] as const) {
@@ -213,6 +235,20 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
       JSON.stringify({ status: r.status, stdout: r.stdout, stderr: r.stderr }))
   }
 
+  r = run(['./alpha', 'not-a-dir.txt'])
+  out = parsed(r)
+  check('a bare existing file starts the prompt instead of failing as a directory',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['not-a-dir.txt']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['not-a-dir.txt'])
+  out = parsed(r)
+  check('a bare existing file as the first positional becomes prompt text, not a workspace error',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['not-a-dir.txt']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
   r = run(['./alpha', './api', '--', '--help'])
   out = parsed(r)
   check('literal --help after -- is a prompt, not help', r.status === 0 && out?.extra === JSON.stringify(['./api']), JSON.stringify(out))
@@ -222,7 +258,8 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
     r.status === 0
       && r.stdout.includes('Usage: dsh-tui|dst [command] [options] [path1 [path2 ...]] [prompt]')
       && r.stdout.includes('Passing path2+ syncs the workspace\'s folders to exactly')
-      && r.stdout.includes('Explicit missing or non-directory paths are rejected'),
+      && r.stdout.includes('A token is treated as a path')
+      && r.stdout.includes('everything after -- is literal prompt text'),
     r.stdout.slice(0, 600))
 
   r = run(['--help'], { DSH_TUI_LANG: 'zh' })
@@ -230,7 +267,8 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
     r.status === 0
       && r.stdout.includes('用法：dsh-tui|dst [命令] [选项] [路径1 [路径2 ...]] [提示词]')
       && r.stdout.includes('传入路径2 及以上时，会把该工作区的目录同步为恰好')
-      && r.stdout.includes('显式不存在或不是目录的路径会在启动前明确报错'),
+      && r.stdout.includes('参数按显式')
+      && r.stdout.includes('-- 之后的全部内容作为字面提示词'),
     r.stdout.slice(0, 600))
 
   const launcherSource = readFileSync(join(repoRoot, 'bin', 'dsh-tui.js'), 'utf8')
@@ -552,6 +590,13 @@ console.log('/resume model: same-cwd merge, representative row, session uniquene
       && groups.get(alphaDir)?.map(session => session.id).sort().join(',') === 'alpha-a,alpha-b,fork-tip'
       && groups.get(apiDir)?.map(session => session.id).join(',') === 'api-only',
     JSON.stringify({ groups: [...groups.entries()].map(([key, rows]) => [key, rows.map(row => row.id)]) }))
+  check('declared additional folders add no rail row; cwd=additional sessions stay only in their own bucket',
+    merged[0]?.directories?.includes(apiDir) === true
+      && railEntries.length === merged.length
+      && !railEntries.some(entry => entry.path === apiDir)
+      && groups.get(alphaDir)?.every(session => session.cwd === alphaDir) === true
+      && groups.get(apiDir)?.length === 1 && groups.get(apiDir)?.[0]?.id === 'api-only',
+    JSON.stringify({ rail: railEntries.map(entry => entry.path), groups: [...groups.entries()].map(([key, rows]) => [key, rows.map(row => row.id)]) }))
 
   // HomeWorkspaceRow: +N marker and missing-folder warning without leaving one line.
   const row = renderToScreen(
@@ -628,6 +673,8 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
     rows?: number
     directories?: readonly string[]
     unavailableDirectories?: readonly string[]
+    title?: string
+    baseDirectory?: string
     onSave?: (directories: readonly string[]) => Promise<{ ok: true } | { ok: false; error: string }>
   } = {}) => {
     const cols = config.cols ?? 100
@@ -641,10 +688,10 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
       <ThemeProvider theme="dark">
         <AlternateScreen>
           <WorkspaceDirsEditor
-            title="Alpha"
+            title={config.title ?? 'Alpha'}
             directories={config.directories ?? [main, sub]}
             unavailableDirectories={config.unavailableDirectories ?? [sub]}
-            baseDirectory={main}
+            baseDirectory={config.baseDirectory ?? main}
             onSave={async (directories) => {
               calls.push({ dirs: [...directories] })
               return config.onSave === undefined ? { ok: true } : config.onSave(directories)
@@ -718,6 +765,42 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
     }
   }
 
+  // R2: `m` reorders the staged list; a following relative add must resolve
+  // against the new staged main folder, not the prop captured at open time.
+  {
+    const wsAMain = join(editorRoot, 'ws-a', 'main')
+    const wsASibling = join(editorRoot, 'ws-a', 'sibling')
+    const wsBSub = join(editorRoot, 'ws-b', 'sub')
+    const wsBSibling = join(editorRoot, 'ws-b', 'sibling')
+    for (const dir of [wsAMain, wsASibling, wsBSub, wsBSibling]) mkdirSync(dir, { recursive: true })
+    const editor = await mountEditor({
+      directories: [wsAMain, wsBSub],
+      unavailableDirectories: [],
+      baseDirectory: wsAMain,
+      onSave: async () => ({ ok: true }),
+    })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      await editor.write('\u001b[B') // focus the additional folder
+      await editor.write('m') // make ws-b/sub the staged main folder
+      await settled(() => editor.text().includes('Affects new sessions only'), { timeoutMs: 1_500 })
+      await editor.write('a')
+      check('editor add input says relative paths follow the current main folder',
+        await settled(() => editor.text().includes('relative to the current main folder'), { timeoutMs: 1_500 }),
+        editor.text())
+      await editor.write('../sibling')
+      await editor.write('\r')
+      await editor.write('\r') // save
+      check('relative add after staged set-main resolves against the staged main folder',
+        await settled(() => editor.calls.length === 1 && editor.closed() === 1, { timeoutMs: 2_000 })
+          && JSON.stringify(editor.calls[0]?.dirs) === JSON.stringify([wsBSub, wsAMain, wsBSibling])
+          && JSON.stringify(editor.calls[0]?.dirs).includes(wsASibling) === false,
+        JSON.stringify({ calls: editor.calls, closed: editor.closed(), expected: [wsBSub, wsAMain, wsBSibling] }))
+    } finally {
+      editor.close()
+    }
+  }
+
   // Missing path staged from input surfaces save failure and escapes cleanly.
   {
     const editor = await mountEditor({
@@ -742,7 +825,64 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
     }
   }
 
-  // Narrow terminal: tags remain visible and no row exceeds the terminal width.
+  // R3: narrow full-screen (AlternateScreen headless) layouts with many folders,
+  // wrapped notice/error lines and scroll arrows keep the bottom border and hint
+  // inside the viewport.
+  {
+    // Short display paths keep the focused folder name visible at 60 columns;
+    // the layout scenario only exercises wrapping, height and scrolling.
+    const layoutDirs = Array.from({ length: 12 }, (_, index) => `/layout/d${String(index).padStart(2, '0')}`)
+    const longError = `Failed to save folders · environment directory '/layout/missing' does not resolve to a directory; check the path and try again because this deliberately long message must wrap across several lines`
+    for (const [cols, rows] of [[60, 20], [60, 24]] as const) {
+      const editor = await mountEditor({
+        cols,
+        rows,
+        directories: layoutDirs,
+        unavailableDirectories: [],
+        title: 'Long Workspace',
+        onSave: async () => ({ ok: false, error: longError }),
+      })
+      try {
+        await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+        await editor.write('m') // wrapped notice
+        await editor.write('\r') // long wrapped save error
+        check(`${cols}x${rows}: notice, long error, hint and bottom border stay inside the viewport`,
+          await settled(() => editor.text().includes('Failed to save folders')
+            && editor.text().includes('Affects new sessions only')
+            && editor.text().includes('╰') && editor.text().includes('↑/↓'), { timeoutMs: 2_500 }),
+          editor.text())
+        const lines = viewportLines(editor.term)
+        check(`${cols}x${rows}: every line fits the terminal width`,
+          lines.every(line => stringWidth(line) <= cols),
+          lines.map(line => `${stringWidth(line)}:${line}`).join('\n'))
+        const borderRow = lines.findIndex(line => line.includes('╰'))
+        const hintRow = lines.findIndex(line => line.includes('↑/↓'))
+        check(`${cols}x${rows}: hint precedes the bottom border and nothing paints below it`,
+          borderRow > hintRow && hintRow >= 0 && lines.slice(borderRow + 1).every(line => line.trim() === ''),
+          lines.join('\n'))
+        if (CAPTURE && rows === 20) {
+          console.log(`--- capture: WorkspaceDirsEditor 60x20 long error + scroll (AlternateScreen headless) ---\n${lines.join('\n')}\n---`)
+        }
+        for (let step = 0; step < 11; step += 1) await editor.write('\u001b[B')
+        check(`${cols}x${rows}: arrow navigation reaches the last folder and keeps the layout intact`,
+          await settled(() => editor.text().includes('d11'), { timeoutMs: 2_500 }),
+          editor.text())
+        const scrolled = viewportLines(editor.term)
+        check(`${cols}x${rows}: scrolled view stays within width and keeps the bottom border`,
+          scrolled.every(line => stringWidth(line) <= cols) && scrolled.some(line => line.includes('╰')),
+          scrolled.map(line => `${stringWidth(line)}:${line}`).join('\n'))
+        if (rows === 20) {
+          check('60x20: scrolling shows the up arrow and focus on the last folder',
+            scrolled.some(line => line.includes('▲')) && scrolled.some(line => line.includes('❯') && line.includes('d11')),
+            scrolled.join('\n'))
+        }
+      } finally {
+        editor.close()
+      }
+    }
+  }
+
+  // Narrow editor tags check: tags remain visible and every line fits 60 columns.
   {
     const editor = await mountEditor({
       cols: 60,
@@ -757,7 +897,7 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
         lines.some(line => line.includes('[Main folder]')) && lines.some(line => line.includes('[Unavailable]'))
           && lines.every(line => stringWidth(line) <= 60),
         lines.map(line => `${stringWidth(line)}:${line}`).join('\n'))
-      if (CAPTURE) console.log(`--- capture: WorkspaceDirsEditor 60 cols ---\n${lines.join('\n')}\n---`)
+      if (CAPTURE) console.log(`--- capture: WorkspaceDirsEditor 60 cols (AlternateScreen headless) ---\n${lines.join('\n')}\n---`)
     } finally {
       editor.close()
     }
@@ -812,6 +952,80 @@ console.log('/context: session-environment:other-directories block is rendered')
     dispose()
   } finally {
     await ctx.fiber.dispose()
+  }
+}
+
+// Q2: behavior-level pre-step refresh through the real channel extensions and
+// loaded-context refresher, driven by a fake host event bus + system prompt.
+{
+  setLang('en')
+  let directoriesReady = false
+  const systemPrompt = {
+    async assemble() {
+      return {
+        sections: [],
+        contexts: [{
+          name: 'session-environment:other-directories',
+          order: 1,
+          interpolate: false,
+          text: directoriesReady ? `Other directories of this session: ${JSON.stringify([apiDir])}.` : '',
+        }],
+        tools: [],
+        variables: {},
+        systemUpdates: () => [],
+      }
+    },
+  }
+  const listeners = new Map<string, Array<(...args: never[]) => unknown>>()
+  const services: Record<string, unknown> = {
+    systemPrompt,
+    settings: { describe: () => [], get: () => ({}), mutate: async () => undefined },
+    credentials: { resolve: async () => undefined, set: async () => undefined, unset: async () => undefined },
+    llm: { listConfigurableProviders: () => [], discoverModels: async () => [] },
+  }
+  const channelCtx = {
+    on(event: string, listener: (...args: never[]) => unknown) {
+      const list = listeners.get(event) ?? []
+      list.push(listener)
+      listeners.set(event, list)
+      return () => {
+        const at = list.indexOf(listener)
+        if (at >= 0) list.splice(at, 1)
+      }
+    },
+    effect: (setup: () => () => void) => setup(),
+    get: (name: string) => services[name],
+    logger: { warn() {}, info() {}, debug() {} },
+  } as never
+  const agent = {
+    id: 'ctx-pre-step-agent', status: 'idle', options: {},
+    session: { id: 'ctx-pre-step-session', seq: 0, events: [], header: { cwd: alphaDir } },
+    ctx: { on: () => () => undefined },
+    followup() {}, steer() {}, cancel() {}, inbox: { remove: () => true },
+  }
+  const raw = createChannel(channelCtx, agent as never, { model: 'm', provider: 'p', cwd: alphaDir, activity: false, initialHistory: [] } as never)
+  try {
+    check('Q2: initial loaded context has no session-environment block before directories are registered',
+      await settled(() => raw.loadedContext !== undefined
+        && !raw.loadedContext.contexts.some(entry => entry.name === 'session-environment:other-directories'), { timeoutMs: 4_000 }),
+      JSON.stringify(raw.loadedContext))
+    directoriesReady = true
+    const preStep = listeners.get('agent/pre-step') ?? []
+    const payload = {
+      step: 1, turn: 1, messages: [],
+      signal: new AbortController().signal,
+      modelSelection: { provider: 'mock', model: 'mock' },
+    }
+    const invoke = (index: number): Promise<unknown> => index >= preStep.length
+      ? Promise.resolve({ kind: 'enter', messages: [] })
+      : Promise.resolve(preStep[index]!(payload as never, (() => invoke(index + 1)) as never))
+    await invoke(0)
+    check('Q2: real pre-step listener refreshes loaded context for session-environment:other-directories',
+      await settled(() => raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'
+        && entry.text.includes(apiDir)), { timeoutMs: 4_000 }),
+      JSON.stringify(raw.loadedContext))
+  } finally {
+    raw.releaseContributions()
   }
 }
 
@@ -998,7 +1212,7 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
           && app.text().includes('[Main folder]')
           && app.lines().filter(line => line.includes('[Main folder]')).length === 1, { timeoutMs: 2_500 }),
         app.text())
-      if (CAPTURE) console.log(`--- capture: /resume merged rail + Manage folders 120 cols ---\n${app.lines().join('\n')}\n---`)
+      if (CAPTURE) console.log(`--- capture: /resume merged rail + Manage folders 120 cols (AlternateScreen headless) ---\n${app.lines().join('\n')}\n---`)
       await app.write('\r') // save unchanged [alpha, api]
       check('merged-row save addresses the first registry workspace id and reloads',
         await settled(() => app.setCalls.length === 1
@@ -1026,6 +1240,51 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
     }
   }
 
+  // R1: sessions bucket by their own cwd. A workspace's declared additional
+  // folder creates no extra rail row; a session whose own cwd is that folder
+  // appears only in its History-only row, never duplicated or merged into Alpha.
+  {
+    const r1 = await mountSupervisor({
+      registry: [{
+        id: 'w-alpha-only', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0,
+        directories: [alphaDir, apiDir], unavailableDirectories: [],
+      }],
+      sessions: [
+        sessionRow({ id: 'alpha-main', title: { text: 'alpha main session', source: 'prompt' }, cwd: alphaDir, updatedAt: now - 1_000 }),
+        sessionRow({ id: 'api-additional', title: { text: 'api additional session', source: 'prompt' }, cwd: apiDir, updatedAt: now - 2_000 }),
+      ],
+      cwd: alphaDir,
+      agentId: 'alpha-main',
+    })
+    try {
+      check('R1: additional folder adds no rail row; main-cwd session appears once',
+        await settled(() => r1.text().includes('Workspaces 1 · History 1')
+          && r1.text().includes('alpha main session'), { timeoutMs: 6_000 }),
+        r1.text())
+      const railRows = r1.lines().filter(line => /[▣▢]\s+(?:Alpha|History only)/u.test(line))
+      check('R1: rail contains exactly the workspace row and its History-only cwd row',
+        railRows.length === 2
+          && railRows.some(line => line.includes('Alpha') && /\b1\b/u.test(line))
+          && railRows.some(line => line.includes('History only · api') && /\b1\b/u.test(line)),
+        railRows.join('\n'))
+      check('R1: main-cwd session is not duplicated and the additional-folder session is absent from Alpha',
+        (r1.text().match(/alpha main session/gu) ?? []).length === 1
+          && !r1.text().includes('api additional session'),
+        r1.text())
+      await r1.write('\u001b[D') // focus the rail
+      await settled(() => r1.lines().some(line => /❯\s+▣ Alpha/u.test(line)), { timeoutMs: 2_000 })
+      await r1.write('\u001b[B') // History only · api
+      check('R1: cwd=api session shows exactly once under History only, and only there',
+        await settled(() => r1.text().includes('api additional session')
+          && !r1.text().includes('alpha main session'), { timeoutMs: 3_000 })
+          && (r1.text().match(/api additional session/gu) ?? []).length === 1
+          && r1.lines().some(line => line.includes('History only · api') && /\b1\b/u.test(line)),
+        r1.text())
+    } finally {
+      r1.close()
+    }
+  }
+
   // Legacy host: Manage folders is absent from the menu, existing actions remain.
   {
     const legacy = await mountSupervisor({
@@ -1049,7 +1308,8 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
     }
   }
 
-  // Narrow 60-column inline screen: editor tags survive without overflow.
+  // Narrow 60-column full-screen (AlternateScreen headless) screen: editor tags
+  // survive without overflow.
   {
     const narrow = await mountSupervisor({
       registry: [
@@ -1074,7 +1334,7 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
           && narrow.text().includes('[Main folder]') && narrow.text().includes('[Unavailable]'), { timeoutMs: 2_500 })
           && narrow.lines().every(line => stringWidth(line) <= 60),
         narrow.lines().map(line => `${stringWidth(line)}:${line}`).join('\n'))
-      if (CAPTURE) console.log(`--- capture: SessionSupervisor + WorkspaceDirsEditor 60 cols ---\n${narrow.lines().join('\n')}\n---`)
+      if (CAPTURE) console.log(`--- capture: SessionSupervisor + WorkspaceDirsEditor 60 cols (AlternateScreen headless) ---\n${narrow.lines().join('\n')}\n---`)
       await narrow.write('\u001b')
     } finally {
       narrow.close()

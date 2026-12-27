@@ -650,12 +650,15 @@ const dict = {
   'home-dirs-title': { zh: '工作区目录 · {{name}}', en: 'Workspace folders · {{name}}' },
   'home-dirs-main-tag': { zh: '主目录', en: 'Main folder' },
   'home-dirs-unavailable-tag': { zh: '不可用', en: 'Unavailable' },
-  'home-dirs-add-placeholder': { zh: '目录路径（支持 ~ 与相对路径）', en: 'Folder path (~ or relative path)' },
+  'home-dirs-add-placeholder': { zh: '目录路径（相对路径基于当前主目录，支持 ~）', en: 'Folder path (~ or relative to the current main folder)' },
   'home-dirs-hint': {
     zh: '**↑/↓** 选择 · **a** 添加 · **d** 移除 · **m** 设为主目录 · **Enter** 保存 · Esc 返回',
     en: '**↑/↓** move · **a** add · **d** remove · **m** set main · **Enter** save · Esc back',
   },
-  'home-dirs-add-hint': { zh: '输入目录路径（支持 ~ 与相对路径）· **Enter** 添加 · Esc 取消', en: 'Type a folder path (~ or relative) · **Enter** add · Esc cancel' },
+  'home-dirs-add-hint': {
+    zh: '输入目录路径（相对路径基于当前主目录）· **Enter** 添加 · Esc 取消',
+    en: 'Type a folder path (relative to the current main folder) · **Enter** add · Esc cancel',
+  },
   'home-dirs-saving': { zh: '正在保存…', en: 'Saving…' },
   'home-dirs-main-moved': { zh: '仅影响新建会话，不移动已有会话', en: 'Affects new sessions only; existing sessions stay where they are' },
   'home-dirs-main-immovable': {

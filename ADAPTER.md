@@ -495,14 +495,20 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   旧宿主与非 DSH 保持 `undefined`。
   `/resume` 左侧按 `normalizeWorkspaceCwd(mainDirectory)` 合并同 `cwd` 工作区，保留注册表
   顺序中首个条目作为代表行（管理目录/重命名/删除均只作用该首个匹配工作区）；会话严格按
-  自身 `cwd` 分桶并按 `session.id` 防御去重，附加目录不进入 rail、不作为会话分组，保留
-  子代理/分叉祖先/归档/空会话与跨进程占用过滤。`HomeWorkspaceRow` 显示 `+N` 与 `⚠`；
+  自身 `cwd` 分桶并按 `session.id` 防御去重：工作区声明的附加目录本身不额外生成 rail
+  行，主目录会话只在主工作区行出现一次；若某历史会话自身 `cwd` 恰为附加目录（且不是
+  任何注册工作区主目录），它只按自身 cwd 在 `History only · <cwd>` 行唯一呈现，不重复
+  也不并入主工作区行；保留子代理/分叉祖先/归档/空会话与跨进程占用过滤。
+  `HomeWorkspaceRow` 显示 `+N` 与 `⚠`；
   `WorkspaceDirsEditor`（`/home` 工作区菜单「管理目录」）支持 `a`/`d`/`Delete`/`m`/
   `Enter`/`Esc`、缺失与主目录标记、保存失败保留编辑；`/workspace dirs|add-dir|remove-dir`
   与补全/菜单同步，`/context` 经首步 pre-step 后的 loaded-context 刷新展示
-  `session-environment:other-directories`。`verify-workspace-environments.tsx` 在真实
+  `session-environment:other-directories`（仅每 turn 的 `step === 1` 触发一次 loaded-context
+  快照刷新——包含一次 system prompt 组装与基线指令扫描，避免每步刷新；未做专门性能
+  基准测试）。`verify-workspace-environments.tsx` 在真实
   0.4.0 `WorkspaceRegistry` + `TuiWorkspaceRuntime` 上覆盖 CLI 解析、同步/覆盖/去重/失效
-  标注、旧宿主与非 DSH 降级、代表写归属、会话唯一性、弹层交互及 60 列布局。
+  标注、旧宿主与非 DSH 降级、代表写归属、会话唯一性与 `History only` 分桶口径、弹层
+  交互、60×20/60×24 布局，以及真实 channel/extensions 的 pre-step loaded-context 刷新。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
   压缩阈值、PTC `scoped-repl` 等宿主能力由后续 PR 接入（`dsh-auxiliary-model` 已由
   PR 3 接入，见上）；

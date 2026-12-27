@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import wrapAnsi from 'wrap-ansi'
 import { Box, InputCaret, Text, useInput, useTerminalSize } from '../../ui.js'
 import { t } from '../../i18n.js'
 import { isPlainReturn, isMod } from '../../utils/modifiers.js'
@@ -6,6 +7,22 @@ import { resolveDirectoryInput } from '../../utils/paths.js'
 import { stringWidth } from '../../ink/stringWidth.js'
 import { tailWidth, truncateWidth } from '../../sessions/format.js'
 import { HintLine } from '../design-system/HintLine.js'
+
+/** Cap a wrapped message (notice or save error) to keep the popup on screen. */
+const MAX_MESSAGE_LINES = 2
+
+function wrappedLines(text: string, width: number): string[] {
+  if (width <= 0) return ['']
+  return wrapAnsi(text, width, { hard: true, trim: false }).split('\n')
+}
+
+function boundedLines(text: string, width: number, maxLines = MAX_MESSAGE_LINES): string[] {
+  const lines = wrappedLines(text, width).map(line => truncateWidth(line, width))
+  if (lines.length <= maxLines) return lines
+  const kept = lines.slice(0, maxLines)
+  kept[maxLines - 1] = truncateWidth(`${kept[maxLines - 1] ?? ''}…`, width)
+  return kept
+}
 
 /**
  * Editing surface for one registered workspace's folder list.
@@ -45,16 +62,33 @@ export function WorkspaceDirsEditor({
   const [saving, setSaving] = useState(false)
   const unavailable = useMemo(() => new Set(unavailableDirectories ?? []), [unavailableDirectories])
 
+  // Staged edits decide the current main folder (`m` reorders `folders`), so
+  // relative add-input paths resolve against the staged main, not the prop
+  // captured when the popup opened.
+  const effectiveBase = folders[0] ?? baseDirectory
   const panelWidth = Math.min(columns, Math.max(20, Math.min(columns - 2, 72)))
   const innerWidth = Math.max(8, panelWidth - 4)
-  const maxListRows = Math.max(1, Math.min(folders.length, Math.max(1, rows - 10)))
+  const hint = saving
+    ? t('home-dirs-saving')
+    : adding !== null
+      ? t('home-dirs-add-hint')
+      : t('home-dirs-hint')
+  // HintLine renders `**` as bold; wrapping measures the visible text only.
+  const hintLines = wrappedLines(hint.replaceAll('**', ''), innerWidth)
+  const noticeLines = notice === undefined ? [] : boundedLines(notice, innerWidth)
+  const errorLines = error === undefined ? [] : boundedLines(`! ${error}`, innerWidth)
+  const addRows = adding === null ? 0 : 2
+  // Borders(2) + title(1) + hint marginTop(1) + hint lines + add input rows +
+  // wrapped notice/error lines. Scroll arrows are reserved below.
+  const fixedChrome = 2 + 1 + 1 + hintLines.length + addRows + noticeLines.length + errorLines.length
+  const reservedScrollRows = 2
+  const maxListRows = Math.max(1, Math.min(folders.length, Math.max(1, rows - fixedChrome - reservedScrollRows)))
   const listStart = Math.max(0, Math.min(folders.length - maxListRows, selected - Math.floor(maxListRows / 2)))
   const visibleFolders = folders.slice(listStart, listStart + maxListRows)
-  const noticeRows = notice === undefined ? 0 : 1
-  const errorRows = error === undefined ? 0 : 2
-  const addRows = adding === null ? 0 : 2
-  const estimatedHeight = visibleFolders.length + 5 + noticeRows + errorRows + addRows
-  const top = Math.max(0, Math.min(Math.max(0, rows - estimatedHeight), Math.floor((rows - estimatedHeight) / 2)))
+  const showScrollUp = listStart > 0
+  const showScrollDown = listStart + maxListRows < folders.length
+  const panelHeight = fixedChrome + visibleFolders.length + (showScrollUp ? 1 : 0) + (showScrollDown ? 1 : 0)
+  const top = Math.max(0, Math.min(Math.max(0, rows - panelHeight), Math.floor((rows - panelHeight) / 2)))
 
   useInput((input, key) => {
     if (saving) return
@@ -70,7 +104,7 @@ export function WorkspaceDirsEditor({
           setError(t('home-dirs-empty-path'))
           return
         }
-        const resolved = resolveDirectoryInput(raw, baseDirectory)
+        const resolved = resolveDirectoryInput(raw, effectiveBase)
         setFolders(current => [...current, resolved])
         setSelected(folders.length)
         setAdding(null)
@@ -172,7 +206,7 @@ export function WorkspaceDirsEditor({
       <Box height={1} flexShrink={0} overflow="hidden">
         <Text color="remember" bold>{truncateWidth(t('home-dirs-title', { name: title }), innerWidth)}</Text>
       </Box>
-      {listStart > 0 && <Text dimColor>▲</Text>}
+      {showScrollUp && <Text dimColor>▲</Text>}
       {visibleFolders.map((path, offset) => {
         const index = listStart + offset
         const focused = index === selected
@@ -200,13 +234,13 @@ export function WorkspaceDirsEditor({
           </Box>
         )
       })}
-      {listStart + maxListRows < folders.length && <Text dimColor>▼</Text>}
-      {notice !== undefined && (
-        <Text color="warning" wrap="truncate-end">{truncateWidth(notice, innerWidth)}</Text>
-      )}
-      {error !== undefined && (
-        <Text color="error" wrap="wrap">{`! ${error}`}</Text>
-      )}
+      {showScrollDown && <Text dimColor>▼</Text>}
+      {noticeLines.map((line, index) => (
+        <Text key={`notice-${index}`} color="warning" wrap="truncate-end">{line}</Text>
+      ))}
+      {errorLines.map((line, index) => (
+        <Text key={`error-${index}`} color="error" wrap="truncate-end">{line}</Text>
+      ))}
       {adding !== null && (
         <Box marginTop={1} height={1} flexShrink={0} overflow="hidden">
           <Text color="remember" bold>{'＋ '}</Text>
@@ -225,11 +259,7 @@ export function WorkspaceDirsEditor({
       )}
       <Box marginTop={1} flexShrink={0}>
         <Text dimColor italic>
-          <HintLine text={saving
-            ? t('home-dirs-saving')
-            : adding !== null
-              ? t('home-dirs-add-hint')
-              : t('home-dirs-hint')} />
+          <HintLine text={hint} />
         </Text>
       </Box>
     </Box>

@@ -644,11 +644,13 @@ const MSG = {
       `  -- <prompt...>        Treat the remaining arguments as literal prompt text\n` +
       `  <path1|url>            Open this folder (or workspace URI) as the main directory\n` +
       `  [path2 ...]            Additional folders in the same workspace; collected only while\n` +
-      `                         they are directories before the first prompt word or --\n\n` +
+      `                         they are existing directories before the first prompt word or --\n\n` +
       `Passing path2+ syncs the workspace's folders to exactly [path1, path2, ...] (stored\n` +
       `folders not named are removed). A single folder or no folder keeps existing additional\n` +
-      `folders. Explicit missing or non-directory paths are rejected before launch; the first\n` +
-      `ordinary word starts the initial prompt.\n` +
+      `folders. Folder arguments must be existing directories. A token is treated as a path\n` +
+      `when it is absolute, starts with ~/, ./, or ../, or contains / or \\; explicit missing or\n` +
+      `non-directory paths are rejected before launch. A bare word that is not an existing\n` +
+      `directory starts the initial prompt, and everything after -- is literal prompt text.\n` +
       `Leading DSH options (e.g. --dump-config, --patch <path>) are forwarded unchanged.\n` +
       `Other arguments go to the app in \`dsh --profile ${PROFILE}\`.`,
     zh:
@@ -674,10 +676,12 @@ const MSG = {
       `  -- <提示词...>         将剩余参数作为字面提示词\n` +
       `  <路径1|URL>            以该目录（或工作区 URI）作为主目录启动\n` +
       `  [路径2 ...]            同一工作区的附加目录；仅收集首个提示词或 -- 之前、\n` +
-      `                         且确实是目录的位置参数\n\n` +
+      `                         且确实已存在的目录\n\n` +
       `传入路径2 及以上时，会把该工作区的目录同步为恰好 [路径1, 路径2, ...]（命令中\n` +
       `未出现的已存附加目录会被移除）；只传一个目录或不传目录则保留已有附加目录。\n` +
-      `显式不存在或不是目录的路径会在启动前明确报错；首个普通词作为初始提示词。\n` +
+      `目录参数必须是已存在的目录。绝对路径、以 ~/、./、../ 开头或包含 / 或 \\ 的参数按显式\n` +
+      `路径校验，不存在或不是目录会在启动前报错；其他不是已存在目录的普通词开始作为初始\n` +
+      `提示词；-- 之后的全部内容作为字面提示词。\n` +
       `前置 DSH 选项（如 --dump-config、--patch <路径>）原样转发。\n` +
       `其余参数交给 \`dsh --profile ${PROFILE}\` 中的应用。`,
   },
@@ -709,7 +713,8 @@ const expandHomeArgument = value => {
   return value
 }
 const isExplicitPathArgument = value =>
-  isAbsolute(expandHomeArgument(value)) || /^~([/\\]|$)/u.test(value) || /^\.\.?([/\\]|$)/u.test(value)
+  !isWorkspaceUri(value)
+  && (isAbsolute(expandHomeArgument(value)) || /^~([/\\]|$)/u.test(value) || /^\.\.?([/\\]|$)/u.test(value) || /[/\\]/u.test(value))
 const inspectWorkspaceDirectory = value => {
   try {
     return statSync(resolve(expandHomeArgument(value))).isDirectory() ? 'dir' : 'not-directory'
@@ -2033,23 +2038,25 @@ if (subcommand === 'update') {
     } else if (
       collectingWorkspaceExtras
       && !a.startsWith('-')
+      && a !== ''
     ) {
       const state = inspectWorkspaceDirectory(a)
       if (state === 'dir') {
         extraWorkspaces.push(a)
-      } else if (state === 'not-directory' || state === 'unreadable' || isExplicitPathArgument(a)) {
+      } else if (isExplicitPathArgument(a)) {
         console.error(msg('workspaceDirInvalid')(a))
         process.exit(2)
       } else {
-        // The first ordinary word starts the prompt; later positionals (even
-        // paths) stay with the prompt instead of silently joining the workspace.
+        // The first non-directory bare word starts the prompt; later
+        // positionals stay with the prompt instead of joining the workspace.
         collectingWorkspaceExtras = false
         args.push(a)
       }
     } else if (
       process.env.DSH_TUI_WORKSPACE_TARGET === undefined
       && !a.startsWith('-')
-      && (isWorkspaceUri(a) || isExplicitPathArgument(a) || existsSync(resolve(expandHomeArgument(a))))
+      && a !== ''
+      && (isWorkspaceUri(a) || isExplicitPathArgument(a) || inspectWorkspaceDirectory(a) === 'dir')
     ) {
       if (isWorkspaceUri(a)) {
         process.env.DSH_TUI_WORKSPACE_TARGET = a
