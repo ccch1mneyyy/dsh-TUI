@@ -104,8 +104,11 @@ export function createSessionMetadataActions(ctx: Context, deps: {
       : readListingSnapshot(source)
     return rows?.map(archiveProjection())
   }
+  /** Deletion ids already cleaned by this Channel (bounded dedupe ledger). */
+  const cleanedDeletionIds = new Set<string>()
   const listing = createSessionListing({
     owner: deps.owner,
+    retryInvalidated: true,
     capture: () => {
       const capture = deps.binding.capture()
       const source = persistence()
@@ -126,21 +129,27 @@ export function createSessionMetadataActions(ctx: Context, deps: {
         return []
       }
       const projectArchive = archiveProjection()
+      const project = (rows: readonly SessionSummary[]): readonly SessionSummary[] =>
+        rows.filter(row => !cleanedDeletionIds.has(row.id)).map(projectArchive)
       let summaries: readonly SessionSummary[] = []
       summaries = await listSummaries(source, deps.owner.signal, enriched => {
-        if (!listingCurrent()) return
+        if (!listingCurrent() || cleanedDeletionIds.has(enriched.id)) return
         enriched = projectArchive(enriched)
         summaries = summaries.map(row => row.id === enriched.id ? enriched : row)
         remember(source, summaries)
         deps.setPersistedSessions(summaries)
         onEnriched(enriched)
       }, rows => {
-        if (listingCurrent()) onPartial(rows.map(projectArchive))
+        if (listingCurrent()) onPartial(project(rows))
       }, deps.cwd?.())
       if (!listingCurrent()) return []
-      summaries = summaries.map(projectArchive)
+      const rawCount = summaries.length
+      summaries = project(summaries)
       remember(source, summaries)
       deps.setPersistedSessions(summaries)
+      // listSummaries saved the raw enumeration snapshot before returning;
+      // filtering a deleted id here must replace that snapshot too.
+      if (summaries.length !== rawCount) beginListingSnapshot(source)(summaries)
       return summaries
     },
   })
@@ -158,7 +167,6 @@ export function createSessionMetadataActions(ctx: Context, deps: {
   /** Drop every local trace of Sessions the host confirmed deleted (root and
    *  every cascade-deleted descendant): listing cache, MRU, agent-view ledger
    *  and the launcher resume target. Runs once per deletion, after success. */
-  const cleanedDeletionIds = new Set<string>()
   const cleanupDeletedSessions = (deletedIds: readonly string[]): void => {
     const fresh = deletedIds.filter(id => !cleanedDeletionIds.has(id))
     if (fresh.length === 0) return
@@ -172,7 +180,21 @@ export function createSessionMetadataActions(ctx: Context, deps: {
       }
     }
     const deleted = new Set(fresh)
-    saveMutation(cachedSessions()?.filter(row => !deleted.has(row.id)))
+    if (deps.owner.current()) {
+      saveMutation(cachedSessions()?.filter(row => !deleted.has(row.id)))
+    } else {
+      // A dead Channel must not reuse its private stale listing or the old
+      // context's archive projection. Update only the shared disk snapshot,
+      // and only when it still names a deleted id, so a newer Channel's
+      // snapshot generation is never advanced needlessly.
+      const source = persistence()
+      if (source !== undefined) {
+        const snapshot = readListingSnapshot(source)
+        if (snapshot !== undefined && snapshot.some(row => deleted.has(row.id))) {
+          beginListingSnapshot(source)(snapshot.filter(row => !deleted.has(row.id)))
+        }
+      }
+    }
     const resumeTarget = readResumeTarget()
     if (resumeTarget !== undefined && deleted.has(resumeTarget)) clearResumeTarget()
     for (const id of fresh) {

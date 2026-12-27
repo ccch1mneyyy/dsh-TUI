@@ -176,6 +176,7 @@ function makeMetadata(
     readonly notify?: (text: string, opts?: { color?: string; timeoutMs?: number }) => unknown
     readonly forgetAgentView?: (id: string) => void
     readonly ownerCurrent?: () => boolean
+    readonly setPersistedSessions?: (rows: readonly { readonly id: string }[]) => void
   },
 ) {
   const agent = { id: options.boundId, session: { id: options.boundId } }
@@ -200,7 +201,7 @@ function makeMetadata(
     setSessionColor: () => undefined,
     notify: options.notify,
     forgetAgentView: options.forgetAgentView ?? (() => undefined),
-    setPersistedSessions: () => undefined,
+    setPersistedSessions: options.setPersistedSessions ?? (() => undefined),
     skillRegistryFor: () => undefined,
     skillViewOptions: () => ({ scope: {} as never, cwd: projectDir }),
   })
@@ -445,6 +446,106 @@ try {
     }
   }
 
+  // ── 1d. A deletion event invalidates an in-flight listing; waiting callers
+  // must retry and keep the remaining sessions instead of resolving [].
+  console.log('--- 1d. in-flight listing retry after deletion event ---')
+  {
+    const r1Root = join(sandbox, 'r1-sessions')
+    mkdirSync(r1Root, { recursive: true })
+    const header = (id: string) => ({ id, cwd: projectDir, createdAt: 1 })
+    const headers = [header('r1-gone'), header('r1-keep-a'), header('r1-keep-b')]
+    let firstStarted!: () => void
+    const started = new Promise<void>(resolve => { firstStarted = resolve })
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+    let listCalls = 0
+    const source = {
+      name: 'session-persistence-jsonl',
+      config: { root: r1Root },
+      identity: Symbol('r1-persistence'),
+      list: async () => {
+        listCalls += 1
+        if (listCalls === 1) {
+          firstStarted()
+          await firstGate
+        }
+        return headers
+      },
+    }
+    const listener: { handler?: (request: unknown) => void } = {}
+    const ctx = {
+      on(name: string, handler: (request: unknown) => void) {
+        if (name === 'workspace/session-deleted') listener.handler = handler
+        return () => { if (listener.handler === handler) listener.handler = undefined }
+      },
+      get: (name: string) => name === 'sessionPersistence' ? source : undefined,
+    }
+    const pushed: Array<readonly { readonly id: string }[]> = []
+    const metadata = makeMetadata(ctx, {
+      boundId: 'bound-r1',
+      setPersistedSessions: rows => { pushed.push(rows) },
+    })
+    sessionHistory.touchSession('r1-gone')
+    sessionHistory.touchAgentViewSession('r1-gone')
+    sessionHistory.writeResumeTarget('r1-gone')
+    const pendingListing = metadata.listSessions()
+    await started
+    listener.handler?.({ sessionIds: ['r1-gone'] })
+    releaseFirst()
+    const rows = await pendingListing
+    const returnedIds = rows.map(row => row.id)
+    check('mutation-invalidated listing retries and returns remaining sessions, never []',
+      listCalls === 2 && !returnedIds.includes('r1-gone')
+        && returnedIds.includes('r1-keep-a') && returnedIds.includes('r1-keep-b'),
+      JSON.stringify({ listCalls, returnedIds }))
+    const cachedIds = (metadata.cachedSessions() ?? []).map(row => row.id)
+    const snapshotIds = (readListingSnapshot(source) ?? []).map(row => row.id)
+    const pushedIds = (pushed.at(-1) ?? []).map(row => row.id)
+    check('deletion event cleanup leaves cached, snapshot and UI-pushed rows without the deleted id',
+      !cachedIds.includes('r1-gone') && cachedIds.includes('r1-keep-a') && cachedIds.includes('r1-keep-b')
+        && !snapshotIds.includes('r1-gone') && snapshotIds.includes('r1-keep-a') && snapshotIds.includes('r1-keep-b')
+        && !pushedIds.includes('r1-gone') && pushedIds.includes('r1-keep-a') && pushedIds.includes('r1-keep-b')
+        && !('r1-gone' in sessionHistory.readLastUsed())
+        && !('r1-gone' in sessionHistory.readAgentViewSessions())
+        && sessionHistory.readResumeTarget() === undefined,
+      JSON.stringify({ cachedIds, snapshotIds, pushedIds }))
+  }
+  {
+    const fenceRoot = join(sandbox, 'r1-fence-sessions')
+    mkdirSync(fenceRoot, { recursive: true })
+    let firstStarted!: () => void
+    const started = new Promise<void>(resolve => { firstStarted = resolve })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let listCalls = 0
+    const source = {
+      name: 'session-persistence-jsonl',
+      config: { root: fenceRoot },
+      identity: Symbol('r1-fence-persistence'),
+      list: async () => {
+        listCalls += 1
+        firstStarted()
+        await gate
+        return [{ id: 'r1-fence', cwd: projectDir, createdAt: 1 }]
+      },
+    }
+    let ownerAlive = true
+    const metadata = makeMetadata({
+      get: (name: string) => name === 'sessionPersistence' ? source : undefined,
+    }, {
+      boundId: 'bound-r1-fence',
+      ownerCurrent: () => ownerAlive,
+    })
+    const pending = metadata.listSessions()
+    await started
+    ownerAlive = false
+    release()
+    const rows = await pending
+    check('fence-lost in-flight listing still resolves [] without retrying',
+      rows.length === 0 && listCalls === 1,
+      JSON.stringify({ returnedIds: rows.map(row => row.id), listCalls }))
+  }
+
   // ── 2. Host deletion refusals: explicit notices, no local cleanup ─────────
   console.log('--- 2. host deletion refusals ---')
   {
@@ -683,6 +784,79 @@ try {
       listener.handler !== undefined && lateForgetCalls.length === 0
         && 'late-event' in sessionHistory.readLastUsed(),
       JSON.stringify({ forgetCalls: lateForgetCalls, lastUsed: sessionHistory.readLastUsed() }))
+
+    // A late cleanup from an unloaded Channel filters the shared disk snapshot
+    // instead of writing its stale private lastListing over a newer Channel's
+    // snapshot (which would erase sessions created meanwhile).
+    const sharedHost = await createHost()
+    try {
+      await createStoredSession(sharedHost.persistence, 'r2-a')
+      await createStoredSession(sharedHost.persistence, 'r2-b')
+      let resolveHostDelete!: (ids: readonly unknown[]) => void
+      const pendingHostDelete = new Promise<readonly unknown[]>((resolve) => { resolveHostDelete = resolve })
+      let owner1Alive = true
+      const channel1Ctx = {
+        on: () => () => undefined,
+        get: (name: string) => name === 'workspaceRegistry'
+          ? { deleteSession: () => pendingHostDelete }
+          : sharedHost.ctx.get(name),
+      }
+      const forgetCalls1: string[] = []
+      const channel1 = makeMetadata(channel1Ctx, {
+        boundId: 'bound-r2-1',
+        ownerCurrent: () => owner1Alive,
+        forgetAgentView: id => { forgetCalls1.push(id) },
+      })
+      const first = await channel1.listSessions()
+      check('R2 fixture Channel 1 lists its stored sessions',
+        JSON.stringify(first.map(row => row.id).sort()) === JSON.stringify(['r2-a', 'r2-b'])
+          && JSON.stringify((readListingSnapshot(sharedHost.persistence) ?? []).map(row => row.id).sort()) === JSON.stringify(['r2-a', 'r2-b']),
+        JSON.stringify({ first: first.map(row => row.id), disk: readListingSnapshot(sharedHost.persistence)?.map(row => row.id) }))
+      await createStoredSession(sharedHost.persistence, 'r2-c')
+      const lateDelete = channel1.deleteSession('r2-a')
+      owner1Alive = false
+
+      const listener2: { handler?: (request: unknown) => void } = {}
+      const channel2Ctx = {
+        on(name: string, handler: (request: unknown) => void) {
+          if (name === 'workspace/session-deleted') listener2.handler = handler
+          return () => { if (listener2.handler === handler) listener2.handler = undefined }
+        },
+        get: (name: string) => sharedHost.ctx.get(name),
+      }
+      const channel2 = makeMetadata(channel2Ctx, { boundId: 'bound-r2-2' })
+      const second = await channel2.listSessions()
+      const secondIds = second.map(row => row.id).sort()
+      check('R2 Channel 2 lists the newer shared store including the new session',
+        JSON.stringify(secondIds) === JSON.stringify(['r2-a', 'r2-b', 'r2-c'])
+          && JSON.stringify((readListingSnapshot(sharedHost.persistence) ?? []).map(row => row.id).sort()) === JSON.stringify(secondIds),
+        JSON.stringify({ secondIds, disk: readListingSnapshot(sharedHost.persistence)?.map(row => row.id) }))
+      listener2.handler?.({ sessionIds: ['r2-a'] })
+      check('R2 host deletion event cleans the shared snapshot to the remaining rows',
+        JSON.stringify((readListingSnapshot(sharedHost.persistence) ?? []).map(row => row.id).sort()) === JSON.stringify(['r2-b', 'r2-c'])
+          && JSON.stringify((channel2.cachedSessions() ?? []).map(row => row.id).sort()) === JSON.stringify(['r2-b', 'r2-c']),
+        JSON.stringify({ disk: readListingSnapshot(sharedHost.persistence)?.map(row => row.id), cached: channel2.cachedSessions()?.map(row => row.id) }))
+      sessionHistory.touchSession('r2-a')
+      sessionHistory.touchAgentViewSession('r2-a')
+      sessionHistory.writeResumeTarget('r2-a')
+      resolveHostDelete(['r2-a'])
+      const lateResult = await lateDelete
+      const finalSnapshotIds = (readListingSnapshot(sharedHost.persistence) ?? []).map(row => row.id).sort()
+      check('R2 unloaded Channel late cleanup preserves the newer snapshot without erasing new rows',
+        lateResult === true
+          && JSON.stringify(finalSnapshotIds) === JSON.stringify(['r2-b', 'r2-c'])
+          && !finalSnapshotIds.includes('r2-a')
+          && JSON.stringify((channel2.cachedSessions() ?? []).map(row => row.id).sort()) === JSON.stringify(['r2-b', 'r2-c']),
+        JSON.stringify({ lateResult, finalSnapshotIds, cached2: channel2.cachedSessions()?.map(row => row.id) }))
+      check('R2 unloaded Channel late cleanup still clears local MRU, agent-view ledger and resume target without dead callbacks',
+        !('r2-a' in sessionHistory.readLastUsed())
+          && !('r2-a' in sessionHistory.readAgentViewSessions())
+          && sessionHistory.readResumeTarget() === undefined
+          && forgetCalls1.length === 0,
+        JSON.stringify({ lastUsed: sessionHistory.readLastUsed(), agentView: sessionHistory.readAgentViewSessions(), resumeTarget: sessionHistory.readResumeTarget(), forgetCalls1 }))
+    } finally {
+      await sharedHost.close()
+    }
   }
 
   // ── 3. workspace/session-stop release ─────────────────────────────────────
