@@ -341,7 +341,10 @@ While the model is working, three paths have different placement:
   - `Ctrl+Enter` (with a draft) interrupts the turn and sends the held messages together
     with the draft right away.
   - When a turn ends normally, queued messages still flow into the next turn;
-    `Ctrl+C` keeps the queue.
+    `Ctrl+C` keeps the queue. On DSH 0.4+, a plain interrupt preserves the queue
+    through `cancel({ keepInbox: true })` and the shape-probed `Agent.wake()`
+    resumes it as the next turn once idle; the `Esc` stop dock withdraws its own
+    queued messages first, so it is never auto-replayed by the idle wake.
   - On `Esc`, only messages the backend confirmed as withdrawn are held. With an older
     Claude CLI that cannot withdraw them, or when the withdrawal request fails,
     the backend still runs them next turn; dsh-TUI stops holding them, says so,
@@ -852,6 +855,9 @@ The command menu merges local commands with the DSH command registry. Type `/` t
 - `/clear`, `/compact`, `/export`, `/copy [N]` (copy the Nth-latest assistant reply), `/btw`.
 - `/trace` — trajectory scene, also `Ctrl+T`.
 - `/rewind` — time travel, same as double-`Esc` on an empty input.
+- `/team` — inspect or toggle Agent Teams for this root session; on DSH 0.4+ hosts
+  exposing the `agent-team` settings namespace it also saves
+  `agent-team.defaultEnabled` so new sessions inherit the state.
 - `/tree` — session family tree: every fork branch stitched together; hover previews a node,
   click opens a rewind / fork-here / adopt-branch menu.
 - `/fork` — copy the current session into a resumable twin; the original is untouched.
@@ -859,7 +865,7 @@ The command menu merges local commands with the DSH command registry. Type `/` t
 **Status**
 
 - `/context`, `/status`, `/cost`, `/balance` — official DeepSeek balance: summary row + hover details, click to refresh.
-- `/config`, `/doctor`, `/init`, `/agents`, `/jobs` — background jobs panel: status/elapsed/exit code, `k` kills; with the split layout on and the terminal wide enough it opens as a right-column panel instead (narrow terminals and inline mode keep the full-screen panel).
+- `/config`, `/doctor`, `/init`, `/agents`, `/jobs` — background jobs panel: status/elapsed/exit code, `k` kills; job cards and panel titles prefer the job's human-readable `description` with the raw command in the expanded detail or secondary line (blank/missing falls back to the label), and foreground `attached` jobs stay out of the roster/cards until promoted; with the split layout on and the terminal wide enough it opens as a right-column panel instead (narrow terminals and inline mode keep the full-screen panel).
 - `/settings`.
 
 **Model and display**

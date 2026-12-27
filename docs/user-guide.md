@@ -99,7 +99,7 @@ dsh-tui
 | `Ctrl+Enter`（⌘Enter） | 打断当前回合并立即发送输入 |
 | `Shift+Enter` / `Ctrl+J` | 换行（`Option+Enter` 是 mac Terminal.app 的兜底） |
 | `Alt+Up` | 把最后一条未处理消息取回输入框编辑（不中断回合） |
-| `Esc`（工作 + 有 pending） | 中断回合并立即重投 pending 消息 |
+| `Esc`（工作 + 有 pending） | 中断回合并把排队消息暂存到停机 dock（不自动重发；空输入 ⏎ 发送，↑ 选择编辑，见 §2.4） |
 | 工作中的 `/btw …` | Enter 直接执行（侧问永不打断主回合） |
 
 回合运行中的 `/` 浮窗按「对当前对话的影响」分区：不影响的命令在上（原样式），会被门禁拦下 / 会打断或替换对话 / 会 steer 的沉到下方、整行变灰（`subtle`，不额外插标题行）。灰区不阻止使用：选中执行后该门禁的门禁、该 steer 的 steer。回合运行中只有两种输入会加塞：不构成命令的普通文本，以及**直接调用技能**的手势（`/技能名 …`，浮窗里同样按「会 steer」沉到灰区）。
@@ -362,8 +362,8 @@ dsh-tui
 | `/migrate` | `[agent] [--dry-run]` | 从其他编程代理（claude-code/codex/omp/zcode/grok-build）导入对话历史，子进程运行不卡界面，详见[会话迁移](migrate.md) |
 | `/init` | 无 | 在工作目录创建 `AGENTS.md`（created / exists / failed 三态提示） |
 | `/agents` | 无 | 本会话子代理列表 |
-| `/team` | `status`（默认）\| `on` \| `off [force]` | Agent Teams：`/team`（或 `/team status`）报告会话级选择、服务与本会话子代理；`/team on` / `/team off` 写入本会话（根会话及其整棵子代理树）的团队选择，跨重启保持。关闭不停止子代理也不删任务；仍有子代理在运行时 `off` 会先提示，确认用 `/team off force`。旧宿主（0.2.2-rc.1 及更早）上开关仍是 `/plugin enable\|disable @deepseek-ai/dsh-experimental-agent-team-profile`，`/team` 只报告并给出迁移提示 |
-| `/jobs` | 无 | 后台任务面板：状态/运行时长/退出码实时跟踪，`↑/↓` 选择、`k` 停止；面板打开时 `Esc` **只关面板**不打断回合（想中断先关面板再 `Ctrl+C`） |
+| `/team` | `status`（默认）\| `on` \| `off [force]` | Agent Teams：`/team`（或 `/team status`）报告会话级选择、服务与本会话子代理；`/team on` / `/team off` 写入本会话（根会话及其整棵子代理树）的团队选择，跨重启保持。关闭不停止子代理也不删任务；仍有子代理在运行时 `off` 会先提示，确认用 `/team off force`。DSH 0.4+ 且宿主暴露 `agent-team` 设置命名空间时，`/team on` / `/team off` 还会同步保存 `defaultEnabled`，报告注明「新会话将沿用此状态」；保存失败仅记警告，当前会话已生效的切换不受影响。旧宿主（0.2.2-rc.1 及更早）上开关仍是 `/plugin enable\|disable @deepseek-ai/dsh-experimental-agent-team-profile`，`/team` 只报告并给出迁移提示 |
+| `/jobs` | 无 | 后台任务面板：状态/运行时长/退出码实时跟踪，`↑/↓` 选择、`k` 停止；面板打开时 `Esc` **只关面板**不打断回合（想中断先关面板再 `Ctrl+C`）；任务卡与面板标题优先显示任务的人类可读 `description`，原始命令退居展开详情或次行（空白或缺失时完全回退 `label`）；DSH 0.4+ 前台 `attached` 任务在转入后台前不进入名册与转录卡 |
 | `/settings` | 无 | 打开插件设置编辑器（命名空间读取/编辑） |
 | `/setup` | 无 | 重跑首次引导向导（账号与模型接入 / 语言主题 / 模型工作区 / 快捷键），与首次启动是同一个界面 |
 | `/help` | 无 | 快捷键 + 命令帮助菜单（`?` 入口） |
@@ -441,6 +441,12 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 或派生出的目标属于别的后端时，启动器明确报错并以退出码 1 收束，不静默冷启动、不新建
 会话（安全模式的「重试正常启动」降级为告警 + 冷启动，见 [README](../README_ZH.md)）。
 
+DSH 0.4+ 上的永久删除经宿主 `workspaceRegistry.deleteSession` 执行：级联删除子代理/side 会话，
+删除前由 `workspace/session-stop` 让本进程持有的目标会话停止并释放句柄，成功后（以及宿主宣告
+`workspace/session-deleted` 时）同步清理本地列表缓存、MRU、agent-view 账本与 resume 目标；
+占用/来源/释放超时/存储不支持或存储失败会给出明确提示且不误删本地状态。旧宿主（≤0.3.0）
+保持 `deleteSessionLog` 本地日志目录回退。
+
 ### 4.2 时间回溯 rewind（双击 Esc）
 
 **空输入时连按两次 `Esc`**（或 `/rewind`），进入回退选择器：
@@ -459,7 +465,7 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 - `Ctrl+Enter` = **interrupt**（打断并发送）
 - `Alt+Up` 取回最后一条未处理消息
 - `↑` 召回到的消息若仍排在队列里，会一并把那条排队项撤回（同 `Alt+Up`，避免同一条发两遍）；已被本轮取走时只提示、不撤回
-- `Esc`（有 pending）中断并重投
+- `Esc`（有 pending）中断并暂存到停机 dock（不自动重发；空输入 ⏎ 发送，↑ 选择编辑）
 - `/btw …` 侧问永不打断主回合
 
 ### 4.4 侧问 /btw

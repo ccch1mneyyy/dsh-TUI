@@ -1,6 +1,6 @@
 # DSH Agent Teams 支持设计（#1241）
 
-DSH 的 Agent Teams 在 TUI 里的适配方案与已确认的事实。跟随版本线 `0.4.0-rc.1`（团队服务与投影形态自 `0.2.2-rc.2` 起未变；0.4.0-rc.1 起 `defaultEnabled` 成为 volatile Config，TUI 侧对齐见后续改动）；上游在 `0.2.2-rc.2` 把团队从实验性 bundle 改为 `dsh-base` 内置能力 + **按根会话保存的选择**，成员改用统一的具名子代理。TUI 只消费上游公开行为：不 import 团队包，投影值本地收窄，开关经 `agentTeams` 服务的方法调用。
+DSH 的 Agent Teams 在 TUI 里的适配方案与已确认的事实。跟随版本线 `0.4.0-rc.1`（团队服务与投影形态自 `0.2.2-rc.2` 起未变；0.4.0-rc.1 起 `defaultEnabled` 成为 volatile Config，`/team on|off` 同步持久化新会话默认值，见「开关」）；上游在 `0.2.2-rc.2` 把团队从实验性 bundle 改为 `dsh-base` 内置能力 + **按根会话保存的选择**，成员改用统一的具名子代理。TUI 只消费上游公开行为：不 import 团队包，投影值本地收窄，开关经 `agentTeams` 服务的方法调用。
 
 两种上游形态**按形状探测**，不按版本门（与 [ADAPTER.md](../ADAPTER.md)「按形状探测而非版本门」一致）：
 
@@ -33,6 +33,7 @@ DSH 的 Agent Teams 在 TUI 里的适配方案与已确认的事实。跟随版�
 ## 开关
 
 - **rc.2 起：会话级选择。** `/team on|off` 经形状探测调用 `ctx.agentTeams.setEnabled(rootAgent, enabled)`（服务同时有 `setEnabled`/`isEnabled` 才算 switch 宿主）。根 Agent 由 `plugin.ts` 接线（`rootAgent: () => liveDshAgent()`）；team-mode 内部用 `ctx.get('subagents').rootOf` 走到树根（上游拒绝从后代改选择）。取不到 Agent 时降级为只读状态（`/team` 仍报服务和成员）。
+- **0.4.0+：同步新会话默认值。** 宿主 `settings` 服务（有 `describe`/`mutate`）且 `describe()` 列出 `agent-team` 命名空间时，`/team on|off` 在 `setEnabled` 成功后调用 `settings.mutate('agent-team', [{ op: 'set', path: ['defaultEnabled'], value: enabled }], revision)`。`revision` 取自该命名空间当前 descriptor；遇 `SettingsConflictError`（`code = SETTINGS_CONFLICT` 或 `name = SettingsConflictError`）重读 revision 后重试一次；第二次冲突或其他写入失败只记 warning，并在报告追加「当前会话已生效，但默认设置保存失败…（新会话不会沿用）」，不撤销当前会话切换。成功时报告补充「新会话将沿用此状态。」。官方 Web `ui-agent-team` 经 `configForms.get('agent-team').set('defaultEnabled', enabled)` 写入（失败只警告/提示、不阻断本会话切换）；TUI 的一次冲突重试是计划明确要求。旧宿主没有该命名空间或 `settings` 只有 register 接口时保持原文案、不写入。
 - **关闭时的确认改用子代理计数。** rc.2 关闭团队**不停止**子代理，所以不再有旧的「停止 teammate」确认；但运行中的子代理会失去任务工具，因此 `/team off` 在 `active + unseen > 0` 时先提示「N 个子代理在运行，确认请 `/team off force`」，不写选择。计数来自绑定会话的子代理行（不再有团队 wire 名单）。
 - **旧宿主：bundle 路径保留。** 服务没有 `setEnabled` 时 `/team on|off` 仍回答迁移提示（`/plugin enable|disable <legacy bundle>`、CLI 路线或「安装不自带团队包」），`/team status` 报 bundle/服务/成员。`/plugin disable` 命中旧实验 bundle 时仍按 `team-active` 询问（该确认只对旧 bundle 生效；rc.2 不再列出它）。
 - **`/team` 可见性**（`channel/extensions.ts`）：按 `agentTeams` 服务挂载与否决定 Help/`/` 补全里是否出现；rc.2 的 `dsh-base` 始终挂服务，所以这一行始终在。服务缺失时手敲 `/team` 仍是本地命令，不会被当文本发给模型。
@@ -86,6 +87,6 @@ DSH 的 Agent Teams 在 TUI 里的适配方案与已确认的事实。跟随版�
 
 - `scripts/verify-agent-teams.ts`：双 wire 收窄（roster/switch）、catalog 成员合成、树根解析（含多层）、组合根 store（旧 wire 与 rc.2 switch、catalog 迟到、服务增删、禁用只读板）、团队消息气泡、工具卡新旧形状。
 - `scripts/verify-agent-teams-compat-0.2.0.ts`：0.2.0 日志兼容。
-- `scripts/verify-team-mode.ts`：旧宿主 bundle 路由与可见性、旧 `team-active` 确认、rc.2 `/team on|off`（setEnabled/根 Agent/运行中子代理确认/force/失败/取不到 Agent 的降级）。
+- `scripts/verify-team-mode.ts`：旧宿主 bundle 路由与可见性、旧 `team-active` 确认、rc.2 `/team on|off`（setEnabled/根 Agent/运行中子代理确认/force/失败/取不到 Agent 的降级）以及 0.4+ `agent-team.defaultEnabled` 同步（真实 `SettingsConflictError` 冲突重试一次、写入失败警告与报告降级、旧宿主无命名空间保持原文案）。
 - `scripts/verify-team-dashboard.tsx`：仪表盘成员/任务/失败横幅/窄宽度合并。
 - `scripts/verify-plugin-manager-chat.tsx`：`/plugin list` 不再推销退役的 Agent Teams bundle。
