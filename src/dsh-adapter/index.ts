@@ -248,6 +248,17 @@ export interface Config {
    *  session summarizes its recent activity into a dim line at the bottom of
    *  the transcript. On by default; off leaves `/recap` as the manual path. */
   recapOnOpen?: boolean
+  /** Session recap model preferences (settings `dsh-tui.recap.*`): an optional
+   *  independent route and reasoning effort for `/recap` and `recapOnOpen`.
+   *  Unset `model` follows the shared auxiliary model on DSH 0.4+ and the
+   *  primary model on older hosts; unset `reasoningEffort` uses the lowest tier
+   *  the target model supports. Non-DSH backends ignore these DSH routes. */
+  recap?: {
+    /** `'auxiliary'`, `'primary'`, or a fixed `provider/model` string. */
+    model?: string
+    /** Explicit reasoning effort id; omitted picks the target's lowest tier. */
+    reasoningEffort?: string
+  }
   /** Status-footer field visibility and compact presentation preferences. */
   statusBar?: Partial<StatusBarConfig>
   /** Side panel (settings `dsh-tui.sidePanel.*`): the two-column layout's
@@ -405,6 +416,15 @@ export const Config: Schema<Config, RuntimeConfig<Config>> = editableConfig<Conf
   // `false`, and the read site already treats undefined as on
   // (`describe().value.recapOnOpen !== false`, see channel.ts).
   recapOnOpen: Schema.boolean(),
+  // No `.default()` on purpose: an unset recap block must stay distinguishable
+  // from explicit user overrides so the runtime can fall back to the shared
+  // auxiliary model (DSH 0.4+) or the primary model (≤0.3.0). `recap` is an
+  // editable root key in EDITABLE_CONFIG_KEYS, so the whole block is volatile
+  // and both nested paths are writable through settings.mutate.
+  recap: Schema.object({
+    model: Schema.string(),
+    reasoningEffort: Schema.string(),
+  }).required(false),
   statusBar: Schema.object({
     compact: Schema.boolean().default(DEFAULT_STATUS_BAR.compact),
     model: Schema.boolean().default(DEFAULT_STATUS_BAR.model),

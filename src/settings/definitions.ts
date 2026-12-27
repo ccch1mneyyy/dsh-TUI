@@ -628,13 +628,42 @@ export const SETTING_GROUPS = [
  * ignored by editableConfig.
  */
 export const EDITABLE_CONFIG_KEYS: readonly string[] = [
-  ...new Set([...Object.keys(SETTING_DEFINITIONS).map(key => key.split('.')[0]!), 'shortcuts']),
+  ...new Set([...Object.keys(SETTING_DEFINITIONS).map(key => key.split('.')[0]!), 'shortcuts', 'recap']),
 ]
 
 /** The static part of a /settings field for `key` (path included). */
 export function settingField(key: SettingKey): SettingDefinition & { path: readonly string[] } {
   return { path: key.split('.'), ...SETTING_DEFINITIONS[key] }
 }
+
+/**
+ * The `dsh-tui.recap.*` fields live on the "Auxiliary models" tab instead of
+ * the generic settings page: they configure the same auxiliary-model domain
+ * and share the page with host-registered slots. The metadata is shared with
+ * `scripts/gen-settings-json.mjs` so the published settings reference covers
+ * them without registering duplicate fields in `SETTING_DEFINITIONS`.
+ */
+export const RECAP_MODEL_FIELD_META = {
+  model: {
+    label: 'Recap model',
+    zh: '回顾模型',
+    hintEn: 'Used by /recap and auto recap on open (recapOnOpen). Default follows the shared auxiliary model on DSH 0.4+ and the primary model on older DSH hosts. Choosing another provider sends a recent-conversation excerpt to that model.',
+    hintZh: '同时作用于手动 /recap 与打开会话时的自动回顾（recapOnOpen）。DSH 0.4+ 默认跟随共享辅助模型，旧宿主默认跟随当前主模型；选择其它 provider 会把最近对话摘录发往所选模型。',
+  },
+  reasoningEffort: {
+    label: 'Recap reasoning effort',
+    zh: '回顾推理强度',
+    hintEn: 'Reasoning effort for recap calls. On DSH ≤0.3.0 with the default/primary route the default follows the main session; otherwise it uses the lowest tier the target model supports. An explicit unsupported tier is rejected.',
+    hintZh: '回顾调用的推理强度。DSH ≤0.3.0 且使用默认/主模型路由时默认沿用主会话；其余情况默认使用目标模型支持的最低档位；不支持的显式档位会被拒绝。',
+  },
+} as const
+
+/** Group descriptor for the generated settings reference. */
+export const RECAP_MODEL_SETTING_GROUP = {
+  id: 'auxiliary-models',
+  label: 'Auxiliary models',
+  zh: '辅助模型',
+} as const
 
 /**
  * Shortcut remap fields (`shortcuts.<action>`): one per SHORTCUT_ACTIONS

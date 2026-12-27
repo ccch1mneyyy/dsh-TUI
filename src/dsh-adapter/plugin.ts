@@ -1179,6 +1179,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     profile: resolveDshProfileName() ?? runtimeOptions.profile ?? 'dsh-tui',
     keys: EDITABLE_CONFIG_KEYS as readonly string[],
     delegate: () => ctx.get('settings') as DelegateSettings | undefined,
+    // Explicit `Config.recap` (cordis.yml / --config) is a deployment-config
+    // fallback; saved file/profile values still win field-by-field.
+    ...(config.recap === undefined ? {} : { fallback: { recap: config.recap } }),
   })
 
   // The in-process DSH kernel's screen mounts before DSH has composed: what
@@ -2324,6 +2327,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         shortcuts: Schema.object(
           Object.fromEntries(SHORTCUT_ACTIONS.map(action => [action.id, Schema.string().required(false)])),
         ).required(false),
+        // Session recap model preference; no defaults so unset stays
+        // distinguishable from explicit overrides. Read live from the
+        // settings service by recapRecent.
+        recap: Schema.object({
+          model: Schema.string(),
+          reasoningEffort: Schema.string(),
+        }),
       }),
       () => {
         const current = configValues<Config>(runtimeConfig)
@@ -2387,6 +2397,13 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       btw?: {
         contextTurns?: number
         contextBudget?: number
+      }
+      /** Session recap model preference (settings `recap.*`): optional route
+       *  and effort read live by recapRecent; unset follows the shared
+       *  auxiliary model (DSH 0.4+) or the primary model. */
+      recap?: {
+        model?: string
+        reasoningEffort?: string
       }
       shortcuts?: Partial<Record<ShortcutActionId, string>>
     }

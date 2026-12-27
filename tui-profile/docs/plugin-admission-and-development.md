@@ -793,6 +793,9 @@ ctx.inject(['tuiSettingsSections'], (settingsCtx) => {
   数组编辑器）暂不支持，用户仍可手工编辑 `~/.dsh/settings.yaml`——未声明区块的
   命名空间在设置屏里就是只读 + YAML 提示。
 - 命名空间未注册（插件未挂载 settings section）时区块显示为不可用，不报错。
+- 每个 settings 命名空间只允许一个已注册区块（`NAMESPACE_CONFLICT`）；`TuiSettingsSection.id`
+  不是插件多卡片的入口，仅用于宿主内部拼装卡片（例如辅助模型页的 Recap 卡片与已注册的
+  `dsh-tui` 区块共用命名空间），不改变公开 registry 的单区块语义。
 
 ## 接缝七：profile 组合（cordis.patch.yml）
 

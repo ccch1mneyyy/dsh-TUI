@@ -19,6 +19,7 @@ export type { SettingsHost, SettingsNamespaceView, SettingsPathOp } from '../ada
  * translates between drafts and `mutate` path ops.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type { TuiSettingsField, TuiSettingsFieldWrite } from './settings-sections.js'
 
 /** One field as the screen renders it. */
@@ -120,6 +121,8 @@ interface StagedEdit {
   text: string
   /** True when this edit clears the field whatever text it shows. */
   clear: boolean
+  /** Monotonic user-edit sequence used to order dependent writes. */
+  seq: number
 }
 
 /**
@@ -129,14 +132,15 @@ interface StagedEdit {
  */
 export class SettingsForm {
   private readonly edits = new Map<string, StagedEdit>()
+  private editSeq = 0
   saving = false
   failed = false
   failureMessage: string | undefined = undefined
 
   constructor(
     private readonly host: SettingsHost,
-    private readonly view: SettingsNamespaceView | undefined,
-    private readonly fields: readonly TuiSettingsField[],
+    private view: SettingsNamespaceView | undefined,
+    private fields: readonly TuiSettingsField[],
   ) {}
 
   get available(): boolean {
@@ -146,6 +150,16 @@ export class SettingsForm {
   /** The namespace view the form was seeded from (undefined = not served). */
   get namespace(): SettingsNamespaceView | undefined {
     return this.view
+  }
+
+  /**
+   * Replace field metadata without dropping staged drafts. The screen reuses a
+   * form while a namespace view is unchanged; async catalogs can still swap
+   * field options and parse closures, so the form must validate against the
+   * same field definitions it renders.
+   */
+  syncFields(fields: readonly TuiSettingsField[]): void {
+    this.fields = fields
   }
 
   field(field: TuiSettingsField): SettingsFieldState {
@@ -193,13 +207,13 @@ export class SettingsForm {
 
   /** Stage draft text for one field. */
   edit(field: TuiSettingsField, text: string): void {
-    this.edits.set(fieldKey(field), { text, clear: false })
+    this.edits.set(fieldKey(field), { text, clear: false, seq: ++this.editSeq })
     this.clearFailure()
   }
 
   /** Stage a clear, so saving lets the field re-inherit the composition layer. */
   resetField(field: TuiSettingsField): void {
-    this.edits.set(fieldKey(field), { text: '', clear: true })
+    this.edits.set(fieldKey(field), { text: '', clear: true, seq: ++this.editSeq })
     this.clearFailure()
   }
 
@@ -221,6 +235,56 @@ export class SettingsForm {
   }
 
   /**
+   * Whether a staged model write is a no-op relative to the effective value.
+   * Re-confirming model text or cycling a single-option model must not clear
+   * the dependent reasoning effort; only real model changes carry `extraOps`.
+   * A write is a no-op only when the staged model still matches the form's
+   * baseline AND the latest persisted value. If the user switched the model
+   * relative to the baseline (A → B) while another writer already persisted B
+   * and cleared its effort, this remains a model switch: the stale effort
+   * draft must be dropped and the clear must not be skipped.
+   */
+  private matchesModelView(
+    field: TuiSettingsField,
+    write: TuiSettingsFieldWrite,
+    staged: StagedEdit,
+    view: SettingsNamespaceView | undefined,
+  ): boolean {
+    const current = view === undefined ? undefined : getPath(view.value, field.path)
+    if (staged.text === defaultFormat(field, current)) return true
+    if (write.kind === 'clear') return current === undefined || current === null
+    return isDeepStrictEqual(current, write.value)
+  }
+
+  private isUnchangedModelWrite(
+    field: TuiSettingsField,
+    write: TuiSettingsFieldWrite,
+    staged: StagedEdit,
+    latest: SettingsNamespaceView | undefined,
+    baseline: SettingsNamespaceView | undefined,
+  ): boolean {
+    return this.matchesModelView(field, write, staged, latest)
+      && this.matchesModelView(field, write, staged, baseline)
+  }
+
+  /** Latest persisted namespace view, falling back to the seeded one. */
+  private latestView(): SettingsNamespaceView | undefined {
+    const seeded = this.view
+    if (seeded === undefined) return undefined
+    try {
+      return this.host.listNamespaces().find(entry => entry.ns === seeded.ns) ?? seeded
+    } catch {
+      return seeded
+    }
+  }
+
+  /** Update the revision/value baseline after a successful save. */
+  private refreshView(): void {
+    const latest = this.latestView()
+    if (latest !== undefined) this.view = latest
+  }
+
+  /**
    * Write every staged edit. Settings fields land as one revision-fenced
    * `mutate` (one retry on a stale-revision conflict); credential fields
    * write through the credentials seam. Resolves to whether every write
@@ -233,10 +297,12 @@ export class SettingsForm {
    */
   async save(): Promise<boolean> {
     if (this.view === undefined || this.invalid || this.saving) return false
-    const ns = this.view.ns
+    const baseView = this.view
+    const latest = this.latestView() ?? baseView
+    const ns = baseView.ns
     const snapshot = new Map(this.edits)
-    const ops: SettingsPathOp[] = []
     const secrets: { ref: string; text: string; field: TuiSettingsField }[] = []
+    const entries: { field: TuiSettingsField; staged: StagedEdit; write: TuiSettingsFieldWrite; seq: number }[] = []
     for (const field of this.fields) {
       const staged = snapshot.get(fieldKey(field))
       if (staged === undefined) continue
@@ -245,18 +311,57 @@ export class SettingsForm {
         if (staged.text !== '') secrets.push({ ref: field.secret.ref, text: staged.text, field })
         continue
       }
-      const write = staged.clear ? ({ kind: 'clear' } as const) : defaultParse(field, staged.text)
+      const write: TuiSettingsFieldWrite | undefined = staged.clear ? { kind: 'clear' } : defaultParse(field, staged.text)
       if (write === undefined) return false
-      ops.push(write.kind === 'clear'
-        ? { op: 'unset', path: field.path }
-        : { op: 'set', path: field.path, value: write.value })
+      entries.push({ field, staged, write, seq: staged.seq })
+    }
+    const skipped = new Set<TuiSettingsField>()
+    for (const entry of entries) {
+      if (entry.write.extraOps !== undefined
+        && this.isUnchangedModelWrite(entry.field, entry.write, entry.staged, latest, baseView)) {
+        skipped.add(entry.field)
+      }
+    }
+    // A model change atomically unsets its dependent effort. Only effort
+    // drafts OLDER than that model edit are stale and must be dropped; a
+    // newer effort pick (e.g. after a failed model save left a model draft)
+    // must land AFTER the unset so the user's latest choice wins.
+    const extraUnsetOwnerSeq = new Map<string, number>()
+    for (const entry of entries) {
+      if (skipped.has(entry.field)) continue
+      for (const op of entry.write.extraOps ?? []) {
+        if (op.op !== 'unset') continue
+        const path = op.path.join('.')
+        const current = extraUnsetOwnerSeq.get(path)
+        if (current === undefined || entry.seq > current) extraUnsetOwnerSeq.set(path, entry.seq)
+      }
+    }
+    const seenExtra = new Set<string>()
+    const ops: SettingsPathOp[] = []
+    for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
+      if (skipped.has(entry.field)) continue
+      if (entry.write.extraOps === undefined) {
+        const ownerSeq = extraUnsetOwnerSeq.get(fieldKey(entry.field))
+        if (ownerSeq !== undefined && entry.seq < ownerSeq) continue
+      }
+      ops.push(entry.write.kind === 'clear'
+        ? { op: 'unset', path: entry.field.path }
+        : { op: 'set', path: entry.field.path, value: entry.write.value })
+      // Attach dependents right after the field that owns them, before any
+      // newer staged draft for the same path.
+      for (const op of entry.write.extraOps ?? []) {
+        const key = `${op.op}:${op.path.join('.')}`
+        if (seenExtra.has(key)) continue
+        seenExtra.add(key)
+        ops.push(op)
+      }
     }
     this.saving = true
     this.clearFailure()
     try {
       if (ops.length > 0) {
         try {
-          await this.host.write(ns, ops, this.view.revision)
+          await this.host.write(ns, ops, baseView.revision)
         } catch (error) {
           // One retry on a stale-revision conflict (a concurrent write landed
           // between seed and save); anything else propagates.
@@ -268,6 +373,7 @@ export class SettingsForm {
       for (const secret of secrets) {
         await this.host.writeCredential(secret.ref, secret.text, secret.field.secret?.authorization)
       }
+      this.refreshView()
       for (const [key, edit] of snapshot) {
         if (this.edits.get(key) === edit) this.edits.delete(key)
       }

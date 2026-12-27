@@ -7,6 +7,7 @@ import { isMod, isPlainReturn } from '../utils/modifiers.js'
 import { truncateWidth } from '../sessions/format.js'
 import { stringWidth } from '../ink/stringWidth.js'
 import { POINTER, TICK, MULTIPLICATION_X } from '../terminal-utils/figures.js'
+import { capCells, cleanRenderText, flattenPasteInline } from '../channel/sanitize.js'
 import type { Theme } from '../theme.js'
 import { getLang, t, type I18nKey } from '../i18n.js'
 import { SettingsForm } from '../dsh-adapter/settingsEditor.js'
@@ -27,7 +28,7 @@ registerBuiltinPanels()
 type SettingsMode = 'list' | 'edit'
 
 interface EditingState {
-  ns: string
+  sectionKey: string
   field: TuiSettingsField
   draft: string
   /** The draft this editor opened with — the panel picker's confirm compares
@@ -37,22 +38,27 @@ interface EditingState {
 }
 
 interface ActiveGroup {
-  ns: string
+  sectionKey: string
   id: string
 }
 
 /** One focusable row on either the root page or a group subpage. */
 type FocusEntry =
-  | { kind: 'field'; ns: string; field: TuiSettingsField }
-  | { kind: 'group'; ns: string; group: TuiSettingsGroup }
+  | { kind: 'field'; sectionKey: string; field: TuiSettingsField }
+  | { kind: 'group'; sectionKey: string; group: TuiSettingsGroup }
   /** One checkbox row of the sidePanel.panels picker. */
-  | { kind: 'panelToggle'; ns: string; field: TuiSettingsField; panelId: string }
+  | { kind: 'panelToggle'; sectionKey: string; field: TuiSettingsField; panelId: string }
   /** The picker's raw-text escape hatch (reorder / future plugin ids). */
-  | { kind: 'panelAdvanced'; ns: string; field: TuiSettingsField }
+  | { kind: 'panelAdvanced'; sectionKey: string; field: TuiSettingsField }
   /** One checkbox row of the statusBar.pluginFieldsOrder picker. */
-  | { kind: 'fieldToggle'; ns: string; field: TuiSettingsField; fieldKey: string }
+  | { kind: 'fieldToggle'; sectionKey: string; field: TuiSettingsField; fieldKey: string }
   /** The field picker's raw-text escape hatch (the `a,b;c;d` list). */
-  | { kind: 'fieldAdvanced'; ns: string; field: TuiSettingsField }
+  | { kind: 'fieldAdvanced'; sectionKey: string; field: TuiSettingsField }
+
+/** Card identity: a section with `id` shares its namespace with siblings. */
+function sectionKey(section: TuiSettingsSection): string {
+  return section.id ?? section.ns
+}
 
 /**
  * The sidePanel.panels field renders as a checkbox multi-select over the live
@@ -738,6 +744,13 @@ export function Settings({
   // Explicit terminal size (not flexGrow) — the same rule the full-screen
   // session views follow inside the alternate screen's fixed-height box.
   const { columns, rows } = useTerminalSize()
+  // Render-boundary hygiene for field rows: staged drafts and stored raw
+  // values stay untouched internally for parsing/writes, while every rendered
+  // value strips ANSI/OSC, flattens control bytes/newlines and caps cells.
+  const fieldDisplayCells = Math.max(8, columns - 10)
+  const labelCells = (label: string): number => Math.max(8, columns - 12 - stringWidth(label))
+  const safeLine = (text: string, maxCells = fieldDisplayCells): string => capCells(flattenPasteInline(text), Math.max(8, maxCells))
+  const safeLabel = (text: string, maxCells = fieldDisplayCells): string => cleanRenderText(text, Math.max(8, maxCells))
   // channel caches the host — a fresh object per call would re-fire the
   // host-keyed effects below on every render (an endless render loop).
   const host = channel.settingsHost()
@@ -799,23 +812,33 @@ export function Settings({
 
   React.useEffect(() => channel.subscribeSettingsSections(() => {
     setSections(channel.settingsSections())
-  }), [channel])
+    // A dynamically registered slot card can arrive together with its
+    // settings namespace; refresh both so the new card is editable at once.
+    setNamespaces(host?.listNamespaces() ?? [])
+  }), [channel, host])
 
-  // One form per section namespace. A fresh namespace view replaces the form
-  // only while it holds no edits — replacing a dirty form would discard the
-  // drafts the user is still typing.
+  // One form per section card (`id ?? ns`): host-assembled cards (e.g. the
+  // recap card) may share a namespace whose registered section owns the rest.
+  // A fresh namespace view replaces the form only while it holds no edits —
+  // replacing a dirty form would discard the drafts the user is still typing.
   const formsRef = React.useRef(new Map<string, SettingsForm>())
   const forms = new Map<string, SettingsForm>()
   if (host !== undefined) {
     for (const section of sections) {
+      const key = sectionKey(section)
       const view = namespaces.find(entry => entry.ns === section.ns)
-      const kept = formsRef.current.get(section.ns)
+      const kept = formsRef.current.get(key)
       const reuse = kept !== undefined && (kept.namespace === view || kept.shell().dirty)
       const form = reuse ? kept : new SettingsForm(host, view, section.fields)
-      forms.set(section.ns, form)
+      // An async catalog can change a reused form's options/parse closures;
+      // keep its validation in step with the rendered section fields.
+      if (kept !== undefined && reuse) form.syncFields(section.fields)
+      forms.set(key, form)
     }
   }
   formsRef.current = forms
+  const sectionByKey = new Map(sections.map(section => [sectionKey(section), section] as const))
+  const namespaceOfKey = (key: string): string => sectionByKey.get(key)?.ns ?? key
 
   const refresh = (): void => {
     setNamespaces(host?.listNamespaces() ?? [])
@@ -831,7 +854,7 @@ export function Settings({
     const pending = sections.flatMap(section =>
       section.fields
         .filter((field): field is TuiSettingsField & { secret: { ref: string } } => field.secret !== undefined)
-        .map(async field => [`${section.ns}:${field.path.join('.')}`, await host.credentialConfigured(field.secret.ref)] as const),
+        .map(async field => [`${sectionKey(section)}:${field.path.join('.')}`, await host.credentialConfigured(field.secret.ref)] as const),
     )
     void Promise.all(pending).then(entries => {
       if (!stale && mountedRef.current) setSecrets(new Map(entries))
@@ -852,7 +875,7 @@ export function Settings({
     if (activePageId !== undefined && !pages.some(page => page.id === activePageId)) setActivePageId(undefined)
   }, [activePageId, pages])
 
-  const activeSection = activeGroup === null ? undefined : sections.find(section => section.ns === activeGroup.ns)
+  const activeSection = activeGroup === null ? undefined : sections.find(section => sectionKey(section) === activeGroup.sectionKey)
   const activeGroupSpec = activeSection?.groups?.find(group => group.id === activeGroup?.id)
   const inGroup = activeSection !== undefined && activeGroupSpec !== undefined
   React.useEffect(() => {
@@ -892,8 +915,8 @@ export function Settings({
    * placeholder at the tail (the extension story: tick a future id now, the
    * plugin claims it later).
    */
-  const panelPickerRows = (ns: string, field: TuiSettingsField): { id: string; checked: boolean }[] => {
-    const parsed = parseSidePanelPanels(forms.get(ns)?.field(field).text ?? '')
+  const panelPickerRows = (key: string, field: TuiSettingsField): { id: string; checked: boolean }[] => {
+    const parsed = parseSidePanelPanels(forms.get(key)?.field(field).text ?? '')
     // `*` (and a hand-edited value the store folds to it) checks every
     // registered panel; an explicit list checks exactly its own ids. The
     // comparison is in persisted form, so a verified `component:` selection
@@ -917,19 +940,21 @@ export function Settings({
   /** Focusable entries one field contributes — a picker field fans out into
    *  its checkbox rows plus the advanced row, in the exact order the renderer
    *  below lays them out (the focus list and the layout share this order). */
-  const fieldEntries = (ns: string, field: TuiSettingsField): FocusEntry[] => {
+  const fieldEntries = (section: TuiSettingsSection, field: TuiSettingsField): FocusEntry[] => {
+    const key = sectionKey(section)
+    const ns = section.ns
     if (isFieldListField(ns, field)) {
-      const text = forms.get(ns)?.field(field).text ?? ''
+      const text = forms.get(key)?.field(field).text ?? ''
       return [
         ...pluginFieldGroups(text, statusFields).flatMap(group =>
-          group.rows.map(row => ({ kind: 'fieldToggle' as const, ns, field, fieldKey: row.key }))),
-        { kind: 'fieldAdvanced' as const, ns, field },
+          group.rows.map(row => ({ kind: 'fieldToggle' as const, sectionKey: key, field, fieldKey: row.key }))),
+        { kind: 'fieldAdvanced' as const, sectionKey: key, field },
       ]
     }
-    if (!isPanelListField(ns, field)) return [{ kind: 'field', ns, field }]
+    if (!isPanelListField(ns, field)) return [{ kind: 'field', sectionKey: key, field }]
     return [
-      ...panelPickerRows(ns, field).map(row => ({ kind: 'panelToggle' as const, ns, field, panelId: row.id })),
-      { kind: 'panelAdvanced' as const, ns, field },
+      ...panelPickerRows(key, field).map(row => ({ kind: 'panelToggle' as const, sectionKey: key, field, panelId: row.id })),
+      { kind: 'panelAdvanced' as const, sectionKey: key, field },
     ]
   }
 
@@ -937,10 +962,10 @@ export function Settings({
   const focusable: FocusEntry[] = activeSection !== undefined && activeGroupSpec !== undefined
     ? activeSection.fields
       .filter(field => field.group === activeGroupSpec.id)
-      .flatMap(field => fieldEntries(activeSection.ns, field))
+      .flatMap(field => fieldEntries(activeSection, field))
     : (activePage?.sections ?? []).flatMap(section => rootRowsFor(section).flatMap((row): FocusEntry[] => {
-      if (row.kind === 'field') return fieldEntries(section.ns, row.field)
-      if (row.kind === 'page') return [{ kind: 'group', ns: section.ns, group: row.group }]
+      if (row.kind === 'field') return fieldEntries(section, row.field)
+      if (row.kind === 'page') return [{ kind: 'group', sectionKey: sectionKey(section), group: row.group }]
       return []
     }))
   const effFocus = Math.min(focusIndex, Math.max(0, focusable.length - 1))
@@ -971,15 +996,16 @@ export function Settings({
    * rapid toggles serialize instead of racing the revision fence.
    */
   const pendingSaveRef = React.useRef(new Set<string>())
-  const saveSoon = (ns: string): void => {
-    const form = formsRef.current.get(ns)
+  const saveSoon = (key: string): void => {
+    const form = formsRef.current.get(key)
     if (form === undefined || !form.available || form.shell().invalid || !form.shell().dirty) return
     if (form.saving) {
-      pendingSaveRef.current.add(ns)
+      pendingSaveRef.current.add(key)
       return
     }
     void form.save().then(ok => {
       if (!mountedRef.current) return
+      const ns = form.namespace?.ns ?? key
       if (ok) {
         setNotice({ text: t('settings-saved', { ns }), tone: 'success' })
         refresh()
@@ -991,9 +1017,9 @@ export function Settings({
         const failureMessage = form.shell().failureMessage
         setNotice({ text: failureMessage ?? t('settings-save-failed', { ns }), tone: 'error' })
       }
-      if (pendingSaveRef.current.delete(ns)) {
-        const next = formsRef.current.get(ns)
-        if (next !== undefined && next.shell().dirty) saveSoon(ns)
+      if (pendingSaveRef.current.delete(key)) {
+        const next = formsRef.current.get(key)
+        if (next !== undefined && next.shell().dirty) saveSoon(key)
       }
     })
   }
@@ -1007,8 +1033,8 @@ export function Settings({
    * and after the last for ←, so either arrow re-enters the preset cycle
    * from the natural end.
    */
-  const cycleField = (ns: string, field: TuiSettingsField, direction: 1 | -1 = 1): void => {
-    const form = forms.get(ns)
+  const cycleField = (key: string, field: TuiSettingsField, direction: 1 | -1 = 1): void => {
+    const form = forms.get(key)
     if (form === undefined || !form.available) return
     const current = form.field(field).text
     if (field.kind === 'boolean') {
@@ -1022,7 +1048,7 @@ export function Settings({
       form.edit(field, next?.value ?? options[0]?.value ?? '')
     }
     bump()
-    saveSoon(ns)
+    saveSoon(key)
   }
 
   /**
@@ -1037,8 +1063,8 @@ export function Settings({
    * would silently re-enable every panel. A temporary row never reaches the
    * stored value at all — it toggles this run's visibility (see above).
    */
-  const togglePanel = (ns: string, field: TuiSettingsField, panelId: string): void => {
-    const form = forms.get(ns)
+  const togglePanel = (key: string, field: TuiSettingsField, panelId: string): void => {
+    const form = forms.get(key)
     if (form === undefined || !form.available) return
     // A temporary panel has no durable identity: its row moves this run's
     // visibility only, never the stored value (#1695).
@@ -1063,7 +1089,7 @@ export function Settings({
     }
     form.edit(field, next.join(','))
     bump()
-    saveSoon(ns)
+    saveSoon(key)
   }
 
   /**
@@ -1072,12 +1098,12 @@ export function Settings({
    * appends to its slot group's end, unticking removes. `''` (none) is a
    * legal outcome here — the picker has no "at least one" rule.
    */
-  const togglePluginField = (ns: string, field: TuiSettingsField, key: string): void => {
-    const form = forms.get(ns)
+  const togglePluginField = (sectionKeyValue: string, field: TuiSettingsField, fieldKey: string): void => {
+    const form = forms.get(sectionKeyValue)
     if (form === undefined || !form.available) return
-    form.edit(field, togglePluginFieldText(form.field(field).text, statusFields, key))
+    form.edit(field, togglePluginFieldText(form.field(field).text, statusFields, fieldKey))
     bump()
-    saveSoon(ns)
+    saveSoon(sectionKeyValue)
   }
 
   /**
@@ -1091,29 +1117,30 @@ export function Settings({
       // Remember the page root focus before the subpage resets it, so a page
       // switch from inside the group returns to this row.
       if (activePage !== undefined) pageFocusRef.current.set(activePage.id, effFocus)
-      setActiveGroup({ ns: entry.ns, id: entry.group.id })
+      setActiveGroup({ sectionKey: entry.sectionKey, id: entry.group.id })
       setFocusIndex(0)
       setWindowStart(0)
       return
     }
     if (entry.kind === 'panelToggle') {
-      togglePanel(entry.ns, entry.field, entry.panelId)
+      togglePanel(entry.sectionKey, entry.field, entry.panelId)
       return
     }
     if (entry.kind === 'fieldToggle') {
-      togglePluginField(entry.ns, entry.field, entry.fieldKey)
+      togglePluginField(entry.sectionKey, entry.field, entry.fieldKey)
       return
     }
-    const form = forms.get(entry.ns)
+    const form = forms.get(entry.sectionKey)
     if (form === undefined || !form.available) return
     if (entry.kind === 'field' && (entry.field.kind === 'boolean' || entry.field.kind === 'select')) {
-      cycleField(entry.ns, entry.field)
+      cycleField(entry.sectionKey, entry.field)
     } else {
       const text = form.field(entry.field).text
-      const draft = isPanelListField(entry.ns, entry.field)
+      const ns = namespaceOfKey(entry.sectionKey)
+      const draft = isPanelListField(ns, entry.field)
         ? panelDraft(text, registeredPanelIds)
-        : isFieldListField(entry.ns, entry.field) ? pluginFieldDraft(text, statusFields) : text
-      setEditing({ ns: entry.ns, field: entry.field, draft, initialDraft: draft })
+        : isFieldListField(ns, entry.field) ? pluginFieldDraft(text, statusFields) : text
+      setEditing({ sectionKey: entry.sectionKey, field: entry.field, draft, initialDraft: draft })
       setMode('edit')
     }
   }
@@ -1133,21 +1160,22 @@ export function Settings({
       if (isPlainReturn(key)) {
         // Confirm the draft: an invalid value keeps the editor open with the
         // error badge and a toast; a valid one saves immediately (auto-save).
-        const form = forms.get(editing.ns)
+        const form = forms.get(editing.sectionKey)
         if (form !== undefined) {
+          const ns = namespaceOfKey(editing.sectionKey)
           // Keep rejected panel drafts out of the form: its checkbox helpers
           // interpret an invalid value as `*`, so Esc must leave the last
           // valid selection intact for the next toggle.
-          if (isPanelListField(editing.ns, editing.field) && parseSidePanelPanels(editing.draft).mode === 'invalid') {
+          if (isPanelListField(ns, editing.field) && parseSidePanelPanels(editing.draft).mode === 'invalid') {
             setEditing({ ...editing, invalid: true })
             setNotice({ text: t('settings-field-invalid'), tone: 'error' })
             return
           }
           form.edit(
             editing.field,
-            isPanelListField(editing.ns, editing.field)
+            isPanelListField(ns, editing.field)
               ? panelCommit(form.field(editing.field).text, editing.draft, editing.initialDraft)
-              : isFieldListField(editing.ns, editing.field)
+              : isFieldListField(ns, editing.field)
                 ? pluginFieldCommit(form.field(editing.field).text, editing.draft, statusFields)
                 : editing.draft,
           )
@@ -1159,7 +1187,7 @@ export function Settings({
           bump()
           setMode('list')
           setEditing(null)
-          saveSoon(editing.ns)
+          saveSoon(editing.sectionKey)
         }
       } else if (key.escape) {
         setMode('list')
@@ -1196,7 +1224,7 @@ export function Settings({
       if (focused !== undefined && focused.kind === 'field') {
         const field = focused.field
         if ((field.options?.length ?? 0) > 0) {
-          cycleField(focused.ns, field, key.rightArrow === true ? 1 : -1)
+          cycleField(focused.sectionKey, field, key.rightArrow === true ? 1 : -1)
         }
       }
     } else if (isPlainReturn(key) && focused !== undefined) {
@@ -1216,12 +1244,14 @@ export function Settings({
   })
 
   const renderField = (section: TuiSettingsSection, field: TuiSettingsField, focus: number): React.ReactNode => {
+    const key = sectionKey(section)
     const ns = section.ns
-    const form = forms.get(ns)
+    const form = forms.get(key)
     const state = form?.field(field) ?? { text: '', overridden: false, invalid: false }
-    const isFocused = focused?.kind === 'field' && focused.ns === ns && focused.field === field
+    const isFocused = focused?.kind === 'field' && focused.sectionKey === key && focused.field === field
     const isEditing = isFocused && mode === 'edit' && editing !== null
     const label = pick(field.label, field.descriptions)
+    const valueCells = labelCells(label)
     // 鼠标：编辑态整屏不响应（草稿由键盘独占，防误触抢焦点）；列表态
     // 悬停即移动焦点（lazygit 语义——焦点就是选中），点击 = 焦点 + 该行
     // 的 Enter 动作（boolean/select 循环值，文本/secret 进编辑态）。
@@ -1231,7 +1261,7 @@ export function Settings({
         : {
             onClick: (): void => {
               setFocusIndex(focus)
-              activateEntry({ kind: 'field', ns: section.ns, field })
+              activateEntry({ kind: 'field', sectionKey: key, field })
             },
             onMouseEnter: (): void => {
               setFocusIndex(focus)
@@ -1240,7 +1270,7 @@ export function Settings({
 
     let value: string
     if (field.secret !== undefined) {
-      const configured = secrets.get(`${ns}:${field.path.join('.')}`) === true
+      const configured = secrets.get(`${key}:${field.path.join('.')}`) === true
       if (isEditing) {
         value = '•'.repeat(editing?.draft.length ?? 0) + '▌'
       } else if (state.text !== '') {
@@ -1249,24 +1279,28 @@ export function Settings({
         value = configured ? t('settings-secret-set') : t('settings-secret-unset')
       }
     } else if (isEditing) {
-      value = `${editing?.draft ?? ''}▌`
+      value = `${safeLine(editing?.draft ?? '', valueCells)}▌`
     } else if (state.text === '') {
       value = t('settings-field-empty')
     } else {
-      value = state.text
+      value = safeLine(state.text, valueCells)
     }
 
     // Options-bearing values render as chips: use the option's localized
     // label ('zh' → '常规') instead of the stored raw value; a value that
     // matches no option (a custom text spec such as `3x1`) falls back to
     // the raw text. Only when not editing and the value is non-empty.
-    const selectLabel =
-      ((field.kind === 'select' || (field.options?.length ?? 0) > 0) && !isEditing && state.text !== '')
-        ? (() => {
-            const option = field.options?.find(entry => entry.value === state.text)
-            return option === undefined ? state.text : pick(option.label, option.descriptions)
-          })()
-        : undefined
+    // An empty option value is a real choice (e.g. an auxiliary default),
+    // so match options even when the draft is empty; a stored value outside
+    // the list still renders verbatim as before.
+    const hasOptions = field.kind === 'select' || (field.options?.length ?? 0) > 0
+    const selectedOption = field.options?.find(entry => entry.value === state.text)
+    const safeStateText = safeLine(state.text, valueCells)
+    const selectLabel = hasOptions && !isEditing
+      ? selectedOption !== undefined
+        ? safeLabel(pick(selectedOption.label, selectedOption.descriptions), valueCells) || (safeStateText !== '' ? safeStateText : undefined)
+        : state.text !== '' ? (safeStateText !== '' ? safeStateText : undefined) : undefined
+      : undefined
 
     return (
       <FieldRow
@@ -1293,7 +1327,7 @@ export function Settings({
 
   /** Badges for a section's form, rendered on the card's top border. */
   const sectionBadges = (section: TuiSettingsSection): { text: string; color: keyof Theme }[] => {
-    const form = forms.get(section.ns)
+    const form = forms.get(sectionKey(section))
     const view = form?.namespace
     const shell = form?.shell()
     const badges: { text: string; color: keyof Theme }[] = []
@@ -1317,25 +1351,25 @@ export function Settings({
    * the focus-follow windowing below needs no special casing.
    */
   const addPanelPicker = (section: TuiSettingsSection, field: TuiSettingsField): void => {
-    const ns = section.ns
-    const form = forms.get(ns)
+    const key = sectionKey(section)
+    const form = forms.get(key)
     const state = form?.field(field) ?? { text: '', overridden: false, invalid: false }
     const registered = new Map(panelEntries.map(entry => [persistentSidePanelId(entry.definition.id), entry]))
     entries.push({
-      key: `panel-header:${ns}:${field.path.join('.')}`,
+      key: `panel-header:${key}:${field.path.join('.')}`,
       lines: 1,
       node: <CardRow><PanelListHeaderRow title={pick(field.label, field.descriptions)} /></CardRow>,
     })
-    for (const row of panelPickerRows(ns, field)) {
+    for (const row of panelPickerRows(key, field)) {
       const index = focusCursor
       focusCursor += 1
-      const isFocused = focused?.kind === 'panelToggle' && focused.ns === ns && focused.field === field && focused.panelId === row.id
+      const isFocused = focused?.kind === 'panelToggle' && focused.sectionKey === key && focused.field === field && focused.panelId === row.id
       const rowEvents = mode === 'edit'
         ? undefined
         : {
             onClick: (): void => {
               setFocusIndex(index)
-              togglePanel(ns, field, row.id)
+              togglePanel(key, field, row.id)
             },
             onMouseEnter: (): void => {
               setFocusIndex(index)
@@ -1356,7 +1390,7 @@ export function Settings({
             ? t('settings-panels-plugin', { plugin: definition.pluginId ?? definition.id })
             : descriptionKey !== undefined ? t(descriptionKey) : ''
       entries.push({
-        key: `panel-toggle:${ns}:${row.id}`,
+        key: `panel-toggle:${key}:${row.id}`,
         lines: 1,
         focus: index,
         node: (
@@ -1379,29 +1413,31 @@ export function Settings({
     // text field, seeded with the current raw list (order edits live here).
     const advIndex = focusCursor
     focusCursor += 1
-    const advFocused = focused?.kind === 'panelAdvanced' && focused.ns === ns && focused.field === field
+    const advFocused = focused?.kind === 'panelAdvanced' && focused.sectionKey === key && focused.field === field
     const advEditing = advFocused && mode === 'edit' && editing !== null
+    const advLabel = t('settings-panels-advanced')
+    const advCells = labelCells(advLabel)
     const advEvents = mode === 'edit'
       ? undefined
       : {
           onClick: (): void => {
             setFocusIndex(advIndex)
-            activateEntry({ kind: 'panelAdvanced', ns, field })
+            activateEntry({ kind: 'panelAdvanced', sectionKey: key, field })
           },
           onMouseEnter: (): void => {
             setFocusIndex(advIndex)
           },
         }
     entries.push({
-      key: `panel-advanced:${ns}:${field.path.join('.')}`,
+      key: `panel-advanced:${key}:${field.path.join('.')}`,
       lines: 1,
       focus: advIndex,
       node: (
         <CardRow highlight={advFocused}>
           <FieldRow
-            label={t('settings-panels-advanced')}
+            label={advLabel}
             kind="text"
-            value={advEditing ? `${editing?.draft ?? ''}▌` : state.text === '' ? t('settings-field-empty') : state.text}
+            value={advEditing ? `${safeLine(editing?.draft ?? '', advCells)}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text, advCells)}
             selectLabel={undefined}
             focused={advFocused}
             editing={advEditing}
@@ -1422,11 +1458,11 @@ export function Settings({
    * so the focus list and the layout cannot drift.
    */
   const addFieldPicker = (section: TuiSettingsSection, field: TuiSettingsField): void => {
-    const ns = section.ns
-    const form = forms.get(ns)
+    const key = sectionKey(section)
+    const form = forms.get(key)
     const state = form?.field(field) ?? { text: '', overridden: false, invalid: false }
     entries.push({
-      key: `field-picker-header:${ns}:${field.path.join('.')}`,
+      key: `field-picker-header:${key}:${field.path.join('.')}`,
       lines: 1,
       node: <CardRow><PanelListHeaderRow title={pick(field.label, field.descriptions)} /></CardRow>,
     })
@@ -1434,27 +1470,27 @@ export function Settings({
       // A slot with nothing to show stays as a one-line subhead: the three
       // groups are the grammar, so they must not disappear with their rows.
       entries.push({
-        key: `field-picker-slot:${ns}:${group.slot}`,
+        key: `field-picker-slot:${key}:${group.slot}`,
         lines: 1,
         node: <CardRow><PanelListHeaderRow title={fieldSlotLabel(group.slot)} /></CardRow>,
       })
       for (const row of group.rows) {
         const index = focusCursor
         focusCursor += 1
-        const isFocused = focused?.kind === 'fieldToggle' && focused.ns === ns && focused.field === field && focused.fieldKey === row.key
+        const isFocused = focused?.kind === 'fieldToggle' && focused.sectionKey === key && focused.field === field && focused.fieldKey === row.key
         const rowEvents = mode === 'edit'
           ? undefined
           : {
               onClick: (): void => {
                 setFocusIndex(index)
-                togglePluginField(ns, field, row.key)
+                togglePluginField(key, field, row.key)
               },
               onMouseEnter: (): void => {
                 setFocusIndex(index)
               },
             }
         entries.push({
-          key: `field-toggle:${ns}:${group.slot}:${row.key}`,
+          key: `field-toggle:${key}:${group.slot}:${row.key}`,
           lines: 1,
           focus: index,
           node: (
@@ -1478,29 +1514,31 @@ export function Settings({
     // field, seeded with the three-group skeleton on the first Enter.
     const advIndex = focusCursor
     focusCursor += 1
-    const advFocused = focused?.kind === 'fieldAdvanced' && focused.ns === ns && focused.field === field
+    const advFocused = focused?.kind === 'fieldAdvanced' && focused.sectionKey === key && focused.field === field
     const advEditing = advFocused && mode === 'edit' && editing !== null
+    const advLabel = t('settings-fields-advanced')
+    const advCells = labelCells(advLabel)
     const advEvents = mode === 'edit'
       ? undefined
       : {
           onClick: (): void => {
             setFocusIndex(advIndex)
-            activateEntry({ kind: 'fieldAdvanced', ns, field })
+            activateEntry({ kind: 'fieldAdvanced', sectionKey: key, field })
           },
           onMouseEnter: (): void => {
             setFocusIndex(advIndex)
           },
         }
     entries.push({
-      key: `field-advanced:${ns}:${field.path.join('.')}`,
+      key: `field-advanced:${key}:${field.path.join('.')}`,
       lines: 1,
       focus: advIndex,
       node: (
         <CardRow highlight={advFocused}>
           <FieldRow
-            label={t('settings-fields-advanced')}
+            label={advLabel}
             kind="text"
-            value={advEditing ? `${editing?.draft ?? ''}▌` : state.text === '' ? t('settings-field-empty') : state.text}
+            value={advEditing ? `${safeLine(editing?.draft ?? '', advCells)}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text, advCells)}
             selectLabel={undefined}
             focused={advFocused}
             editing={advEditing}
@@ -1515,6 +1553,7 @@ export function Settings({
   }
 
   const addField = (section: TuiSettingsSection, field: TuiSettingsField): void => {
+    const key = sectionKey(section)
     if (isFieldListField(section.ns, field)) {
       addFieldPicker(section, field)
       return
@@ -1525,11 +1564,11 @@ export function Settings({
     }
     const index = focusCursor
     focusCursor += 1
-    const isFocused = focused?.kind === 'field' && focused.ns === section.ns && focused.field === field
+    const isFocused = focused?.kind === 'field' && focused.sectionKey === key && focused.field === field
     // Field rows are always exactly one line: the hint lives in the bottom
     // help bar, so focusing a field never reflows the list below it.
     entries.push({
-      key: `field:${section.ns}:${field.path.join('.')}`,
+      key: `field:${key}:${field.path.join('.')}`,
       lines: 1,
       focus: index,
       node: <CardRow highlight={isFocused}>{renderField(section, field, index)}</CardRow>,
@@ -1558,9 +1597,10 @@ export function Settings({
   } else {
     const rootSections = activePage?.sections ?? []
     rootSections.forEach((section, sectionIndex) => {
-      if (sectionIndex > 0) entries.push({ key: `gap:${section.ns}`, lines: 1, node: <Text> </Text> })
+      const key = sectionKey(section)
+      if (sectionIndex > 0) entries.push({ key: `gap:${key}`, lines: 1, node: <Text> </Text> })
       entries.push({
-        key: `card:${section.ns}:top`,
+        key: `card:${key}:top`,
         lines: 1,
         node: (
           <CardTop
@@ -1574,7 +1614,7 @@ export function Settings({
       for (const row of rootRowsFor(section)) {
         if (row.kind === 'header') {
           entries.push({
-            key: `header:${section.ns}:${row.group.id}`,
+            key: `header:${key}:${row.group.id}`,
             lines: 1,
             node: (
               <CardRow>
@@ -1589,7 +1629,7 @@ export function Settings({
           continue
         }
         const group = row.group
-        const isFocused = focused?.kind === 'group' && focused.ns === section.ns && focused.group === group
+        const isFocused = focused?.kind === 'group' && focused.sectionKey === key && focused.group === group
         const index = focusCursor
         focusCursor += 1
         const groupRowEvents =
@@ -1598,14 +1638,14 @@ export function Settings({
             : {
                 onClick: (): void => {
                   setFocusIndex(index)
-                  activateEntry({ kind: 'group', ns: section.ns, group })
+                  activateEntry({ kind: 'group', sectionKey: key, group })
                 },
                 onMouseEnter: (): void => {
                   setFocusIndex(index)
                 },
               }
         entries.push({
-          key: `group:${section.ns}:${group.id}`,
+          key: `group:${key}:${group.id}`,
           lines: 1,
           focus: index,
           node: (
@@ -1620,7 +1660,7 @@ export function Settings({
           ),
         })
       }
-      entries.push({ key: `card:${section.ns}:bottom`, lines: 1, node: <CardBottom columns={columns} /> })
+      entries.push({ key: `card:${key}:bottom`, lines: 1, node: <CardBottom columns={columns} /> })
     })
 
     // Namespaces without a plugin-declared section are deliberately NOT
@@ -1699,7 +1739,7 @@ export function Settings({
   // — worth knowing, too noisy to badge every row with. It rides the help
   // bar instead: focus the field and the suffix appears next to its hint.
   const focusedCustomized = focused !== undefined && focused.kind !== 'group'
-    ? forms.get(focused.ns)?.field(focused.field).overridden === true
+    ? forms.get(focused.sectionKey)?.field(focused.field).overridden === true
     : false
   const keysLine = mode === 'edit' ? t('settings-hint-edit') : navigationHint
   const keysWidth = stringWidth(keysLine.replace(/\*\*/gu, ''))

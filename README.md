@@ -96,6 +96,8 @@ For agy, an open session's `/login` offers advertised methods and saves Gemini k
 
 On DSH 0.4+ hosts, the session manager's filter also searches the selected workspace's stored conversation content (title, prompts, replies, thinking, tool calls/results) and highlights matches inline, with bounded backoff refresh while the first index builds; search stays inside that workspace, and legacy hosts or other backends keep the local metadata filter.
 
+On DSH 0.4+, `/settings` also provides a dedicated **Auxiliary models** page for the host's shared auxiliary model, active task slots (session titles, timeline reports, translation, auto review, and plugin slots) and the TUI's own **session recap** model and reasoning effort. Model changes atomically clear an incompatible effort, and an independent recap route never inherits the main session's sampling controls. DSH ≤0.3.0 still lets you pick a recap model (with `auxiliary` and host slots hidden); Claude / Codex and other non-DSH backends do not mount the page and ignore its DSH routes. See [Configuration](docs/configuration.en.md#auxiliary-models-and-session-recap-dsh-04).
+
 Full commands, Mermaid / LaTeX / Kitty & Sixel images (with colored half-block transcript thumbnails when graphics are unavailable), notifications, and mouse controls: [Interaction and commands](docs/interaction.en.md) · [User guide](docs/user-guide.en.md).
 
 ## Plugin Ecosystem

@@ -337,7 +337,7 @@ dsh-tui
 | `/kernel` | 无 | 内核选择器：在 DSH、Codex 与实验性的 Claude 后端之间切换，记住选择并重启进入新会话（回合运行中会被拒绝）；见 [Claude 后端](claude-backend.md) |
 | `/dsh` / `/codex` / `/claude` | 无 | 直接选择对应内核，检查与重启流程同 `/kernel`；选择当前内核不重启，回合运行中不能切换，未安装 Claude 时进入安装向导 |
 | `/rename` | `<新名称>` | 重命名当前会话（无参时显示当前标题与用法） |
-| `/recap` | 无 | 最近活动摘要（一行）+ 建议标题；面板内 `a` 键或点击一键应用标题。设置 `dsh-tui.recapOnOpen`（默认开）开启时，打开/恢复会话自动在底部显示一条分隔线 + `回顾：` 摘要行，悬停可查看操作、点击展开，发送新消息后自动消失 |
+| `/recap` | 无 | 最近活动摘要（一行）+ 建议标题；面板内 `a` 键或点击一键应用标题。设置 `dsh-tui.recapOnOpen`（默认开）开启时，打开/恢复会话自动在底部显示一条分隔线 + `回顾：` 摘要行，悬停可查看操作、点击展开，发送新消息后自动消失。模型与推理强度可在 `/settings → 辅助模型` 单独配置（DSH） |
 | `/workspace` | `resume` / `rename <名称>` / `open <路径或URI>` | 管理工作区；`open` 支持绝对路径、file URI、插件 scheme |
 | `/clear` | 无 | 清空当前会话视图（重置展开/选择状态） |
 | `/compact` | 无 | 压缩会话历史（无可压缩内容时会提示） |
@@ -594,7 +594,7 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 
 `/settings` 打开插件设置编辑器；**改动自动保存**，`Esc` 直接退出。
 dsh-tui 自身区块在 0.1.7 写入当前 profile 的 `cordis.patch.yml`，旧版写入 settings.yaml 用户层。多数设置实时生效；全屏和图片预览开关需 `/restart`。
-下表为常用项，完整列表见 /settings 屏。多数主题（**外观与布局** / **开屏与吉祥物** / **对话与输入** / **图表与图片**）的字段直接平铺在根页的小标题下，改起来不用进出子页；只有真正成块的域——**公式设置** / **底栏设置** / **侧栏** / **快捷键**——保留子页，根页一行入口点进去：
+下表为常用项，完整列表见 /settings 屏。多数主题（**外观与布局** / **开屏与吉祥物** / **对话与输入** / **图表与图片**）的字段直接平铺在根页的小标题下，改起来不用进出子页；只有真正成块的域——**公式设置** / **底栏设置** / **侧栏** / **快捷键**——保留子页，根页一行入口点进去；DSH 会话还会出现独立的 **辅助模型** 页（Tab 切换直达，见下）：
 
 | 字段 | 说明 |
 |---|---|
@@ -642,6 +642,16 @@ dsh-tui 自身区块在 0.1.7 写入当前 profile 的 `cordis.patch.yml`，旧�
 **通知投递**：支持 OSC 777/9 的终端上，标题与正文合计受 2048 字节序列预算约束（含协议开销），按完整字素截短；没有回复时只显示标题，BEL 只响铃。本地 Windows 上 `auto` 解析为原生 toast（`windows`）：首次弹出注册当前用户的 AppUserModelID（AUMID，写 HKCU），弹出比任务结束晚约 3 秒（零安装路线要付的 PowerShell 冷启动代价）；注册写不进去时回落到响铃，而不是静默。本地 Windows 上，外部 DSH 通知插件已启用且处于 active 时，完成、审批与提问让位给它，计划评审不让位。显式 `osc9` 与 iTerm2/Warp 一样把标题放在正文前；SSH 会话的 `auto` 保留所连接终端的通知协议，显式 `windows` 仍选择运行主机的原生通知。回放、取消与失败不通知；inline 与 fullscreen 都支持。
 
 **通知跳回（`jumpBack`）**：Windows 上默认关闭，需要原生 toast 通道（`notificationMethod` = `windows`，本地 Windows 的 `auto` 会选它）。开启后窗格标题末尾追加 `[dsh-tui:<16 位十六进制>]` 标记，同一进程内不变；关闭即去掉后缀。开启期间，本进程在启用时与每次发出通知前刷新 `~/.dsh-tui/notify/jumpback/<session>.json`（`schemaVersion: 1`、`marker`、`pid`、`startedAt`），并由第一条能承诺跳回的 toast 注册当前用户的协议处理器（`URL Protocol` 与 `shell\open\command`）到 `HKCU\Software\Classes\dsh-tui`；正常退出删除该文件，并在没有其它存活实例需要时删除该键。只有发送前的探测恰好命中一个目标——一个窗格、一个标签标题，或一个 VS Code 窗口——时，toast 才带 activation URI；点击时按宿主再跑核验：Windows Terminal 是五项（同一个窗格、获得键盘焦点、标题仍含标记、窗口在前台、未最小化），VS Code 窗口是三项（窗口成为前台、未最小化，且仍由点击时解析出的宿主进程拥有）——任一项不成立就拒绝跳转。目标已消失的点击不改变任何东西；无法核验的布局与宿主（目标在未选中标签且非该标签获焦窗格、使用 `suppressApplicationTitle`、VS Code 会话解析不出唯一的宿主窗口、或 Windows Terminal 与 VS Code 之外的宿主；窗格级跳回在 Windows Terminal 1.24 实测）发普通 toast。多个 VS Code 窗口与另一个虚拟桌面上的窗口不在承诺范围内。探测会让每条 toast 晚约半秒，开启后第一条还可能等 helper 编译一次（几秒），本机编译器持续失败时最多每五分钟重试。外部发送方可读取同一个标记文件，把自己的 toast 指向 `dsh-tui:activate?m=<marker>`；URI 与文件格式是只读契约，本版不提供插件侧实现。
+
+#### 辅助模型页（DSH）
+
+DSH 会话的 `/settings` 顶部多一个 **辅助模型** 页，用 `Tab`/`Shift+Tab` 或点击标签切换：
+
+- **共享辅助模型**（DSH 0.4+）：模型可选「自动」或固定路由；「自动」按宿主配置的候选顺序、在与设置页同源的目录里选首个可用模型，命中时显示路由；宿主返回主模型回退或候选 provider 目录读取失败（blocked）时回退当前主模型，分别显示 `自动（主模型）` / `自动（不可用，回退主模型）` 与目录失败提示。也可按 `Enter` 输入自定义 `provider/model`。推理强度选项跟随当前有效模型的档位目录；切换模型会在同一次保存中原子清空推理强度。
+- **宿主任务槽**（DSH 0.4+）：会话标题、时间线报告、翻译、自动审查，以及插件声明的活跃槽。默认项跟随槽声明的 `auxiliary`/`primary` 来源，也可固定 `auxiliary`、`primary` 或 `provider/model`；只有宿主设置中存在对应命名空间的槽才显示；`history` / `fullAccess` / `sessionLog` 槽会显示对应的数据或权限提示。切换模型会原子清空本槽推理强度。
+- **会话回顾（Recap）**：同时作用于手动 `/recap` 与打开会话自动回顾（`recapOnOpen`），偏好保存在 `dsh-tui.recap.*`（`~/.dsh-tui/settings.json`），修改后下一次回顾立即使用新设置。DSH 0.4+ 未配置时默认跟随共享辅助模型、推理强度取目标模型最低档（选项标注共享解析预览）；DSH ≤0.3.0 默认跟随当前主模型，未设置显式推理强度时沿用主会话（默认项标「默认（沿用主会话）」，切固定路由后改为目标模型最低档），只显示本卡片并隐藏 `auxiliary` 与宿主槽。可选 `primary` 或自定义 `provider/model`；显式不支持的推理档位会被拒绝（字段标无效并阻止保存）。使用跨 provider 模型时，最近对话摘录会发往所选模型。
+
+**生效与边界**：模型/档位修改即时保存、无需重启；共享辅助模型与任务槽经宿主 settings 服务写入当前 profile 配置（DSH 0.4 即 `cordis.patch.yml` 用户层），Recap 偏好写入 `~/.dsh-tui/settings.json`，不新增宿主 patch 行；`recapOnOpen` 开关仍在「通用 → 对话」。Recap 解析为 `auxiliary` 或显式 `provider/model` 时与主会话采样参数隔离（不继承主会话的推理强度、temperature、maxTokens、stop），DSH ≤0.3.0 且未显式设置 recap 推理强度时保持原有主模型请求路径。Claude / Codex 等非 DSH 后端不挂载该页，也不消费 `dsh-tui.recap` 中的 DSH 路由。详细规则见[配置参考](configuration.md#辅助模型与会话回顾dsh-04)。
 
 未声明 TUI 区块的命名空间以只读形式列出，需手工编辑 profile 配置（旧版为 `~/.dsh/settings.yaml`）。
 以下设置**不在 /settings 内**，改 `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml`：

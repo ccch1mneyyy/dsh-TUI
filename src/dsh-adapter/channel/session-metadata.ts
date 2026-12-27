@@ -1,6 +1,6 @@
 import type { DshBindingCapture, DshChannelBinding } from './binding.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type Message } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { clearResumeTarget, forgetSession, readResumeTarget, touchSession, writeResumeTarget } from '../../sessionHistory.js'
 import { t } from '../../i18n.js'
@@ -12,8 +12,12 @@ import { openStepToolCallIds, runAsSideBranch, runSideQuestion, splitUnresolvedT
 import { beginListingSnapshot, readListingSnapshot } from '../sessions/snapshot.js'
 import type { ChannelOwner } from './owner.js'
 import { createSessionListing } from './session-listing.js'
+import { resolveRecapModel, type RecapSettingsLike } from './recap-model.js'
 import type { CredentialStatus, SideQuestionLlm } from './types.js'
 import { isUserInvocable } from '@deepseek-ai/dsh-skill'
+
+export { resolveRecapModel } from './recap-model.js'
+export type { ResolvedRecapModel, RecapSettingsLike } from './recap-model.js'
 
 // These tool-less requests never enter the session log. Give each producer
 // its own source kind, as required by 0.1.7 (the old catch-all was removed).
@@ -46,6 +50,10 @@ export function createSessionMetadataActions(ctx: Context, deps: {
   sessionTitle(): string
   setSessionTitle(title: string): void
   setSessionColor(color: string): void
+  /** Settings namespace holding `dsh-tui.recap.*` (defaults to `dsh-tui`). */
+  settingsNamespace?: string
+  /** TUI settings composite; absent falls back to `ctx.get('settings')`. */
+  settingsService?: unknown
   forgetAgentView(sessionId: string): void
   setPersistedSessions(rows: readonly SessionSummary[]): void
   skillRegistryFor(agent: Agent): { snapshot(options: { scope: Agent; cwd: string }): Promise<{ skills: readonly { name: string; description: string; source: string; invocation: unknown }[]; complete: boolean }> } | undefined
@@ -246,11 +254,54 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     const activity = collectRecentActivity(snapshotLiveSessionEvents(capture.agent.session), RECAP_RECENT_CHARS)
     if (activity === '') return { summary: null, error: t('recap-no-activity') }
     const signal = withOwnerSignal(options?.signal)
+    const header = capture.agent.session.requestHeader()
+    const primaryConfig = header?.config
+    const primaryRoute = {
+      provider: primaryConfig?.provider ?? deps.provider(),
+      model: primaryConfig?.model ?? deps.model(),
+    }
+    let model: Awaited<ReturnType<typeof resolveRecapModel>>
+    try {
+      model = await resolveRecapModel(
+        ctx,
+        deps.settingsService as RecapSettingsLike | undefined,
+        deps.settingsNamespace ?? 'dsh-tui',
+        primaryRoute,
+        signal,
+      )
+    } catch (error) {
+      if (signal.aborted || !current(capture)) return { summary: null }
+      return { summary: null, error: error instanceof Error ? error.message : String(error) }
+    }
+    if (!current(capture)) return { summary: null }
+    const message = createUserMessage({
+      content: [{ type: 'text', text: wrapRecapPrompt(activity) }],
+      source: { kind: 'dsh-tui-recap' },
+    })
+    let stream: (options: object) => AsyncIterable<StreamChunk>
+    let requestOptions: object
+    if (model.legacy) {
+      stream = llm.stream.bind(llm)
+      requestOptions = llmRequest(capture, [message], false, signal)
+    } else {
+      const prepared = model.call
+      if (prepared === undefined) return { summary: null, error: t('recap-llm-unavailable') }
+      stream = options => prepared.stream(options)
+      // Independent recap calls borrow only the main session's system text,
+      // session id and signal — never its sampling controls or effort.
+      const legacySystem = (header as { system?: unknown } | undefined)?.system
+      const system = typeof legacySystem === 'string' ? legacySystem : currentSystemText(capture)
+      requestOptions = {
+        ...prepared.config,
+        messages: [message],
+        ...(system !== undefined ? { system } : {}),
+        sessionId: capture.agent.session.id,
+        signal,
+      }
+    }
     const outcome = await runSideQuestion({
-      stream: llm.stream.bind(llm),
-      options: llmRequest(capture, [
-        createUserMessage({ content: [{ type: 'text', text: wrapRecapPrompt(activity) }], source: { kind: 'dsh-tui-recap' } }),
-      ], false, signal),
+      stream,
+      options: requestOptions,
       onText: delta => { if (current(capture) && !options?.signal?.aborted) options?.onText?.(delta) },
       signal,
     })

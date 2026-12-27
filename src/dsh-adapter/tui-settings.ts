@@ -66,6 +66,29 @@ function applySettingsOp(layer: Readonly<Record<string, unknown>>, op: PathOp): 
   return next
 }
 
+/** Merge deployment-config fallback beneath the saved user layer field-by-field. */
+function mergeConfigFallback(
+  fallback: Readonly<Record<string, unknown>> | undefined,
+  user: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (fallback === undefined) return user
+  return mergeFallbackRecord(fallback, user)
+}
+
+function mergeFallbackRecord(
+  base: Readonly<Record<string, unknown>>,
+  overlay: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base }
+  for (const [key, value] of Object.entries(overlay)) {
+    const fallbackValue = merged[key]
+    merged[key] = isRecord(fallbackValue) && isRecord(value)
+      ? mergeFallbackRecord(fallbackValue, value)
+      : value
+  }
+  return merged
+}
+
 /**
  * The first boot without a document imports the profile patch's `dsh-tui`
  * row and an older host's `settings.yaml` section (once per source; only the
@@ -141,6 +164,12 @@ export function createTuiSettingsService(input: {
   readonly keys: readonly string[]
   /** Read per call: the host's own settings service may register late. */
   readonly delegate?: () => DelegateSettings | undefined
+  /**
+   * Deployment-config fallback (e.g. explicit `Config.recap` from cordis.yml):
+   * consulted field-by-field beneath the saved user layer. Saved values always
+   * win; clearing a user field re-inherits this fallback.
+   */
+  readonly fallback?: Readonly<Record<string, unknown>>
 }): TuiSettingsService {
   const file = input.file ?? TUI_SETTINGS_FILE
   let document = loadTuiSettings({ file, ns: input.ns, profile: input.profile, keys: input.keys })
@@ -150,15 +179,17 @@ export function createTuiSettingsService(input: {
   let revision = 0
   let schema: Schema<unknown> | undefined
   const watchers = new Set<(next: unknown) => void>()
-  /** The resolved value: the user layer through the registered schema's
-   *  defaults (an invalid layer resolves to the defaults alone). */
+  /** The resolved value: the user layer over the deployment-config fallback,
+   *  through the registered schema's defaults (an invalid layer resolves to
+   *  the defaults alone). */
   const resolved = (): unknown => {
-    if (schema === undefined) return document.values
+    const merged = mergeConfigFallback(input.fallback, document.values)
+    if (schema === undefined) return merged
     try {
-      return schema(document.values)
+      return schema(merged)
     } catch (error) {
       logForDebugging(`dsh-tui: settings.json does not validate (${error instanceof Error ? error.message : String(error)}); using defaults`)
-      try { return schema({}) } catch { return {} }
+      try { return schema(mergeConfigFallback(input.fallback, {})) } catch { return {} }
     }
   }
   const own: Descriptor = { ns: input.ns, revision: 0, applies: 'live' }
