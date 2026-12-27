@@ -137,8 +137,11 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
   let inFlight: Promise<void> | undefined
   let catalog: CatalogSnapshot | undefined
   let catalogFailed = false
-  let catalogFailureNotified = false
-  let partialFailureNotified = false
+  // One bounded notification/retry budget shared by full `listProviders`
+  // failures and partial `listModels` failures. Only a fully successful load
+  // or an explicit invalidation resets it, so alternating failure kinds cannot
+  // loop notify → sections() → retry forever.
+  let failureNotified = false
   // Successful metadata is cached; failures are not cached so a later read
   // retries, while `routeFailures` keeps the degraded status visible meanwhile.
   const routeInfo = new Map<string, readonly Effort[]>()
@@ -190,14 +193,12 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
           // retry) can recover the failed provider listings.
           inFlight = undefined
           dirty = true
-          catalogFailureNotified = false
-          if (!partialFailureNotified) {
-            partialFailureNotified = true
+          if (!failureNotified) {
+            failureNotified = true
             notify()
           }
         } else {
-          catalogFailureNotified = false
-          partialFailureNotified = false
+          failureNotified = false
           notify()
         }
       } catch (error) {
@@ -209,10 +210,9 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         inFlight = undefined
         dirty = true
         catalogFailed = true
-        partialFailureNotified = false
         logForDebugging(`auxiliary-models: model directory load failed (${errorMessage(error)})`)
-        if (!catalogFailureNotified) {
-          catalogFailureNotified = true
+        if (!failureNotified) {
+          failureNotified = true
           notify()
         }
       } finally {
@@ -226,8 +226,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
     fetchSeq += 1
     dirty = true
     inFlight = undefined
-    catalogFailureNotified = false
-    partialFailureNotified = false
+    failureNotified = false
     routeInfo.clear()
     routePending.clear()
     routeFailures.clear()
@@ -658,9 +657,9 @@ function normalizeSlot(raw: unknown, namespaceNames: ReadonlySet<string>): Norma
 
 function formatSharedModel(value: unknown): string {
   if (value === undefined || value === null || value === 'automatic') return 'automatic'
-  if (typeof value === 'string') return cleanScalarText(value, DISPLAY_TEXT_CELLS) || 'automatic'
+  if (typeof value === 'string') return value.trim() === '' ? 'automatic' : value
   const route = routeOf(value)
-  return route === undefined ? 'automatic' : cleanScalarText(`${route.provider}/${route.model}`, DISPLAY_TEXT_CELLS) || 'automatic'
+  return route === undefined ? 'automatic' : `${route.provider}/${route.model}`
 }
 
 function parseSharedModel(text: string): TuiSettingsFieldWrite | undefined {
@@ -673,9 +672,9 @@ function parseSharedModel(text: string): TuiSettingsFieldWrite | undefined {
 }
 
 function formatSlotModel(value: unknown): string {
-  if (typeof value === 'string') return cleanScalarText(value, DISPLAY_TEXT_CELLS)
+  if (typeof value === 'string') return value
   const route = routeOf(value)
-  return route === undefined ? '' : cleanScalarText(`${route.provider}/${route.model}`, DISPLAY_TEXT_CELLS)
+  return route === undefined ? '' : `${route.provider}/${route.model}`
 }
 
 function parseSlotModel(text: string): TuiSettingsFieldWrite | undefined {
@@ -696,10 +695,7 @@ function recapEffectiveSource(value: unknown, supportsAuxiliary: boolean): 'prim
 }
 
 function formatRecapModel(value: unknown, supportsAuxiliary: boolean): string {
-  if (typeof value === 'string' && value.trim() !== '') {
-    const cleaned = cleanScalarText(value, DISPLAY_TEXT_CELLS)
-    if (cleaned !== '') return cleaned
-  }
+  if (typeof value === 'string' && value.trim() !== '') return value
   return supportsAuxiliary ? 'auxiliary' : 'primary'
 }
 

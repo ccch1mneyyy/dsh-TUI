@@ -748,8 +748,9 @@ export function Settings({
   // values stay untouched internally for parsing/writes, while every rendered
   // value strips ANSI/OSC, flattens control bytes/newlines and caps cells.
   const fieldDisplayCells = Math.max(8, columns - 10)
-  const safeLine = (text: string): string => capCells(flattenPasteInline(text), fieldDisplayCells)
-  const safeLabel = (text: string): string => cleanRenderText(text, fieldDisplayCells)
+  const labelCells = (label: string): number => Math.max(8, columns - 12 - stringWidth(label))
+  const safeLine = (text: string, maxCells = fieldDisplayCells): string => capCells(flattenPasteInline(text), Math.max(8, maxCells))
+  const safeLabel = (text: string, maxCells = fieldDisplayCells): string => cleanRenderText(text, Math.max(8, maxCells))
   // channel caches the host — a fresh object per call would re-fire the
   // host-keyed effects below on every render (an endless render loop).
   const host = channel.settingsHost()
@@ -1250,6 +1251,7 @@ export function Settings({
     const isFocused = focused?.kind === 'field' && focused.sectionKey === key && focused.field === field
     const isEditing = isFocused && mode === 'edit' && editing !== null
     const label = pick(field.label, field.descriptions)
+    const valueCells = labelCells(label)
     // 鼠标：编辑态整屏不响应（草稿由键盘独占，防误触抢焦点）；列表态
     // 悬停即移动焦点（lazygit 语义——焦点就是选中），点击 = 焦点 + 该行
     // 的 Enter 动作（boolean/select 循环值，文本/secret 进编辑态）。
@@ -1277,11 +1279,11 @@ export function Settings({
         value = configured ? t('settings-secret-set') : t('settings-secret-unset')
       }
     } else if (isEditing) {
-      value = `${safeLine(editing?.draft ?? '')}▌`
+      value = `${safeLine(editing?.draft ?? '', valueCells)}▌`
     } else if (state.text === '') {
       value = t('settings-field-empty')
     } else {
-      value = safeLine(state.text)
+      value = safeLine(state.text, valueCells)
     }
 
     // Options-bearing values render as chips: use the option's localized
@@ -1293,10 +1295,10 @@ export function Settings({
     // the list still renders verbatim as before.
     const hasOptions = field.kind === 'select' || (field.options?.length ?? 0) > 0
     const selectedOption = field.options?.find(entry => entry.value === state.text)
-    const safeStateText = safeLine(state.text)
+    const safeStateText = safeLine(state.text, valueCells)
     const selectLabel = hasOptions && !isEditing
       ? selectedOption !== undefined
-        ? safeLabel(pick(selectedOption.label, selectedOption.descriptions)) || (safeStateText !== '' ? safeStateText : undefined)
+        ? safeLabel(pick(selectedOption.label, selectedOption.descriptions), valueCells) || (safeStateText !== '' ? safeStateText : undefined)
         : state.text !== '' ? (safeStateText !== '' ? safeStateText : undefined) : undefined
       : undefined
 
@@ -1413,6 +1415,8 @@ export function Settings({
     focusCursor += 1
     const advFocused = focused?.kind === 'panelAdvanced' && focused.sectionKey === key && focused.field === field
     const advEditing = advFocused && mode === 'edit' && editing !== null
+    const advLabel = t('settings-panels-advanced')
+    const advCells = labelCells(advLabel)
     const advEvents = mode === 'edit'
       ? undefined
       : {
@@ -1431,9 +1435,9 @@ export function Settings({
       node: (
         <CardRow highlight={advFocused}>
           <FieldRow
-            label={t('settings-panels-advanced')}
+            label={advLabel}
             kind="text"
-            value={advEditing ? `${safeLine(editing?.draft ?? '')}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text)}
+            value={advEditing ? `${safeLine(editing?.draft ?? '', advCells)}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text, advCells)}
             selectLabel={undefined}
             focused={advFocused}
             editing={advEditing}
@@ -1512,6 +1516,8 @@ export function Settings({
     focusCursor += 1
     const advFocused = focused?.kind === 'fieldAdvanced' && focused.sectionKey === key && focused.field === field
     const advEditing = advFocused && mode === 'edit' && editing !== null
+    const advLabel = t('settings-fields-advanced')
+    const advCells = labelCells(advLabel)
     const advEvents = mode === 'edit'
       ? undefined
       : {
@@ -1530,9 +1536,9 @@ export function Settings({
       node: (
         <CardRow highlight={advFocused}>
           <FieldRow
-            label={t('settings-fields-advanced')}
+            label={advLabel}
             kind="text"
-            value={advEditing ? `${safeLine(editing?.draft ?? '')}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text)}
+            value={advEditing ? `${safeLine(editing?.draft ?? '', advCells)}▌` : state.text === '' ? t('settings-field-empty') : safeLine(state.text, advCells)}
             selectLabel={undefined}
             focused={advFocused}
             editing={advEditing}

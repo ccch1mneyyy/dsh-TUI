@@ -185,6 +185,8 @@ interface FixtureOptions {
   readonly auxiliary?: Record<string, unknown> | undefined
   readonly oldHost?: boolean
   readonly summaryText?: string
+  /** Explicit deployment `Config.recap` fallback (cordis.yml / --config). */
+  readonly configRecap?: { model?: string; reasoningEffort?: string } | undefined
 }
 
 function createFixture(options: FixtureOptions = {}) {
@@ -256,6 +258,7 @@ function createFixture(options: FixtureOptions = {}) {
     profile: 'dsh-tui',
     keys: EDITABLE_CONFIG_KEYS as readonly string[],
     delegate: () => hostDelegate,
+    ...(options.configRecap === undefined ? {} : { fallback: { recap: options.configRecap } }),
   })
   tuiSettings.register('dsh-tui', Schema.object({
     recapOnOpen: Schema.boolean(),
@@ -847,13 +850,13 @@ await scenario('abort interrupts hung listModels and switched-session errors are
     // hold cancellation hostage.
     {
       const controller = new AbortController()
-      const started = Date.now()
       const pending = resolveRecapModel(fixture.ctx as never, fixture.tuiSettings as never, 'dsh-tui', primaryRoute, controller.signal)
       await settled(() => accountListingStarted, { timeoutMs: 3000 })
       check(accountListingStarted, 'hanging provider listModels starts for resolveRecapModel')
+      const abortStarted = Date.now()
       controller.abort()
       const result = await withTimeout(pending, 500)
-      const elapsed = Date.now() - started
+      const elapsed = Date.now() - abortStarted
       check(result.kind === 'error' && elapsed < 500,
         'resolveRecapModel rejects promptly when listModels hangs and the signal aborts',
         `${result.kind} ${elapsed}ms`)
@@ -868,13 +871,13 @@ await scenario('abort interrupts hung listModels and switched-session errors are
       accountListingStarted = false
       rejectLate = undefined
       const controller = new AbortController()
-      const started = Date.now()
       const pending = fixture.metadata.recapRecent({ signal: controller.signal })
       await settled(() => accountListingStarted, { timeoutMs: 3000 })
       check(accountListingStarted, 'hanging provider listModels starts for recapRecent')
+      const abortStarted = Date.now()
       controller.abort()
       const result = await withTimeout(pending, 500)
-      const elapsed = Date.now() - started
+      const elapsed = Date.now() - abortStarted
       check(result.kind === 'done' && result.value.summary === null && !('error' in result.value) && elapsed < 500,
         'recapRecent returns { summary: null } promptly when listModels hangs and the signal aborts',
         `${JSON.stringify(result)} ${elapsed}ms`)
@@ -910,6 +913,50 @@ await scenario('abort interrupts hung listModels and switched-session errors are
       JSON.stringify(outcome))
   } finally {
     process.off('unhandledRejection', onUnhandled)
+    await fixture.dispose()
+  }
+})
+
+// ── 7c. C1: explicit Config.recap fallback with saved-user precedence ────────
+await scenario('explicit Config.recap fallback', async () => {
+  const fixture = createFixture({
+    auxiliary: { model: 'automatic', candidates: [] },
+    configRecap: { model: 'custom-provider/custom-model', reasoningEffort: 'high' },
+  })
+  try {
+    const desc = fixture.tuiSettings.describe().find(row => row.ns === 'dsh-tui') as
+      | { value?: { recap?: unknown }; user?: { recap?: unknown } }
+      | undefined
+    check(JSON.stringify(desc?.value?.recap) === JSON.stringify({ model: 'custom-provider/custom-model', reasoningEffort: 'high' }),
+      'C1 effective describe value includes explicit Config.recap fallback', JSON.stringify(desc?.value?.recap))
+    check(desc?.user?.recap === undefined,
+      'C1 saved user layer stays unset under the Config fallback', JSON.stringify(desc?.user))
+    {
+      const { outcome, calls } = await fixture.recap()
+      const call = calls[0]!
+      check(outcome.summary === 'fixture summary' && call.provider === 'custom-provider' && call.model === 'custom-model'
+        && call.reasoningEffort === 'high',
+      'C1 explicit Config.recap drives route and effort without saved preferences',
+      JSON.stringify({ outcome, call }))
+    }
+    // Saved user model overrides Config.model; unset user effort still falls
+    // back field-by-field to Config.reasoningEffort.
+    await fixture.setRecap({ model: 'primary' })
+    {
+      const { calls } = await fixture.recap()
+      const call = calls[0]!
+      check(call.provider === 'deepseek-official' && call.model === 'deepseek-flash' && call.reasoningEffort === 'high',
+        'C1 saved model overrides Config model while unset effort keeps Config fallback', JSON.stringify(call))
+    }
+    // Saved user effort overrides Config.reasoningEffort too.
+    await fixture.setRecap({ model: 'primary', reasoningEffort: 'low' })
+    {
+      const { calls } = await fixture.recap()
+      const call = calls[0]!
+      check(call.provider === 'deepseek-official' && call.model === 'deepseek-flash' && call.reasoningEffort === 'low',
+        'C1 saved effort overrides Config effort', JSON.stringify(call))
+    }
+  } finally {
     await fixture.dispose()
   }
 })

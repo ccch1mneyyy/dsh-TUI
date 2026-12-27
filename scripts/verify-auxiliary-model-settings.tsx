@@ -188,6 +188,7 @@ function createFixture(options: { auxiliary: boolean; beforeWriteApply?: BeforeW
   const resolveCalls: string[] = []
   const failResolveRoutes = new Set<string>()
   const listModelsCalls: string[] = []
+  let listProvidersCalls = 0
   const ctx = {
     get(name: string) {
       if (name === 'llm') return llm
@@ -207,6 +208,7 @@ function createFixture(options: { auxiliary: boolean; beforeWriteApply?: BeforeW
   const catalogFailures = new Set<string>()
   const llm = {
     async listProviders() {
+      listProvidersCalls += 1
       const responder = providerResponders.shift()
       if (responder !== undefined) return await responder()
       return PROVIDERS
@@ -270,6 +272,7 @@ function createFixture(options: { auxiliary: boolean; beforeWriteApply?: BeforeW
   }
   return {
     host,
+    ctx,
     controller,
     channel,
     emit,
@@ -280,6 +283,7 @@ function createFixture(options: { auxiliary: boolean; beforeWriteApply?: BeforeW
     resolveCalls,
     failResolveRoutes,
     listModelsCalls,
+    providerCalls: () => listProvidersCalls,
     emitCount: () => emitCount,
     setDescriptors(next: Record<string, unknown>[]) { descriptors = next },
   }
@@ -1208,6 +1212,75 @@ function lastWrite(host: ReturnType<typeof createHost>) {
   }
 }
 
+// ── 3f2. C3: full and partial catalog failures share one retry budget ──────
+{
+  const fixture = createFixture({ auxiliary: true })
+  fixture.catalogFailures.add('deepseek-account')
+  fixture.providerResponders.push(
+    () => Promise.reject(new Error('C3 full listProviders failure 1')),
+    () => Promise.resolve(PROVIDERS),
+    () => Promise.reject(new Error('C3 full listProviders failure 2')),
+    () => Promise.resolve(PROVIDERS),
+    () => Promise.reject(new Error('C3 full listProviders failure 3')),
+  )
+  let namespaces: ReturnType<typeof fixture.host.listNamespaces> = []
+  let onChangeCalls = 0
+  const controller = createAuxiliaryModels({
+    ctx: fixture.ctx as never,
+    settingsNamespace: 'dsh-tui',
+    namespaces: () => namespaces,
+    primaryRoute: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
+    onChange: () => {
+      onChangeCalls += 1
+      controller.sections()
+    },
+  })
+  try {
+    // Attempt 1: listProviders rejects (full failure); its one notification
+    // triggers attempt 2, which succeeds for providers but partially fails
+    // listModels. Switching failure kinds must not re-arm the budget.
+    controller.sections()
+    await waitFor(() => onChangeCalls >= 1 && fixture.providerCalls() >= 2,
+      'C3 alternating failures reach the bounded retry', () => JSON.stringify({
+        providers: fixture.providerCalls(),
+        models: fixture.listModelsCalls,
+        onChangeCalls,
+      }))
+    await settle(() => fixture.providerCalls() > 3 || onChangeCalls > 4, { timeoutMs: 220 })
+    const attempts = fixture.providerCalls()
+    const models = fixture.listModelsCalls.filter(provider => provider === 'deepseek-account').length
+    assert(attempts === 2 && models === 1,
+      'C3 full→partial failure sequence stops after one bounded retry',
+      JSON.stringify({ providers: fixture.providerCalls(), listModels: fixture.listModelsCalls, onChangeCalls }))
+    assert(onChangeCalls <= 2,
+      'C3 alternating failure kinds do not loop notifications', String(onChangeCalls))
+
+    // Recovery on a later read: full success resets the budget and refetches.
+    fixture.catalogFailures.delete('deepseek-account')
+    fixture.providerResponders.length = 0
+    namespaces = fixture.host.listNamespaces()
+    controller.sections()
+    await waitFor(() => onChangeCalls >= 2 && fixture.providerCalls() === 3,
+      'C3 recovery refetches the catalog once', () => JSON.stringify({
+        providers: fixture.providerCalls(),
+        models: fixture.listModelsCalls,
+        onChangeCalls,
+      }))
+    await waitFor(() => {
+      const shared = controller.sections().find(section => section.ns === 'auxiliary-model')
+      return shared?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（deepseek-account/deepseek-flash）'
+    }, 'C3 recovered snapshot previews the automatic candidate again', () => JSON.stringify({
+      providers: fixture.providerCalls(),
+      listModels: fixture.listModelsCalls,
+    }))
+    assert(fixture.providerCalls() === 3,
+      'C3 recovery does not start an extra listing loop', String(fixture.providerCalls()))
+  } finally {
+    controller.dispose()
+    fixture.controller.dispose()
+  }
+}
+
 // ── 3g. R2: SettingsForm concurrent save + stale effort draft ordering ──────
 {
   // (a) save #1 is in flight while the user changes back to the original
@@ -1340,7 +1413,62 @@ function lastWrite(host: ReturnType<typeof createHost>) {
   } finally {
     reverseFixture.controller.dispose()
   }
-}
+
+
+  // (e) C5: another writer already persisted model B and cleared effort;
+  // this form's own baseline A→B switch must still drop its older effort draft
+  // rather than write it back (the model write is idempotent, not a no-op).
+  const c5Fixture = createFixture({ auxiliary: true })
+  try {
+    await waitFor(() => c5Fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.options?.length === 4,
+    'C5 shared effort catalog loads', () => '')
+    const shared = c5Fixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
+    const [modelField, effortField] = shared.fields
+    const view = c5Fixture.host.listNamespaces().find(entry => entry.ns === 'auxiliary-model')!
+    const form = new SettingsForm(c5Fixture.host as never, view, shared.fields)
+    // Older effort draft, then the user switches the model (baseline A → B).
+    form.edit(effortField!, 'high')
+    form.edit(modelField!, 'deepseek-official/deepseek-flash')
+    // Another writer persists B and clears effort before this form saves.
+    await c5Fixture.host.write('auxiliary-model', [
+      { op: 'set', path: ['model'], value: { provider: 'deepseek-official', model: 'deepseek-flash' } },
+      { op: 'unset', path: ['reasoningEffort'] },
+    ])
+    const writesBefore = c5Fixture.host.writes.length
+    assert(await form.save() === true, 'C5 conflict-retried model switch save succeeds')
+    const formWrites = c5Fixture.host.writes.slice(writesBefore)
+    assert(formWrites.length >= 1, 'C5 form save reached host.write')
+    for (const write of formWrites) {
+      assert(write.ops.every(op => !(op.op === 'set' && op.path.join('.') === 'reasoningEffort')),
+        'C5 form never writes the stale effort back', JSON.stringify(write.ops))
+      assert(write.ops.some(op => op.op === 'set' && op.path.join('.') === 'model'
+        && (op.value as { provider?: string })?.provider === 'deepseek-official'),
+      'C5 model switch write keeps model B', JSON.stringify(write.ops))
+      assert(write.ops.some(op => op.op === 'unset' && op.path.join('.') === 'reasoningEffort'),
+        'C5 idempotent effort unset accompanies the switch', JSON.stringify(write.ops))
+    }
+    const persisted = c5Fixture.host.docs.get('auxiliary-model')!
+    assert(persisted.value.model?.provider === 'deepseek-official' && persisted.value.reasoningEffort === undefined,
+      'C5 persisted effort stays cleared after the form save', JSON.stringify(persisted.value))
+
+    // Confirm-original on an unchanged baseline still writes nothing and
+    // preserves the stored effort.
+    const c5Doc = c5Fixture.host.docs.get('auxiliary-model')!
+    c5Doc.value.reasoningEffort = 'low'
+    c5Doc.user.reasoningEffort = 'low'
+    const baselineView = c5Fixture.host.listNamespaces().find(entry => entry.ns === 'auxiliary-model')!
+    const confirmForm = new SettingsForm(c5Fixture.host as never, baselineView, shared.fields)
+    confirmForm.edit(modelField!, 'deepseek-official/deepseek-flash')
+    const writesBeforeConfirm = c5Fixture.host.writes.length
+    assert(await confirmForm.save() === true, 'C5 baseline unchanged confirm resolves')
+    assert(c5Fixture.host.writes.length === writesBeforeConfirm,
+      'C5 baseline unchanged confirm writes nothing', JSON.stringify(c5Fixture.host.writes.map(write => write.ops)))
+    assert(c5Fixture.host.docs.get('auxiliary-model')?.value.reasoningEffort === 'low',
+      'C5 baseline unchanged confirm preserves effort')
+  } finally {
+    c5Fixture.controller.dispose()
+  }}
 
 // ── 3h. R7: hostile slot labels, effort names, provider/model route text ────
 {
@@ -1523,6 +1651,144 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     const evilIndex = officialModels.indexOf(evilModelId)
     if (evilIndex >= 0) officialModels.splice(evilIndex, 1)
     delete (REASONING as Record<string, unknown>)[evilRouteKey]
+    fixture.controller.dispose()
+  }
+}
+
+// ── 3j. C4: long route display truncation decoupled from option identity ────
+{
+  const fixture = createFixture({ auxiliary: true })
+  const longId = `model-${'x'.repeat(180)}`
+  const longRouteValue = `deepseek-account/${longId}`
+  const longRouteObject = { provider: 'deepseek-account', model: longId }
+  const accountModels = MODELS['deepseek-account']
+  const originalAccountModels = accountModels.slice()
+  const reasoningKey = longRouteValue
+  try {
+    accountModels.push(longId)
+    ;(REASONING as Record<string, unknown>)[reasoningKey] = [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }]
+    const auxDoc = fixture.host.docs.get('auxiliary-model')!
+    auxDoc.value.model = longRouteObject
+    auxDoc.user.model = longRouteObject
+    auxDoc.value.reasoningEffort = 'low'
+    auxDoc.user.reasoningEffort = 'low'
+    const slotDoc = fixture.host.docs.get('auxiliary-model-session-title')!
+    slotDoc.value.model = longRouteObject
+    slotDoc.user.model = longRouteObject
+    const tuiDoc = fixture.host.docs.get('dsh-tui')!
+    tuiDoc.value.recap = { model: longRouteValue }
+    tuiDoc.user.recap = { model: longRouteValue }
+    const ui = await openSettings(fixture)
+    try {
+      await waitFor(() => ui.screen().includes('辅助模型'), 'C4 scenario renders the tab strip', ui.screen)
+      ui.stdin.write('\t')
+      await waitFor(() => ui.screen().includes('共享辅助模型'), 'C4 scenario opens the auxiliary page', ui.screen)
+      await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+        ?.fields[0]?.options?.some(option => String(option.value) === longRouteValue) === true,
+      'C4 long route option loads in the catalog', ui.screen)
+      const sharedModelLine = (): string => ui.screen().split('\n').find(line => line.includes('❯ 模型')) ?? ''
+      await waitFor(() => sharedModelLine().includes('…'), 'C4 list state renders the truncated route chip', ui.screen)
+
+      const sections = fixture.controller.sections()
+      const sharedField = sections.find(section => section.ns === 'auxiliary-model')!.fields[0]!
+      const slotField = sections.find(section => section.ns === 'auxiliary-model-session-title')!.fields[0]!
+      const recapField = sections.find(section => section.id === 'dsh-tui:recap')!.fields[0]!
+      for (const [name, field, current] of [
+        ['shared', sharedField, longRouteObject],
+        ['slot', slotField, longRouteObject],
+        ['recap', recapField, longRouteValue],
+      ] as const) {
+        const option = field.options?.find(entry => entry.value === longRouteValue)
+        assert(option !== undefined && option.value === longRouteValue,
+          `C4 ${name} option keeps the full protocol value`, JSON.stringify(option))
+        assert(option?.label?.includes('…') === true && option.label.length < longRouteValue.length,
+          `C4 ${name} option label is truncated for display`, JSON.stringify(option?.label))
+        assert(field.format?.(current) === longRouteValue,
+          `C4 ${name} formatter returns the full protocol value`, JSON.stringify(field.format?.(current)))
+      }
+      const listLine = sharedModelLine()
+      assert(listLine.includes('…') && listLine.startsWith('│') && listLine.endsWith('│')
+        && stringWidth(listLine) <= 180,
+      'C4 list state truncates the long route chip on one closed row', listLine)
+      assert(!ui.screen().includes(longId), 'C4 list frame never prints the oversized route in full', ui.screen)
+
+      // Right arrow from the long route must pick the NEXT option (official
+      // flash), not mis-match -1 and jump to automatic.
+      ui.stdin.write('\x1b[C')
+      await waitFor(() => fixture.host.writes.length === 1, 'C4 shared long-route cycle saves the next option', ui.screen)
+      {
+        const write = fixture.host.writes[0]!
+        const value = write.ops[0]?.op === 'set' ? write.ops[0].value as { provider?: string; model?: string } : undefined
+        assert(write.ops[0]?.op === 'set' && write.ops[0]?.path.join('.') === 'model'
+          && value?.provider === 'deepseek-official' && value?.model === 'deepseek-flash',
+        'C4 right-arrow picks the next route instead of automatic', JSON.stringify(write.ops))
+      }
+      // Left arrow returns to the long route and writes it back in full.
+      ui.stdin.write('\x1b[D')
+      await waitFor(() => fixture.host.writes.length === 2, 'C4 left-arrow saves the long route', ui.screen)
+      {
+        const write = fixture.host.writes[1]!
+        const value = write.ops[0]?.op === 'set' ? write.ops[0].value as { provider?: string; model?: string } : undefined
+        assert(write.ops[0]?.op === 'set' && write.ops[0]?.path.join('.') === 'model'
+          && value?.provider === 'deepseek-account' && value?.model === longId,
+        'C4 long route saves back with the full protocol id', JSON.stringify(write.ops))
+        assert(write.ops[1]?.op === 'unset' && write.ops[1]?.path.join('.') === 'reasoningEffort',
+          'C4 model switch still atomically clears effort', JSON.stringify(write.ops))
+      }
+      await waitFor(() => sharedModelLine().includes('…'), 'C4 long route chip renders truncated after save', ui.screen)
+
+      // Editing the long route uses the raw full draft internally but renders
+      // a capped single line with a visible cursor; unchanged confirm writes
+      // nothing and preserves the full route.
+      ui.stdin.write('\r')
+      await waitFor(() => ui.screen().includes('▌'), 'C4 Enter opens the long-route editor', ui.screen)
+      {
+        const editLine = ui.screen().split('\n').find(line => line.includes('▌')) ?? ''
+        assert(editLine.includes('▌') && editLine.startsWith('│') && editLine.endsWith('│')
+          && stringWidth(editLine) <= 180,
+        'C4 editing row is a capped single line with a visible cursor', editLine)
+        assert(editLine.includes('deepseek-account/model-') && !editLine.includes(longId),
+          'C4 editing row truncates the oversized route display', editLine)
+        const buffer = ui.term.buffer.active
+        const wrapped = Array.from({ length: ui.term.rows }, (_, offset) => buffer.getLine(buffer.baseY + offset))
+          .some(line => line?.isWrapped === true)
+        assert(!wrapped, 'C4 long route editing does not wrap terminal rows')
+      }
+      ui.stdin.write('\r')
+      await waitFor(() => !ui.screen().includes('▌'), 'C4 long-route confirm closes the editor', ui.screen)
+      await settle(() => fixture.host.writes.length > 2, { timeoutMs: 150 })
+      assert(fixture.host.writes.length === 2,
+        'C4 unchanged long-route confirm writes nothing', JSON.stringify(fixture.host.writes.map(write => write.ops)))
+      assert(fixture.host.docs.get('auxiliary-model')?.value.model?.model === longId,
+        'C4 full long route persists after confirm')
+
+      // Slot and recap cycles use the same raw protocol identity.
+      await ui.focusTo(3)
+      ui.stdin.write('\x1b[C')
+      await waitFor(() => fixture.host.writes.length === 3, 'C4 slot long-route cycle saves the next option', ui.screen)
+      {
+        const write = fixture.host.writes[2]!
+        assert(write.ns === 'auxiliary-model-session-title' && write.ops[0]?.op === 'set'
+          && write.ops[0].path.join('.') === 'model'
+          && (write.ops[0].value as { provider?: string })?.provider === 'deepseek-official',
+        'C4 slot right-arrow picks the next route instead of clearing to default', JSON.stringify(write))
+      }
+      await ui.focusTo(11)
+      ui.stdin.write('\x1b[C')
+      await waitFor(() => fixture.host.writes.length === 4, 'C4 recap long-route cycle saves the next option', ui.screen)
+      {
+        const write = fixture.host.writes[3]!
+        assert(write.ns === 'dsh-tui' && write.ops[0]?.op === 'set'
+          && write.ops[0].path.join('.') === 'recap.model'
+          && write.ops[0].value === 'deepseek-official/deepseek-flash',
+        'C4 recap right-arrow picks the next route instead of auxiliary', JSON.stringify(write))
+      }
+    } finally {
+      ui.unmount()
+    }
+  } finally {
+    accountModels.splice(0, accountModels.length, ...originalAccountModels)
+    delete (REASONING as Record<string, unknown>)[reasoningKey]
     fixture.controller.dispose()
   }
 }

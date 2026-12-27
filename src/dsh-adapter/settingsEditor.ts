@@ -238,11 +238,13 @@ export class SettingsForm {
    * Whether a staged model write is a no-op relative to the effective value.
    * Re-confirming model text or cycling a single-option model must not clear
    * the dependent reasoning effort; only real model changes carry `extraOps`.
-   * Compare against the latest persisted view, not the constructor seed:
-   * chained saves (automatic → p/m → automatic) run before the screen's
-   * refresh re-seeds the form, so the seeded value can be one write stale.
+   * A write is a no-op only when the staged model still matches the form's
+   * baseline AND the latest persisted value. If the user switched the model
+   * relative to the baseline (A → B) while another writer already persisted B
+   * and cleared its effort, this remains a model switch: the stale effort
+   * draft must be dropped and the clear must not be skipped.
    */
-  private isUnchangedModelWrite(
+  private matchesModelView(
     field: TuiSettingsField,
     write: TuiSettingsFieldWrite,
     staged: StagedEdit,
@@ -252,6 +254,17 @@ export class SettingsForm {
     if (staged.text === defaultFormat(field, current)) return true
     if (write.kind === 'clear') return current === undefined || current === null
     return isDeepStrictEqual(current, write.value)
+  }
+
+  private isUnchangedModelWrite(
+    field: TuiSettingsField,
+    write: TuiSettingsFieldWrite,
+    staged: StagedEdit,
+    latest: SettingsNamespaceView | undefined,
+    baseline: SettingsNamespaceView | undefined,
+  ): boolean {
+    return this.matchesModelView(field, write, staged, latest)
+      && this.matchesModelView(field, write, staged, baseline)
   }
 
   /** Latest persisted namespace view, falling back to the seeded one. */
@@ -305,7 +318,7 @@ export class SettingsForm {
     const skipped = new Set<TuiSettingsField>()
     for (const entry of entries) {
       if (entry.write.extraOps !== undefined
-        && this.isUnchangedModelWrite(entry.field, entry.write, entry.staged, latest)) {
+        && this.isUnchangedModelWrite(entry.field, entry.write, entry.staged, latest, baseView)) {
         skipped.add(entry.field)
       }
     }

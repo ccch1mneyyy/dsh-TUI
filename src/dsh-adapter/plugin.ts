@@ -1179,6 +1179,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     profile: resolveDshProfileName() ?? runtimeOptions.profile ?? 'dsh-tui',
     keys: EDITABLE_CONFIG_KEYS as readonly string[],
     delegate: () => ctx.get('settings') as DelegateSettings | undefined,
+    // Explicit `Config.recap` (cordis.yml / --config) is a deployment-config
+    // fallback; saved file/profile values still win field-by-field.
+    ...(config.recap === undefined ? {} : { fallback: { recap: config.recap } }),
   })
 
   // The in-process DSH kernel's screen mounts before DSH has composed: what

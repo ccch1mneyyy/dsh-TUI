@@ -456,6 +456,9 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `dsh-tui.recap.{model,reasoningEffort}`（`Config` 与 plugin 内联 settings scope 同步
   声明，`EDITABLE_CONFIG_KEYS` 追加 `recap`；共享辅助模型与任务槽仍经宿主
   `settings.mutate` 写入 profile 配置，不向 `cordis.patch.yml` 新增 Recap/slot 行）；
+  显式 `Config.recap`（`cordis.yml` / `--config`）作为部署后备经
+  `createTuiSettingsService` 逐字段并入手写文件层之下（已保存字段优先，清空字段重新继承
+  部署后备，`recap-model.ts` 读到的仍是同一份有效 `describe().value`）；
   `recapRecent()` 每次调用前经 `channel/recap-model.ts` 解析：0.4+ 未配置默认跟随共享
   辅助模型（固定路由；`automatic` 经同一 `previewAutomatic` 目录解析，候选命中或
   `'primary'`/blocked `null` 回退主模型），≤0.3.0 默认主模型保持既有请求路径；未设置
