@@ -41,8 +41,9 @@ export const CONTENT_SEARCH_DEBOUNCE_MS = 150
 /**
  * Incomplete-index retry cadence, mirroring the official Web client defaults
  * (`searchRetryMs: 2_000`, doubling up to `searchRetryMaxMs: 30_000`). The
- * retry budget stops a provider that keeps reporting `indexing` from being
- * polled forever.
+ * five-attempt cap is a TUI-side bounded budget (the Web client keeps
+ * repeating while the host reports `indexing`); once spent, the UI shows an
+ * incomplete state instead of polling forever.
  */
 export const CONTENT_SEARCH_RETRY_INITIAL_MS = 2_000
 export const CONTENT_SEARCH_RETRY_MAX_MS = 30_000
@@ -156,23 +157,62 @@ export function contentSearchShouldRetry(result: SessionContentSearchResult): bo
   return result.error === undefined && result.complete !== true && result.progress?.state === 'indexing'
 }
 
+function normalizePosixWorkspacePath(path: string): string {
+  return /^\/+$/u.test(path) ? '/' : path.replace(/\/+$/u, '')
+}
+
+function normalizeWindowsWorkspacePath(path: string): string {
+  const slashed = path.replace(/\\/g, '/')
+  const normalized = /^\/+$/u.test(slashed) ? '/' : slashed.replace(/\/+$/u, '')
+  return normalized.toLowerCase()
+}
+
+/**
+ * Platform-aware workspace path equivalence for the content-search scope
+ * bridge.
+ *
+ * The ledger's historical `samePath`/`normalizeWorkspaceCwd` maps `\` to `/`
+ * on every platform. Search scope must not do that on POSIX, where a
+ * backslash is an ordinary filename character: there only trailing slashes
+ * are normalized. Windows keeps case- and separator-insensitive identity
+ * (`/` and `\`) plus trailing-slash normalization.
+ * @param left - One path spelling (usually the canonical workspace path).
+ * @param right - Other spelling (usually a session header cwd).
+ * @param platform - Host platform; injectable for deterministic tests.
+ * @returns True when both spellings name the same directory on that platform.
+ */
+export function sameContentSearchWorkspacePath(
+  left: string,
+  right: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'win32'
+    ? normalizeWindowsWorkspacePath(left) === normalizeWindowsWorkspacePath(right)
+    : normalizePosixWorkspacePath(left) === normalizePosixWorkspacePath(right)
+}
+
 /**
  * Workspace paths sent to the provider for one selected workspace.
  *
  * The provider matches `session.cwd` by exact string equality, while upstream
  * canonicalizes workspace directories through `fs.realpath` and accepts any
- * absolute session cwd. Include the exact raw cwds of local sessions the
- * screen already groups under this workspace (`samePath` ignores Windows case
- * and trailing slashes) so those rows are searchable without expanding the
- * scope to another workspace.
+ * absolute session cwd. Include the exact raw cwds of local sessions that name
+ * the same directory under the platform-aware bridge (Windows case/separator/
+ * trailing slash; POSIX trailing slash only) so those rows are searchable
+ * without expanding the scope to another workspace.
  * @param entry - Selected registered workspace row.
  * @param sessions - Current session listing.
+ * @param platform - Host platform; injectable for deterministic tests.
  * @returns Canonical workspace path first, then distinct grouped session spellings.
  */
-export function contentSearchWorkspacePaths(entry: RailEntry, sessions: readonly SessionSummary[]): readonly string[] {
+export function contentSearchWorkspacePaths(
+  entry: RailEntry,
+  sessions: readonly SessionSummary[],
+  platform: NodeJS.Platform = process.platform,
+): readonly string[] {
   const paths = [entry.path]
   for (const session of sessions) {
-    if (session.cwd === '' || paths.includes(session.cwd) || !samePath(session.cwd, entry.path)) continue
+    if (session.cwd === '' || paths.includes(session.cwd) || !sameContentSearchWorkspacePath(session.cwd, entry.path, platform)) continue
     paths.push(session.cwd)
   }
   return paths
@@ -187,12 +227,14 @@ export function contentSearchWorkspacePaths(entry: RailEntry, sessions: readonly
  * @param sessions - Current session listing.
  * @param currentId - Attached session id whose fork ancestors stay hidden.
  * @param workspacePath - Selected workspace path.
+ * @param platform - Host platform; injectable for deterministic tests.
  * @returns Distinct hidden session ids.
  */
 export function hiddenContentSearchSessionIds(
   sessions: readonly SessionSummary[],
   currentId: string,
   workspacePath: string,
+  platform: NodeJS.Platform = process.platform,
 ): readonly string[] {
   const byId = new Map(sessions.map(session => [session.id, session]))
   const hidden = new Set<string>()
@@ -204,7 +246,7 @@ export function hiddenContentSearchSessionIds(
     cursor = byId.get(parent)
   }
   for (const session of sessions) {
-    if (!samePath(session.cwd, workspacePath)) continue
+    if (!sameContentSearchWorkspacePath(session.cwd, workspacePath, platform)) continue
     if (session.archived === true || !session.hasPrompt || session.kind.kind === 'subagent') hidden.add(session.id)
   }
   return [...hidden]

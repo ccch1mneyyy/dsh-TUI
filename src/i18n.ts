@@ -639,6 +639,7 @@ const dict = {
   // 会话管理界面的工作区内全文搜索（DSH 0.4.0+ ctx.sessionSearch）
   'session-search-searching': { zh: '搜索中…', en: 'Searching…' },
   'session-search-indexing': { zh: '索引中…', en: 'Indexing…' },
+  'session-search-incomplete': { zh: '索引未完成，改词刷新', en: 'Indexing incomplete — refine to refresh' },
   'session-search-unavailable': { zh: '全文搜索不可用', en: 'Full-text search unavailable' },
   'session-search-index-failed': { zh: '会话搜索索引不可用', en: 'Session search index unavailable' },
   'session-search-failed-generic': { zh: '全文搜索失败', en: 'Full-text search failed' },

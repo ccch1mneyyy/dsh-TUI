@@ -403,9 +403,13 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   空结果，绝不回退 global），固定检索六个语义字段，显式传 `limit: min(20, maxLimit)`
   与 `preferContentExcerpt: true`（与官方 Web 初窗一致，标题+正文命中优先展示正文摘录）；
   `matches` 批次流式回调、`done` 结束并暴露 `progress.state`：`failed` 转为受控本地化
-  错误，`indexing` 由界面按 Web 的 2s 起步、翻倍至 30s 上限的退避自动续查（最多 5 次，
-  带 `continuation: true`，`settled`/无 `progress`/`complete`/错误均不重试），结果按
-  `sessionId` 去重合并，`hasMore` 在筛选栏旁提示缩小查询。DSH 的
+  错误，`indexing` 由界面按 Web 的 2s 起步、翻倍至 30s 上限的退避自动续查，带
+  `continuation: true`；**最多 5 次重试是 TUI 自加的有界预算**（官方 Web 只按
+  `indexing` 状态持续续查、无 5 次上限），`settled`/无 `progress`/`complete`/错误均不
+  重试。预算耗尽后停止轮询、保留已合并命中，并把阶段切为 `incomplete`，筛选栏提示
+  「索引未完成，改词刷新」/`Indexing incomplete — refine to refresh`（不再显示会持续
+  存在的「索引中…」）；改词、切工作区或 Esc 重新查询并清除该状态。结果按 `sessionId`
+  去重合并，`hasMore` 在筛选栏旁提示缩小查询。DSH 的
   `origin: 'subagent'` 在 provider 侧用 `origins: [null, 'rewind', 'side']` 排除，本地
   隐藏的归档/空/子代理/当前分叉祖先 id 与 `workspaceRegistry.archivedSessionIds` 合并为
   `excludeSessionIds` 下推，避免占用可见配额（列表尚未加载或刷新失败时未知的隐藏 id
@@ -421,8 +425,13 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   **路径归一化（Q1）**：上游 workspace 路径经 `realpathNormalize`（`fs.realpath`）规范化
   存储，而 session header 的 `cwd` 只校验绝对路径并原样保存，provider 的 workspace scope
   按 `s.cwd IN (...)` 精确匹配；因此界面在传入规范主目录 `entry.path` 的同时，会把本地
-  `samePath` 已归入该工作区的会话原始 `cwd` 拼写（尾斜杠、Windows 大小写差异）加入
-  `workspacePaths`，不扩大工作区范围。
+  等价于该工作区的会话原始 `cwd` 拼写加入 `workspacePaths`，不扩大工作区范围。搜索
+  路径桥使用独立的平台感知判定 `sameContentSearchWorkspacePath`（不沿用 ledger 历史
+  `samePath` 在 POSIX 也把 `\` 当分隔符的行为）：**POSIX 只归一尾斜杠**，反斜杠是普通
+  文件名字符，不会把 `/repo\proj` 当作 `/repo/proj`；**win32 归一 `/` 与 `\` 分隔符、
+  大小写不敏感并归一尾斜杠**（含 UNC 与混合分隔符）；根路径/空串有显式边界，platform
+  可注入以便测试而不篡改 `process.platform`。`hiddenContentSearchSessionIds` 使用同一
+  判定保持隐藏 id 下推与 scope 口径一致。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
   压缩阈值、PTC `scoped-repl`、`dsh-auxiliary-model` 等宿主能力由后续 PR 接入；
   `dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与

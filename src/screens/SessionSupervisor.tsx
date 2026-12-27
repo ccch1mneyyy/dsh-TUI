@@ -569,11 +569,13 @@ export function SessionSupervisor({
     ? t('session-search-searching')
     : contentSearchPhase === 'indexing'
       ? t('session-search-indexing')
-      : contentSearchPhase === 'error'
-        ? (contentSearchError !== undefined && contentSearchError !== '' ? contentSearchError : t('session-search-failed-generic'))
-        : contentSearchHasMore === true
-          ? t('session-search-more')
-          : undefined
+      : contentSearchPhase === 'incomplete'
+        ? t('session-search-incomplete')
+        : contentSearchPhase === 'error'
+          ? (contentSearchError !== undefined && contentSearchError !== '' ? contentSearchError : t('session-search-failed-generic'))
+          : contentSearchHasMore === true
+            ? t('session-search-more')
+            : undefined
   const searchRowWidth = Math.max(8, sessionWidth - 2)
   const searchStatusWidth = searchStatus === undefined
     ? 0
@@ -779,8 +781,8 @@ export function SessionSupervisor({
             {showSearchStatus && (
               <Box flexShrink={1} overflow="hidden" marginLeft={1}>
                 <Text
-                  color={contentSearchPhase === 'error' ? 'error' : 'subtle'}
-                  dimColor={contentSearchPhase !== 'error'}
+                  color={contentSearchPhase === 'error' ? 'error' : contentSearchPhase === 'incomplete' ? 'warning' : 'subtle'}
+                  dimColor={contentSearchPhase === 'searching' || contentSearchPhase === 'indexing'}
                 >
                   {truncateWidth(searchStatus!, searchStatusWidth)}
                 </Text>

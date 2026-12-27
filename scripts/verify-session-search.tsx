@@ -49,7 +49,7 @@ const [
   { createStartingSession },
   { createDshSession },
   { createChannelUi, createChannelUiLease },
-  { CONTENT_SEARCH_MAX_RETRIES, contentSearchRetryDelay, contentSearchShouldRetry, contentSearchWorkspacePaths, hiddenContentSearchSessionIds },
+  { CONTENT_SEARCH_MAX_RETRIES, contentSearchRetryDelay, contentSearchShouldRetry, contentSearchWorkspacePaths, hiddenContentSearchSessionIds, sameContentSearchWorkspacePath },
   { renderToScreen },
   { cellAtIndex },
   { stringWidth },
@@ -1464,6 +1464,75 @@ console.log('content search: progress indexing retries, hasMore, failures and de
 }
 
 {
+  // Budget exhaustion: after the 5-retry budget the UI stops polling, keeps
+  // already-merged hits, and shows a distinct incomplete hint instead of a
+  // forever-spinning Indexing indicator. Editing the query starts a fresh
+  // non-continuation request and clears the hint. Only the exact retry delays
+  // are shortened so the real hook/UI path runs without waiting ~60s.
+  const originalSetTimeout = globalThis.setTimeout
+  const accelerated = new Set([2_000, 4_000, 8_000, 16_000, 30_000])
+  globalThis.setTimeout = ((handler: (...args: unknown[]) => void, timeout?: number, ...args: unknown[]) => {
+    if (typeof timeout === 'number' && accelerated.has(timeout)) return originalSetTimeout(handler, 0, ...args)
+    return originalSetTimeout(handler, timeout, ...args)
+  }) as typeof setTimeout
+  interface BudgetQuery {
+    readonly query: string
+    readonly scope: { readonly kind: string; readonly paths: readonly string[] }
+  }
+  interface BudgetOptions {
+    readonly signal?: AbortSignal
+    readonly preferContentExcerpt?: boolean
+    readonly continuation?: boolean
+  }
+  const streamCalls: { query: BudgetQuery; options?: BudgetOptions }[] = []
+  const rawService = {
+    capabilities: () => ({ enabled: true, maxLimit: 100 }),
+    async *stream(query: BudgetQuery, options?: BudgetOptions) {
+      streamCalls.push({ query, options })
+      if (streamCalls.length === 1) {
+        yield { type: 'matches', items: [hit('body-one', 'response', 'BUDGET zebra hit', 'zebra')] }
+      }
+      if (streamCalls.length > CONTENT_SEARCH_MAX_RETRIES + 1) {
+        yield { type: 'done', hasMore: false, complete: true }
+        return
+      }
+      yield { type: 'done', hasMore: false, complete: false, progress: { state: 'indexing' } }
+    },
+  }
+  const { owner } = ownerFixture()
+  const bridge = createSessionContentSearch(ctxWithSearch(rawService), owner)
+  const screen = await openReady({ searchImpl: bridge.search })
+  try {
+    screen.write('zebra')
+    const exhausted = await settled(() => screen.text().includes(t('session-search-incomplete')), { timeoutMs: 5_000 })
+    const callsAtExhaustion = streamCalls.length
+    check(
+      'exhausted retry budget shows the incomplete hint with merged hits and stops showing Indexing',
+      exhausted && callsAtExhaustion === CONTENT_SEARCH_MAX_RETRIES + 1
+        && screen.text().includes('BUDGET zebra hit')
+        && !screen.text().includes(t('session-search-indexing'))
+        && streamCalls.slice(1).every(call => call.options?.continuation === true),
+      JSON.stringify({ exhausted, callsAtExhaustion, text: screen.text() }),
+    )
+    await sleep(150) // 固定窗:探针 预算耗尽后不得再自动续查
+    check('exhausted retry budget sends no further requests', streamCalls.length === callsAtExhaustion, `calls=${streamCalls.length}`)
+    screen.write('x')
+    const restarted = await settled(() => streamCalls.length === callsAtExhaustion + 1, { timeoutMs: 4_000 })
+    const fresh = streamCalls[callsAtExhaustion]!
+    check(
+      'editing the query after exhaustion starts a fresh non-continuation request and clears the incomplete hint',
+      restarted && fresh.query.query === 'zebrax' && fresh.options?.continuation === undefined
+        && await settled(() => !screen.text().includes(t('session-search-incomplete'))
+          && !screen.text().includes(t('session-search-indexing')), { timeoutMs: 2_000 }),
+      JSON.stringify({ restarted, fresh, text: screen.text() }),
+    )
+  } finally {
+    screen.close()
+    globalThis.setTimeout = originalSetTimeout
+  }
+}
+
+{
   const failing = makeSearchStub()
   const errorScreen = await openReady({ search: failing })
   try {
@@ -1576,10 +1645,15 @@ console.log('content search: retry cancellation on query/workspace/Esc/unmount')
 console.log('content search: workspace path spelling bridge (Q1)')
 {
   const trailing = `${alphaDir}/`
+  // On POSIX a backslash is an ordinary filename character; the historical
+  // `samePath` normalization maps it to `/`, so this spelling would wrongly
+  // enter the exact-match scope without the platform-aware bridge helper.
+  const backslash = alphaDir.replace(/\//gu, '\\')
   const variantSessions = [
     session({ id: 'current-ses', title: { text: 'Current conversation', source: 'prompt' }, updatedAt: now - 500 }),
     session({ id: 'local-one', cwd: alphaDir, title: { text: 'local zebra notes', source: 'prompt' }, updatedAt: now - 2_000 }),
     session({ id: 'trailing-one', cwd: trailing, title: { text: 'trailing zebra notes', source: 'prompt' }, updatedAt: now - 1_500 }),
+    session({ id: 'backslash-one', cwd: backslash, title: { text: 'backslash zebra notes', source: 'prompt' }, updatedAt: now - 1_200 }),
     session({ id: 'beta-one', cwd: betaDir, title: { text: 'beta history', source: 'prompt' }, updatedAt: now - 1_000 }),
   ]
   const search = makeSearchStub()
@@ -1603,11 +1677,74 @@ console.log('content search: workspace path spelling bridge (Q1)')
   } finally {
     screen.close()
   }
+  const entry = { id: 'w-alpha', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, from: 'registry' as const }
   const helperPaths = contentSearchWorkspacePaths(
-    { id: 'w-alpha', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, from: 'registry' },
-    [session({ id: 'a', cwd: alphaDir }), session({ id: 'b', cwd: trailing }), session({ id: 'c', cwd: betaDir })],
+    entry,
+    [
+      session({ id: 'a', cwd: alphaDir }),
+      session({ id: 'b', cwd: trailing }),
+      session({ id: 'c', cwd: backslash }),
+      session({ id: 'd', cwd: betaDir }),
+    ],
+    'linux',
   )
-  check('path bridge helper: only same-workspace spellings are included, canonical path first', JSON.stringify(helperPaths) === JSON.stringify([alphaDir, trailing]), JSON.stringify(helperPaths))
+  check(
+    'path bridge helper POSIX: trailing slash included, backslash spelling excluded, canonical path first',
+    JSON.stringify(helperPaths) === JSON.stringify([alphaDir, trailing]),
+    JSON.stringify(helperPaths),
+  )
+  const winEntry = { id: 'w-win', path: 'C:\\Work\\Proj', title: 'Proj', present: true, sessionCount: 0, from: 'registry' as const }
+  const winPaths = contentSearchWorkspacePaths(
+    winEntry,
+    [
+      session({ id: 'w1', cwd: 'c:/work/proj/' }),
+      session({ id: 'w2', cwd: 'C:\\Work\\Proj' }),
+      session({ id: 'w3', cwd: 'C:/Work\\Proj' }),
+      session({ id: 'w4', cwd: 'D:\\Work\\Proj' }),
+      session({ id: 'w5', cwd: '' }),
+    ],
+    'win32',
+  )
+  check(
+    'path bridge helper win32: case/separator/trailing variants included, other drive/empty excluded',
+    JSON.stringify(winPaths) === JSON.stringify(['C:\\Work\\Proj', 'c:/work/proj/', 'C:/Work\\Proj']),
+    JSON.stringify(winPaths),
+  )
+  const equalities: readonly { readonly label: string; readonly actual: boolean; readonly expected: boolean }[] = [
+    { label: 'POSIX trailing slash', actual: sameContentSearchWorkspacePath('/repo/proj/', '/repo/proj', 'linux'), expected: true },
+    { label: 'POSIX backslash is a filename character', actual: sameContentSearchWorkspacePath('/repo\\proj', '/repo/proj', 'linux'), expected: false },
+    { label: 'POSIX root slashes', actual: sameContentSearchWorkspacePath('///', '/', 'linux'), expected: true },
+    { label: 'POSIX empty strings', actual: sameContentSearchWorkspacePath('', '', 'linux'), expected: true },
+    { label: 'win32 case+separator+trailing', actual: sameContentSearchWorkspacePath('C:\\Work\\Proj\\', 'c:/work/proj', 'win32'), expected: true },
+    { label: 'win32 mixed separators', actual: sameContentSearchWorkspacePath('C:/Work\\Proj', 'c:\\work\\proj', 'win32'), expected: true },
+    { label: 'win32 UNC case+separators', actual: sameContentSearchWorkspacePath('\\\\Server\\Share\\Dir\\', '//server/share/dir', 'win32'), expected: true },
+    { label: 'win32 other drive', actual: sameContentSearchWorkspacePath('C:\\Work\\Proj', 'D:\\Work\\Proj', 'win32'), expected: false },
+    { label: 'win32 root', actual: sameContentSearchWorkspacePath('C:\\', 'c:/', 'win32'), expected: true },
+  ]
+  for (const item of equalities) {
+    check(`path bridge equality: ${item.label}`, item.actual === item.expected, JSON.stringify(item))
+  }
+  const hiddenPosix = hiddenContentSearchSessionIds(
+    [
+      session({ id: 'arch-back', cwd: backslash, archived: true }),
+      session({ id: 'arch-slash', cwd: trailing, archived: true }),
+    ],
+    'none',
+    alphaDir,
+    'linux',
+  )
+  check(
+    'path bridge hidden ids POSIX: trailing-slash session excluded, backslash spelling stays outside',
+    JSON.stringify(hiddenPosix) === JSON.stringify(['arch-slash']),
+    JSON.stringify(hiddenPosix),
+  )
+  const hiddenWin = hiddenContentSearchSessionIds(
+    [session({ id: 'arch-win', cwd: 'c:/work/proj/', archived: true })],
+    'none',
+    'C:\\Work\\Proj',
+    'win32',
+  )
+  check('path bridge hidden ids win32: case/separator/trailing variant matched', JSON.stringify(hiddenWin) === JSON.stringify(['arch-win']), JSON.stringify(hiddenWin))
 }
 
 // 3.8 60-column inline/fullscreen rendering with a long CJK+emoji match.

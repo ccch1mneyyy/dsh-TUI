@@ -62,7 +62,7 @@ interface ListingSnapshotSlot {
 
 const listingSnapshots = new WeakMap<Channel, ListingSnapshotSlot>()
 
-type ContentSearchPhase = 'searching' | 'indexing' | 'ready' | 'error'
+type ContentSearchPhase = 'searching' | 'indexing' | 'incomplete' | 'ready' | 'error'
 
 /**
  * One active content-search state. `key` binds the hits to the exact workspace
@@ -414,19 +414,18 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
           return
         }
         const retryable = contentSearchShouldRetry(result)
+        const delay = retryable ? contentSearchRetryDelay(retries) : undefined
         setContentSearch((current) => {
           if (current === undefined || current.key !== key) return current
           return {
             ...current,
-            phase: retryable ? 'indexing' : 'ready',
+            // Retry budget spent: keep the merged hits and show an explicit
+            // incomplete state instead of a forever-spinning Indexing indicator.
+            phase: !retryable ? 'ready' : delay === undefined ? 'incomplete' : 'indexing',
             hasMore: result.complete === true ? result.hasMore : current.hasMore || result.hasMore,
             error: undefined,
           }
         })
-        if (!retryable) return
-        const delay = contentSearchRetryDelay(retries)
-        // Retry budget spent: stop polling but keep the incomplete state and
-        // already-merged hits visible rather than clearing them.
         if (delay === undefined) return
         retries += 1
         contentSearchTimerRef.current = setTimeout(() => {
