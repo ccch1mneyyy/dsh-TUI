@@ -131,6 +131,7 @@ import { getBtwContextBudget, getBtwContextTurns } from '../tuiDisplayPrefs.js'
 import { isValidSessionColor, SESSION_COLOR_NAMES } from '../terminal-utils/sessionColors.js'
 import { openExternal, openFile, revealInFileManager } from '../utils/openExternal.js'
 import { resolveTargetPath } from '../utils/fileTarget.js'
+import { addWorkspaceDirectory, removeWorkspaceDirectory, showWorkspaceDirectories } from './chat/workspaceFolderCommands.js'
 import { classifyOpenTarget } from '../utils/urlGuard.js'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -3001,13 +3002,16 @@ export function Chat({
    *  live. */
   const workspaceMenuOptions: ReadonlyArray<{ id: string; label: string; description: string }> = [
     { id: 'resume', label: 'resume', description: t('workspace-menu-resume-desc') },
+    { id: 'dirs', label: 'dirs', description: t('workspace-menu-dirs-desc') },
+    { id: 'add-dir', label: 'add-dir', description: t('workspace-menu-add-dir-desc') },
+    { id: 'remove-dir', label: 'remove-dir', description: t('workspace-menu-remove-dir-desc') },
     { id: 'rename', label: 'rename', description: t('workspace-menu-rename-desc') },
     { id: 'open', label: 'open', description: t('workspace-menu-open-desc') },
     // Optional call: verify/repro scripts and embedders stub the channel
     // without the workspace-commands API — render must not throw for them
     // (a thrown render unmounts the whole Ink root).
     ...(channel.workspaceCommands?.() ?? [])
-      .filter(command => !['resume', 'rename', 'open'].includes(command.name.toLowerCase()))
+      .filter(command => !['resume', 'dirs', 'add-dir', 'remove-dir', 'rename', 'open'].includes(command.name.toLowerCase()))
       .map(command => ({ id: command.name, label: command.name, description: command.description })),
   ]
 
@@ -3059,6 +3063,12 @@ export function Chat({
     if (option === undefined) return
     if (option.id === 'resume') {
       openWorkspaceResume()
+    } else if (option.id === 'dirs') {
+      void showWorkspaceDirectories(channel)
+    } else if (option.id === 'add-dir') {
+      channel.notify(t('workspace-dirs-add-usage'))
+    } else if (option.id === 'remove-dir') {
+      channel.notify(t('workspace-dirs-remove-usage'))
     } else if (option.id === 'rename') {
       channel.notify(t('workspace-rename-usage'))
     } else if (option.id === 'open') {
@@ -3981,6 +3991,12 @@ export function Chat({
           dispatchOverlay({ type: 'open', overlay: { kind: 'workspace-menu', index: 0 } })
         } else if (subcommand === 'resume') {
           openWorkspaceResume()
+        } else if (subcommand === 'dirs') {
+          void showWorkspaceDirectories(channel)
+        } else if (subcommand === 'add-dir') {
+          void addWorkspaceDirectory(channel, input)
+        } else if (subcommand === 'remove-dir') {
+          void removeWorkspaceDirectory(channel, input)
         } else if (subcommand === 'rename') {
           if (input.length === 0) channel.notify(t('workspace-rename-usage'))
           else void channel.renameWorkspace(input)

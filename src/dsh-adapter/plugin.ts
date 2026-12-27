@@ -113,7 +113,13 @@ import { getHostShortcuts, type TuiShortcutRuntime } from './shortcuts.js'
 import { getHostMentions, type TuiMentionRuntime } from './mention-providers.js'
 import { getHostThemes, type TuiThemeHost, type TuiThemeRuntime } from './themes.js'
 import type { DshAuthService } from './oauth/service.js'
-import { attachSessionToWorkspace } from './workspace.js'
+import {
+  attachSessionToWorkspace,
+  parseWorkspaceExtraDirectories,
+  syncWorkspaceEnvironmentForLaunch,
+  validateWorkspaceExtraDirectories,
+  WORKSPACE_EXTRA_DIRECTORIES_ENV,
+} from './workspace.js'
 import { createLocalWorkspaceRuntime, getHostWorkspaceRuntime } from './workspaces.js'
 import { trackHostSettingsSection, type TuiSettingsField, type TuiSettingsFieldWrite, type TuiSettingsSection } from './settings-sections.js'
 import { compositionRoot, outsideActivation, withHostRootCapability } from './host-access.js'
@@ -1446,6 +1452,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // see the repository, not an arbitrary launch subdirectory. Resolved ONCE
   // here — the agent meta and the channel must agree.
   const requestedWorkspace = config.workspace ?? process.env.DSH_TUI_WORKSPACE_TARGET
+  // `dsh-tui path1 path2 ...`: extra folders extend the workspace at `path1`.
+  // Read once and remove from the environment so `/restart` and child
+  // processes cannot re-apply the launch list over folders edited later.
+  const extraWorkspacesRaw = process.env[WORKSPACE_EXTRA_DIRECTORIES_ENV]
+  delete process.env[WORKSPACE_EXTRA_DIRECTORIES_ENV]
   // Degraded boot (issue #183): a stale bundle patch without the
   // dsh-tui-workspaces row leaves the service unmounted; resolve startup
   // targets through the local-only runtime (provider URIs then fail loud
@@ -1577,6 +1588,33 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     memory: isRegisteredBackend(rememberedBackend) ? rememberedBackend : undefined,
   }))
   const rawBackendGiven = rawBackend === undefined ? '' : rawBackend.trim()
+  // Additional workspace folders only apply to DSH 0.4.0+ workspace
+  // environments. Validate explicit launch folders once the kernel is known:
+  // a bad path fails the DSH boot loudly, while non-DSH backends keep their
+  // main folder and report the ignored folders without blocking.
+  const parsedExtraWorkspaces = parseWorkspaceExtraDirectories(extraWorkspacesRaw)
+  let launchExtraWorkspaces: readonly string[] | undefined
+  // Mutable holder: the notice may be produced during startup or later by the
+  // in-process DSH row's attach, and flushed once the channel can show it.
+  const workspaceExtrasNotice: { text?: string } = {}
+  if (extraWorkspacesRaw !== undefined && extraWorkspacesRaw.trim() !== '') {
+    const extraLabel = parsedExtraWorkspaces.values.length > 0
+      ? parsedExtraWorkspaces.values.join(', ')
+      : extraWorkspacesRaw
+    if (backendChoice !== 'dsh') {
+      workspaceExtrasNotice.text = t('workspace-extras-ignored', { dirs: extraLabel })
+      ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text} (backend ${backendLabel(backendChoice)})`)
+    } else if (parsedExtraWorkspaces.error !== undefined) {
+      throw new Error(t('workspace-extras-invalid-env', { err: parsedExtraWorkspaces.error }))
+    } else if (parsedExtraWorkspaces.values.length > 0) {
+      if (requestedWorkspace === undefined) {
+        workspaceExtrasNotice.text = t('workspace-extras-no-main', { dirs: extraLabel })
+        ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
+      } else {
+        launchExtraWorkspaces = validateWorkspaceExtraDirectories(parsedExtraWorkspaces.values)
+      }
+    }
+  }
   // The launcher marks a *derived* resume target with the backend it read it from
   // (RESUME_BACKEND_ENV); a target the user placed carries no mark. Read and
   // deleted right away, like the kernel handoff above, so no child inherits it.
@@ -1780,11 +1818,24 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     )
   let agent: Agent | undefined = resolved.agent
   const { handle, agentPreset, route: createdRoute } = resolved
+  // One-shot launch folders: the first session this boot opens consumes them
+  // (normally the startup session; a `/new` after a failed startup open is the
+  // next chance). Later in-process `/new` and resumes never re-apply them.
+  let pendingLaunchExtras = launchExtraWorkspaces
   // Workspace ownership is a DSH session-store fact (skipped off DSH).
   // `ctx` here is the context that owns the session: this plugin's, or the
   // dsh-tui row's for the in-process DSH kernel (`attachDsh`).
   const attachWorkspaceOwnership = async (ctx: Context, agent: Agent): Promise<void> => {
     try {
+      const launchExtras = pendingLaunchExtras
+      pendingLaunchExtras = undefined
+      if (launchExtras !== undefined) {
+        const synced = await syncWorkspaceEnvironmentForLaunch(ctx, meta.cwd, launchExtras)
+        if (synced === 'unsupported') {
+          workspaceExtrasNotice.text ??= t('workspace-extras-ignored', { dirs: launchExtras.join(', ') })
+          ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
+        }
+      }
       // Opening a persisted TUI session is an explicit ownership action too.
       // Older TUI versions only wrote the Session log, so attaching on every
       // startup repairs those durable-but-ungrouped sessions idempotently.
@@ -2095,6 +2146,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // The remembered-kernel fallback notice (set during backend startup above)
   // lands once the channel can actually show it.
   if (backendFallbackNotice !== undefined) notifyChannel(backendFallbackNotice, { color: 'warning' })
+  // Extra folders ignored by a non-DSH backend, an old host, or without a
+  // main target: say so once the channel can show a notice, never block boot.
+  if (workspaceExtrasNotice.text !== undefined) {
+    notifyChannel(workspaceExtrasNotice.text, { color: 'warning', timeoutMs: 10000 })
+    delete workspaceExtrasNotice.text
+  }
   // The entry could not use the installed dsh and fell back (this process,
   // or the `dsh --profile` it handed the launch to): say why, once.
   const hostNotice = process.env[HOST_NOTICE_ENV]
@@ -3992,6 +4049,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         const takeOpened = async (opened: Awaited<ReturnType<typeof openOnRow>>): Promise<NonNullable<typeof rowFacts.route>> => {
           agent = opened.agent
           await attachWorkspaceOwnership(dshCtx, opened.agent)
+          if (workspaceExtrasNotice.text !== undefined) {
+            notifyChannel(workspaceExtrasNotice.text, { color: 'warning', timeoutMs: 10000 })
+            delete workspaceExtrasNotice.text
+          }
           rowFacts.route = opened.route ?? rowStartupRoute
           return rowFacts.route
         }

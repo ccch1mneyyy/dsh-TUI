@@ -635,6 +635,9 @@ dsh-tui 不修改 `~/.claude/settings.json`；会话启动时若其中的 `ANTHR
 `/workspace` 子命令：
 
 - `/workspace resume` 打开工作区选择器。
+- `/workspace dirs` 查看当前工作区的有序目录与可用状态。
+- `/workspace add-dir <路径>` 追加附加目录（下一轮生效）。
+- `/workspace remove-dir <路径>` 移除附加目录；拒绝移除主目录（及最后一个目录），提示先在「管理目录」中把其他目录设为主目录（下一轮生效）。
 - `/workspace rename <名称>` 重命名当前工作区。
 - `/workspace open <目标>` 直接打开工作区并创建一个全新会话。
 
@@ -660,6 +663,7 @@ dsh-tui 不修改 `~/.claude/settings.json`；会话启动时若其中的 `ANTHR
 
 - `dsh-tui .`
 - `dsh-tui ../project`
+- `dsh-tui 路径1 路径2 ... [提示词]`：`路径1` 为主目录，工作区目录同步为恰好 `[路径1, 路径2, ...]`；只传一个路径或不传路径则保留已有附加目录。附加目录必须是已存在目录，遇到首个普通提示词或 `--` 即停止收集；显式不存在或非目录路径会在启动前报错。旧宿主或非 DSH 后端仍以 `路径1` 作为工作目录，忽略的附加目录只给提示、不阻塞启动。
 - `dsh-tui file:///path/to/project`
 
 未安装任何工作区插件时：
@@ -835,7 +839,7 @@ Claude 后端的审批来自 CLI：CLI 给出建议时多一个「始终允许�
 - `/rename`。
 - `/recap`：最近活动摘要 + 建议标题一键应用。
 - 设置 `recapOnOpen` 开启时打开会话自动出分隔线 + `回顾：` 摘要行，发送新消息后消失，默认开。
-- `/workspace resume|rename|open`。
+- `/workspace resume|dirs|add-dir|remove-dir|rename|open`。
 - `/clear`、`/compact`、`/export`、`/copy [N]`（复制倒数第 N 条助手回复）、`/btw`。
 - `/trace`：轨迹场景，亦可 `Ctrl+T`。
 - `/rewind`：时间回溯，同空输入双击 `Esc`。

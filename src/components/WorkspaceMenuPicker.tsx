@@ -6,10 +6,11 @@ import { Select } from './Select.js'
 import { HintLine } from './design-system/HintLine.js'
 
 /**
- * Bare `/workspace` action menu: the built-in subcommands (resume / rename /
- * open) plus any dynamically registered workspace extensions. Enter runs the
- * focused action through the same paths a hand-typed subcommand takes;
- * actions needing free text (rename/open) fall back to their usage notice.
+ * Bare `/workspace` action menu: the built-in subcommands (resume / dirs /
+ * add-dir / remove-dir / rename / open) plus any dynamically registered
+ * workspace extensions. Enter runs the focused action through the same paths
+ * a hand-typed subcommand takes; actions needing free text (add-dir /
+ * remove-dir / rename / open) fall back to their usage notice.
  */
 export function WorkspaceMenuPicker({
   options,

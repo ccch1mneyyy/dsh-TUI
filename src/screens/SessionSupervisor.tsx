@@ -10,6 +10,7 @@ import { HintLine } from '../components/design-system/HintLine.js'
 import { SearchBox } from '../components/SearchBox.js'
 import { PageInsetContext } from '../components/PageMargin.js'
 import { HomeWorkspaceRow } from '../components/workspaces/HomeWorkspaceRow.js'
+import { WorkspaceDirsEditor } from '../components/workspaces/WorkspaceDirsEditor.js'
 import { SessionListRow } from '../components/sessions/SessionListRow.js'
 import { SpinnerGlyph } from '../components/Spinner/SpinnerGlyph.js'
 import { ApprovalPanel } from '../components/approvals/ApprovalPanel.js'
@@ -112,6 +113,7 @@ export function SessionSupervisor({
   const {
     dshBackend,
     archiveSessions,
+    directoryEditingSupported,
     sessionRename,
     setSessionRename,
     confirmDelete,
@@ -145,6 +147,9 @@ export function SessionSupervisor({
     setRename,
     confirmRemove,
     setConfirmRemove,
+    dirsEditor,
+    closeDirsEditor,
+    saveWorkspaceDirectories,
     railRef,
     menuRef,
     queryRef,
@@ -180,14 +185,14 @@ export function SessionSupervisor({
     contentSearchEnabled: tab === DSH_TAB,
   })
   const menuEntry = menu === undefined ? undefined : railEntries.find(entry => samePath(entry.path, menu.path))
-  const menuActions = menuEntry === undefined ? [] : menuActionsFor(menuEntry)
+  const menuActions = menuEntry === undefined ? [] : menuActionsFor(menuEntry, directoryEditingSupported)
 
   /** The `+N` dropdown of folded tabs, anchored where it was clicked. */
   const [tabMenu, setTabMenu] = useState<{ col: number; row: number; item: number } | undefined>(undefined)
   // Like ModelPicker, the native caret follows the region last touched.
   // The live filter keeps the rail/list's existing navigation and Enter target.
   const [filterFocused, setFilterFocused] = useState(false)
-  const cursorActive = approval === null && menu === undefined && tabMenu === undefined
+  const cursorActive = approval === null && menu === undefined && tabMenu === undefined && dirsEditor === undefined
     && rename === undefined && confirmRemove === undefined && sessionRename === undefined && confirmDelete === undefined
   const searchCursor = filterFocused || (!railVisible && activePane === 'rail')
   const nativeCursor = useNativeCursor()
@@ -253,6 +258,8 @@ export function SessionSupervisor({
   }, [tabs, tab, switchTab])
 
   useInput((input, key) => {
+    // The folder editor owns its own modal keyboard while it is open.
+    if (dirsEditor !== undefined) return
     // Modal layers own the keyboard, in the same order they render.
     // The draft is read through a ref: keystrokes that arrive in one batch
     // (typing, then Enter) must commit everything typed, not the last render.
@@ -326,7 +333,7 @@ export function SessionSupervisor({
       const current = menuRef.current
       const entry = railEntries.find(candidate => samePath(candidate.path, current.path))
       if (entry === undefined) { closeMenu(); return }
-      const actionCount = menuActionsFor(entry).length
+      const actionCount = menuActionsFor(entry, directoryEditingSupported).length
       if (key.upArrow) {
         const next = { ...current, item: (current.item + actionCount - 1) % actionCount }
         menuRef.current = next
@@ -702,6 +709,8 @@ export function SessionSupervisor({
                   sessionCount={countOf(entry)}
                   historyOnly={entry.from === 'unregistered'}
                   present={entry.present}
+                  directories={entry.directories}
+                  unavailableDirectories={entry.unavailableDirectories}
                   selected={selected !== undefined && selected.id === entry.id}
                   focused={activePane === 'rail' && railFocus === absolute}
                   declareCursor={cursorActive && !searchCursor}
@@ -994,6 +1003,17 @@ export function SessionSupervisor({
             </Box>
           ))}
         </Box>
+      )}
+
+      {dirsEditor !== undefined && (
+        <WorkspaceDirsEditor
+          title={dirsEditor.entry.title}
+          directories={dirsEditor.entry.directories ?? [dirsEditor.entry.path]}
+          unavailableDirectories={dirsEditor.entry.unavailableDirectories}
+          baseDirectory={dirsEditor.entry.directories?.[0] ?? dirsEditor.entry.path}
+          onSave={(directories) => saveWorkspaceDirectories(dirsEditor.entry, directories)}
+          onClose={closeDirsEditor}
+        />
       )}
 
       {/*

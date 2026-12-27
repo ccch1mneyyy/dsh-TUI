@@ -205,6 +205,9 @@ async function runInEntry(kernelBeforeHost: KernelBackendId): Promise<void> {
     ...ENTRY_ROW_DEFAULTS,
     ...(env.DSH_TUI_PRESET === undefined ? {} : { preset: env.DSH_TUI_PRESET }),
     ...(env.DSH_TUI_WORKSPACE_TARGET === undefined ? {} : { workspace: env.DSH_TUI_WORKSPACE_TARGET }),
+    // `DSH_TUI_EXTRA_WORKSPACES` stays in the environment for plugin.ts to
+    // parse/validate and consume once on startup; only the main target is
+    // rebuilt into the Config row here.
     ...(env.DSH_TUI_RESUME_SESSION === undefined ? {} : { sessionId: env.DSH_TUI_RESUME_SESSION }),
     ...(env.DSH_TUI_BACKEND === undefined ? {} : { backend: env.DSH_TUI_BACKEND as TuiConfig['backend'] }),
   })

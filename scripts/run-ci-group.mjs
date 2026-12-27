@@ -681,6 +681,12 @@ const GROUPS = {
     ["verify-activity-ownership", ['node', '--import', 'tsx/esm', 'scripts/verify-activity-ownership.ts']],
 // TUI 创建及恢复的会话必须持久关联到 Workspace。
     ["verify-workspace-attachment", ['node', 'scripts/verify-workspace-attachment.mjs']],
+// 工作区多目录环境（PR 4 / #2313）：`dsh-tui path1 path2 ...` 启动器参数与覆盖语义、
+// 真实 0.4.0 WorkspaceRegistry 的环境同步/校验/失效目录标注、旧宿主与旧内核降级、
+// ChannelUi 可选写入口与策略守卫、`/workspace dirs|add-dir|remove-dir`、`/resume`
+// 同 cwd 合并与代表写归属、会话严格单次出现、HomeWorkspaceRow `+N`/告警、目录编辑
+// 弹层（添加/移除/设主目录/保存失败保留编辑/60 列窄屏）与 `/context` 上下文块。
+    ["verify-workspace-environments", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-environments.tsx']],
 // tuiWorkspaces 服务可选化回归（issue #183）：代码层 inject 不含
 // tuiWorkspaces、消费处带本地兜底、patch 保留服务行与行级顺序保证。
     ["verify-workspaces-degrade", ['node', 'scripts/verify-workspaces-degrade.mjs']],

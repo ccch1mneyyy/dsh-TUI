@@ -650,6 +650,9 @@ sessions.
 ### Workspaces
 
 - `/workspace resume` opens the workspace picker.
+- `/workspace dirs` prints the current workspace's ordered folders and availability.
+- `/workspace add-dir <path>` appends an additional folder (applies from the next turn).
+- `/workspace remove-dir <path>` removes an additional folder; the main folder (and last remaining folder) is refused with a hint to make another folder main first (applies from the next turn).
 - `/workspace rename <name>` renames the current workspace.
 - `/workspace open <target>` opens a workspace and starts a fresh session.
 - `/resume` and `/rename` continue to switch sessions within the current workspace and rename the current session.
@@ -663,6 +666,7 @@ After `/workspace `, the completion menu includes both built-in and plugin-contr
 - Plugin aliases participate in matching as well.
 
 The launcher accepts the same target, for example `dsh-tui .`, `dsh-tui ../project`, or `dsh-tui file:///path/to/project`.
+It also accepts multiple folders: `dsh-tui path1 path2 ... [prompt]` makes `path1` the main folder and syncs the workspace's folders to exactly `[path1, path2, ...]`; a single folder or no folder keeps stored additional folders. Folder arguments must be existing directories and stop at the first ordinary prompt word or `--`; explicit missing or non-directory paths are rejected before launch. On legacy hosts or non-DSH backends `path1` still opens as the working folder and ignored additional folders are reported without blocking startup.
 
 - Without any workspace plugin installed, local paths, `!command`, and all normal TUI session flows remain available.
 
@@ -844,7 +848,7 @@ The command menu merges local commands with the DSH command registry. Type `/` t
 - `/recap` — session recap: apply the suggested title in one key; `/settings` can enable an
   auto-summary on session open, on by default — a divider + `Recap:` line appears at the
   bottom of the transcript when resuming, and bows out once you send a new message.
-- `/workspace resume|rename|open`.
+- `/workspace resume|dirs|add-dir|remove-dir|rename|open`.
 - `/clear`, `/compact`, `/export`, `/copy [N]` (copy the Nth-latest assistant reply), `/btw`.
 - `/trace` — trajectory scene, also `Ctrl+T`.
 - `/rewind` — time travel, same as double-`Esc` on an empty input.

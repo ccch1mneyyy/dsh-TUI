@@ -574,6 +574,15 @@ export function attachDshExtensions(
       }))
       .then(refresher => refresher.refresh())
   }
+  // The session-environment plugin registers a session's other folders during
+  // the first pre-step of a turn; refresh the /context snapshot after that
+  // transform so `session-environment:other-directories` appears once the
+  // host has applied it (the step's own assembly was resolved before it).
+  owner.own(ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (payload.step === 1 && owner.current()) void refreshLoadedContext()
+    return decision
+  }))
 
   // Replay the durable transcript first, then follow live events. The same
   // seed re-populates the subagent dashboard's durable discovery facts
@@ -642,6 +651,12 @@ export function attachDshExtensions(
     refreshGitBranch: () => core.refreshGitBranch(),
     notify,
   })
+  // Multi-folder workspace controls exist only where the host registry exposes
+  // writable 0.4.0+ environments; legacy hosts and non-DSH backends never
+  // install the optional ChannelUi method.
+  if (typeof workspaceService.setWorkspaceDirectories === 'function') {
+    state.setWorkspaceDirectories = workspaceActions.setWorkspaceDirectories
+  }
 
   // This is the one necessary cyclic seam: mode actions need the completed
   // state, while the state exposes their command surface. It is assigned

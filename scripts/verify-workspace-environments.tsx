@@ -1,0 +1,1334 @@
+/**
+ * verify-workspace-environments — PR 4 / #2313.
+ *
+ * Covers workspace multi-folder environments end to end:
+ *   1. launcher argv scanning: `path1 path2 ... [prompt]`, `--`, arbitrary N,
+ *      bare prompt stop, explicit missing/non-directory rejection, env handoff
+ *      (`DSH_TUI_WORKSPACE_TARGET` + `DSH_TUI_EXTRA_WORKSPACES`), rescue env;
+ *   2. real 0.4.0 `WorkspaceRegistry` + `TuiWorkspaceRuntime`: launch sync
+ *      (override semantics, main first, absolute de-duplication), single-folder
+ *      preservation, unavailable-folder marking, set-by-id/set-by-path,
+ *      upstream validation error pass-through, resolveBySession protection, and
+ *      first-match writes when duplicate registrations share one main folder;
+ *   3. `/resume` same-cwd merge, representative write attribution, session
+ *      single-occurrence invariant (duplicate id + additional folder), existing
+ *      visibility/occupancy filters, HomeWorkspaceRow `+N`/warning markers;
+ *   4. WorkspaceDirsEditor: main tag, unavailable tag, add/remove/set-main,
+ *      save failure keeps editing state, narrow layout;
+ *   5. `/context` carries `session-environment:other-directories`;
+ *   6. real `SessionSupervisor`: merged rail, unique sessions, occupancy,
+ *      Manage folders editor save/reload, legacy menu, 60-column layout;
+ *   7. startup/slash source wiring guards;
+ *   8. old v2/v3 host fallback (main folder still attaches, multi-folder off);
+ *   9. ChannelUi guarded exposure (`setWorkspaceDirectories` absent on legacy /
+ *      non-DSH, present and policy-checked on 0.4 hosts) and `/workspace`
+ *      dirs|add-dir|remove-dir rules (including representative first-match).
+ *
+ * Run: node --import tsx/esm scripts/verify-workspace-environments.tsx
+ * `--capture` prints narrow-screen frames for the PR body.
+ */
+import './lib/fake-home.mjs'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { PassThrough, Writable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+import React from 'react'
+
+process.env.FORCE_COLOR = '3'
+process.env.DSH_TUI_THEME = 'dark'
+process.env.DSH_TUI_LANG = 'en'
+
+const CAPTURE = process.argv.includes('--capture')
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const sandbox = mkdtempSync(join(tmpdir(), 'dsh-workspace-environments-'))
+const fakeHome = process.env.HOME ?? sandbox
+const alphaDir = join(sandbox, 'alpha')
+const betaDir = join(sandbox, 'beta')
+const apiDir = join(sandbox, 'api')
+const docsDir = join(sandbox, 'docs')
+const extraDir = join(sandbox, 'extra')
+for (const dir of [alphaDir, betaDir, apiDir, docsDir, extraDir]) mkdirSync(dir, { recursive: true })
+
+const [
+  xterm,
+  ui,
+  { SessionSupervisor },
+  { HomeWorkspaceRow },
+  { WorkspaceDirsEditor },
+  { LoadedContextPanel },
+  systemPromptModule,
+  { formatLoadedContextReport, summarizeLoadedContext },
+  { renderToScreen, scanPositions },
+  { stringWidth },
+  { setLang },
+  { createChannel },
+  { createChannelUi, createChannelUiLease },
+  {
+    TuiWorkspaceRuntime,
+    getHostWorkspaceRuntime,
+    listRegistryWorkspaces,
+    setRegistryWorkspaceDirectories,
+  },
+  { syncWorkspaceEnvironmentForLaunch, parseWorkspaceExtraDirectories, validateWorkspaceExtraDirectories, attachSessionToWorkspace },
+  { mergeWorkspaceEntries, groupWorkspaceSessions, menuActionsFor, MENU_LABEL_KEYS },
+  { workspaceEntryForCwd, showWorkspaceDirectories, addWorkspaceDirectory, removeWorkspaceDirectory },
+  { visibleWorkspaceSessions },
+  { settled, viewportLines },
+] = await Promise.all([
+  import('@xterm/headless'),
+  import('../src/ui.js'),
+  import('../src/screens/SessionSupervisor.js'),
+  import('../src/components/workspaces/HomeWorkspaceRow.js'),
+  import('../src/components/workspaces/WorkspaceDirsEditor.js'),
+  import('../src/components/LoadedContextPanel.js'),
+  import('@deepseek-ai/dsh-system-prompt'),
+  import('../src/utils/loaded-context.js'),
+  import('../src/ink/render-to-screen.js'),
+  import('../src/ink/stringWidth.js'),
+  import('../src/i18n.js'),
+  import('../src/dsh-adapter/channel.js'),
+  import('../src/adapter/channel/ui.js'),
+  import('../src/dsh-adapter/workspaces.js'),
+  import('../src/dsh-adapter/workspace.js'),
+  import('../src/screens/sessionSupervisor/model.js'),
+  import('../src/screens/chat/workspaceFolderCommands.js'),
+  import('../src/sessions/workspaceCounts.js'),
+  import('./lib/term-test.mjs'),
+])
+const { Terminal: XTerm } = xterm
+const { render, ThemeProvider, AlternateScreen } = ui
+const { SystemPrompt, renderContextSections } = systemPromptModule
+
+let failures = 0
+let checks = 0
+function check(name: string, ok: boolean, detail = ''): void {
+  checks += 1
+  if (ok) console.log(`ok   ${name}`)
+  else {
+    failures += 1
+    console.error(`FAIL ${name}${detail === '' ? '' : `\n      ${detail}`}`)
+  }
+}
+
+// ── 1. Launcher multi-directory argv parsing ────────────────────────────────
+
+console.log('launcher: multi-directory argv, env handoff, explicit path errors')
+{
+  const cliRoot = mkdtempSync(join(sandbox, 'cli-'))
+  const pkgDir = join(cliRoot, 'home', 'profiles', 'dsh-tui', 'node_modules', '@deepseek-harness-tui', 'dsh-tui')
+  mkdirSync(join(pkgDir, 'bin'), { recursive: true })
+  mkdirSync(join(pkgDir, 'lib', 'types', 'dsh-adapter'), { recursive: true })
+  copyFileSync(join(repoRoot, 'bin', 'dsh-tui.js'), join(pkgDir, 'bin', 'dsh-tui.js'))
+  const ownVersion = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@deepseek-harness-tui/dsh-tui', version: ownVersion, type: 'module' }))
+  writeFileSync(join(pkgDir, 'lib', 'types', 'dsh-adapter', 'host-entry.js'), [
+    'const out = {',
+    '  argv: process.argv.slice(2),',
+    '  target: process.env.DSH_TUI_WORKSPACE_TARGET ?? null,',
+    '  extra: process.env.DSH_TUI_EXTRA_WORKSPACES ?? null,',
+    '  resume: process.env.DSH_TUI_RESUME_SESSION ?? null,',
+    '}',
+    'console.log(JSON.stringify(out))',
+  ].join('\n'))
+  const bin = join(pkgDir, 'bin', 'dsh-tui.js')
+  const run = (args: readonly string[], env: Record<string, string | undefined> = {}) => spawnSync(process.execPath, [bin, ...args], {
+    cwd: sandbox,
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: cliRoot,
+      DSH_HOME: join(cliRoot, 'home'),
+      DSH_TUI_LANG: 'en',
+      ...env,
+    },
+  })
+  const parsed = (result: ReturnType<typeof run>) => {
+    try { return JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '') as { argv: string[]; target: string | null; extra: string | null; resume: string | null } } catch { return undefined }
+  }
+
+  let r = run(['./alpha', './api'])
+  let out = parsed(r)
+  check('path1 path2: target is path1 and extras carry path2 as JSON',
+    r.status === 0 && out?.target === './alpha' && out?.extra === JSON.stringify(['./api']) && out?.argv.length === 0,
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', './api', '检查接口'])
+  out = parsed(r)
+  check('path1 path2 "prompt": extras collected, prompt forwarded',
+    r.status === 0 && out?.target === './alpha' && out?.extra === JSON.stringify(['./api']) && JSON.stringify(out?.argv) === JSON.stringify(['检查接口']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', './api', './docs', 'go', 'now'])
+  out = parsed(r)
+  check('arbitrary N>=2 consecutive folders before the prompt',
+    r.status === 0 && out?.target === './alpha'
+      && out?.extra === JSON.stringify(['./api', './docs'])
+      && JSON.stringify(out?.argv) === JSON.stringify(['go', 'now']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', './api', '--', '--literal'])
+  out = parsed(r)
+  check('-- stops folder collection and keeps literal prompt',
+    r.status === 0 && out?.target === './alpha' && out?.extra === JSON.stringify(['./api'])
+      && JSON.stringify(out?.argv) === JSON.stringify(['--', '--literal']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', 'fix bug', './api'])
+  out = parsed(r)
+  check('first ordinary word stops collection; later paths stay prompt text',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['fix bug', './api']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha'])
+  out = parsed(r)
+  check('single folder launch leaves DSH_TUI_EXTRA_WORKSPACES unset',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null,
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', './api', '--resume', 'session-1'])
+  out = parsed(r)
+  check('resume flag between folders keeps collecting folders and forwards resume id',
+    r.status === 0 && out?.target === './alpha' && out?.extra === JSON.stringify(['./api']) && out?.resume === 'session-1',
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  const filePath = join(sandbox, 'not-a-dir.txt')
+  writeFileSync(filePath, 'x')
+  const missingPath = join(sandbox, 'does-not-exist')
+  const tildeMissing = '~/dsh-workspace-environments-missing'
+  for (const [label, args] of [
+    ['absolute missing extra', ['./alpha', missingPath]],
+    ['relative missing extra', ['./alpha', './missing']],
+    ['tilde missing extra', ['./alpha', tildeMissing]],
+    ['explicit existing file extra', ['./alpha', filePath]],
+    ['explicit missing path1', [missingPath]],
+    ['explicit file path1', [filePath]],
+  ] as const) {
+    r = run([...args])
+    out = parsed(r)
+    check(`rejects ${label} before launch`,
+      r.status === 2 && out === undefined && r.stderr.includes('does not exist or is not a directory'),
+      JSON.stringify({ status: r.status, stdout: r.stdout, stderr: r.stderr }))
+  }
+
+  r = run(['./alpha', './api', '--', '--help'])
+  out = parsed(r)
+  check('literal --help after -- is a prompt, not help', r.status === 0 && out?.extra === JSON.stringify(['./api']), JSON.stringify(out))
+
+  r = run(['--help'])
+  check('help documents multi-folder usage and sync semantics',
+    r.status === 0
+      && r.stdout.includes('Usage: dsh-tui|dst [command] [options] [path1 [path2 ...]] [prompt]')
+      && r.stdout.includes('Passing path2+ syncs the workspace\'s folders to exactly')
+      && r.stdout.includes('Explicit missing or non-directory paths are rejected'),
+    r.stdout.slice(0, 600))
+
+  r = run(['--help'], { DSH_TUI_LANG: 'zh' })
+  check('Chinese help documents the same multi-folder rules',
+    r.status === 0
+      && r.stdout.includes('用法：dsh-tui|dst [命令] [选项] [路径1 [路径2 ...]] [提示词]')
+      && r.stdout.includes('传入路径2 及以上时，会把该工作区的目录同步为恰好')
+      && r.stdout.includes('显式不存在或不是目录的路径会在启动前明确报错'),
+    r.stdout.slice(0, 600))
+
+  const launcherSource = readFileSync(join(repoRoot, 'bin', 'dsh-tui.js'), 'utf8')
+  check('rescue env drops DSH_TUI_EXTRA_WORKSPACES alongside the other session controls',
+    /const RESCUE_DROPPED_ENV = \[[^\]]*'DSH_TUI_EXTRA_WORKSPACES'[^\]]*\]/.test(launcherSource))
+}
+
+// ── 2. Real WorkspaceRegistry + environment sync / adapter ───────────────────
+
+console.log('workspace adapter: real 0.4.0 WorkspaceRegistry environments')
+{
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { default: Storage } = await import('@deepseek-ai/dsh-storage')
+  const StorageDomain = await import('@deepseek-ai/dsh-storage-domain')
+  const StorageJson = await import('@deepseek-ai/dsh-storage-json')
+  const { default: WorkspaceRegistry } = await import('@deepseek-ai/dsh-workspace')
+  const { SessionId } = await import('@deepseek-ai/dsh-session')
+
+  const root = mkdtempSync(join(sandbox, 'real-registry-'))
+  const web = join(root, 'web')
+  const api = join(root, 'api')
+  const docs = join(root, 'docs')
+  const old = join(root, 'old')
+  for (const dir of [web, api, docs, old]) mkdirSync(dir)
+  const ctx = new Context()
+  const disposers: Array<() => unknown> = []
+  const remember = (value: unknown) => { if (typeof value === 'function') disposers.push(value) }
+  const headers = new Map<string, { id: string; cwd: string; createdAt: number }>()
+  try {
+    remember(await ctx.plugin(Storage))
+    remember(await ctx.plugin(StorageJson, { root: join(root, 'storages') }))
+    remember(await ctx.plugin(StorageDomain, { backend: 'json' }))
+    ctx.provide('sessionPersistence', { async list() { return [...headers.values()].map(header => ({ header })) } })
+    ctx.provide('sessions', {
+      get: (id: string) => (headers.has(id) ? { header: headers.get(id) } : undefined),
+      list: () => [...headers.values()].map(header => ({ header })),
+    })
+    remember(await ctx.plugin(WorkspaceRegistry))
+    remember(await ctx.plugin(TuiWorkspaceRuntime))
+    const registry = ctx.workspaceRegistry
+    const environments = registry.environments
+    const runtime = ctx.tuiWorkspaces
+    const host = getHostWorkspaceRuntime(runtime)
+    check('real 0.4.0 registry exposes environments and host setter', environments !== undefined && typeof host?.setWorkspaceDirectories === 'function')
+
+    // Initial create + sync to [path1, path2, path3].
+    let status = await syncWorkspaceEnvironmentForLaunch(ctx, web, [api, docs])
+    let workspace = await registry.resolveByPath(web)
+    check('launch sync locates or creates path1 workspace and stores resources in order',
+      status === 'applied' && workspace !== undefined
+        && JSON.stringify(environments.get(workspace.defaultEnvironmentId)?.resources.map(resource => resource.path))
+          === JSON.stringify([web, api, docs]),
+      JSON.stringify({ status, resources: workspace === undefined ? null : environments.get(workspace.defaultEnvironmentId)?.resources }))
+    let entries = await listRegistryWorkspaces(runtime)
+    check('listRegistryWorkspaces fills directories and empty unavailable list on 0.4 hosts',
+      entries.length === 1 && JSON.stringify(entries[0]?.directories) === JSON.stringify([web, api, docs])
+        && JSON.stringify(entries[0]?.unavailableDirectories) === '[]' && entries[0]?.present === true,
+      JSON.stringify(entries))
+
+    // Explicit multi-folder coverage: old extras not named are removed; duplicates collapse.
+    status = await syncWorkspaceEnvironmentForLaunch(ctx, web, [api, api, web])
+    workspace = await registry.resolveByPath(web)
+    check('explicit launch list overrides stored extras and de-duplicates main/relative spellings',
+      status === 'applied'
+        && JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path))
+          === JSON.stringify([web, api]),
+      JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path)))
+
+    // Single-folder launch never calls setResources: existing extras survive.
+    const beforeSingle = JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path))
+    headers.set('single-folder-session', { id: 'single-folder-session', cwd: web, createdAt: Date.now() })
+    await attachSessionToWorkspace(ctx, web, SessionId('single-folder-session'))
+    const afterSingle = JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path))
+    check('single-folder launch preserves stored additional folders', beforeSingle === afterSingle && afterSingle === JSON.stringify([web, api]))
+
+    // Missing stored folder is reported as unavailable, not as a skipped row.
+    rmSync(api, { recursive: true })
+    entries = await listRegistryWorkspaces(runtime)
+    check('unavailable() marks a missing stored folder while the workspace row stays present',
+      entries[0]?.present === true
+        && JSON.stringify(entries[0]?.directories) === JSON.stringify([web, api])
+        && JSON.stringify(entries[0]?.unavailableDirectories) === JSON.stringify([api]),
+      JSON.stringify(entries))
+    mkdirSync(api)
+
+    // Restore a known list, then setResources through the host facade by id.
+    await host!.setWorkspaceDirectories!(String(workspace!.id), [web, extraDir])
+    check('host setter by workspace id replaces resources',
+      JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path))
+        === JSON.stringify([web, extraDir]))
+
+    // Setting a different main folder reorders resources; new sessions start there.
+    const finalDirs = await host!.setWorkspaceDirectories!(String(workspace!.id), [api, web, extraDir])
+    workspace = await registry.resolveByPath(api)
+    check('setResources can move the main folder and returns the final ordered list',
+      JSON.stringify(finalDirs) === JSON.stringify([api, web, extraDir])
+        && workspace !== undefined && environments.mainDirectory(workspace.defaultEnvironmentId) === api,
+      JSON.stringify({ finalDirs, workspace: workspace?.id, main: workspace === undefined ? null : environments.mainDirectory(workspace.defaultEnvironmentId) }))
+
+    // Locate by main-directory path (first match) as well as by id.
+    const byPath = await setRegistryWorkspaceDirectories(runtime, api, [api, web])
+    check('setRegistryWorkspaceDirectories resolves the current main path',
+      JSON.stringify(byPath) === JSON.stringify([api, web])
+        && (await registry.resolveByPath(api))?.id === workspace?.id,
+      JSON.stringify(byPath))
+
+    // Upstream validation errors pass through unchanged.
+    const expectReject = async (label: string, run: () => Promise<unknown>, pattern: RegExp) => {
+      try {
+        await run()
+        check(label, false, 'expected rejection')
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        check(label, pattern.test(message), message)
+      }
+    }
+    await expectReject('missing folder error passes through upstream text',
+      () => setRegistryWorkspaceDirectories(runtime, String(workspace!.id), [api, join(root, 'missing')]),
+      /does not resolve to a directory/)
+    await expectReject('duplicate folder error passes through upstream text',
+      () => setRegistryWorkspaceDirectories(runtime, String(workspace!.id), [api, api]),
+      /is listed twice/)
+    await expectReject('empty folder error passes through upstream text',
+      () => setRegistryWorkspaceDirectories(runtime, String(workspace!.id), []),
+      /needs at least one directory/)
+    await expectReject('unknown workspace id/path fails clearly',
+      () => setRegistryWorkspaceDirectories(runtime, 'not-a-workspace', [api]),
+      /workspace not found/)
+    await expectReject('empty path entry is rejected before resolve()',
+      () => setRegistryWorkspaceDirectories(runtime, String(workspace!.id), ['', api]),
+      /must not be empty/)
+    check('failed writes left the stored folders untouched',
+      JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path))
+        === JSON.stringify([api, web]))
+
+    // A session already owned by another workspace keeps its owner: the
+    // resolveBySession guard in attachSessionToWorkspace is not bypassed.
+    await syncWorkspaceEnvironmentForLaunch(ctx, api, [api, web, docs])
+    const otherRoot = join(root, 'other')
+    mkdirSync(otherRoot)
+    const otherWorkspace = await registry.create(otherRoot)
+    const header = { id: 'owned-session', cwd: docs, createdAt: Date.now() }
+    headers.set(header.id, header)
+    await otherWorkspace.attachSession(SessionId(header.id))
+    // Sync launch workspace [web, api] first, as the plugin does; attaching the
+    // resumed session must keep it in otherWorkspace (not throw / double-own).
+    await syncWorkspaceEnvironmentForLaunch(ctx, api, [api, web, docs])
+    await attachSessionToWorkspace(ctx, docs, SessionId(header.id))
+    check('resolveBySession protection keeps an already-owned resumed session in its owner',
+      registry.resolveBySession(SessionId(header.id))?.id === otherWorkspace.id,
+      JSON.stringify({ owner: registry.resolveBySession(SessionId(header.id))?.id, other: otherWorkspace.id }))
+    // Fresh session: the plugin's launch sync-then-attach order attaches it to
+    // the synced workspace with all folders already stored.
+    const freshId = SessionId('fresh-launch-session')
+    headers.set(String(freshId), { id: String(freshId), cwd: api, createdAt: Date.now() })
+    await syncWorkspaceEnvironmentForLaunch(ctx, api, [api, web, docs])
+    await attachSessionToWorkspace(ctx, api, freshId)
+    check('fresh launch session attaches to the synced workspace after setResources',
+      registry.resolveBySession(freshId)?.id === (await registry.resolveByPath(api))?.id
+        && JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path))
+          === JSON.stringify([api, web, docs]),
+      JSON.stringify({ owner: registry.resolveBySession(freshId)?.id, resources: environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path) }))
+
+    // parse/validate helpers used by the plugin's env handoff.
+    check('parseWorkspaceExtraDirectories accepts JSON string arrays and rejects malformed input',
+      JSON.stringify(parseWorkspaceExtraDirectories('["/a","/b"]').values) === JSON.stringify(['/a', '/b'])
+        && parseWorkspaceExtraDirectories('not-json').error !== undefined
+        && parseWorkspaceExtraDirectories('{"a":1}').error !== undefined
+        && parseWorkspaceExtraDirectories('[""]').error !== undefined
+        && parseWorkspaceExtraDirectories(undefined).values.length === 0)
+    const tilde = join(fakeHome, 'tilde-folder')
+    mkdirSync(tilde, { recursive: true })
+    check('validateWorkspaceExtraDirectories expands ~ and relative paths and rejects invalid ones',
+      JSON.stringify(validateWorkspaceExtraDirectories(['~', './api'], root))
+        === JSON.stringify([fakeHome, api])
+        && (() => { try { validateWorkspaceExtraDirectories(['./missing'], web); return false } catch (error) { return /does not resolve to a directory/.test(String(error)) } })())
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+// ── 2b. Duplicate same-cwd registrations: writes hit the first match ─────────
+
+console.log('same-cwd duplicate workspaces: representative writes address the first registry match')
+{
+  const { Context } = await import('@deepseek-ai/cordis')
+  const root = mkdtempSync(join(sandbox, 'dup-'))
+  const mainDir = join(root, 'main')
+  const secondExtra = join(root, 'second-extra')
+  mkdirSync(mainDir)
+  mkdirSync(secondExtra)
+  const environmentResources = new Map<string, readonly { kind: 'dir'; path: string }[]>([
+    ['env-first', [{ kind: 'dir', path: mainDir }]],
+    ['env-second', [{ kind: 'dir', path: mainDir }, { kind: 'dir', path: secondExtra }]],
+  ])
+  const writes: string[] = []
+  const records: Array<Record<string, unknown> & { id: string; defaultEnvironmentId: string; title: string; setTitle(title: string): Promise<void> }> = [
+    {
+      id: 'w-first', defaultEnvironmentId: 'env-first', title: 'First',
+      async setTitle(title: string) { this.title = title; writes.push(`title:first:${title}`) },
+    },
+    {
+      id: 'w-second', defaultEnvironmentId: 'env-second', title: 'Second',
+      async setTitle(title: string) { this.title = title; writes.push(`title:second:${title}`) },
+    },
+  ]
+  const fakeRegistry = {
+    list: () => records,
+    create: async () => { throw new Error('unexpected create') },
+    async delete(id: string) {
+      const index = records.findIndex(record => String(record.id) === String(id))
+      if (index < 0) return false
+      records.splice(index, 1)
+      writes.push(`delete:${String(id)}`)
+      return true
+    },
+    async resolveByPath(path: string) {
+      return records.find(record => environmentResources.get(record.defaultEnvironmentId)?.[0]?.path === path)
+    },
+    environments: {
+      get: (id: string) => {
+        const resources = environmentResources.get(id)
+        return resources === undefined ? undefined : { resources }
+      },
+      mainDirectory: (id: string) => environmentResources.get(id)![0]!.path,
+      unavailable: async (resources: readonly { kind: 'dir'; path: string }[]) =>
+        resources.filter(resource => !existsSync(resource.path)),
+      async setResources(id: string, resources: readonly { kind: 'dir'; path: string }[]) {
+        writes.push(`set:${id}`)
+        environmentResources.set(id, resources)
+        return { resources }
+      },
+    },
+  }
+  const ctx = new Context()
+  try {
+    await ctx.plugin(TuiWorkspaceRuntime)
+    ctx.provide('workspaceRegistry', fakeRegistry)
+    const host = getHostWorkspaceRuntime(ctx.tuiWorkspaces)!
+    const entriesBefore = await listRegistryWorkspaces(ctx.tuiWorkspaces)
+    check('duplicate same-cwd rows keep their own environment folder lists',
+      entriesBefore.length === 2 && entriesBefore[0]?.directories?.length === 1 && entriesBefore[1]?.directories?.length === 2,
+      JSON.stringify(entriesBefore))
+    await host.setWorkspaceDirectories!(mainDir, [mainDir, extraDir])
+    check('set by cwd updates only the first matching workspace',
+      JSON.stringify(environmentResources.get('env-first')?.map(resource => resource.path)) === JSON.stringify([mainDir, extraDir])
+        && JSON.stringify(environmentResources.get('env-second')?.map(resource => resource.path)) === JSON.stringify([mainDir, secondExtra])
+        && writes.includes('set:env-first') && !writes.includes('set:env-second'),
+      JSON.stringify({ writes, first: environmentResources.get('env-first'), second: environmentResources.get('env-second') }))
+    await host.rename(mainDir, 'Renamed first')
+    check('rename on a merged cwd updates only the first matching workspace',
+      records[0]?.title === 'Renamed first' && records[1]?.title === 'Second'
+        && writes.includes('title:first:Renamed first') && !writes.some(write => write.startsWith('title:second:')),
+      JSON.stringify({ records: records.map(record => [record.id, record.title]), writes }))
+    const removed = await host.remove(mainDir)
+    check('remove on a merged cwd drops only the first matching workspace',
+      removed === true && records.length === 1 && records[0]?.id === 'w-second', JSON.stringify({ removed, ids: records.map(record => record.id), writes }))
+    check('the duplicate workspace keeps its own folders after the first is removed',
+      JSON.stringify((await listRegistryWorkspaces(ctx.tuiWorkspaces)).flatMap(entry => entry.directories ?? []))
+        === JSON.stringify([mainDir, secondExtra]))
+  } finally {
+    await ctx.fiber.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+// ── 3. /resume merge + single-occurrence invariant + row markers ────────────
+
+console.log('/resume model: same-cwd merge, representative row, session uniqueness')
+{
+  setLang('en')
+  const first = { id: 'w-alpha-first', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, directories: [alphaDir, apiDir], unavailableDirectories: [] }
+  const second = { id: 'w-alpha-second', path: alphaDir, title: 'Alpha duplicate', present: true, sessionCount: 0, directories: [alphaDir, docsDir] }
+  const beta = { id: 'w-beta', path: betaDir, title: 'Beta', present: true, sessionCount: 0, directories: [betaDir] }
+  const merged = mergeWorkspaceEntries([first, beta, second])
+  check('same-cwd registry rows merge into the first registry entry in registry order',
+    merged.length === 2 && merged[0]?.id === 'w-alpha-first' && merged[0]?.title === 'Alpha' && merged[1]?.id === 'w-beta',
+    JSON.stringify(merged))
+  check('directory actions appear only when supported and only on registered rows',
+    menuActionsFor({ ...first, from: 'registry' }, true).includes('directories')
+      && !menuActionsFor({ ...first, from: 'registry' }, false).includes('directories')
+      && JSON.stringify(menuActionsFor({ ...first, from: 'unregistered' }, true)) === JSON.stringify(['edit', 'new'])
+      && MENU_LABEL_KEYS.directories === 'home-menu-directories',
+    JSON.stringify({ on: menuActionsFor({ ...first, from: 'registry' }, true), off: menuActionsFor({ ...first, from: 'registry' }, false) }))
+
+  const now = Date.now()
+  const sessionRow = (over: Record<string, unknown>): never => ({
+    id: 's', kind: { kind: 'root' }, title: { text: 'session', source: 'prompt' }, cwd: alphaDir,
+    createdAt: now - 60_000, updatedAt: now - 30_000, bytes: 2048, hasPrompt: true,
+    agentPreset: 'standard', model: 'deepseek-flash', label: undefined, branch: 'main', childCount: 0,
+    ...over,
+  }) as never
+  const allSessions = [
+    sessionRow({ id: 'alpha-a', title: { text: 'alpha A', source: 'prompt' }, updatedAt: now - 1_000 }),
+    // Duplicate row for the same session id: defensive de-duplication must keep one.
+    sessionRow({ id: 'alpha-a', title: { text: 'alpha A', source: 'prompt' }, updatedAt: now - 1_000 }),
+    sessionRow({ id: 'alpha-b', title: { text: 'alpha B', source: 'prompt' }, updatedAt: now - 2_000 }),
+    // A session whose own cwd is the workspace's additional folder: it belongs
+    // to its own cwd bucket, never to Alpha, and is not duplicated under Alpha.
+    sessionRow({ id: 'api-only', title: { text: 'api only', source: 'prompt' }, cwd: apiDir, updatedAt: now - 3_000 }),
+    sessionRow({ id: 'fork-tip', title: { text: 'fork tip', source: 'prompt' }, kind: { kind: 'fork', parent: 'fork-parent' }, updatedAt: now - 4_000 }),
+    sessionRow({ id: 'fork-parent', title: { text: 'fork parent', source: 'prompt' }, updatedAt: now - 5_000 }),
+    sessionRow({ id: 'alpha-archived', title: { text: 'archived', source: 'prompt' }, archived: true }),
+    sessionRow({ id: 'alpha-empty', title: { text: 'empty', source: 'prompt' }, hasPrompt: false }),
+    sessionRow({ id: 'alpha-sub', title: { text: 'subagent', source: 'prompt' }, kind: { kind: 'subagent', parent: 'alpha-a' } }),
+  ]
+  const visible = visibleWorkspaceSessions(allSessions, 'fork-tip')
+  const railEntries = merged.map(entry => ({ ...entry, from: 'registry' as const }))
+  const groups = groupWorkspaceSessions(visible, railEntries)
+  const flattened = [...groups.values()].flat()
+  check('session listing keeps existing visibility filters (fork ancestor, archived, empty, subagent)',
+    visible.some(session => session.id === 'alpha-a') && visible.some(session => session.id === 'fork-tip')
+      && !visible.some(session => ['fork-parent', 'alpha-archived', 'alpha-empty', 'alpha-sub'].includes(session.id)),
+    JSON.stringify(visible.map(session => session.id)))
+  check('every visible session appears in exactly one cwd bucket and only once',
+    flattened.length === new Set(flattened.map(session => session.id)).size
+      && flattened.length === new Set(visible.map(session => session.id)).size
+      && groups.get(alphaDir)?.map(session => session.id).sort().join(',') === 'alpha-a,alpha-b,fork-tip'
+      && groups.get(apiDir)?.map(session => session.id).join(',') === 'api-only',
+    JSON.stringify({ groups: [...groups.entries()].map(([key, rows]) => [key, rows.map(row => row.id)]) }))
+
+  // HomeWorkspaceRow: +N marker and missing-folder warning without leaving one line.
+  const row = renderToScreen(
+    <HomeWorkspaceRow
+      title="Alpha"
+      sessionCount={4}
+      present
+      directories={[alphaDir, apiDir, docsDir]}
+      unavailableDirectories={[docsDir]}
+      selected
+      focused={false}
+      width={36}
+    />,
+    36,
+  )
+  check('HomeWorkspaceRow shows +N and missing-folder warning while keeping one line and count',
+    row.height === 1 && scanPositions(row.screen, '+2').length > 0
+      && scanPositions(row.screen, '⚠').length > 0 && scanPositions(row.screen, '4').length > 0,
+    `height=${row.height}`)
+  const narrowRow = renderToScreen(
+    <HomeWorkspaceRow
+      title="very-long-project-name"
+      sessionCount={1234}
+      present
+      directories={[alphaDir, apiDir, docsDir]}
+      unavailableDirectories={[docsDir]}
+      selected={false}
+      focused
+      width={27}
+    />,
+    27,
+  )
+  check('HomeWorkspaceRow keeps +N and warning visible at narrow rail width',
+    narrowRow.height === 1 && scanPositions(narrowRow.screen, '+2').length > 0
+      && scanPositions(narrowRow.screen, '⚠').length > 0 && scanPositions(narrowRow.screen, '1234').length > 0,
+    `height=${narrowRow.height}`)
+}
+
+// ── 4. WorkspaceDirsEditor: tags, add/remove/set-main, failure, narrow ───────
+
+class FakeStdout extends Writable {
+  isTTY = true
+  readonly frames: string[] = []
+  constructor(private readonly terminal: InstanceType<typeof XTerm>) { super() }
+  get columns(): number { return this.terminal.cols }
+  get rows(): number { return this.terminal.rows }
+  _write(chunk: unknown, _encoding: BufferEncoding, callback: () => void): void {
+    this.frames.push(String(chunk))
+    this.terminal.write(String(chunk), callback)
+  }
+}
+class FakeStderr extends Writable {
+  isTTY = true
+  _write(_c: unknown, _e: BufferEncoding, callback: () => void): void { callback() }
+}
+class FakeStdin extends PassThrough {
+  isTTY = true
+  setRawMode(): this { return this }
+  override ref(): this { return this }
+  override unref(): this { return this }
+}
+
+console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layout')
+{
+  setLang('en')
+  const editorRoot = mkdtempSync(join(sandbox, 'editor-'))
+  const main = join(editorRoot, 'main')
+  const sub = join(editorRoot, 'sub')
+  const gone = join(editorRoot, 'gone')
+  const nested = join(editorRoot, 'nested')
+  for (const dir of [main, sub, nested]) mkdirSync(dir)
+  const mountEditor = async (config: {
+    cols?: number
+    rows?: number
+    directories?: readonly string[]
+    unavailableDirectories?: readonly string[]
+    onSave?: (directories: readonly string[]) => Promise<{ ok: true } | { ok: false; error: string }>
+  } = {}) => {
+    const cols = config.cols ?? 100
+    const rows = config.rows ?? 24
+    const term = new XTerm({ cols, rows, scrollback: 0, allowProposedApi: true })
+    const out = new FakeStdout(term)
+    const input = new FakeStdin()
+    const calls: { dirs: readonly string[] }[] = []
+    let closed = 0
+    const app = await render(
+      <ThemeProvider theme="dark">
+        <AlternateScreen>
+          <WorkspaceDirsEditor
+            title="Alpha"
+            directories={config.directories ?? [main, sub]}
+            unavailableDirectories={config.unavailableDirectories ?? [sub]}
+            baseDirectory={main}
+            onSave={async (directories) => {
+              calls.push({ dirs: [...directories] })
+              return config.onSave === undefined ? { ok: true } : config.onSave(directories)
+            }}
+            onClose={() => { closed += 1 }}
+          />
+        </AlternateScreen>
+      </ThemeProvider>,
+      {
+        stdin: input as never,
+        stdout: out as never,
+        stderr: new FakeStderr() as never,
+        exitOnCtrlC: false,
+        patchConsole: false,
+      },
+    )
+    const text = (): string => viewportLines(term).join('\n')
+    const write = async (data: string): Promise<void> => {
+      const before = out.frames.length
+      input.write(data)
+      await settled(() => out.frames.length > before, { timeoutMs: 1_500 })
+    }
+    return { term, calls, text, write, closed: () => closed, close: () => { app.unmount() } }
+  }
+
+  {
+    let saveResult: { ok: true } | { ok: false; error: string } = { ok: true }
+    const editor = await mountEditor({ onSave: async () => saveResult })
+    try {
+      check('editor lists folders with main and unavailable tags',
+        await settled(() => editor.text().includes('Workspace folders · Alpha')
+          && editor.text().includes('[Main folder]') && editor.text().includes('[Unavailable]'), { timeoutMs: 2_000 }),
+        editor.text())
+      // Removing the main folder is refused; the row stays.
+      await editor.write('d')
+      check('editor refuses removing the main folder and keeps editing',
+        await settled(() => editor.text().includes('Cannot remove the main folder')
+          && editor.text().includes('[Main folder]') && editor.calls.length === 0, { timeoutMs: 1_500 }),
+        editor.text())
+      // Remove the selected additional folder (row 2 -> down first).
+      await editor.write('\u001b[B')
+      await editor.write('d')
+      check('editor removes a selected additional folder',
+        await settled(() => !editor.text().includes('[Unavailable]'), { timeoutMs: 1_500 }), editor.text())
+      // Add a relative folder; it expands against the main folder.
+      await editor.write('a')
+      await editor.write('../sub')
+      await editor.write('\r')
+      check('editor adds a folder with relative path expansion',
+        await settled(() => editor.text().includes('[Unavailable]'), { timeoutMs: 1_500 }), editor.text())
+      // Set the added additional folder as main: notice + reorder.
+      await editor.write('m')
+      check('editor set-main shows the new-sessions-only notice',
+        await settled(() => editor.text().includes('Affects new sessions only; existing sessions stay where they are'), { timeoutMs: 1_500 }),
+        editor.text())
+      // Save fails for a missing folder: error stays in popup, edits remain.
+      saveResult = { ok: false, error: 'Failed to save folders · environment directory does not resolve to a directory' }
+      await editor.write('\r')
+      check('failed save keeps the editor open with error and edits',
+        await settled(() => editor.text().includes('Failed to save folders') && editor.text().includes('Workspace folders · Alpha'), { timeoutMs: 2_000 })
+          && editor.calls.length === 1 && editor.closed() === 0, editor.text())
+      // Retry with the write fixed: the reordered list [sub, main] saves and closes.
+      saveResult = { ok: true }
+      await editor.write('\r')
+      check('successful save sends the reordered list and closes',
+        await settled(() => editor.calls.length === 2 && editor.closed() === 1, { timeoutMs: 2_000 })
+          && JSON.stringify(editor.calls[1]?.dirs) === JSON.stringify([sub, main]),
+        JSON.stringify({ calls: editor.calls, closed: editor.closed(), text: editor.text() }))
+    } finally {
+      editor.close()
+    }
+  }
+
+  // Missing path staged from input surfaces save failure and escapes cleanly.
+  {
+    const editor = await mountEditor({
+      directories: [main, sub],
+      unavailableDirectories: [],
+      onSave: async () => ({ ok: false, error: 'Failed to save folders · environment directory does not resolve to a directory' }),
+    })
+    try {
+      await editor.write('a')
+      await editor.write('/missing-folder')
+      await editor.write('\r')
+      check('editor stages a typed folder', await settled(() => editor.text().includes('/missing-folder'), { timeoutMs: 1_500 }), editor.text())
+      await editor.write('\r')
+      check('typed invalid folder save failure stays in editor with the row intact',
+        await settled(() => editor.text().includes('Failed to save folders')
+          && editor.text().includes('/missing-folder'), { timeoutMs: 2_000 })
+          && editor.closed() === 0, editor.text())
+      await editor.write('\u001b')
+      check('Esc closes the editor without saving', await settled(() => editor.closed() === 1, { timeoutMs: 1_500 }))
+    } finally {
+      editor.close()
+    }
+  }
+
+  // Narrow terminal: tags remain visible and no row exceeds the terminal width.
+  {
+    const editor = await mountEditor({
+      cols: 60,
+      rows: 20,
+      directories: [main, sub, gone],
+      unavailableDirectories: [gone],
+    })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      const lines = viewportLines(editor.term)
+      check('narrow editor keeps main/unavailable tags and every line within 60 columns',
+        lines.some(line => line.includes('[Main folder]')) && lines.some(line => line.includes('[Unavailable]'))
+          && lines.every(line => stringWidth(line) <= 60),
+        lines.map(line => `${stringWidth(line)}:${line}`).join('\n'))
+      if (CAPTURE) console.log(`--- capture: WorkspaceDirsEditor 60 cols ---\n${lines.join('\n')}\n---`)
+    } finally {
+      editor.close()
+    }
+  }
+  rmSync(editorRoot, { recursive: true, force: true })
+}
+
+// ── 5. /context carries session-environment:other-directories ───────────────
+
+console.log('/context: session-environment:other-directories block is rendered')
+{
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { sessionLayer } = await import('./lib/dsh-runtime.mjs')
+  const { default: SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
+  const ctx = new Context()
+  try {
+    for (const plugin of [...sessionLayer(), SessionProjectionRegistry, SystemPrompt]) await ctx.plugin(plugin)
+    const fakeAgent = { id: 'ctx-agent', session: { id: 'ctx-session', header: { cwd: alphaDir } } }
+    const dispose = ctx.systemPrompt.context({
+      name: 'session-environment:other-directories',
+      order: ctx.systemPrompt.getContextOrder('OTHER_DIRECTORIES'),
+      required: true,
+      interpolate: false,
+      text: () => `Other directories of this session: ${JSON.stringify([apiDir, docsDir])}.`,
+    })
+    const assembly = await ctx.systemPrompt.assemble({ agent: fakeAgent, scope: fakeAgent } as never)
+    const contexts = renderContextSections(assembly)
+    const block = contexts.find(section => section.name === 'session-environment:other-directories')
+    check('systemPrompt assembly exposes the session-environment other-directories block',
+      block !== undefined && block.text.includes(apiDir) && block.text.includes(docsDir),
+      JSON.stringify(contexts))
+    const loaded = { sections: [], files: [], contexts, skills: [], tools: [] }
+    const report = formatLoadedContextReport(loaded).join('\n')
+    check('/context report and collapsed summary include the runtime block',
+      report.includes('session-environment:other-directories') && report.includes(apiDir)
+        && /Runtime context/u.test(summarizeLoadedContext(loaded)),
+      report)
+    setLang('en')
+    const panel = renderToScreen(
+      <ThemeProvider theme="dark">
+        <LoadedContextPanel context={loaded} open onToggle={() => {}} />
+      </ThemeProvider>,
+      90,
+    )
+    check('LoadedContextPanel renders session-environment:other-directories when open',
+      scanPositions(panel.screen, 'session-environment:other-directories').length > 0
+        && scanPositions(panel.screen, apiDir).length > 0,
+      `height=${panel.height}`)
+    const extensionsSource = readFileSync(join(repoRoot, 'src', 'dsh-adapter', 'channel', 'extensions.ts'), 'utf8')
+    check('channel refreshes loaded context after the first pre-step transform',
+      /ctx\.on\('agent\/pre-step'[\s\S]{0,300}payload\.step === 1[\s\S]{0,100}refreshLoadedContext/.test(extensionsSource))
+    dispose()
+  } finally {
+    await ctx.fiber.dispose()
+  }
+}
+
+// ── 6. Real SessionSupervisor: merge, representative writes, editor, narrow ──
+
+console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow layout')
+{
+  setLang('en')
+  const now = Date.now()
+  const dataDir = join(fakeHome, '.dsh-tui')
+  mkdirSync(dataDir, { recursive: true })
+  writeFileSync(join(dataDir, 'session-mounts.json'), JSON.stringify({
+    version: 1,
+    owners: [{ pid: process.ppid, startedAt: now, sessionIds: ['held-alpha'] }],
+  }))
+  const sessionRow = (over: Record<string, unknown>): never => ({
+    id: 's', kind: { kind: 'root' }, title: { text: 'session', source: 'prompt' }, cwd: alphaDir,
+    createdAt: now - 60_000, updatedAt: now - 30_000, bytes: 2048, hasPrompt: true,
+    agentPreset: 'standard', model: 'deepseek-flash', label: undefined, branch: 'main', childCount: 0,
+    ...over,
+  }) as never
+
+  interface RegistryRow {
+    id: string
+    path: string
+    title: string
+    present: boolean
+    sessionCount: number
+    directories?: string[]
+    unavailableDirectories?: string[]
+  }
+  interface SupervisorConfig {
+    registry: RegistryRow[]
+    sessions: readonly never[]
+    cwd: string
+    agentId: string
+    cols?: number
+    rows?: number
+    setterEnabled?: boolean
+    setter?: (id: string, directories: readonly string[]) => Promise<readonly string[]>
+  }
+  const mountSupervisor = async (config: SupervisorConfig) => {
+    const cols = config.cols ?? 120
+    const rows = config.rows ?? 28
+    const term = new XTerm({ cols, rows, scrollback: 0, allowProposedApi: true })
+    const out = new FakeStdout(term)
+    const input = new FakeStdin()
+    const calls: string[] = []
+    const setCalls: { id: string; directories: readonly string[] }[] = []
+    const setter = config.setter ?? (async (id: string, directories: readonly string[]) => {
+      const target = config.registry.find(entry => entry.id === id)
+      if (target === undefined) throw new Error(`workspace not found: ${id}`)
+      target.directories = [...directories]
+      return directories
+    })
+    const channel = {
+      version: 0,
+      cwd: config.cwd,
+      working: false,
+      agentId: config.agentId,
+      listWorkspaceRegistry: async () => config.registry.map(entry => ({
+        ...entry,
+        ...(entry.directories === undefined ? {} : { directories: [...entry.directories] }),
+        ...(entry.unavailableDirectories === undefined ? {} : { unavailableDirectories: [...entry.unavailableDirectories] }),
+      })),
+      listSessions: async () => config.sessions,
+      resumeTo: async (id: string) => { calls.push(`resumeTo:${id}`); return { ok: true } },
+      switchWorkspace: async () => true,
+      resolveWorkspace: async (reference: string) => ({ cwd: reference, uri: reference, label: reference, kind: 'local', badge: 'LOCAL' }),
+      stopBackgroundAgent: async () => true,
+      removeWorkspace: async (path: string) => { calls.push(`removeWorkspace:${path}`); return false },
+      renameWorkspaceAt: async (path: string, title: string) => { calls.push(`renameWorkspaceAt:${path}:${title}`); return true },
+      ...(config.setterEnabled === false ? {} : {
+        setWorkspaceDirectories: async (id: string, directories: readonly string[]) => {
+          setCalls.push({ id, directories: [...directories] })
+          return setter(id, directories)
+        },
+      }),
+      notify: (text: string) => { calls.push(`notify:${text}`); return () => undefined },
+      subscribe: () => () => undefined,
+    } as never
+    const app = await render(
+      <ThemeProvider theme="dark">
+        <AlternateScreen>
+          <SessionSupervisor
+            channel={channel}
+            home={sandbox}
+            onClose={() => {}}
+            onOpenSession={async (id) => {
+              await (channel as unknown as { resumeTo(id: string): Promise<{ ok: boolean }> }).resumeTo(id)
+              return { ok: true }
+            }}
+            onNewSession={async () => true}
+            onStopSession={async () => true}
+            approval={null}
+            onApprove={() => {}}
+            liveStateOf={() => undefined}
+          />
+        </AlternateScreen>
+      </ThemeProvider>,
+      {
+        stdin: input as never,
+        stdout: out as never,
+        stderr: new FakeStderr() as never,
+        exitOnCtrlC: false,
+        patchConsole: false,
+      },
+    )
+    const lines = (): string[] => viewportLines(term)
+    const text = (): string => lines().join('\n')
+    const write = async (data: string): Promise<void> => {
+      const before = out.frames.length
+      input.write(data)
+      await settled(() => out.frames.length > before, { timeoutMs: 1_500 })
+    }
+    return { term, lines, text, write, calls, setCalls, close: () => { app.unmount() } }
+  }
+
+  const baseRegistry: RegistryRow[] = [
+    { id: 'w-alpha-first', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, directories: [alphaDir, apiDir], unavailableDirectories: [] },
+    { id: 'w-beta', path: betaDir, title: 'Beta', present: true, sessionCount: 0, directories: [betaDir], unavailableDirectories: [] },
+    { id: 'w-alpha-second', path: alphaDir, title: 'Alpha duplicate', present: true, sessionCount: 0, directories: [alphaDir, docsDir], unavailableDirectories: [] },
+  ]
+  const baseSessions = [
+    sessionRow({ id: 'alpha-a', title: { text: 'alpha one', source: 'prompt' }, updatedAt: now - 1_000 }),
+    sessionRow({ id: 'alpha-a', title: { text: 'alpha one', source: 'prompt' }, updatedAt: now - 1_000 }),
+    sessionRow({ id: 'alpha-b', title: { text: 'alpha two', source: 'prompt' }, updatedAt: now - 2_000 }),
+    sessionRow({ id: 'held-alpha', title: { text: 'held alpha', source: 'prompt' }, updatedAt: now - 3_000 }),
+    sessionRow({ id: 'fork-tip', title: { text: 'fork tip', source: 'prompt' }, kind: { kind: 'fork', parent: 'fork-parent' }, updatedAt: now - 4_000 }),
+    sessionRow({ id: 'fork-parent', title: { text: 'fork parent hidden', source: 'prompt' }, updatedAt: now - 5_000 }),
+    sessionRow({ id: 'api-only', title: { text: 'api only', source: 'prompt' }, cwd: apiDir, updatedAt: now - 6_000 }),
+    sessionRow({ id: 'alpha-archived', title: { text: 'archived hidden', source: 'prompt' }, archived: true }),
+    sessionRow({ id: 'alpha-empty', title: { text: 'empty hidden', source: 'prompt' }, hasPrompt: false }),
+    sessionRow({ id: 'alpha-sub', title: { text: 'subagent hidden', source: 'prompt' }, kind: { kind: 'subagent', parent: 'alpha-a' } }),
+  ]
+
+  {
+    const app = await mountSupervisor({ registry: baseRegistry, sessions: baseSessions, cwd: alphaDir, agentId: 'fork-tip' })
+    try {
+      check('rail merges same-cwd rows and reports registered/history counts',
+        await settled(() => app.text().includes('Workspaces 2 · History 1')
+          && app.text().includes('Alpha') && app.text().includes('Beta')
+          && !app.text().includes('Alpha duplicate'), { timeoutMs: 6_000 }),
+        app.text())
+      const alphaLine = app.lines().find(line => line.includes('Alpha') && line.includes('+1')) ?? ''
+      check('merged rail row carries +N and the deduplicated visible count',
+        alphaLine.includes('+1') && /\b4\b/u.test(alphaLine), alphaLine)
+      check('duplicate session id, additional-folder session and hidden kinds never duplicate rows',
+        (app.text().match(/alpha one/gu) ?? []).length === 1
+          && !app.text().includes('api only')
+          && !app.text().includes('fork parent hidden')
+          && !app.text().includes('archived hidden')
+          && !app.text().includes('empty hidden')
+          && !app.text().includes('subagent hidden'),
+        app.text())
+      check('cross-process occupancy badge survives the merge',
+        app.text().includes(`held by pid ${process.ppid}`), app.text())
+
+      // Occupied rows stay refused: moving focus to held-alpha and pressing Enter
+      // reports the holder without opening the session.
+      await app.write('\u001b[B')
+      await app.write('\u001b[B')
+      await app.write('\r')
+      check('an occupied session is refused without mounting it',
+        await settled(() => app.text().includes('Held by another TUI terminal')
+          && !app.calls.includes('resumeTo:held-alpha'), { timeoutMs: 2_000 })
+          && !app.calls.includes('resumeTo:held-alpha'),
+        JSON.stringify({ calls: app.calls, text: app.text() }))
+      await app.write('\u001b') // dismiss the occupancy notice
+
+      // ← to the rail, Enter opens the workspace menu with Manage folders.
+      await app.write('\u001b[D')
+      check('rail focus reaches the merged representative row',
+        await settled(() => app.lines().some(line => /❯\s+▣ Alpha/u.test(line)), { timeoutMs: 2_000 }),
+        app.text())
+      await app.write('\r')
+      check('merged workspace menu adds Manage folders while keeping rename/remove',
+        await settled(() => app.text().includes('Manage folders')
+          && app.text().includes('Rename workspace') && app.text().includes('Remove from list'), { timeoutMs: 2_000 }),
+        app.text())
+      await app.write('\u001b[B\u001b[B\r') // Edit -> New session here -> Manage folders
+      check('editor opens for the first matching workspace with its own folders (not the duplicate)',
+        await settled(() => app.text().includes('Workspace folders · Alpha')
+          && app.text().includes('[Main folder]')
+          && app.lines().filter(line => line.includes('[Main folder]')).length === 1, { timeoutMs: 2_500 }),
+        app.text())
+      if (CAPTURE) console.log(`--- capture: /resume merged rail + Manage folders 120 cols ---\n${app.lines().join('\n')}\n---`)
+      await app.write('\r') // save unchanged [alpha, api]
+      check('merged-row save addresses the first registry workspace id and reloads',
+        await settled(() => app.setCalls.length === 1
+          && app.setCalls[0]?.id === 'w-alpha-first'
+          && JSON.stringify(app.setCalls[0]?.directories) === JSON.stringify([alphaDir, apiDir])
+          && !app.text().includes('Workspace folders · Alpha')
+          && app.text().includes('Workspace folders updated; applies from the next turn'), { timeoutMs: 3_000 }),
+        JSON.stringify({ calls: app.setCalls, text: app.text() }))
+
+      // Reopen, remove the additional folder, save: the row reloads without +N.
+      await app.write('\r')
+      await settled(() => app.text().includes('Manage folders'), { timeoutMs: 2_000 })
+      await app.write('\u001b[B\u001b[B\r')
+      await settled(() => app.text().includes('Workspace folders · Alpha'), { timeoutMs: 2_500 })
+      await app.write('\u001b[B')
+      await app.write('d')
+      await app.write('\r')
+      check('editor save after removing a folder reloads the rail badge',
+        await settled(() => app.setCalls.length === 2
+          && JSON.stringify(app.setCalls[1]?.directories) === JSON.stringify([alphaDir])
+          && !app.lines().find(line => line.includes('Alpha'))?.includes('+1'), { timeoutMs: 3_000 }),
+        JSON.stringify({ calls: app.setCalls, text: app.text() }))
+    } finally {
+      app.close()
+    }
+  }
+
+  // Legacy host: Manage folders is absent from the menu, existing actions remain.
+  {
+    const legacy = await mountSupervisor({
+      registry: [baseRegistry[1]!],
+      sessions: [sessionRow({ id: 'beta-one', title: { text: 'beta session', source: 'prompt' }, cwd: betaDir })],
+      cwd: betaDir,
+      agentId: 'beta-one',
+      setterEnabled: false,
+    })
+    try {
+      await settled(() => legacy.text().includes('Beta') && legacy.lines().some(line => /❯\s+▣ Beta/u.test(line)), { timeoutMs: 6_000 })
+      await legacy.write('\u001b[D')
+      await legacy.write('\r')
+      check('legacy host menu omits Manage folders but keeps existing actions',
+        await settled(() => legacy.text().includes('Rename workspace')
+          && legacy.text().includes('Remove from list')
+          && !legacy.text().includes('Manage folders'), { timeoutMs: 2_000 }),
+        legacy.text())
+    } finally {
+      legacy.close()
+    }
+  }
+
+  // Narrow 60-column inline screen: editor tags survive without overflow.
+  {
+    const narrow = await mountSupervisor({
+      registry: [
+        { id: 'w-alpha-first', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, directories: [alphaDir, apiDir, docsDir], unavailableDirectories: [docsDir] },
+      ],
+      sessions: [sessionRow({ id: 'alpha-a', title: { text: 'alpha one', source: 'prompt' } })],
+      cwd: alphaDir,
+      agentId: 'alpha-a',
+      cols: 60,
+      rows: 22,
+    })
+    try {
+      await settled(() => narrow.text().includes('Sessions in Alpha') && narrow.text().includes('alpha one'), { timeoutMs: 6_000 })
+      // At 60 columns the rail is hidden, but its keyboard menu remains
+      // reachable: ← enters the rail pane and Enter opens the workspace menu.
+      await narrow.write('\u001b[D')
+      await narrow.write('\r')
+      await settled(() => narrow.text().includes('Manage folders'), { timeoutMs: 2_000 })
+      await narrow.write('\u001b[B\u001b[B\r')
+      check('60-column editor stays on screen with tags and no overflow',
+        await settled(() => narrow.text().includes('Workspace folders · Alpha')
+          && narrow.text().includes('[Main folder]') && narrow.text().includes('[Unavailable]'), { timeoutMs: 2_500 })
+          && narrow.lines().every(line => stringWidth(line) <= 60),
+        narrow.lines().map(line => `${stringWidth(line)}:${line}`).join('\n'))
+      if (CAPTURE) console.log(`--- capture: SessionSupervisor + WorkspaceDirsEditor 60 cols ---\n${narrow.lines().join('\n')}\n---`)
+      await narrow.write('\u001b')
+    } finally {
+      narrow.close()
+    }
+  }
+}
+
+// ── 7. Source-level wiring guards for startup and slash dispatch ─────────────
+
+{
+  const pluginSource = readFileSync(join(repoRoot, 'src', 'dsh-adapter', 'plugin.ts'), 'utf8')
+  const workspaceSource = readFileSync(join(repoRoot, 'src', 'dsh-adapter', 'workspace.ts'), 'utf8')
+  const chatSource = readFileSync(join(repoRoot, 'src', 'screens', 'Chat.tsx'), 'utf8')
+  const completionsSource = readFileSync(join(repoRoot, 'src', 'dsh-adapter', 'channel', 'command-completions.ts'), 'utf8')
+  check('plugin startup consumes launch extras, validates paths, and syncs before attach',
+    pluginSource.includes('WORKSPACE_EXTRA_DIRECTORIES_ENV')
+      && pluginSource.includes('parseWorkspaceExtraDirectories')
+      && pluginSource.includes('validateWorkspaceExtraDirectories')
+      && /syncWorkspaceEnvironmentForLaunch\(ctx, meta\.cwd, launchExtras\)[\s\S]{0,4000}const ownershipCwd = agent\.session\.header\.cwd \?\? meta\.cwd\r?\n\s+const attached = await attachSessionToWorkspace\(ctx, ownershipCwd, agent\.session\.id\)/u.test(pluginSource)
+      && pluginSource.includes("backendChoice !== 'dsh'")
+      && pluginSource.includes("synced === 'unsupported'")
+      && pluginSource.includes('notifyChannel(workspaceExtrasNotice.text'),
+    'plugin startup wiring')
+  check('workspace adapter keeps public shim free of setRegistryWorkspaceDirectories',
+    workspaceSource.includes('export async function syncWorkspaceEnvironmentForLaunch')
+      && !readFileSync(join(repoRoot, 'src', 'workspaces.ts'), 'utf8').includes('setRegistryWorkspaceDirectories'))
+  check('Chat dispatches all folder subcommands and advertises them in menu/completions',
+    ["subcommand === 'dirs'", "subcommand === 'add-dir'", "subcommand === 'remove-dir'"].every(branch => chatSource.includes(branch))
+      && ["id: 'dirs'", "id: 'add-dir'", "id: 'remove-dir'"].every(entry => chatSource.includes(entry))
+      && ["name: 'dirs'", "name: 'add-dir'", "name: 'remove-dir'"].every(entry => completionsSource.includes(entry)))
+}
+
+// ── 8. Legacy v2/v3 fallback: no environments, no multi-folder controls ──────
+
+console.log('legacy hosts: v2 registry keeps main-folder behavior and hides multi-folder controls')
+{
+  const v2Root = mkdtempSync(join(sandbox, 'v2-'))
+  const presentDir = join(v2Root, 'present')
+  const missingDir = join(v2Root, 'missing')
+  mkdirSync(presentDir)
+  const attachedSessions: string[] = []
+  const records = new Map<string, Record<string, unknown>>([
+    ['v2-present', { id: 'v2-present', path: presentDir, title: 'Present', async setTitle(title: string) { this.title = title }, async status() { return 'ok' }, async attachSession(id: string) { attachedSessions.push(`present:${id}`) } }],
+    ['v2-missing', { id: 'v2-missing', path: missingDir, title: 'Missing', async setTitle(title: string) { this.title = title }, async status() { return 'missing-dir' }, async attachSession(id: string) { attachedSessions.push(`missing:${id}`) } }],
+  ])
+  const v2Registry = {
+    list: () => [...records.values()],
+    async create(path: string, title?: string) {
+      const record = { id: `v2-${records.size}`, path, title: title ?? 'New', async setTitle(next: string) { this.title = next }, async attachSession(id: string) { attachedSessions.push(`created:${id}`) } }
+      records.set(record.id, record)
+      return record
+    },
+    async delete(id: string) { return records.delete(String(id)) },
+    resolveByPath: async (path: string) => [...records.values()].find(record => record.path === path),
+  }
+  const { Context } = await import('@deepseek-ai/cordis')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(TuiWorkspaceRuntime)
+    ctx.provide('workspaceRegistry', v2Registry)
+    const entries = await listRegistryWorkspaces(ctx.tuiWorkspaces)
+    const host = getHostWorkspaceRuntime(ctx.tuiWorkspaces)
+    check('v2 registry rows keep path/present and leave directories undefined',
+      entries.length === 2 && entries[0]?.path === presentDir && entries[0]?.present === true
+        && entries[1]?.present === false && entries[0]?.directories === undefined && entries[0]?.unavailableDirectories === undefined,
+      JSON.stringify(entries))
+    check('legacy host leaves host.setWorkspaceDirectories undefined',
+      host !== undefined && host.setWorkspaceDirectories === undefined)
+    check('launch sync reports unsupported on a legacy host without environments',
+      await syncWorkspaceEnvironmentForLaunch(ctx, presentDir, ['/anything']) === 'unsupported')
+    check('legacy main-folder attach still works',
+      await attachSessionToWorkspace(ctx, presentDir, 'legacy-session') === true
+      && attachedSessions.includes('present:legacy-session'),
+      JSON.stringify(attachedSessions))
+  } finally {
+    await ctx.fiber.dispose()
+    rmSync(v2Root, { recursive: true, force: true })
+  }
+}
+
+// ── 9. Adapter / ChannelUi exposure and /workspace folder commands ───────────
+
+console.log('ChannelUi: optional setWorkspaceDirectories exposure and /workspace commands')
+{
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { default: Storage } = await import('@deepseek-ai/dsh-storage')
+  const StorageDomain = await import('@deepseek-ai/dsh-storage-domain')
+  const StorageJson = await import('@deepseek-ai/dsh-storage-json')
+  const { default: WorkspaceRegistry } = await import('@deepseek-ai/dsh-workspace')
+  const root = mkdtempSync(join(sandbox, 'channel-'))
+  const mainDir = join(root, 'main')
+  const addDir = join(root, 'add')
+  const nestedExtra = join(mainDir, 'extra')
+  mkdirSync(nestedExtra, { recursive: true })
+  mkdirSync(addDir)
+  const hostCtx = new Context()
+  const disposers: Array<() => unknown> = []
+  const remember = (value: unknown) => { if (typeof value === 'function') disposers.push(value) }
+  try {
+    remember(await hostCtx.plugin(Storage))
+    remember(await hostCtx.plugin(StorageJson, { root: join(root, 'storages') }))
+    remember(await hostCtx.plugin(StorageDomain, { backend: 'json' }))
+    hostCtx.provide('sessionPersistence', { async list() { return [] } })
+    hostCtx.provide('sessions', { get: () => undefined, list: () => [] })
+    remember(await hostCtx.plugin(WorkspaceRegistry))
+    remember(await hostCtx.plugin(TuiWorkspaceRuntime))
+    const workspace = await hostCtx.workspaceRegistry.create(mainDir)
+    await hostCtx.workspaceRegistry.environments.setResources(workspace.defaultEnvironmentId, [
+      { kind: 'dir', path: mainDir }, { kind: 'dir', path: addDir },
+    ])
+    const runtime = hostCtx.tuiWorkspaces
+    const services: Record<string, unknown> = {
+      tuiWorkspaces: runtime,
+      workspaceRegistry: hostCtx.workspaceRegistry,
+      settings: { describe: () => [], get: () => ({}), mutate: async () => undefined },
+      credentials: { resolve: async () => undefined, set: async () => undefined, unset: async () => undefined },
+      llm: { listConfigurableProviders: () => [], discoverModels: async () => [] },
+    }
+    const channelCtx = {
+      on: () => () => undefined,
+      effect: (setup: () => () => void) => setup(),
+      get: (name: string) => services[name],
+      logger: { warn() {}, info() {}, debug() {} },
+    } as never
+    const makeAgent = (id: string) => ({
+      id,
+      status: 'idle',
+      options: {},
+      session: { id: `${id}-session`, seq: 0, events: [], header: { cwd: mainDir } },
+      ctx: { on: () => () => undefined },
+      followup() {}, steer() {}, cancel() {}, inbox: { remove: () => true },
+    })
+    const dshOptions = { model: 'm', provider: 'p', cwd: mainDir, activity: false, initialHistory: [] }
+
+    {
+      const raw = createChannel(channelCtx, makeAgent('dsh-workspace') as never, dshOptions as never)
+      const lease = createChannelUiLease(() => true)
+      const uiChannel = createChannelUi(raw, 'new', lease)
+      check('0.4 DSH channel exposes setWorkspaceDirectories on raw and guarded UI',
+        typeof raw.setWorkspaceDirectories === 'function'
+        && typeof uiChannel.setWorkspaceDirectories === 'function'
+        && uiChannel.listWorkspaceRegistry !== undefined)
+      const updated = await uiChannel.setWorkspaceDirectories!(String(workspace.id), [mainDir, addDir, extraDir])
+      check('guarded UI setter updates the real registry and returns final folders',
+        JSON.stringify(updated) === JSON.stringify([mainDir, addDir, extraDir])
+        && JSON.stringify(hostCtx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)) === JSON.stringify(mainDir),
+        JSON.stringify(updated))
+      const listed = await uiChannel.listWorkspaceRegistry()
+      check('channel listRegistry carries folders and unavailable markers',
+        listed.length === 1 && listed[0]?.directories?.length === 3, JSON.stringify(listed))
+      // Shadow policy denies the mutating setter (same guard class as rename/remove).
+      const shadowLease = createChannelUiLease(() => true)
+      const shadow = createChannelUi(raw, 'passive-shadow', shadowLease)
+      let shadowError = ''
+      try {
+        await shadow.setWorkspaceDirectories?.(String(workspace.id), [mainDir])
+      } catch (error) {
+        shadowError = error instanceof Error ? error.message : String(error)
+      }
+      check('passive-shadow denies setWorkspaceDirectories', /shadow policy denies/.test(shadowError), shadowError)
+      shadowLease.dispose()
+      lease.dispose()
+      raw.releaseContributions()
+    }
+    {
+      const nonDsh = {
+        ref: { backendId: 'claude', sessionId: 'non-dsh' }, cwd: mainDir, status: 'idle', capabilities: { native: {} },
+        history: async () => [], subscribe: () => () => undefined,
+        submit: async () => ({ accepted: true }), cancel: async () => ({ stillQueued: [], outcome: 'confirmed' as const }),
+        dispose: async () => undefined,
+      }
+      const raw = createChannel(channelCtx, nonDsh as never, dshOptions as never)
+      const lease = createChannelUiLease(() => true)
+      const uiChannel = createChannelUi(raw, 'new', lease)
+      check('non-DSH channel keeps setWorkspaceDirectories undefined',
+        raw.setWorkspaceDirectories === undefined && uiChannel.setWorkspaceDirectories === undefined)
+      lease.dispose()
+      raw.releaseContributions()
+    }
+
+    // /workspace dirs|add-dir|remove-dir through the extracted command handlers
+    // over real registry output (with duplicate same-cwd rows for first-match).
+    const entries = await listRegistryWorkspaces(runtime)
+    const duplicateEntries = [
+      ...entries,
+      { id: 'duplicate-second', path: mainDir, title: 'Duplicate second', present: true, sessionCount: 0, directories: [mainDir, docsDir] },
+    ]
+    const host = {
+      cwd: mainDir,
+      pushed: [] as { title: string; lines: readonly string[] }[],
+      notices: [] as string[],
+      calls: [] as { id: string; dirs: readonly string[] }[],
+      async listWorkspaceRegistry() {
+        return [
+          ...await listRegistryWorkspaces(runtime),
+          { id: 'duplicate-second', path: mainDir, title: 'Duplicate second', present: true, sessionCount: 0, directories: [mainDir, docsDir] },
+        ]
+      },
+      async setWorkspaceDirectories(id: string, dirs: readonly string[]) {
+        this.calls.push({ id, dirs })
+        const updated = await setRegistryWorkspaceDirectories(runtime, id, dirs)
+        return updated
+      },
+      pushLocal(title: string, lines: readonly string[]) { this.pushed.push({ title, lines }) },
+      notify(text: string) { this.notices.push(text); return () => undefined },
+    }
+    check('workspaceEntryForCwd picks the first matching main row, not a duplicate',
+      workspaceEntryForCwd(duplicateEntries, mainDir)?.id === entries[0]?.id,
+      JSON.stringify({ picked: workspaceEntryForCwd(duplicateEntries, mainDir)?.id, first: entries[0]?.id }))
+    await showWorkspaceDirectories(host)
+    check('/workspace dirs prints ordered folders with main/unavailable tags',
+      host.pushed.length === 1 && host.pushed[0]?.title === '/workspace dirs'
+        && host.pushed[0]?.lines.some(line => line.includes('[Main folder]') && line.includes(mainDir))
+        && host.pushed[0]?.lines.some(line => line.includes('[Unavailable]') && line.includes(docsDir)) === false,
+      JSON.stringify(host.pushed))
+    await addWorkspaceDirectory(host, './extra')
+    check('/workspace add-dir resolves relative to main folder and writes the representative workspace',
+      host.calls.length === 1 && host.calls[0]?.id === entries[0]?.id
+        && JSON.stringify(host.calls[0]?.dirs) === JSON.stringify([mainDir, addDir, extraDir, nestedExtra])
+        && host.notices.at(-1)?.includes('applies from the next turn') === true,
+      JSON.stringify({ calls: host.calls, notices: host.notices }))
+    await removeWorkspaceDirectory(host, addDir)
+    check('/workspace remove-dir removes an additional folder and says next turn',
+      host.calls.length === 2 && JSON.stringify(host.calls[1]?.dirs) === JSON.stringify([mainDir, extraDir, nestedExtra])
+        && host.notices.at(-1)?.includes('applies from the next turn') === true,
+      JSON.stringify({ calls: host.calls, notices: host.notices }))
+    await removeWorkspaceDirectory(host, mainDir)
+    check('/workspace remove-dir refuses the main folder with a set-main hint',
+      host.calls.length === 2 && host.notices.at(-1)?.includes('make another folder main'), host.notices.at(-1))
+    await removeWorkspaceDirectory(host, 'nope')
+    check('/workspace remove-dir reports a folder not in the workspace',
+      host.notices.at(-1)?.includes('Not a folder of this workspace'), host.notices.at(-1))
+    await addWorkspaceDirectory(host, '')
+    check('/workspace add-dir with empty input prints usage', host.notices.at(-1)?.includes('Usage: /workspace add-dir'), host.notices.at(-1))
+    const unsupportedHost = { ...host, setWorkspaceDirectories: undefined, notices: [] as string[], pushed: [] }
+    await showWorkspaceDirectories(unsupportedHost)
+    await addWorkspaceDirectory(unsupportedHost, './x')
+    await removeWorkspaceDirectory(unsupportedHost, './x')
+    check('legacy/non-DSH hosts get clear unsupported notices for all three commands',
+      unsupportedHost.notices.length === 3 && unsupportedHost.notices.every(text => text.includes('not supported by this host')),
+      JSON.stringify(unsupportedHost.notices))
+    // add-dir failure surfaces the host error without crashing.
+    const failingHost = { ...host, notices: [] as string[], async setWorkspaceDirectories() { throw new Error('environment directory is listed twice') } }
+    await addWorkspaceDirectory(failingHost, './api')
+    check('/workspace add-dir failure surfaces the upstream error', failingHost.notices.at(-1)?.includes('listed twice'), failingHost.notices.at(-1))
+  } finally {
+    for (const dispose of disposers.reverse()) await dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+rmSync(sandbox, { recursive: true, force: true })
+if (failures > 0) {
+  console.error(`verify-workspace-environments: ${failures}/${checks} failed`)
+  process.exit(1)
+}
+console.log(`All workspace-environments checks passed (${checks} checks).`)

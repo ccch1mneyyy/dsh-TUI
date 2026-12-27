@@ -7,7 +7,7 @@
  */
 
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 
 /**
  * The user's home directory. `os.homedir()` first; the USERPROFILE/HOME
@@ -44,6 +44,26 @@ export function expandHomePrefix(path: string): string {
   // the platform separator. A bare `~`, `~user/` and env vars are still left
   // alone.
   return join(homeDir(), path.slice(2).replaceAll('\\', '/'))
+}
+
+/**
+ * Expand one user-typed workspace folder path to an absolute path.
+ *
+ * `~` and `~/...`/`~\...` expand to the user's home directory (a bare `~` is
+ * accepted here because it names a folder); relative paths resolve against
+ * `base` (a workspace main directory for UI input, or the process cwd for
+ * launch arguments). The input is trimmed; other spellings are left to
+ * `resolve`.
+ *
+ * @param input - User-typed folder path.
+ * @param base - Directory relative input is anchored at.
+ * @returns Absolute path spelling of the folder.
+ */
+export function resolveDirectoryInput(input: string, base: string = process.cwd()): string {
+  const trimmed = input.trim()
+  if (trimmed === '') return trimmed
+  const expanded = trimmed === '~' ? homeDir() : expandHomePrefix(trimmed)
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(base, expanded)
 }
 
 /**

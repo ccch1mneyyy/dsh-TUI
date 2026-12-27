@@ -127,7 +127,7 @@ export const LOCAL_COMMANDS: LocalCommand[] = [
   { name: 'vim', description: 'Turn Vim keybindings on or off' },
   { name: 'terminal-setup', description: 'Show terminal setup instructions' },
   { name: 'connect', description: 'Connect to a remote machine' },
-  { name: 'workspace', description: 'Resume, rename, or open a workspace' },
+  { name: 'workspace', description: 'Resume, rename, open, or manage folders of a workspace' },
   { name: 'home', description: 'Workspace home: manage workspaces and open their sessions' },
   // Help / exit
   { name: 'help', description: 'Show shortcuts and commands' },

@@ -119,8 +119,8 @@ const retryEnvAddsMarker = (source: string): boolean => {
 }
 
 check('the rescue profile still drops every session-control variable it must',
-  ['DSH_TUI_RESUME_SESSION', 'DSH_TUI_RESUME_BACKEND', 'DSH_TUI_WORKSPACE_TARGET']
-    .every(name => rescueDropped(launcher).includes(name)) && rescueDropped(launcher).length === 3,
+  ['DSH_TUI_RESUME_SESSION', 'DSH_TUI_RESUME_BACKEND', 'DSH_TUI_WORKSPACE_TARGET', 'DSH_TUI_EXTRA_WORKSPACES']
+    .every(name => rescueDropped(launcher).includes(name)) && rescueDropped(launcher).length === 4,
   rescueDropped(launcher))
 check('a bare request the launcher cannot derive is refused with exit code 1, not handed to --continue',
   refusesBareRequest(launcher) && bareRequestBlock(launcher).includes("args.unshift('--continue')"))

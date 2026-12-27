@@ -73,17 +73,21 @@ export function noticeLines(text: string | undefined, width: number): string[] {
   return kept
 }
 
-export type MenuAction = 'edit' | 'new' | 'rename' | 'remove'
-export const MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new', 'rename', 'remove']
+export type MenuAction = 'edit' | 'new' | 'directories' | 'rename' | 'remove'
+/** Registered-workspace actions when the host supports multi-folder editing. */
+export const MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new', 'directories', 'rename', 'remove']
+const REGISTERED_MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new', 'rename', 'remove']
 const HISTORY_MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new']
-export function menuActionsFor(entry: RailEntry): readonly MenuAction[] {
-  return entry.from === 'unregistered' ? HISTORY_MENU_ACTIONS : MENU_ACTIONS
+export function menuActionsFor(entry: RailEntry, directoriesSupported = false): readonly MenuAction[] {
+  if (entry.from === 'unregistered') return HISTORY_MENU_ACTIONS
+  return directoriesSupported ? MENU_ACTIONS : REGISTERED_MENU_ACTIONS
 }
 export const MENU_WIDTH = 30
 
 export const MENU_LABEL_KEYS = {
   edit: 'home-menu-edit',
   new: 'home-menu-new',
+  directories: 'home-menu-directories',
   rename: 'home-menu-rename',
   remove: 'home-menu-remove',
 } as const
@@ -113,6 +117,59 @@ export interface SupervisorLiveState {
  * still resumable, so "no registration" must not read as "no history".
  */
 export type RailEntry = TuiWorkspaceEntry & { readonly from: 'registry' | 'unregistered' }
+
+/**
+ * Merge registry rows that share one main directory, keeping the first
+ * registry entry as the representative row (the same first-match workspace
+ * `resolveByPath(path)` selects). Write actions on the merged row therefore
+ * address that first workspace; sessions are still grouped by their own cwd.
+ */
+export function mergeWorkspaceEntries(entries: readonly TuiWorkspaceEntry[]): readonly TuiWorkspaceEntry[] {
+  const seen = new Set<string>()
+  const merged: TuiWorkspaceEntry[] = []
+  for (const entry of entries) {
+    const key = normalizeWorkspaceCwd(entry.path)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(entry)
+  }
+  return merged
+}
+
+/**
+ * Group visible sessions into rail rows by their OWN recorded cwd.
+ *
+ * A session appears in exactly one bucket (its `session.cwd`) and is
+ * defensively de-duplicated by `session.id`; an additional folder of a
+ * workspace never creates a second home for a session that ran in the main
+ * folder. Sessions in a directory the registry does not know keep their cwd
+ * bucket (unregistered fallback row); a session without a cwd lands in the
+ * synthetic unknown bucket.
+ */
+export function groupWorkspaceSessions(
+  sessions: readonly SessionSummary[],
+  railEntries: readonly RailEntry[],
+): Map<string, SessionSummary[]> {
+  const registryPaths = new Map<string, string>()
+  for (const entry of railEntries) {
+    if (entry.from !== 'registry') continue
+    const key = normalizeWorkspaceCwd(entry.path)
+    if (!registryPaths.has(key)) registryPaths.set(key, entry.path)
+  }
+  const groups = new Map<string, SessionSummary[]>()
+  const seen = new Set<string>()
+  for (const session of sessions) {
+    if (seen.has(session.id)) continue
+    seen.add(session.id)
+    const path = session.cwd === ''
+      ? UNREGISTERED_RAIL_ID
+      : registryPaths.get(normalizeWorkspaceCwd(session.cwd)) ?? session.cwd
+    const bucket = groups.get(path)
+    if (bucket === undefined) groups.set(path, [session])
+    else bucket.push(session)
+  }
+  return groups
+}
 
 /**
  * One session row in the supervisor list: the listing summary plus the

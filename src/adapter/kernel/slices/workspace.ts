@@ -12,6 +12,7 @@ export const workspaceSlice: KernelSlice = Object.freeze({
     'host.workspaces.commandShell',
     'host.workspaces.rename',
     'host.workspaces.remove',
+    'host.workspaces.setDirectories',
     'host.workspaces.commands',
     'host.workspaces.runCommand',
   ]),

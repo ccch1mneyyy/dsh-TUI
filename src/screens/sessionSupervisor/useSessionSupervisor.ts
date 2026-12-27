@@ -27,7 +27,7 @@ import type { ChannelUi as Channel } from '../../adapter/channel/ui-policy.js'
 import type { ResumeResult } from '../../adapter/ports/channel-view.js'
 import type { SessionContentHit, SessionContentSearchMatch, SessionContentSearchResult } from '../../adapter/ports/channel-session.js'
 import { resumeFailureText } from '../../sessions/resumeFailure.js'
-import { RAIL_CHROME_ROWS, WORKSPACE_ROW_LINES, RAIL_MIN_TOTAL_COLUMNS, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX, SESSION_ROW_LINES, SESSION_PANE_CHROME_ROWS, CONTENT_SEARCH_DEBOUNCE_MS, contentSearchShouldRetry, contentSearchRetryDelay, contentSearchWorkspacePaths, hiddenContentSearchSessionIds, noticeLines, menuActionsFor, SupervisorLiveState, SupervisorSessionRow, RailEntry, UNREGISTERED_RAIL_ID, message, samePath, sessionMatchesQuery } from './model.js'
+import { RAIL_CHROME_ROWS, WORKSPACE_ROW_LINES, RAIL_MIN_TOTAL_COLUMNS, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX, SESSION_ROW_LINES, SESSION_PANE_CHROME_ROWS, CONTENT_SEARCH_DEBOUNCE_MS, contentSearchShouldRetry, contentSearchRetryDelay, contentSearchWorkspacePaths, groupWorkspaceSessions, hiddenContentSearchSessionIds, mergeWorkspaceEntries, noticeLines, menuActionsFor, SupervisorLiveState, SupervisorSessionRow, RailEntry, UNREGISTERED_RAIL_ID, message, samePath, sessionMatchesQuery } from './model.js'
 
 /**
  * The last successful listing, per channel, carried across mounts of this
@@ -138,6 +138,9 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
   const workspaceLedger = channel.backendCapabilities?.commands.includes('workspace') ?? true
   const dshBackend = backendId === 'dsh'
   const archiveSessions = channel.backendCapabilities?.deleteAction === 'archive'
+  // Multi-folder management exists only where the host exposes 0.4.0+
+  // workspace environments through the guarded channel method.
+  const directoryEditingSupported = typeof channel.setWorkspaceDirectories === 'function'
   const pinsDir = sessionPinsDir(backendId)
 
   const [entries, setEntries] = useState<readonly RailEntry[]>([])
@@ -212,8 +215,14 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
    * the current row already represents. `buildView` hides the current id as
    * well because its list has no live-state column to mark it with.
    */
-  const listedSessions = useMemo(() =>
-    visibleWorkspaceSessions(sessions, channel.agentId), [sessions, channel.agentId])
+  const listedSessions = useMemo(() => {
+    const seen = new Set<string>()
+    return visibleWorkspaceSessions(sessions, channel.agentId).filter((session) => {
+      if (seen.has(session.id)) return false
+      seen.add(session.id)
+      return true
+    })
+  }, [sessions, channel.agentId])
 
   /**
    * The rail's rows: the durable registry, plus rows for sessions that live in
@@ -253,18 +262,13 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     }))]
   }, [entries, listedSessions])
 
-  const groupedEntries = useMemo(() => {
-    const groups = new Map<string, SessionSummary[]>()
-    for (const session of listedSessions) {
-      const path = railEntries.find(entry =>
-        entry.from === 'registry' && samePath(entry.path, session.cwd))?.path
-        ?? (session.cwd === '' ? UNREGISTERED_RAIL_ID : session.cwd)
-      const bucket = groups.get(path)
-      if (bucket === undefined) groups.set(path, [session])
-      else bucket.push(session)
-    }
-    return groups
-  }, [listedSessions, railEntries])
+  // Bucket strictly by each session's own cwd: a workspace's additional
+  // folders never become a second home for a session that ran in its main
+  // folder, and the grouping de-duplicates by session id defensively.
+  const groupedEntries = useMemo(
+    () => groupWorkspaceSessions(listedSessions, railEntries),
+    [listedSessions, railEntries],
+  )
 
   /** Session count for one rail row, from the same grouping the pane uses. */
   const countOf = useCallback(
@@ -546,6 +550,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
   const [menu, setMenu] = useState<{ path: string; col: number; row: number; item: number } | undefined>(undefined)
   const [rename, setRename] = useState<{ path: string; draft: string } | undefined>(undefined)
   const [confirmRemove, setConfirmRemove] = useState<string | undefined>(undefined)
+  const [dirsEditor, setDirsEditor] = useState<{ entry: RailEntry } | undefined>(undefined)
 
   const railRef = useRef(railFocus)
   railRef.current = railFocus
@@ -634,7 +639,10 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
             ? await channel.listWorkspaceRegistry()
             : []
           if (!current()) return
-          setEntries(registry.map(entry => ({ ...entry, from: 'registry' })))
+          // Merge same-cwd registrations into their first registry entry (the
+          // representative row `resolveByPath` selects), so the rail stays one
+          // row per cwd while writes target only that first workspace.
+          setEntries(mergeWorkspaceEntries(registry).map(entry => ({ ...entry, from: 'registry' })))
         } catch {
           // An unreadable registry is not an empty history: the sessions stay
           // listed (and resumable) under the cwd-derived fallback groups.
@@ -971,9 +979,37 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     setMenu(undefined)
   }, [])
 
+  const openDirsEditor = useCallback((entry: RailEntry): void => {
+    setDirsEditor({ entry })
+  }, [])
+  const closeDirsEditor = useCallback((): void => {
+    setDirsEditor(undefined)
+  }, [])
+  /**
+   * Persist a folder list from the editor. The representative entry's id is
+   * passed so the write addresses exactly the first workspace for that cwd
+   * even when duplicate registrations exist; the host performs validation and
+   * its error text is surfaced inside the editor without closing it.
+   */
+  const saveWorkspaceDirectories = useCallback(async (
+    entry: RailEntry,
+    directories: readonly string[],
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const setter = channel.setWorkspaceDirectories
+    if (typeof setter !== 'function') return { ok: false, error: t('workspace-dirs-unsupported') }
+    try {
+      await setter.call(channel, entry.id, directories)
+      await reload()
+      report(t('home-dirs-saved'), 'info')
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: t('home-dirs-save-failed', { err: message(error) }) }
+    }
+  }, [channel, reload, report])
+
   const activateMenu = useCallback((entry: RailEntry, item: number): void => {
     closeMenu()
-    const action = menuActionsFor(entry)[item]
+    const action = menuActionsFor(entry, directoryEditingSupported)[item]
     if (action === undefined) return
     if (action === 'edit') selectEntry(entry)
     else if (action === 'new') newSessionIn(entry)
@@ -981,9 +1017,10 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     // rename or drop: those two actions would either fail or (worse) try to
     // mutate a record that does not exist.
     else if (entry.from === 'unregistered') return
+    else if (action === 'directories') openDirsEditor(entry)
     else if (action === 'rename') setRename({ path: entry.path, draft: entry.title })
     else setConfirmRemove(entry.path)
-  }, [closeMenu, newSessionIn, selectEntry])
+  }, [closeMenu, directoryEditingSupported, newSessionIn, openDirsEditor, selectEntry])
 
   const moveRail = useCallback((by: 1 | -1): void => {
     // The rail is the ledger (plus the unregistered fallback group), so every
@@ -1015,6 +1052,7 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
   return {
     dshBackend,
     archiveSessions,
+    directoryEditingSupported,
     sessionRename,
     setSessionRename,
     confirmDelete,
@@ -1048,6 +1086,10 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
     setRename,
     confirmRemove,
     setConfirmRemove,
+    dirsEditor,
+    openDirsEditor,
+    closeDirsEditor,
+    saveWorkspaceDirectories,
     railRef,
     menuRef,
     queryRef,
