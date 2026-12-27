@@ -9,7 +9,9 @@
  *  2. `dsh.cancel('user')` keeps this session's queued work and wakes it only
  *     when a running turn was interrupted with queued messages; the upstream
  *     `wakeRequested` latch resumes the queue in order (`running, idle,
- *     running, idle`) and each message runs once;
+ *     running, idle`) and each message runs once. Idle/maintenance phases with
+ *     parked pending work (after an LLM error, an external keepInbox pause or
+ *     channel.cancel()) never wake when cancel is called;
  *  3. negative regressions on the real loop: a `preStep` failure runs once (no
  *     idle-wake loop), cancelling a suspended `preStep` with no queued message
  *     does not replay the cancelled prompt, and an LLM error leaves a queued
@@ -341,6 +343,9 @@ try {
     const { agent } = handle
     const dsh = createDshSession(ctx, handle)
     const unsub = dsh.subscribe(() => undefined)
+    let wakeCalls = 0
+    const originalWake = agent.wake.bind(agent)
+    agent.wake = () => { wakeCalls += 1; originalWake() }
     try {
       await dsh.submit(nativeSubmit('active'), 'followup')
       await settled(() => adapter.requests.length === 1)
@@ -353,11 +358,61 @@ try {
       check('LLM error leaves the queued follow-up parked instead of auto-continuing',
         adapter.requests.length === 1 && agent.status === 'idle'
           && JSON.stringify(userTexts(agent)) === JSON.stringify(['active'])
-          && agent.inbox.nextTurn.length === 1,
-        JSON.stringify({ requests: adapter.requests.length, status: agent.status, texts: userTexts(agent), inbox: agent.inbox.nextTurn.length }))
+          && agent.inbox.nextTurn.length === 1 && wakeCalls === 0,
+        JSON.stringify({ requests: adapter.requests.length, status: agent.status, texts: userTexts(agent), inbox: agent.inbox.nextTurn.length, wakeCalls }))
+      // N1: an idle session with parked pending must not wake on cancel.
+      const receipt = await dsh.cancel('user')
+      await new Promise(resolve => setImmediate(resolve))
+      await agent.whenIdle()
+      check('plain user cancel on an idle session with parked pending does not wake the queue',
+        receipt.outcome === 'confirmed'
+          && adapter.requests.length === 1 && agent.status === 'idle'
+          && JSON.stringify(userTexts(agent)) === JSON.stringify(['active'])
+          && agent.inbox.nextTurn.length === 1 && wakeCalls === 0,
+        JSON.stringify({ receipt, requests: adapter.requests.length, status: agent.status, texts: userTexts(agent), inbox: agent.inbox.nextTurn.length, wakeCalls }))
     } finally {
       gate.resolve()
       unsub()
+      await handle.dispose()
+      await ctx.fiber.dispose()
+    }
+  }
+
+  // Scenario 6b: channel.cancel() on an idle session with parked pending work
+  // (submitted through the real Channel) must not wake the queue either.
+  {
+    const gate = deferred()
+    const { ctx, adapter } = await setup([{ errorAfter: gate.promise }, textResponse('Q2 should stay parked')])
+    const handle = await ctx.agents.create({ sessionId: brandString('wake-channel-idle'), agentOptions: { provider: 'mock', model: 'mock' } })
+    const { agent } = handle
+    const channel = createChannel(ctx, agent, { model: 'mock', provider: 'mock', cwd: '/tmp', activity: false, handle })
+    let wakeCalls = 0
+    const originalWake = agent.wake.bind(agent)
+    agent.wake = () => { wakeCalls += 1; originalWake() }
+    try {
+      channel.submit('active')
+      await settled(() => adapter.requests.length === 1)
+      channel.submit('Q2')
+      await new Promise(resolve => setImmediate(resolve))
+      gate.resolve()
+      await agent.whenIdle()
+      await new Promise(resolve => setImmediate(resolve))
+      await agent.whenIdle()
+      check('LLM error leaves channel-queued input parked idle',
+        channel.working === false && adapter.requests.length === 1
+          && agent.status === 'idle' && agent.inbox.nextTurn.length === 1 && wakeCalls === 0,
+        JSON.stringify({ working: channel.working, requests: adapter.requests.length, status: agent.status, inbox: agent.inbox.nextTurn.length, wakeCalls }))
+      channel.cancel()
+      await new Promise(resolve => setImmediate(resolve))
+      await agent.whenIdle()
+      await new Promise(resolve => setImmediate(resolve))
+      check('channel.cancel() on an idle session with parked pending does not wake the queue',
+        adapter.requests.length === 1 && agent.status === 'idle'
+          && agent.inbox.nextTurn.length === 1 && wakeCalls === 0,
+        JSON.stringify({ requests: adapter.requests.length, status: agent.status, inbox: agent.inbox.nextTurn.length, wakeCalls, working: channel.working }))
+    } finally {
+      gate.resolve()
+      channel.releaseContributions()
       await handle.dispose()
       await ctx.fiber.dispose()
     }
@@ -496,6 +551,16 @@ try {
       wakeCalled === 1
         && JSON.stringify(cancelOptions.at(-1)) === JSON.stringify({ cause: { kind: 'user' }, options: { keepInbox: true } }),
       JSON.stringify({ wakeCalled, cancelOptions }))
+    // N1: idle/maintenance phases (status idle) and a disposed session never wake.
+    newAgent.status = 'idle'
+    await newSession.cancel('user')
+    check('idle agent with parked pending work does not wake on plain user cancel',
+      wakeCalled === 1, String(wakeCalled))
+    handlersWithWake.get('agent/disposed')?.({ agent: newAgent })
+    newAgent.status = 'running'
+    await newSession.cancel('user')
+    check('disposed session does not wake on plain user cancel',
+      wakeCalled === 1, String(wakeCalled))
     newUnsub()
   }
 

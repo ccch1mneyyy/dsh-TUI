@@ -15,7 +15,8 @@
  *     `WorkspaceUnknownSessionError`, unsupported storage) surface an explicit
  *     localized notification and never delete local cache/resume state; a
  *     Channel owner unloaded while `deleteSession` awaits suppresses its
- *     failure notification and dead-channel callbacks, and a late
+ *     failure notification and dead-channel callbacks while local disk/MRU/
+ *     agent-view-ledger cleanup still runs, and a late
  *     `workspace/session-deleted` dispatch is ignored.
  *  3. `workspace/session-stop` release: both `{ sessionIds }` (0.4.0+) and the
  *     legacy `{ sessionId }` payload cancel + dispose only this process's
@@ -597,13 +598,14 @@ try {
     check('owner unload during deleteSession await suppresses the failure notice',
       failedResult === false && notices.length === 0, JSON.stringify({ failedResult, notices }))
 
-    // Success after the owner unloads: local disk/MRU cleanup still runs, but
-    // the dead Channel's agent-view callback is skipped.
+    // Success after the owner unloads: local disk/MRU/agent-view-ledger cleanup
+    // still runs, but the dead Channel's in-memory/notify callback is skipped.
     const forgetCalls: string[] = []
     let successOwnerAlive = true
     let resolveDelete!: (ids: readonly unknown[]) => void
     const pendingSuccess = new Promise<readonly unknown[]>((resolve) => { resolveDelete = resolve })
     sessionHistory.touchSession('late-success')
+    sessionHistory.touchAgentViewSession('late-success')
     const succeeding = makeMetadata({
       get: (name: string) => name === 'workspaceRegistry'
         ? { deleteSession: () => pendingSuccess }
@@ -617,9 +619,11 @@ try {
     successOwnerAlive = false
     resolveDelete(['late-success'])
     const successResult = await successfulDeletion
-    check('owner unload during successful deleteSession still clears local MRU but skips the dead channel callback',
-      successResult === true && forgetCalls.length === 0 && !('late-success' in sessionHistory.readLastUsed()),
-      JSON.stringify({ successResult, forgetCalls, lastUsed: sessionHistory.readLastUsed() }))
+    check('owner unload during successful deleteSession still clears local MRU and the agent-view disk ledger but skips the dead channel callback',
+      successResult === true && forgetCalls.length === 0
+        && !('late-success' in sessionHistory.readLastUsed())
+        && !('late-success' in sessionHistory.readAgentViewSessions()),
+      JSON.stringify({ successResult, forgetCalls, lastUsed: sessionHistory.readLastUsed(), agentView: sessionHistory.readAgentViewSessions() }))
 
     // A late workspace/session-deleted dispatch is ignored once the owner is
     // gone; a live owner still receives the same event.
