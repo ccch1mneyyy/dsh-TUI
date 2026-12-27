@@ -76,7 +76,7 @@ console.log('--- A: BackgroundJobStore units ---')
     onSettled: job => settledJobs.push(`${job.id}:${job.status}`),
     onChanged: () => { changes += 1 },
   })
-  const snap = (id: string, status: 'running' | 'completed', extra: Record<string, unknown> = {}) =>
+  const snap = (id: string, status: 'running' | 'completed' | 'killed', extra: Record<string, unknown> = {}) =>
     ({ id, kind: 'pwsh', label: `cmd ${id}`, status, startedAt: 1000, ...extra })
 
   store.replace([snap('pwsh-1', 'running'), snap('pwsh-2', 'running')])
@@ -186,6 +186,84 @@ console.log('--- A: BackgroundJobStore units ---')
   const changesAfterDrop = changes
   store.drop('pwsh-1')
   check('A8 drop 未跟踪 id 无事发生', changes === changesAfterDrop)
+
+  // A9 description 保留并参与变更对比；attached 前台任务只跟踪、不计入运行中。
+  {
+    let descriptionChanges = 0
+    const descriptionStore = new BackgroundJobStore({ onChanged: () => { descriptionChanges += 1 } })
+    descriptionStore.replace([
+      { ...snap('bash-d1', 'running'), description: 'Build workspace packages' },
+      { ...snap('bash-d2', 'running'), description: '   ' },
+      { ...snap('bash-attached', 'running'), attached: true, description: 'Foreground probe' },
+    ])
+    check(
+      'A9 description 与 attached 字段保留在状态中',
+      descriptionStore.get('bash-d1')?.description === 'Build workspace packages'
+        && descriptionStore.get('bash-d2')?.description === '   '
+        && descriptionStore.get('bash-attached')?.attached === true
+        && descriptionStore.get('bash-attached')?.description === 'Foreground probe',
+      JSON.stringify(descriptionStore.snapshot()),
+    )
+    check('A9 runningCount 不计入 attached 前台任务', descriptionStore.runningCount() === 2, String(descriptionStore.runningCount()))
+
+    const stableChanges = descriptionChanges
+    descriptionStore.replace([
+      { ...snap('bash-d1', 'running'), description: 'Build workspace packages' },
+      { ...snap('bash-d2', 'running'), description: '   ' },
+      { ...snap('bash-attached', 'running'), attached: true, description: 'Foreground probe' },
+    ])
+    check('A9 相同 description/attached 不触发变更', descriptionChanges === stableChanges)
+
+    descriptionStore.replace([
+      { ...snap('bash-d1', 'running'), description: 'Rebuild packages' },
+      { ...snap('bash-d2', 'running'), description: '   ' },
+      // detach(): attached disappears, the job becomes visible to the roster.
+      { ...snap('bash-attached', 'running'), description: 'Foreground probe' },
+    ])
+    check(
+      'A9 description 变更与 attached→detached 都触发 onChanged 并刷新状态',
+      descriptionChanges === stableChanges + 1
+        && descriptionStore.get('bash-d1')?.description === 'Rebuild packages'
+        && descriptionStore.get('bash-attached')?.attached === undefined,
+      `changes=${descriptionChanges} d1=${descriptionStore.get('bash-d1')?.description} attached=${String(descriptionStore.get('bash-attached')?.attached)}`,
+    )
+
+    // A vanished attached foreground job was collected/removed by its caller:
+    // it leaves the store instead of freezing as a killed background record.
+    const removalStore = new BackgroundJobStore()
+    removalStore.replace([{ ...snap('bash-gone', 'running'), attached: true }])
+    removalStore.replace([])
+    check('A9 消失的 attached 前台任务不冻结成历史', removalStore.get('bash-gone') === undefined, JSON.stringify(removalStore.snapshot()))
+
+    // R3: an attached foreground job settling directly (completed/killed)
+    // never notifies onSettled; once detached, a later settle does.
+    const settledCalls: string[] = []
+    const settleStore = new BackgroundJobStore({ onSettled: job => settledCalls.push(`${job.id}:${job.status}`) })
+    settleStore.replace([
+      { ...snap('bash-fg-complete', 'running'), attached: true },
+      { ...snap('bash-fg-killed', 'running'), attached: true },
+      { ...snap('bash-fg-detached', 'running'), attached: true },
+    ])
+    settleStore.replace([
+      { ...snap('bash-fg-complete', 'completed', { detail: 'exit code: 0', finishedAt: 5000 }), attached: true },
+      { ...snap('bash-fg-killed', 'killed', { detail: 'killed', finishedAt: 5000 }), attached: true },
+      { ...snap('bash-fg-detached', 'running') },
+    ])
+    check('A9 attached 任务直接收敛不触发 onSettled',
+      settledCalls.length === 0
+        && settleStore.get('bash-fg-complete')?.status === 'completed'
+        && settleStore.get('bash-fg-killed')?.status === 'killed'
+        && settleStore.get('bash-fg-detached')?.attached === undefined,
+      JSON.stringify({ settledCalls, states: settleStore.snapshot().map(job => ({ id: job.id, status: job.status, attached: job.attached })) }))
+    settleStore.replace([
+      { ...snap('bash-fg-complete', 'completed', { detail: 'exit code: 0', finishedAt: 5000 }), attached: true },
+      { ...snap('bash-fg-killed', 'killed', { detail: 'killed', finishedAt: 5000 }), attached: true },
+      { ...snap('bash-fg-detached', 'completed', { detail: 'exit code: 0', finishedAt: 6000 }) },
+    ])
+    check('A9 detach 后再收敛正常触发 onSettled',
+      JSON.stringify(settledCalls) === JSON.stringify(['bash-fg-detached:completed']),
+      JSON.stringify(settledCalls))
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -534,6 +612,41 @@ console.log('--- B2: kernel event bus integration ---')
       && !channel2.backgroundJobs.some(job => job.id === 'bash-16')),
     JSON.stringify({ rows: jobRows(channel2).map(row => row.job?.id), jobs: channel2.backgroundJobs.map(job => job.id) }),
   )
+
+  // R3: an attached foreground job settling directly through the kernel bus
+  // (awaited:false) is not a background toast; after detach() it notifies.
+  const attachedJob = {
+    id: 'bash-17', kind: 'bash', label: 'sleep 30', description: 'Foreground attached probe',
+    attached: true, status: 'running' as const, startedAt: NOW, output: { total: 0, earliest: 0 },
+  }
+  shots.set('bash-17', attachedJob)
+  for (const listener of listeners) listener({ type: 'registered', job: shots.get('bash-17') })
+  check('B2h attached 前台任务不进名册',
+    await settled(() => !channel2.backgroundJobs.some(job => job.id === 'bash-17')))
+  const noticesBeforeAttached = channel2.notifications.length
+  shots.set('bash-17', { ...attachedJob, status: 'completed', detail: 'exit code: 0', finishedAt: Date.now() })
+  for (const listener of listeners) listener({ type: 'settled', job: shots.get('bash-17'), cause: 'producer', awaited: false })
+  await Promise.resolve()
+  check('B2h attached 直接收敛（awaited:false）不弹 toast',
+    channel2.notifications.length === noticesBeforeAttached
+      && !channel2.backgroundJobs.some(job => job.id === 'bash-17'),
+    JSON.stringify(channel2.notifications.slice(noticesBeforeAttached).map(item => item.text)))
+
+  const detachedJob = { ...attachedJob, id: 'bash-18', label: 'sleep 31', description: 'Foreground detached probe' }
+  shots.set('bash-18', detachedJob)
+  for (const listener of listeners) listener({ type: 'registered', job: shots.get('bash-18') })
+  shots.set('bash-18', { ...detachedJob, attached: undefined })
+  for (const listener of listeners) listener({ type: 'detached', job: shots.get('bash-18') })
+  check('B2h detach 后任务出现在名册',
+    await settled(() => channel2.backgroundJobs.some(job => job.id === 'bash-18' && job.attached === undefined)),
+    JSON.stringify(channel2.backgroundJobs.map(job => ({ id: job.id, attached: job.attached }))))
+  const noticesBeforeDetached = channel2.notifications.length
+  shots.set('bash-18', { ...detachedJob, attached: undefined, status: 'completed', detail: 'exit code: 0', finishedAt: Date.now() })
+  for (const listener of listeners) listener({ type: 'settled', job: shots.get('bash-18'), cause: 'producer', awaited: false })
+  check('B2h detach 后收敛正常弹 toast 且标题用 description',
+    await settled(() => channel2.notifications.length > noticesBeforeDetached
+      && channel2.notifications.some(item => item.text.includes('bash-18') && item.text.includes('Foreground detached probe'))),
+    JSON.stringify(channel2.notifications.slice(noticesBeforeDetached).map(item => item.text)))
 }
 
 // ---------------------------------------------------------------------------
@@ -789,6 +902,97 @@ console.log('--- B11: a rebind re-seeds the in-flight call ledger from the log -
   check('B11d 畸形日志事件被忽略且照常建卡', jobRowIds().includes('bash-202'), jobRowIds())
 }
 
+// Group B12 — description priority data and attached→detached lifecycle.
+console.log('--- B12: description propagation and attached foreground lifecycle ---')
+{
+  const ctx = new Context()
+  const provide = (ctx as unknown as { provide(name: string, value: unknown): void }).provide.bind(ctx)
+  const initial = makeAgent('agent-desc', 'sess-desc')
+  provide('agents', { get: () => undefined, create: () => Promise.resolve(makeHandle(makeAgent('agent-desc-b', 'sess-desc-b'))) })
+  const fake = makeFakeJobs(() => initial.id)
+  provide('jobs', fake.runtime)
+  const channel = createChannel(ctx as never, initial as never, {
+    model: 'm0', cwd: '/tmp/demo', provider: 'p0', activity: false,
+  })
+  const jobIds = (): string => channel.backgroundJobs.map(job => job.id).join(',')
+  const cardIds = (): string => jobRows(channel).map(row => row.job?.id ?? '').join(',')
+
+  fake.register({
+    id: 'bash-desc', kind: 'bash', label: 'pnpm build',
+    description: 'Build workspace packages', status: 'running', startedAt: NOW,
+  })
+  check('B12 description 随快照投影到 backgroundJobs 与卡片',
+    await settled(() => channel.backgroundJobs[0]?.description === 'Build workspace packages'
+      && jobRows(channel)[0]?.job?.description === 'Build workspace packages'),
+    JSON.stringify({ state: channel.backgroundJobs, card: jobRows(channel)[0]?.job }))
+  check('B12 卡片文本摘要使用 description', jobRows(channel)[0]?.text === 'Build workspace packages', String(jobRows(channel)[0]?.text))
+
+  fake.update({
+    id: 'bash-desc', kind: 'bash', label: 'pnpm build',
+    description: 'Rebuild workspace packages', status: 'running', startedAt: NOW,
+  })
+  check('B12 description 变化刷新卡片与状态',
+    await settled(() => jobRows(channel)[0]?.job?.description === 'Rebuild workspace packages'),
+    JSON.stringify(jobRows(channel)[0]?.job))
+
+  // A foreground job registered as attached stays out of the roster and cards
+  // until detach() drops the flag; then one refresh makes it appear.
+  fake.register({
+    id: 'bash-fg', kind: 'bash', label: 'sleep 1', description: 'Foreground probe',
+    attached: true, status: 'running', startedAt: NOW + 1,
+  })
+  check('B12 attached 前台任务在 detach 前不出现在名册与转录卡',
+    await settled(() => !jobIds().includes('bash-fg') && !cardIds().includes('bash-fg')),
+    `roster=[${jobIds()}] cards=[${cardIds()}]`)
+
+  fake.update({
+    id: 'bash-fg', kind: 'bash', label: 'sleep 1', description: 'Foreground probe',
+    status: 'running', startedAt: NOW + 1,
+  })
+  check('B12 attached→detached 后任务出现在名册与转录卡',
+    await settled(() => jobIds().includes('bash-fg') && cardIds().includes('bash-fg')
+      && channel.backgroundJobs.some(job => job.id === 'bash-fg' && job.attached === undefined)),
+    `roster=[${jobIds()}] cards=[${cardIds()}]`)
+
+  // R3: an attached foreground job settling directly never toasts; after
+  // detach() its settlement notifies with the description title (Q2).
+  const noticesBeforeAttached = channel.notifications.length
+  fake.register({
+    id: 'bash-fg-settle', kind: 'bash', label: 'true', description: 'Foreground settle probe',
+    attached: true, status: 'running', startedAt: NOW + 2,
+  })
+  await Promise.resolve()
+  fake.update({
+    id: 'bash-fg-settle', kind: 'bash', label: 'true', description: 'Foreground settle probe',
+    attached: true, status: 'completed', detail: 'exit code: 0', startedAt: NOW + 2, finishedAt: NOW + 3,
+  })
+  await Promise.resolve()
+  check('B12 attached 前台任务直接完成不弹 toast',
+    channel.notifications.length === noticesBeforeAttached,
+    JSON.stringify(channel.notifications.slice(noticesBeforeAttached).map(item => item.text)))
+
+  fake.register({
+    id: 'bash-fg-done', kind: 'bash', label: 'pnpm test', description: 'Run foreground tests',
+    attached: true, status: 'running', startedAt: NOW + 4,
+  })
+  await Promise.resolve()
+  fake.update({
+    id: 'bash-fg-done', kind: 'bash', label: 'pnpm test', description: 'Run foreground tests',
+    status: 'running', startedAt: NOW + 4,
+  })
+  check('B12 detach 后任务出现在名册与转录卡',
+    await settled(() => jobIds().includes('bash-fg-done') && cardIds().includes('bash-fg-done')),
+    `roster=[${jobIds()}] cards=[${cardIds()}]`)
+  fake.update({
+    id: 'bash-fg-done', kind: 'bash', label: 'pnpm test', description: 'Run foreground tests',
+    status: 'completed', detail: 'exit code: 0', startedAt: NOW + 4, finishedAt: NOW + 5,
+  })
+  check('B12 detach 后完成正常弹 toast 且标题用 description',
+    await settled(() => channel.notifications.some(item => item.text.includes('bash-fg-done')
+      && item.text.includes('Run foreground tests'))),
+    JSON.stringify(channel.notifications.map(item => item.text)))
+}
+
 // ---------------------------------------------------------------------------
 // Group C — 渲染冒烟
 // ---------------------------------------------------------------------------
@@ -947,6 +1151,100 @@ await withTerminal(
     check('C4 未知 initialFocusId 回退首行', text.includes('❯') && text.includes('pwsh-1'))
   },
 )
+
+// C5 — description 优先摘要 + 原始命令退居展开/次行；空白回退既有 label 行为。
+console.log('--- C5: job description priority and blank fallback ---')
+{
+  const described = {
+    ...runningJob,
+    label: 'gh run watch 42',
+    description: 'Watch CI checks',
+    command: 'gh pr checks --watch 42',
+    outputLines: [] as Array<{ text: string }>,
+  }
+  await withTerminal(
+    () => React.createElement(JobCard, { job: described, marginTopOnTurn: false }),
+    async screen => {
+      check('C5 折叠任务卡显示 description，原始命令退居展开详情',
+        await settled(() => screen().includes('Watch CI checks'))
+          && !screen().includes('gh pr checks --watch 42'),
+        screen().split('\n').slice(0, 4).join('|'))
+    },
+  )
+  await withTerminal(
+    () => React.createElement(JobCard, { job: described, expanded: true, marginTopOnTurn: false }),
+    async screen => {
+      check('C5 展开任务卡同时给出 description 与原始命令',
+        await settled(() => screen().includes('Watch CI checks') && screen().includes('gh pr checks --watch 42')),
+        screen().split('\n').slice(0, 5).join('|'))
+    },
+  )
+  await withTerminal(
+    () => React.createElement(JobCard, {
+      job: { ...described, description: '   ' },
+      expanded: true,
+      marginTopOnTurn: false,
+    }),
+    async screen => {
+      await settled(() => screen().includes('gh run watch 42'))
+      const text = screen()
+      check('C5 空白 description 完全回退既有 label 行为（不显示原始命令）',
+        text.includes('gh run watch 42') && !text.includes('gh pr checks --watch 42')
+          && !text.includes('Watch CI checks'),
+        text.split('\n').slice(0, 5).join('|'))
+    },
+  )
+
+  await withTerminal(
+    () => React.createElement(JobsPanel, {
+      jobs: [described, { id: 'bash-2', kind: 'bash', label: 'pnpm build', status: 'completed' as const, startedAt: NOW - 10_000, outputLines: [] }],
+      onClose: () => {},
+      onKill: () => {},
+    }),
+    async screen => {
+      await settled(() => screen().includes('Watch CI checks'))
+      const text = screen()
+      check('C5 全屏面板行标题显示 description，聚焦详情保留原始命令',
+        text.includes('Watch CI checks')
+          && text.split('\n').some(line => line.includes('│ ') && line.includes('gh pr checks --watch 42')),
+        text.split('\n').slice(0, 8).join('|'))
+    },
+  )
+  await withTerminal(
+    () => React.createElement(JobsPanel, {
+      jobs: [described, { id: 'bash-2', kind: 'bash', label: 'pnpm build', status: 'completed' as const, startedAt: NOW - 10_000, outputLines: [] }],
+      variant: 'panel',
+      initialFocusId: 'bash-2',
+      onKill: () => {},
+    }),
+    async screen => {
+      await settled(() => screen().includes('Watch CI checks'))
+      const lines = screen().split('\n')
+      const title = lines.findIndex(line => line.includes('Watch CI checks'))
+      const command = lines.findIndex(line => line.includes('gh pr checks'))
+      check('C5 侧栏面板非聚焦行：行标题为 description，原始命令在次行',
+        title >= 0 && command > title && lines[command]?.trimStart().startsWith('│ '),
+        lines.slice(0, 8).join('|'))
+    },
+    48,
+  )
+  await withTerminal(
+    () => React.createElement(JobsPanel, {
+      jobs: [{ ...described, description: '   ' }],
+      onClose: () => {},
+      onKill: () => {},
+    }),
+    async screen => {
+      await settled(() => screen().includes('gh run watch 42'))
+      const text = screen()
+      check('C5 空白 description 的面板回退既有 label 标题与命令详情',
+        text.includes('gh run watch 42')
+          && text.split('\n').some(line => line.includes('│ ') && line.includes('gh pr checks --watch 42')),
+        text.split('\n').slice(0, 8).join('|'))
+    },
+  )
+}
+
 // G16 — side-panel rows put each command under its fixed id/status header.
 console.log('--- G16: panel commands wrap below the job header ---')
 {

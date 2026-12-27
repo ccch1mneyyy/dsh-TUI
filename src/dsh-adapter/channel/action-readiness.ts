@@ -148,7 +148,7 @@ export function createChannelActionMethods(
     renameSession: title => getReadyActions().renameSession(title),
     setSessionColor: color => getReadyActions().setSessionColor(color),
     recapRecent: options => getReadyActions().recapRecent(options),
-    deleteSession: sessionId => getReadyActions().deleteSession(sessionId),
+    deleteSession: (sessionId, options) => getReadyActions().deleteSession(sessionId, options),
     renameSessionTo: (sessionId, title) => getReadyActions().renameSessionTo(sessionId, title),
     compact: () => getReadyActions().compact(),
     cancelCompact: () => getReadyActions().cancelCompact(),

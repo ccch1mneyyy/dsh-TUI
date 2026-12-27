@@ -73,8 +73,11 @@ export function createCoreSessionActions(deps: {
   }
   const rowOf = (sessionId: string): SessionSummary | undefined => cachedSessions()?.find(row => row.id === sessionId)
   const isBound = (sessionId: string): boolean => deps.session().ref.sessionId === sessionId
-  const failed = (key: I18nKey, error: unknown): void => {
-    if (deps.owner.current()) notify(t(key, { err: errorText(error) }), { color: 'error', timeoutMs: 8000 })
+  const failed = (key: I18nKey, error: unknown, onError?: (message: string) => void): void => {
+    if (!deps.owner.current()) return
+    const message = t(key, { err: errorText(error) })
+    if (onError !== undefined) onError(message)
+    else notify(message, { color: 'error', timeoutMs: 8000 })
   }
 
   const listing = createSessionListing({
@@ -183,20 +186,22 @@ export function createCoreSessionActions(deps: {
      * TUI process has mounted (its transcript is being written). The MRU note
      * and the launcher marker go with it.
      */
-    async deleteSession(sessionId) {
+    async deleteSession(sessionId, options) {
       const remove = deps.catalog?.delete
       if (remove === undefined) { unavailable('resume'); return false }
       if (isBound(sessionId)) return false
       const key = formatSessionRef({ backendId: deps.session().ref.backendId, sessionId })
       const occupancy = occupancyOf(key, readSessionOwners())
       if (occupancy.kind === 'occupied') {
-        notify(t('resume-session-occupied', { pid: occupancy.pid }), { color: 'error', timeoutMs: 8000 })
+        const message = t('resume-session-occupied', { pid: occupancy.pid })
+        if (options?.onError !== undefined) options.onError(message)
+        else notify(message, { color: 'error', timeoutMs: 8000 })
         return false
       }
       try {
         await remove(sessionId, rowOf(sessionId)?.cwd)
       } catch (error) {
-        failed(deps.catalog?.deleteAction === 'archive' ? 'session-archive-failed' : 'session-delete-failed', error)
+        failed(deps.catalog?.deleteAction === 'archive' ? 'session-archive-failed' : 'session-delete-failed', error, options?.onError)
         return false
       }
       deps.prefs?.forget(sessionId)

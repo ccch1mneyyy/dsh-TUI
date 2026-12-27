@@ -1,7 +1,7 @@
 import React from 'react'
 import { Box, Text, useInput, ScrollBox, type ScrollBoxHandle, useTerminalSize, useAnimationFrame } from '../ui.js'
 import { formatJobDuration, JOBS_MAX_OUTPUT_LINES, type BackgroundJobState, type BackgroundJobStatus, type JobTimelineEvent } from '../dsh-adapter/jobs.js'
-import { JobProgress, JobSection, jobCommandRows } from './Chat/JobCard.js'
+import { JobProgress, JobSection, jobCommandRows, jobCommandText, jobDisplayTitle, jobHasDescription } from './Chat/JobCard.js'
 import { Markdown } from './Markdown.js'
 import type { Theme } from '../theme.js'
 import { t } from '../i18n.js'
@@ -146,9 +146,14 @@ function JobRowLine({ job, focused, armed, columns, onFocus, expanded, onToggle,
   const duration = formatJobDuration(job)
   const live = !isTerminalStatus(job.status)
   const progress = live && job.progress !== undefined && job.progress !== '' ? job.progress : undefined
+  const title = jobDisplayTitle(job)
+  const hasDescription = jobHasDescription(job)
+  const command = jobCommandText(job)
   const labelRows = jobCommandRows(job.label, width - 2, expanded)
-  const command = job.command !== undefined && job.command !== '' ? job.command : job.label
-  const commandRows = focused ? jobCommandRows(command, width - 2, expanded) : []
+  // Description jobs title the row with the summary; the raw command moves to
+  // the detail/secondary line. Without a description the existing label rows
+  // stay byte-for-byte unchanged.
+  const commandRows = focused || hasDescription ? jobCommandRows(command, width - 2, expanded) : labelRows
   return (
     <Box flexDirection="column" onClick={onFocus}>
       {/* Fixed columns leave the label the remaining header width. */}
@@ -164,7 +169,7 @@ function JobRowLine({ job, focused, armed, columns, onFocus, expanded, onToggle,
         </Box>
         {/* Full-screen keeps the command in its flexible header column. */}
         <Box flexGrow={1} flexShrink={1}>
-          <Text bold={focused} wrap={columns.labelWrap && expanded ? 'wrap' : 'truncate-end'}>{job.label}</Text>
+          <Text bold={focused} wrap={columns.labelWrap && expanded ? 'wrap' : 'truncate-end'}>{title}</Text>
         </Box>
         {columns.showProgress && (
           <Box width={11} flexShrink={0} justifyContent="flex-end">
@@ -189,7 +194,7 @@ function JobRowLine({ job, focused, armed, columns, onFocus, expanded, onToggle,
         )}
       </Box>
       {(!columns.labelWrap || focused) && (
-        <JobSection rows={focused ? commandRows : labelRows} color="accent" onToggle={onToggle} />
+        <JobSection rows={commandRows} color="accent" onToggle={onToggle} />
       )}
       {focused && (
         // The detail block starts below the focused job row.

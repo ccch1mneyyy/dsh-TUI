@@ -3,6 +3,7 @@ import { Box, Text, useAnimationFrame, useTerminalSize } from '../../ui.js'
 import { formatJobDuration, type BackgroundJobStatus } from '../../dsh-adapter/jobs.js'
 import type { JobRow } from '../../dsh-adapter/channel.js'
 import type { BackgroundJobOutputLine } from '../../adapter/ports/channel-view.js'
+import { jobDisplayTitle } from '../../channel/job-format.js'
 import type { Theme } from '../../theme.js'
 import { t } from '../../i18n.js'
 import { wrapTextLines } from '../../ink/wrap-text.js'
@@ -104,6 +105,19 @@ export function jobCommandRows(text: string, width: number, expanded: boolean): 
   return expanded ? rows : rows.slice(0, 1)
 }
 
+export { jobDisplayTitle }
+
+/** Whether a job carries a non-blank description summary. */
+export function jobHasDescription(job: { readonly description?: string | undefined }): boolean {
+  const description = job.description?.trim()
+  return description !== undefined && description !== ''
+}
+
+/** Raw command for expanded/detail surfaces: the captured command, else label. */
+export function jobCommandText(job: { readonly command?: string | undefined; readonly label: string }): string {
+  return job.command !== undefined && job.command !== '' ? job.command : job.label
+}
+
 /** The renderer draws the continuous section edge across all content rows. */
 export function JobSection({ rows, color, onToggle, children }: {
   rows: readonly string[]
@@ -134,7 +148,16 @@ export function JobCard({ job, marginTopOnTurn, onClick, onWatchOutput, expanded
   const info = statusInfo(job.status)
   const [hovered, setHovered] = React.useState(false)
   const contentWidth = Math.max(1, columns - 2)
-  const commandRows = jobCommandRows(job.label, contentWidth, expanded)
+  const summary = jobDisplayTitle(job)
+  const hasDescription = jobHasDescription(job)
+  // With a description the card summary is the description; the raw command
+  // stays in the expanded detail (and never duplicates an identical summary).
+  const command = jobCommandText(job)
+  const summaryRows = jobCommandRows(summary, contentWidth, expanded)
+  const detailRows = hasDescription && expanded && command.trim() !== summary
+    ? jobCommandRows(command, contentWidth, true)
+    : []
+  const commandRows = [...summaryRows, ...detailRows]
   const output = jobOutputRows(job.outputLines, Math.max(1, contentWidth - 1), WATERFALL_ROWS)
   const outputRows = output.map((entry, index) => (index === 0 ? '≡ ' : '') + (entry.gap === true ? t('jobs-output-gap') : entry.text))
   const headerDetail = job.detail !== undefined && job.detail !== '' ? job.detail : undefined

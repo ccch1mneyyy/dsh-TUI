@@ -78,6 +78,7 @@ import { createSessionMetadataActions } from './session-metadata.js'
 import { createSessionResumeActions } from './session-resume.js'
 import { createRewindToAction } from './session-rewind.js'
 import { createSessionContentSearch } from './session-search.js'
+import { registerWorkspaceSessionStop } from './session-stop.js'
 import { createSessionTreeReader } from './session-tree.js'
 import { webSettingsSections } from './settings-host.js'
 import { createTreeRewindAction } from './session-tree-actions.js'
@@ -177,6 +178,24 @@ export function attachDshExtensions(
   // Detached handles are a stable ledger shared with adoption actions. The
   // agent-view factory itself starts only after the full state surface exists.
   const backgroundHandles = new Map<string, AgentHandle>()
+  // Host workspace lifecycle stops (archive with stopActivity / permanent
+  // deletion) wait for held live Sessions to release their write handles;
+  // cancel and close only this process's exact targets, within the registry's
+  // release timeout. Both `{ sessionIds }` (0.4.0+) and `{ sessionId }` work.
+  owner.own(registerWorkspaceSessionStop(ctx, {
+    foreground: () => ({
+      sessionId: String(binding.agent.session.id),
+      agentId: String(binding.agent.id),
+      agent: binding.agent,
+      handle: binding.handle,
+    }),
+    backgroundHandles,
+    agentOf: sessionId => {
+      const roster = ctx.get('agents') as { get?(id: string): Agent | undefined } | undefined
+      return roster?.get?.(sessionId)
+    },
+    warn: message => (ctx as { logger?: { warn?: (message: string) => void } }).logger?.warn?.(message),
+  }))
   let backgroundCurrentAction!: () => Promise<BackgroundResult>
   let agentView!: ReturnType<typeof createAgentViewProjection>
 
@@ -566,6 +585,7 @@ export function attachDshExtensions(
     model: () => state.model,
     settingsNamespace: state.settingsNamespace,
     settingsService: options.settingsService ?? ctx.get('settings'),
+    notify,
     emit: () => state.emit(),
     sessionTitle: () => state.sessionTitle,
     setSessionTitle: title => { state.sessionTitle = title },

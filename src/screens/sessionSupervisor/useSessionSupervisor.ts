@@ -858,10 +858,17 @@ export function useSessionSupervisor(input: SessionSupervisorInput) {
       report(t('supervisor-occupied', { pid: holder }), 'error')
       return
     }
-    void channel.deleteSession(session.id)
+    let reportedError = false
+    const onError = (text: string): void => {
+      reportedError = true
+      report(text, 'error')
+    }
+    void channel.deleteSession(session.id, { onError })
       .then((ok) => {
         if (!ok) {
-          report(t(archiveSessions ? 'supervisor-archive-failed' : 'supervisor-delete-failed', { name: session.title.text }), 'error')
+          if (!reportedError) {
+            report(t(archiveSessions ? 'supervisor-archive-failed' : 'supervisor-delete-failed', { name: session.title.text }), 'error')
+          }
           return undefined
         }
         report(t(archiveSessions ? 'supervisor-archived' : 'supervisor-deleted', { name: session.title.text }), 'info')

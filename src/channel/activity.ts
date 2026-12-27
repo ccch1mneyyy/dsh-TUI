@@ -37,7 +37,7 @@ import type {
 import type { AgentEvent, AgentEventOf, SubagentUsage, TaskStatus } from '../agent/events.js'
 import { foldAgentMessage } from '../agent/messages.js'
 import { t } from '../i18n.js'
-import { formatJobDuration } from './job-format.js'
+import { formatJobDuration, jobDisplayTitle } from './job-format.js'
 import { preview } from './transcript.js'
 
 const MAX_OUTPUT_EVENTS = 160
@@ -557,6 +557,8 @@ export function createActivityProjection(getState: () => ActivityState, deps: Ac
     id: state.id,
     kind: state.kind,
     label: state.label,
+    ...(state.description === undefined ? {} : { description: state.description }),
+    ...(state.command === undefined ? {} : { command: state.command }),
     status: state.status,
     ...(state.detail === undefined ? {} : { detail: state.detail }),
     ...(state.progress === undefined ? {} : { progress: state.progress }),
@@ -573,12 +575,12 @@ export function createActivityProjection(getState: () => ActivityState, deps: Ac
     let row = entry.row
     if (row === undefined) {
       if (!isLiveJob(entry.state.status)) return publishJobs()
-      row = { id: deps.rowIds.value++, kind: 'job', text: entry.state.label, job: undefined }
+      row = { id: deps.rowIds.value++, kind: 'job', text: jobDisplayTitle(entry.state), job: undefined }
       entry.row = row
       getState().rows.push(row)
     }
     row.job = jobView(entry.state)
-    row.text = entry.state.label
+    row.text = jobDisplayTitle(entry.state)
     touch(row)
     publishJobs()
   }
@@ -614,7 +616,7 @@ export function createActivityProjection(getState: () => ActivityState, deps: Ac
     deps.notify?.(
       t(status === 'completed' ? 'jobs-toast-completed' : status === 'failed' ? 'jobs-toast-failed' : 'jobs-toast-killed', {
         id: state.id,
-        label: state.label,
+        label: jobDisplayTitle(state),
         duration: formatJobDuration(state),
         detail: state.detail ?? '',
       }),

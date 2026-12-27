@@ -442,6 +442,14 @@ export interface JobRow {
   id: string
   kind: string
   label: string
+  /** Human-readable summary from `JobView.description`; when present and
+   *  non-blank it titles the card, with the raw command (if any) demoted to
+   *  the expanded detail. Absent on older hosts / jobs without a description. */
+  description?: string
+  /** The full command that started the job (captured from its tool call),
+   *  shown as detail when `description` owns the summary; falls back to
+   *  `label` when absent. */
+  command?: string
   status: BackgroundJobStatus
   detail?: string
   /** Live producer progress line (`3/10`, phase name); cleared at settle. */
@@ -898,6 +906,12 @@ export interface BackgroundJobState {
   id: string
   kind: string
   label: string
+  /** Human-readable summary (`JobView.description`), when the producer gave
+   *  one. The UI titles the job with it; blank/missing falls back to `label`. */
+  description?: string
+  /** True while a foreground caller still awaits this job before promotion;
+   *  the job stays out of the visible background roster until detached. */
+  attached?: boolean
   /** The full command that started the job, captured from the originating
    *  tool call's args (`command`/`text`); the registry label is the friendly
    *  description. Absent when the start ack never streamed through (replay

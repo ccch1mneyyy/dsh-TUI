@@ -116,7 +116,7 @@ dsh-tui
 | `Ctrl+Enter` (⌘Enter) | interrupt the current turn and send the input now |
 | `Shift+Enter` / `Ctrl+J` | newline (`Option+Enter` is the mac Terminal.app fallback) |
 | `Alt+Up` | bring the last unhandled message back to the input for editing (no interrupt) |
-| `Esc` (working + pending) | interrupt the turn and re-send the pending message now |
+| `Esc` (working + pending) | interrupt the turn and hold the queued messages in the stop dock (no automatic re-send; empty-draft ⏎ sends, ↑ selects one to edit, see §2.4) |
 | `/btw …` while working | Enter runs it directly (side question never interrupts the main turn) |
 
 While a turn is running, the `/` overlay groups commands by their impact on the current conversation: the harmless ones stay on top in their normal style, while commands that are gated, interrupt or replace the conversation, or steer into it sink to the bottom in the theme's grey (`subtle`), with no extra header row. The grey region never blocks use — the gate still gates and the steer still steers. Only two kinds of input steer into the running turn: text that is not a command, and a **direct skill gesture** (`/skill-name …`), which the overlay groups as steering as well.
@@ -406,8 +406,8 @@ The command menu = built-in commands (aliases included) + DSH registry commands 
 | `/migrate` | `[agent] [--dry-run]` | import conversation history from other coding agents (claude-code/codex/omp/zcode/grok-build); runs in a child process — see [Session migration](migrate.en.md) |
 | `/init` | none | create `AGENTS.md` in the working directory (created / exists / failed) |
 | `/agents` | none | subagent list for this session |
-| `/team` | `status` (default) \| `on` \| `off [force]` | Agent Teams: `/team` (or `/team status`) reports the session's saved selection, the service and this session's subagents; `/team on` / `/team off` save the Team selection for this root session and its whole subagent tree (it survives restarts). Switching off neither stops subagents nor deletes tasks; while subagents are still running, `off` asks first — confirm with `/team off force`. On an older host (`0.2.2-rc.1` and earlier) the switch stays `/plugin enable\|disable @deepseek-ai/dsh-experimental-agent-team-profile`, and `/team` only reports plus points there |
-| `/jobs` | none | background-task panel: status/runtime/exit-code tracking, `↑/↓` select, `k` stop; while open, `Esc` **closes only the panel** and won't interrupt the turn (close the panel first, then `Ctrl+C`) |
+| `/team` | `status` (default) \| `on` \| `off [force]` | Agent Teams: `/team` (or `/team status`) reports the session's saved selection, the service and this session's subagents; `/team on` / `/team off` save the Team selection for this root session and its whole subagent tree (it survives restarts). Switching off neither stops subagents nor deletes tasks; while subagents are still running, `off` asks first — confirm with `/team off force`. On DSH 0.4+ hosts exposing the `agent-team` settings namespace, `/team on` / `/team off` also saves `agent-team.defaultEnabled` and the report notes that new sessions will inherit this state; a failed save only warns and leaves the current session's switch in effect. On an older host (`0.2.2-rc.1` and earlier) the switch stays `/plugin enable\|disable @deepseek-ai/dsh-experimental-agent-team-profile`, and `/team` only reports plus points there |
+| `/jobs` | none | background-task panel: status/runtime/exit-code tracking, `↑/↓` select, `k` stop; while open, `Esc` **closes only the panel** and won't interrupt the turn (close the panel first, then `Ctrl+C`); job cards, panel titles, the status-line hover summary and completion notifications prefer the job's human-readable `description` with the raw command in the expanded detail or secondary line (blank or missing falls back to the label), and foreground `attached` jobs stay out of the roster and transcript cards until promoted |
 | `/settings` | none | open the plugin settings editor (namespace read/edit) |
 | `/setup` | none | re-run the first-run guide (accounts & models / language+theme / model+workspace / shortcuts) — same screen as the very first launch |
 | `/help` | none | shortcut + command help menu (`?` entry) |
@@ -487,6 +487,14 @@ different backend, refuses with a clear error and exit code 1 — no silent cold
 session (safe mode's "retry normal startup" degrades to a warning plus a cold start, see the
 [README](../README.md)).
 
+Permanent deletion on DSH 0.4+ goes through the host's `workspaceRegistry.deleteSession`: it
+cascades subagent/side sessions, asks `workspace/session-stop` to stop and release live handles
+this process holds for the targets, and after success (and whenever the host announces
+`workspace/session-deleted`) clears local listing cache, MRU, agent-view ledger and resume
+target for every deleted session; occupancy/origin/release-timeout/unsupported/storage failures
+surface an explicit notice without deleting local state. Older hosts (≤0.3.0) keep the local
+`deleteSessionLog` fallback.
+
 ### 4.2 Time-travel rewind (double-press Esc)
 
 **Double-press `Esc` on empty input** (or `/rewind`) opens the rewind selector:
@@ -505,7 +513,7 @@ Keys are in §2.1:
 - `Ctrl+Enter` = **interrupt** (interrupt and send)
 - `Alt+Up` bring the last unhandled message back
 - `↑` recalling a message that is still queued also withdraws that queued entry (same as `Alt+Up`, so the same text is not sent twice); once the running turn claimed it, only a notice appears
-- `Esc` (with pending) interrupt and re-send
+- `Esc` (with pending) interrupt and hold the queue in the stop dock (no automatic re-send; empty-draft ⏎ sends, ↑ selects one to edit)
 - `/btw …` side question never interrupts the main turn
 
 ### 4.4 Side question /btw

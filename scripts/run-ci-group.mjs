@@ -687,6 +687,11 @@ const GROUPS = {
 // 同 cwd 合并与代表写归属、会话严格单次出现、HomeWorkspaceRow `+N`/告警、目录编辑
 // 弹层（添加/移除/设主目录/保存失败保留编辑/60 列窄屏）与 `/context` 上下文块。
     ["verify-workspace-environments", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-environments.tsx']],
+// 永久会话删除与宿主生命周期（PR 5 / #2314）：真实 0.4.0 WorkspaceRegistry +
+// 真实 JSONL 持久化上的 deleteSession 级联与本地清理、workspace/session-deleted
+// 事件清理、同进程停放句柄删除、删除拒绝错误提示、workspace/session-stop 新旧载荷
+// 释放本进程前后台句柄、旧宿主 deleteSessionLog 回退与跨进程占用边界。
+    ["verify-workspace-session-delete", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-session-delete.ts']],
 // tuiWorkspaces 服务可选化回归（issue #183）：代码层 inject 不含
 // tuiWorkspaces、消费处带本地兜底、patch 保留服务行与行级顺序保证。
     ["verify-workspaces-degrade", ['node', 'scripts/verify-workspaces-degrade.mjs']],
@@ -974,6 +979,12 @@ const GROUPS = {
 // channel 层分别用 DSH 会话夹具和 Claude 形会话夹具覆盖撤回、取消回执（确认/失败/
 // 未知）与回执在途时的门控。UI 键位在 verify-queue.mjs。
     ["verify-docked-queue", ['node', 'scripts/verify-docked-queue.mjs']],
+// Agent.wake() 与停机 dock（PR 5 / #2314）：真实 0.4.0 AgentLoop 下验证
+// 外部 keepInbox 取消保持停放、普通用户取消有排队时经上游锁存有序续跑、
+// preStep/LLM 错误负例与停机 dock（真实 PromptInput+Channel 的 Esc 停机
+// 停靠不自动重放且空输入 ⏎ 交付恰好一次），以及旧宿主无 wake() 时形状探测
+// 保持惰性。
+    ["verify-agent-wake", ['node', '--import', 'tsx/esm', 'scripts/verify-agent-wake.ts']],
 // 回合运行中的命令影响度真源表（issue #1072）：门禁提示与 `/` 浮窗灰区分区
 // 读同一张表——表里的命令名必须是真命令、提示 key 必须在字典里、会打断
 // 对话的名单与门禁名单不相交，且 src/ 里不得再有 `t('<门禁 key>')` 字面量

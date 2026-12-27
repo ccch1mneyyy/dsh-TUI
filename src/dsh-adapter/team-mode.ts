@@ -125,6 +125,26 @@ interface TeamSwitchService {
   isEnabled(agent: unknown): boolean
 }
 
+/** Host settings namespace holding the new-root default (`dsh-agent-team`). */
+const TEAM_SETTINGS_NAMESPACE = 'agent-team'
+
+/** The subset of the host `settings` service this module needs (`0.4.0+`). */
+interface TeamDefaultSettings {
+  describe(): readonly { readonly ns: string; readonly revision?: unknown }[]
+  mutate(
+    ns: string,
+    ops: readonly { readonly op: 'set'; readonly path: readonly string[]; readonly value: unknown }[],
+    expectedRevision?: number,
+  ): Promise<unknown>
+}
+
+/** A stale-revision refusal from the host settings service. */
+function isSettingsConflict(error: unknown): boolean {
+  return typeof error === 'object' && error !== null
+    && ((error as { code?: unknown }).code === 'SETTINGS_CONFLICT'
+      || (error as { name?: unknown }).name === 'SettingsConflictError')
+}
+
 /**
  * The per-session switch, when this service has one. Bundle hosts expose task
  * methods only; their switch stays the bundle lifecycle.
@@ -155,6 +175,63 @@ function rootAgentOf(ctx: Context, agent: unknown): unknown {
   } catch {
     return undefined
   }
+}
+
+/**
+ * The host settings service only when it exposes the `agent-team` namespace.
+ * Old hosts keep a register-only settings service (or none); their `/team`
+ * switch keeps the original report without a default-sync tail.
+ * @param ctx - Host context of the composition root.
+ */
+function teamDefaultSettingsOf(ctx: Context): TeamDefaultSettings | undefined {
+  const settings = ctx.get('settings', false) as Partial<TeamDefaultSettings> | undefined
+  if (settings === undefined || typeof settings.describe !== 'function' || typeof settings.mutate !== 'function') return undefined
+  try {
+    if (!settings.describe().some(row => row !== null && typeof row === 'object' && row.ns === TEAM_SETTINGS_NAMESPACE)) return undefined
+  } catch {
+    return undefined
+  }
+  return settings as TeamDefaultSettings
+}
+
+/** The `agent-team` namespace's current settings revision, when readable. */
+function teamSettingsRevision(settings: TeamDefaultSettings): number | undefined {
+  const row = settings.describe().find(candidate => candidate.ns === TEAM_SETTINGS_NAMESPACE)
+  return row !== undefined && typeof row.revision === 'number' ? row.revision : undefined
+}
+
+/**
+ * Mirror the per-session switch into `agent-team.defaultEnabled` so new root
+ * sessions inherit it, like the official Web settings pane. A stale-revision
+ * conflict is retried once with the freshly read revision; every failure is
+ * contained (warned + reported) so the current session's switch stays in
+ * effect.
+ */
+async function syncTeamDefaultEnabled(
+  ctx: Context,
+  enabled: boolean,
+): Promise<{ readonly outcome: 'saved' | 'failed' | 'unavailable'; readonly reason?: string }> {
+  const settings = teamDefaultSettingsOf(ctx)
+  if (settings === undefined) return { outcome: 'unavailable' }
+  const ops = [{ op: 'set' as const, path: ['defaultEnabled'], value: enabled }]
+  let failure: unknown
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const revision = teamSettingsRevision(settings)
+      await settings.mutate(TEAM_SETTINGS_NAMESPACE, ops, revision)
+      return { outcome: 'saved' }
+    } catch (error) {
+      failure = error
+      if (attempt === 0 && isSettingsConflict(error)) continue
+      break
+    }
+  }
+  const reason = failure instanceof Error ? failure.message : String(failure)
+  // The optional settings service may be absent or partially mounted on old
+  // hosts; a warning must never turn a saved session switch into a failure.
+  const logger = (ctx as { logger?: { warn?: (message: string) => void } }).logger
+  logger?.warn?.(`dsh-tui: agent-team.defaultEnabled could not be saved: ${reason}`)
+  return { outcome: 'failed', reason }
 }
 
 /** `/team off force`: confirms switching off while subagents are still running. */
@@ -188,7 +265,7 @@ export function createTeamCommandEntry(
     if (service !== undefined) {
       const bound = resolveBoundRoot(ctx, options.rootAgent)
       if (parsed.kind === 'status') return teamSwitchStatusLines(service, bound, sink)
-      return teamSwitchActionLines(service, bound, sink, args)
+      return teamSwitchActionLines(ctx, service, bound, sink, args)
     }
     // The mounted service is the only state `/team` reports on.
     if (parsed.kind === 'status' && teamServiceActive(ctx)) {
@@ -232,7 +309,7 @@ function teamSwitchStatusLines(service: TeamSwitchService, rootAgent: unknown, s
 }
 
 /** `/team on|off` on a selection host: write the saved selection and report it. */
-async function teamSwitchActionLines(service: TeamSwitchService, rootAgent: unknown, sink: TeamCommandSink, args: string): Promise<readonly string[]> {
+async function teamSwitchActionLines(ctx: Context, service: TeamSwitchService, rootAgent: unknown, sink: TeamCommandSink, args: string): Promise<readonly string[]> {
   if (rootAgent === undefined) return [t('team-cmd-switch-unavailable')]
   // The subcommand token decides the direction. Scanning the whole argument
   // string would let a stray later token flip it (`/team off on` must stay off).
@@ -250,11 +327,16 @@ async function teamSwitchActionLines(service: TeamSwitchService, rootAgent: unkn
   } catch (error) {
     return [t('team-cmd-switch-failed', { reason: cell(error instanceof Error ? error.message : String(error)) })]
   }
+  const defaultSync = await syncTeamDefaultEnabled(ctx, enable)
   const lines: string[] = [
     t('team-cmd-mode', { state: t(enable ? 'team-cmd-on' : 'team-cmd-off') }),
     ...memberCountLines(sink),
   ]
   if (!enable) lines.push(t('team-cmd-use-switch'))
+  if (defaultSync.outcome === 'saved') lines.push(t('team-cmd-default-saved'))
+  else if (defaultSync.outcome === 'failed') {
+    lines.push(t('team-cmd-default-save-failed', { reason: cell(defaultSync.reason ?? '') }))
+  }
   return lines
 }
 

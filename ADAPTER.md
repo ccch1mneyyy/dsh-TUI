@@ -523,6 +523,104 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   标注、旧宿主与非 DSH 降级、代表写归属、会话唯一性与 `History only` 分桶口径、弹层
   交互与审批互斥/跨工作区 key/批量输入、symlink 与并发竞态、启动目录解析与同步失败仍归属、
   60×20/60×24 布局，以及真实 channel/extensions 的 pre-step loaded-context 多代理过滤。
+- **团队默认开关持久化（#2314）**：0.4.0 的 `dsh-agent-team` 把 `defaultEnabled` 改为
+  volatile Config（`dsh-base` 行 id `agent-team`），新根会话在 `agent/created`（`source:
+  'startup'`）时继承。`team-mode.ts` 在 `agentTeams.setEnabled` 成功后按形状探测
+  `ctx.get('settings')`（有 `describe`/`mutate` 且 descriptor 列出 `agent-team`），读取
+  当前 revision 并调用 `mutate('agent-team', [{ op: 'set', path: ['defaultEnabled'], value:
+  enabled }], revision)`；真实 `SettingsConflictError`（`code: SETTINGS_CONFLICT` /
+  `name: SettingsConflictError`）重读 revision 重试一次，第二次冲突或其他失败只
+  `logger.warn` 并在报告追加本地化失败提示（含原因），不撤销当前会话切换；成功报告追加
+  「新会话将沿用此状态。」。旧宿主无 `agent-team` 命名空间或 `settings` 为 register-only
+  时保持原文案、不写入。官方 `ui-agent-team` 用
+  `configForms.get('agent-team').set('defaultEnabled', enabled)`（失败只警告并给
+  `mode.defaultFailed` 提示），TUI 的一次冲突重试是计划明确要求。
+  `verify-team-mode.ts` 用真实 `SettingsConflictError` 覆盖写入、冲突重试、失败降级与旧
+  宿主兼容，并挂载真实 0.4.0 `SettingsForms` + Loader entry（按上游 `TeamService.Config`
+  的 volatile 形状）验证 `/team on|off` 经真实 `describe()`/`mutate()`/revision/Loader
+  更新落盘 `agent-team.defaultEnabled` 以及 stale revision 抛出真实冲突错误；真实 0.4.0
+  `TeamService.Config` 探针确认 `defaultEnabled` 为 `volatile: true`、默认 `false`。
+- **后台任务 `description` / `attached`（#2314）**：0.4.0 的 `JobSpec`/`JobView` 新增
+  `description?: string`（registry 对 trim 后空串归一为 `undefined`）与 `attached?: true`；
+  `tool-bash`/`tool-pwsh` 把模型提供的 `description` 传入 `jobs.start`，前台命令以
+  `attached: true` 注册；`JobRegistry.list()` 在 `detach()` 前仍包含它（Web job-controller
+  与 `job_list` 自行过滤），`detach()` 清掉 `attached` 并广播 `detached`。TUI 结构镜像
+  `BackgroundJobSnapshot` 增加两字段（直接消费真实 `ctx.jobs` 的 `JobView`，不新增依赖），
+  `BackgroundJobStore.replace()` 保留并在变更对比中比较两者；消失的 `attached` 任务从
+  store 移除而非冻结为 killed，`runningCount()` 不计 `attached`。`job-projection.ts` 把
+  `attached === true` 的任务挡在 `backgroundJobs` 与转录卡之外，等 `detached` 后的名册
+  重读再出现（store 仍跟踪以便观察转换）；`activity.ts` 与 `JobRow`/`MessageList` 签名
+  同步透传 `description`/`command`。`JobCard`/`JobsPanel` 的 `jobDisplayTitle`/
+  `jobHasDescription`/`jobCommandText`：标题优先 `description.trim()`，原始命令
+  （`command ?? label`）只在有 description 时退居展开详情/次行；空白或缺失 description
+  完全回退既有 label 行为（不显示 command）。`jobDisplayTitle` 位于后端中立的
+  `src/channel/job-format.ts`，`JobCard`/`JobsPanel`、状态栏 jobs 悬停摘要以及
+  `jobs-toast-*` 完成/终止通知（`job-projection.ts` 与 `activity.ts`）统一使用它；
+  `BackgroundJobStore.replace()` 对仍为 `attached === true` 的前台任务直接收敛
+  （completed/killed）不再触发 `onSettled`/toast，刚 detach 后收敛则照常通知。
+  `verify-jobs-panel.tsx` 覆盖 store 字段/变更对比/消失处理/runningCount、attached 直接
+  收敛不 toast 与 detach 后通知、channel 投影与 attached→detached 刷新、kernel `settled`
+  事件、JobCard/JobsPanel 渲染优先与空白回退；真实 0.4.0 `dsh-jobs-local` 探针确认 trim、
+  list 含 attached、detach 清除与事件载荷。
+- **永久删除与 `workspace/session-stop`（#2314）**：0.4.0 的
+  `workspaceRegistry.deleteSession(sessionId)` 返回 root-first 级联 `SessionId[]`（含
+  subagent/side 后代，保留 rewind 子会话），错误类为 `WorkspaceUnknownSessionError` /
+  `WorkspaceSessionDeleteOriginError` / `WorkspaceSessionDeleteUnsupportedError` /
+  `WorkspaceSessionReleaseTimeoutError` / `WorkspaceSessionDeleteFailedError` /
+  `SessionAlreadyOwnedError`。删除前 `ctx.parallel('workspace/session-stop', { sessionIds })`
+  等待监听方最多 `deleteReleaseTimeoutMs`（默认 3000ms）；archive 的 `stopActivity` 也派发
+  同一事件（不等待）。`channel/session-stop.ts` 兼容 `{ sessionIds }` 与旧
+  `{ sessionId }`：仅匹配本进程当前前台绑定与 `backgroundHandles` 账本中的目标，先以
+  `cancel({ kind: 'user' })`（不带 keepInbox，丢弃队列）停止运行中 Agent，再按 handle
+  幂等 dispose，只有 dispose 成功才从跨进程 `sessionMounts` 账本释放该会话 claim；未持有
+  handle 的 roster 目标只取消转回；无关会话与其他进程 claim 不被误伤，dispose 失败保留
+  claim、warning 并把未关闭的后台句柄放回 `backgroundHandles` 以便重试或退出清理（成功关闭
+  后保持删除）；全部错误被包含以免 `parallel` 拒绝。前台句柄被 dispose 后 Channel 走
+  既有 `agent/disposed` 生命周期进入 disposed。`session-metadata.ts` 的 `deleteSession`
+  先按跨进程占用账本以 pid 拒绝其他 TUI 占用（保留本地状态），0.4+ 调
+  `workspaceRegistry.deleteSession`，成功后清理全部级联 id 的本地列表缓存/列表快照、MRU、
+  agent-view 账本与 resume 目标；新增 `workspace/session-deleted` 监听以清理外部入口或部分
+  失败已移除子集的本地痕迹（与自身成功清理按 id 去重）；已知错误名映射为本地化提示，
+  失败不动本地状态；异步删除完成后按 `deps.owner.current()` 门控 Channel 回调与失败通知
+  （owner 已卸载时不向已销毁 Channel `notify`/调 `forgetAgentView`，但磁盘账本
+  `forgetAgentViewSession`、MRU 与 listing snapshot 等本地清理继续执行），
+  `workspace/session-deleted` 回调入口同样先检查 owner；≤0.3.0 或无
+  `deleteSession` 回退 `deleteSessionLog`。
+  `verify-workspace-session-delete.ts` 在真实 0.4.0 `WorkspaceRegistry` + JSONL 上覆盖级联
+  清理、事件清理、同进程停放句柄删除、来源/占用/超时/未知/不支持拒绝提示、
+  `{sessionIds}`/`{sessionId}` 前后台句柄释放、真实 Channel 前景绑定、旧宿主回退与跨进程
+  账本边界。
+- **`Agent.wake()` 与 `dsh-session-stats` 核对（#2314）**：0.4.0 的 `Agent.wake()` 消费已在
+  inbox 中的输入（不插入新消息）；`cancel({ kind: 'user' }, { keepInbox: true })` 只中止当前
+  回合并把队列留在 inbox，回合收敛转 idle 后不会自动续跑（`wakeRequested` 默认 false），
+  官方 Web 用队列“继续”动作显式调用 `wake()`。TUI 的 `channel.cancel()`（Ctrl+C/普通中断）
+  保留队列：`backend/session.ts` 不在 `agent/status: 'idle'` 上唤醒（否则 `preStep` 失败会
+  死循环、准备阶段取消会重跑提示词、LLM 报错会续发排队项，并因同步重入打乱下游状态事件
+  顺序），只在 `dsh.cancel('user')` 且未 disposed、`agent.status === 'running'`（上游
+  `idle` 与 `maintenance` 压缩态均返回 `idle`）且本会话确有排队消息（`pending` 非空）时，
+  形状探测 `typeof agent.wake === 'function'` 后同步调用 `wake()`，利用上游
+  `wakeRequested` 锁存在当前回合收敛后有序续跑（`running → idle → running → idle`）；
+  idle/maintenance 停放态（含 LLM 错误、外部 keepInbox 暂停）调用 cancel 不唤醒；
+  无排队消息时保持 idle 停放（准备阶段取消不重跑被取消提示词；Esc 停机 dock 先经
+  `pendingRetraction.interrupt` 撤回自身 id 再 keepInbox 取消，inbox 为空所以不唤醒，停靠
+  消息只在空输入 ⏎/点击时发送一次）。外部 `keepInbox` 取消（插件钩子、混合 profile 的 Web
+  停止、`wakeup: false` 的 `inject()`）按上游设计保持 idle 停放直到显式唤醒，TUI 不越权
+  自动重放。旧宿主无 `wake()` 保持惰性。`verify-agent-wake.ts` 在真实 0.4.0 AgentLoop 上
+  覆盖：真实 `wake()` 存在、外部 keepInbox 取消停放与显式 `wake()` 恢复、普通用户取消保留
+  队列恰好续跑一次且下游 `agent/status` 顺序为 `running, idle, running, idle`、`preStep`
+  抛错只执行一次不死循环、`preStep` 挂起时无排队消息取消不重跑被取消提示词、LLM 报错后
+  排队 Q2 不自动续发且空闲 `dsh.cancel('user')`/`channel.cancel()` 不唤醒停放队列、
+  channel 级 dock 撤回、真实 PromptInput+Channel 的 Esc 停靠/不自动重放/空输入 ⏎ 恰好交付
+  一次、假旧宿主无 `wake()` 不抛错与 disposed 不唤醒。
+  `dsh-session-stats` 属 web-app bundle，不在 `dsh-base`（TUI-only profile 不挂载），其
+  `sessionStats` 投影是整会话口径（`turns`/`steps` 由 `step/end` 计数、`decodeTokens`/
+  `decodeMs` 与 `ttftMs`/`llmMs`/`toolMs` 汇总整段日志供 Web 对话框）；TUI 当前
+  `StatusMetrics.ts`/`channel/projection.ts` 按轮统计 TPS（首 token→assistant/message，
+  未报 usage 时用估算并在真实 usage 到达时替换），无轮数/步数/TTFT/工具耗时展示，首步前不
+  显示速度。真实 0.4.0 `sessionStats` 探针同一事件集得到整会话 2 turns / 3 steps / 450 tps，
+  TUI 按轮折叠为 turn1 500 tps、turn2 375 tps。本轮不做 UI 口径改造（且 TUI profile 无该
+  投影，展示轮数/步数需另挂插件与产品设计），记为独立跟进项：如需与 Web 对齐，需决定在
+  TUI profile/宿主可选挂载 `sessionStats`，或在 TUI 折叠整会话统计并设计状态栏展示。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
   压缩阈值、PTC `scoped-repl` 等宿主能力由后续 PR 接入（`dsh-auxiliary-model` 已由
   PR 3 接入，见上）；

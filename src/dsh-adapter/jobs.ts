@@ -14,6 +14,12 @@ export interface BackgroundJobSnapshot {
   kind: string
   /** One-line label — the command or delegation description. */
   label: string
+  /** Human-readable summary shown as the UI heading when present; blank or
+   *  missing falls back to `label` (matches `JobView.description`). */
+  description?: string
+  /** True while a foreground caller still awaits this job before promoting it
+   *  via `detach()`; attached jobs stay out of the visible roster until then. */
+  attached?: boolean
   status: BackgroundJobStatus
   /** Kind-specific status detail, usually terminal ('exit code: 0'). */
   detail?: string
@@ -181,6 +187,8 @@ export class BackgroundJobStore {
           id: snap.id,
           kind: snap.kind,
           label: snap.label,
+          ...(snap.description === undefined ? {} : { description: snap.description }),
+          ...(snap.attached === true ? { attached: true } : {}),
           ...(command === undefined ? {} : { command }),
           status: snap.status,
           ...(snap.detail === undefined ? {} : { detail: snap.detail }),
@@ -205,6 +213,8 @@ export class BackgroundJobStore {
         prev.status === snap.status &&
         prev.detail === snap.detail &&
         prev.label === snap.label &&
+        prev.description === snap.description &&
+        (prev.attached === true) === (snap.attached === true) &&
         prev.progress === snap.progress &&
         prev.finishedAt === snap.finishedAt
       ) continue
@@ -214,6 +224,10 @@ export class BackgroundJobStore {
       const prevStatus = prev.status
       prev.status = snap.status
       prev.label = snap.label
+      if (snap.description === undefined) delete prev.description
+      else prev.description = snap.description
+      if (snap.attached === true) prev.attached = true
+      else delete prev.attached
       if (snap.detail === undefined) delete prev.detail
       else prev.detail = snap.detail
       if (snap.progress === undefined) delete prev.progress
@@ -243,10 +257,21 @@ export class BackgroundJobStore {
         this.seedKernelRead(snap.id, snap.output.earliest)
       }
       changed = true
-      if (wasLive && isTerminal(snap.status)) this.events.onSettled?.(prev)
+      // A foreground job still attached to its waiting caller never joined
+      // the visible background roster, so its settlement is not a toast.
+      if (wasLive && isTerminal(snap.status) && prev.attached !== true) this.events.onSettled?.(prev)
     }
     for (const job of this.jobs.values()) {
       if (seen.has(job.id) || isTerminal(job.status)) continue
+      // A foreground attached job that vanished was collected/removed by its
+      // caller; it never joined the visible background roster, so freeze no
+      // phantom history for it.
+      if (job.attached === true) {
+        this.jobs.delete(job.id)
+        this.kernelReads.delete(job.id)
+        changed = true
+        continue
+      }
       job.status = 'killed'
       job.finishedAt = Date.now()
       recordTimeline(job, { kind: 'settled', at: job.finishedAt })
@@ -419,7 +444,7 @@ export class BackgroundJobStore {
   runningCount(): number {
     let count = 0
     for (const job of this.jobs.values()) {
-      if (!isTerminal(job.status)) count += 1
+      if (job.attached !== true && !isTerminal(job.status)) count += 1
     }
     return count
   }
