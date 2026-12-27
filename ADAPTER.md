@@ -582,8 +582,9 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   agent-view 账本与 resume 目标；新增 `workspace/session-deleted` 监听以清理外部入口或部分
   失败已移除子集的本地痕迹（与自身成功清理按 id 去重）；已知错误名映射为本地化提示，
   失败不动本地状态；异步删除完成后按 `deps.owner.current()` 门控 Channel 回调与失败通知
-  （owner 已卸载时不向已销毁 Channel `notify`/调 `forgetAgentView`，磁盘/MRU 等本地清理
-  继续执行），`workspace/session-deleted` 回调入口同样先检查 owner；≤0.3.0 或无
+  （owner 已卸载时不向已销毁 Channel `notify`/调 `forgetAgentView`，但磁盘账本
+  `forgetAgentViewSession`、MRU 与 listing snapshot 等本地清理继续执行），
+  `workspace/session-deleted` 回调入口同样先检查 owner；≤0.3.0 或无
   `deleteSession` 回退 `deleteSessionLog`。
   `verify-workspace-session-delete.ts` 在真实 0.4.0 `WorkspaceRegistry` + JSONL 上覆盖级联
   清理、事件清理、同进程停放句柄删除、来源/占用/超时/未知/不支持拒绝提示、
@@ -595,9 +596,11 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   官方 Web 用队列“继续”动作显式调用 `wake()`。TUI 的 `channel.cancel()`（Ctrl+C/普通中断）
   保留队列：`backend/session.ts` 不在 `agent/status: 'idle'` 上唤醒（否则 `preStep` 失败会
   死循环、准备阶段取消会重跑提示词、LLM 报错会续发排队项，并因同步重入打乱下游状态事件
-  顺序），只在 `dsh.cancel('user')` 且本会话确有排队消息（`pending` 非空）时，形状探测
-  `typeof agent.wake === 'function'` 后同步调用 `wake()`，利用上游
+  顺序），只在 `dsh.cancel('user')` 且未 disposed、`agent.status === 'running'`（上游
+  `idle` 与 `maintenance` 压缩态均返回 `idle`）且本会话确有排队消息（`pending` 非空）时，
+  形状探测 `typeof agent.wake === 'function'` 后同步调用 `wake()`，利用上游
   `wakeRequested` 锁存在当前回合收敛后有序续跑（`running → idle → running → idle`）；
+  idle/maintenance 停放态（含 LLM 错误、外部 keepInbox 暂停）调用 cancel 不唤醒；
   无排队消息时保持 idle 停放（准备阶段取消不重跑被取消提示词；Esc 停机 dock 先经
   `pendingRetraction.interrupt` 撤回自身 id 再 keepInbox 取消，inbox 为空所以不唤醒，停靠
   消息只在空输入 ⏎/点击时发送一次）。外部 `keepInbox` 取消（插件钩子、混合 profile 的 Web
@@ -606,8 +609,9 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   覆盖：真实 `wake()` 存在、外部 keepInbox 取消停放与显式 `wake()` 恢复、普通用户取消保留
   队列恰好续跑一次且下游 `agent/status` 顺序为 `running, idle, running, idle`、`preStep`
   抛错只执行一次不死循环、`preStep` 挂起时无排队消息取消不重跑被取消提示词、LLM 报错后
-  排队 Q2 不自动续发、channel 级 dock 撤回、真实 PromptInput+Channel 的 Esc 停靠/不自动
-  重放/空输入 ⏎ 恰好交付一次、假旧宿主无 `wake()` 不抛错。
+  排队 Q2 不自动续发且空闲 `dsh.cancel('user')`/`channel.cancel()` 不唤醒停放队列、
+  channel 级 dock 撤回、真实 PromptInput+Channel 的 Esc 停靠/不自动重放/空输入 ⏎ 恰好交付
+  一次、假旧宿主无 `wake()` 不抛错与 disposed 不唤醒。
   `dsh-session-stats` 属 web-app bundle，不在 `dsh-base`（TUI-only profile 不挂载），其
   `sessionStats` 投影是整会话口径（`turns`/`steps` 由 `step/end` 计数、`decodeTokens`/
   `decodeMs` 与 `ttftMs`/`llmMs`/`toolMs` 汇总整段日志供 Web 对话框）；TUI 当前
