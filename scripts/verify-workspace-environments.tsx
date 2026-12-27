@@ -29,12 +29,13 @@
  */
 import './lib/fake-home.mjs'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import React from 'react'
+import type { PermissionPanelDecision, PermissionPanelOutcome, PermissionPanelSnapshot } from '../src/channel/permissions.js'
 
 process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_THEME = 'dark'
@@ -42,7 +43,9 @@ process.env.DSH_TUI_LANG = 'en'
 
 const CAPTURE = process.argv.includes('--capture')
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const sandbox = mkdtempSync(join(tmpdir(), 'dsh-workspace-environments-'))
+// Canonicalize the temp root once so realpath-normalizing registries (macOS
+// /var -> /private/var) compare equal to fixture paths on every platform.
+const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-workspace-environments-')))
 const fakeHome = process.env.HOME ?? sandbox
 const alphaDir = join(sandbox, 'alpha')
 const betaDir = join(sandbox, 'beta')
@@ -71,11 +74,11 @@ const [
     listRegistryWorkspaces,
     setRegistryWorkspaceDirectories,
   },
-  { syncWorkspaceEnvironmentForLaunch, parseWorkspaceExtraDirectories, validateWorkspaceExtraDirectories, attachSessionToWorkspace },
+  { syncWorkspaceEnvironmentForLaunch, parseWorkspaceExtraDirectories, validateWorkspaceExtraDirectories, attachSessionToWorkspace, attachLaunchWorkspaceSession },
   { mergeWorkspaceEntries, groupWorkspaceSessions, menuActionsFor, MENU_LABEL_KEYS },
   { workspaceEntryForCwd, showWorkspaceDirectories, addWorkspaceDirectory, removeWorkspaceDirectory },
   { visibleWorkspaceSessions },
-  { settled, viewportLines },
+  { settled, viewportLines, findText },
 ] = await Promise.all([
   import('@xterm/headless'),
   import('../src/ui.js'),
@@ -249,6 +252,99 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
       && JSON.stringify(out?.argv) === JSON.stringify(['not-a-dir.txt']),
     JSON.stringify({ status: r.status, out, stderr: r.stderr }))
 
+  // R4: without path1, the first prompt token stops path scanning completely.
+  r = run(['explain', 'src/missing.ts'])
+  out = parsed(r)
+  check('R4: a no-path1 prompt containing a missing path-shaped word stays prompt text',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['explain', 'src/missing.ts']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['explain', 'docs'])
+  out = parsed(r)
+  check('R4: a no-path1 prompt whose later word names an existing directory is not hijacked',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['explain', 'docs']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['explain', 'docs', 'api'])
+  out = parsed(r)
+  check('R4: later existing directories after a prompt word stay prompt text',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['explain', 'docs', 'api']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', '--fullscreen', 'src/missing.ts'])
+  out = parsed(r)
+  check('R4: an unknown app flag stops extra-folder collection before a path-shaped prompt',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['--fullscreen', 'src/missing.ts']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', '--some-flag', './docs'])
+  out = parsed(r)
+  check('R4: a directory after an unknown app flag stays prompt text, not an extra folder',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['--some-flag', './docs']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  // Q1: phrases containing whitespace are prompt text unless they are an
+  // explicit absolute/~/./../ path or an existing directory.
+  r = run(['fix src/index.ts'])
+  out = parsed(r)
+  check('Q1: a single phrase with a slash and whitespace starts the prompt',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['fix src/index.ts']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['check CI/CD'])
+  out = parsed(r)
+  check('Q1: a phrase with a slash and whitespace is not rejected as a missing explicit path',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['check CI/CD']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', 'check CI/CD'])
+  out = parsed(r)
+  check('Q1: a phrase with a slash and whitespace after path1 stays prompt text',
+    r.status === 0 && out?.target === './alpha' && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['check CI/CD']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['fix src/index.ts', './api'])
+  out = parsed(r)
+  check('Q1: a path-shaped token after a whitespace prompt phrase also stays prompt text',
+    r.status === 0 && out?.target === null && out?.extra === null
+      && JSON.stringify(out?.argv) === JSON.stringify(['fix src/index.ts', './api']),
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  const spacedDir = join(sandbox, 'space dir')
+  mkdirSync(spacedDir, { recursive: true })
+  r = run(['space dir'])
+  out = parsed(r)
+  check('Q1: an existing directory containing whitespace still works as path1',
+    r.status === 0 && out?.target === 'space dir' && out?.extra === null && out?.argv.length === 0,
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  r = run(['./alpha', 'space dir'])
+  out = parsed(r)
+  check('Q1: an existing directory containing whitespace still works as an extra folder',
+    r.status === 0 && out?.target === './alpha' && out?.extra === JSON.stringify(['space dir']) && out?.argv.length === 0,
+    JSON.stringify({ status: r.status, out, stderr: r.stderr }))
+
+  for (const [label, args] of [
+    ['explicit whitespace relative path1', ['./missing folder']],
+    ['explicit whitespace absolute path1', [join(sandbox, 'missing folder')]],
+    ['explicit whitespace tilde path1', ['~/missing folder']],
+    ['explicit no-whitespace slash path1', ['src/missing.ts']],
+  ] as const) {
+    r = run([...args])
+    out = parsed(r)
+    check(`Q1: still rejects ${label}`, r.status === 2 && out === undefined
+      && r.stderr.includes('does not exist or is not a directory'),
+      JSON.stringify({ status: r.status, stdout: r.stdout, stderr: r.stderr }))
+  }
+
   r = run(['./alpha', './api', '--', '--help'])
   out = parsed(r)
   check('literal --help after -- is a prompt, not help', r.status === 0 && out?.extra === JSON.stringify(['./api']), JSON.stringify(out))
@@ -259,6 +355,8 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
       && r.stdout.includes('Usage: dsh-tui|dst [command] [options] [path1 [path2 ...]] [prompt]')
       && r.stdout.includes('Passing path2+ syncs the workspace\'s folders to exactly')
       && r.stdout.includes('A token is treated as a path')
+      && r.stdout.includes('without whitespace')
+      && r.stdout.includes('"fix src/index.ts"')
       && r.stdout.includes('everything after -- is literal prompt text'),
     r.stdout.slice(0, 600))
 
@@ -267,7 +365,9 @@ console.log('launcher: multi-directory argv, env handoff, explicit path errors')
     r.status === 0
       && r.stdout.includes('用法：dsh-tui|dst [命令] [选项] [路径1 [路径2 ...]] [提示词]')
       && r.stdout.includes('传入路径2 及以上时，会把该工作区的目录同步为恰好')
+      && r.stdout.includes('且不含空白')
       && r.stdout.includes('参数按显式')
+      && r.stdout.includes('"fix src/index.ts"')
       && r.stdout.includes('-- 之后的全部内容作为字面提示词'),
     r.stdout.slice(0, 600))
 
@@ -431,6 +531,101 @@ console.log('workspace adapter: real 0.4.0 WorkspaceRegistry environments')
         && JSON.stringify(environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path))
           === JSON.stringify([api, web, docs]),
       JSON.stringify({ owner: registry.resolveBySession(freshId)?.id, resources: environments.get(workspace!.defaultEnvironmentId)?.resources.map(resource => resource.path) }))
+
+    // R3: folder sync uses the resolved startup directory (not a stale shell
+    // cwd), and a failed setResources still leaves the session owned.
+    const shellDir = join(root, 'shell')
+    const launchDir = join(root, 'launch')
+    const launchExtra = join(root, 'launch-extra')
+    for (const dir of [shellDir, launchDir, launchExtra]) mkdirSync(dir)
+    const startupSession = SessionId('resolved-startup-session')
+    headers.set(String(startupSession), { id: String(startupSession), cwd: launchDir, createdAt: Date.now() })
+    const startupOutcome = await attachLaunchWorkspaceSession(ctx, {
+      sessionId: startupSession,
+      headerCwd: launchDir,
+      fallbackCwd: shellDir,
+      launchDirectory: launchDir,
+      launchExtras: [launchExtra],
+    })
+    const launched = await registry.resolveByPath(launchDir)
+    check('R3: launch sync targets the resolved startup directory, not the stale fallback cwd',
+      startupOutcome.synced === 'applied' && startupOutcome.attached === true
+        && launched !== undefined
+        && JSON.stringify(environments.get(launched.defaultEnvironmentId)?.resources.map(resource => resource.path))
+          === JSON.stringify([launchDir, launchExtra])
+        && (await registry.resolveByPath(shellDir)) === undefined
+        && registry.resolveBySession(startupSession)?.id === launched?.id,
+      JSON.stringify({
+        startupOutcome,
+        resources: launched === undefined ? null : environments.get(launched.defaultEnvironmentId)?.resources,
+        shell: await registry.resolveByPath(shellDir),
+      }))
+
+    // A `/new` session (no launch directory) never replays the one-shot extras.
+    const newSession = SessionId('new-without-launch-extras')
+    headers.set(String(newSession), { id: String(newSession), cwd: shellDir, createdAt: Date.now() })
+    const newOutcome = await attachLaunchWorkspaceSession(ctx, {
+      sessionId: newSession,
+      headerCwd: shellDir,
+      fallbackCwd: shellDir,
+      launchDirectory: null,
+      launchExtras: [launchExtra],
+    })
+    const newWorkspace = await registry.resolveByPath(shellDir)
+    check('R3: a /new session skips launch extras and attaches at its own directory',
+      newOutcome.synced === 'skipped' && newOutcome.attached === true
+        && newWorkspace !== undefined
+        && JSON.stringify(environments.get(newWorkspace.defaultEnvironmentId)?.resources.map(resource => resource.path))
+          === JSON.stringify([shellDir]),
+      JSON.stringify({ newOutcome, resources: newWorkspace === undefined ? null : environments.get(newWorkspace.defaultEnvironmentId)?.resources }))
+
+    const failedCtx = new Context()
+    const failedAttachments: string[] = []
+    const failedWorkspace = { async attachSession(id: string) { failedAttachments.push(String(id)) } }
+    failedCtx.provide('workspaceRegistry', {
+      resolveBySession: () => undefined,
+      resolveByPath: async () => undefined,
+      create: async () => failedWorkspace,
+      environments: {
+        mainDirectory: () => '/virtual-main',
+        setResources: async () => { throw new Error('permission denied') },
+      },
+    })
+    const failedOutcome = await attachLaunchWorkspaceSession(failedCtx, {
+      sessionId: SessionId('failed-sync-session'),
+      headerCwd: '/virtual-main',
+      fallbackCwd: '/virtual-shell',
+      launchDirectory: '/virtual-launch',
+      launchExtras: ['/virtual-extra'],
+    })
+    check('R3: a setResources failure is reported but does not skip workspace attachment',
+      failedOutcome.synced === 'failed' && failedOutcome.syncError?.includes('permission denied') === true
+        && failedOutcome.attached === true && failedOutcome.attachError === undefined
+        && JSON.stringify(failedAttachments) === JSON.stringify(['failed-sync-session']),
+      JSON.stringify({ failedOutcome, failedAttachments }))
+
+    // Same failure path against the real 0.4 registry: an invalid extra folder
+    // rejects setResources upstream, yet ownership still attaches.
+    const failedLaunchDir = join(root, 'failed-launch')
+    const missingExtra = join(root, 'missing-extra')
+    mkdirSync(failedLaunchDir)
+    const failedRealSession = SessionId('failed-real-sync-session')
+    headers.set(String(failedRealSession), { id: String(failedRealSession), cwd: failedLaunchDir, createdAt: Date.now() })
+    const failedRealOutcome = await attachLaunchWorkspaceSession(ctx, {
+      sessionId: failedRealSession,
+      headerCwd: failedLaunchDir,
+      fallbackCwd: shellDir,
+      launchDirectory: failedLaunchDir,
+      launchExtras: [missingExtra],
+    })
+    const failedRealWorkspace = await registry.resolveByPath(failedLaunchDir)
+    check('R3 real registry: upstream setResources rejection still leaves the session attached',
+      failedRealOutcome.synced === 'failed'
+        && failedRealOutcome.syncError?.includes('does not resolve to a directory') === true
+        && failedRealOutcome.attached === true && failedRealOutcome.attachError === undefined
+        && failedRealWorkspace !== undefined
+        && registry.resolveBySession(failedRealSession)?.id === failedRealWorkspace.id,
+      JSON.stringify({ failedRealOutcome, owner: registry.resolveBySession(failedRealSession)?.id }))
 
     // parse/validate helpers used by the plugin's env handoff.
     check('parseWorkspaceExtraDirectories accepts JSON string arrays and rejects malformed input',
@@ -668,15 +863,18 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
   const gone = join(editorRoot, 'gone')
   const nested = join(editorRoot, 'nested')
   for (const dir of [main, sub, nested]) mkdirSync(dir)
-  const mountEditor = async (config: {
+  interface EditorConfig {
     cols?: number
     rows?: number
     directories?: readonly string[]
     unavailableDirectories?: readonly string[]
     title?: string
     baseDirectory?: string
+    entryId?: string
+    isActive?: boolean
     onSave?: (directories: readonly string[]) => Promise<{ ok: true } | { ok: false; error: string }>
-  } = {}) => {
+  }
+  const mountEditor = async (config: EditorConfig = {}) => {
     const cols = config.cols ?? 100
     const rows = config.rows ?? 24
     const term = new XTerm({ cols, rows, scrollback: 0, allowProposedApi: true })
@@ -684,37 +882,44 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
     const input = new FakeStdin()
     const calls: { dirs: readonly string[] }[] = []
     let closed = 0
-    const app = await render(
+    const tree = (cfg: EditorConfig) => (
       <ThemeProvider theme="dark">
         <AlternateScreen>
           <WorkspaceDirsEditor
-            title={config.title ?? 'Alpha'}
-            directories={config.directories ?? [main, sub]}
-            unavailableDirectories={config.unavailableDirectories ?? [sub]}
-            baseDirectory={config.baseDirectory ?? main}
+            key={cfg.entryId ?? 'editor'}
+            title={cfg.title ?? 'Alpha'}
+            directories={cfg.directories ?? [main, sub]}
+            unavailableDirectories={cfg.unavailableDirectories ?? [sub]}
+            baseDirectory={cfg.baseDirectory ?? main}
+            isActive={cfg.isActive ?? true}
             onSave={async (directories) => {
               calls.push({ dirs: [...directories] })
-              return config.onSave === undefined ? { ok: true } : config.onSave(directories)
+              return cfg.onSave === undefined ? { ok: true } : cfg.onSave(directories)
             }}
             onClose={() => { closed += 1 }}
           />
         </AlternateScreen>
-      </ThemeProvider>,
-      {
-        stdin: input as never,
-        stdout: out as never,
-        stderr: new FakeStderr() as never,
-        exitOnCtrlC: false,
-        patchConsole: false,
-      },
+      </ThemeProvider>
     )
+    const app = await render(tree(config), {
+      stdin: input as never,
+      stdout: out as never,
+      stderr: new FakeStderr() as never,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    })
     const text = (): string => viewportLines(term).join('\n')
     const write = async (data: string): Promise<void> => {
       const before = out.frames.length
       input.write(data)
       await settled(() => out.frames.length > before, { timeoutMs: 1_500 })
     }
-    return { term, calls, text, write, closed: () => closed, close: () => { app.unmount() } }
+    const rerender = async (next: EditorConfig): Promise<void> => {
+      const before = out.frames.length
+      app.rerender(tree(next))
+      await settled(() => out.frames.length > before, { timeoutMs: 1_500 })
+    }
+    return { term, calls, text, write, rerender, closed: () => closed, close: () => { app.unmount() } }
   }
 
   {
@@ -902,6 +1107,127 @@ console.log('WorkspaceDirsEditor: tags, staged edits, save failure, narrow layou
       editor.close()
     }
   }
+
+  // R8: keys delivered inside one discreteUpdates batch read synchronous refs.
+  {
+    const editor = await mountEditor({ directories: [main, sub], unavailableDirectories: [] })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      await editor.write('\u001b[Bd')
+      check('R8: down-arrow + remove in one chunk removes the second folder instead of refusing',
+        await settled(() => !editor.text().includes(sub) && !editor.text().includes('Cannot remove the main folder'), { timeoutMs: 1_500 }),
+        editor.text())
+      await editor.write('\r')
+      check('R8: saving after the batched removal submits the updated list',
+        await settled(() => editor.calls.length === 1 && editor.closed() === 1, { timeoutMs: 1_500 })
+          && JSON.stringify(editor.calls[0]?.dirs) === JSON.stringify([main]),
+        JSON.stringify({ calls: editor.calls, text: editor.text() }))
+    } finally {
+      editor.close()
+    }
+  }
+
+  {
+    const editor = await mountEditor({ directories: [main, sub], unavailableDirectories: [] })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      await editor.write('a')
+      await settled(() => editor.text().includes('Folder path'), { timeoutMs: 1_500 })
+      await editor.write('foo\r')
+      const expected = join(main, 'foo')
+      check('R8: typed path and Return in one chunk commit the staged folder',
+        await settled(() => editor.text().includes('foo') && !editor.text().includes('Folder path'), { timeoutMs: 1_500 }),
+        editor.text())
+      await editor.write('\r')
+      check('R8: the committed batched folder saves with the list',
+        await settled(() => editor.calls.length === 1 && editor.closed() === 1, { timeoutMs: 1_500 })
+          && JSON.stringify(editor.calls[0]?.dirs) === JSON.stringify([main, sub, expected]),
+        JSON.stringify({ calls: editor.calls, text: editor.text() }))
+    } finally {
+      editor.close()
+    }
+  }
+
+  {
+    const editor = await mountEditor({ directories: [main], unavailableDirectories: [] })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      await editor.write('a')
+      await editor.write('a😀')
+      await editor.write('\u007f')
+      await editor.write('b\r')
+      await settled(() => !editor.text().includes('Folder path'), { timeoutMs: 1_500 })
+      await editor.write('\r')
+      check('R8: backspace removes a whole code point before the path is committed',
+        await settled(() => editor.calls.length === 1, { timeoutMs: 1_500 })
+          && JSON.stringify(editor.calls[0]?.dirs) === JSON.stringify([main, join(main, 'ab')]),
+        JSON.stringify({ calls: editor.calls }))
+    } finally {
+      editor.close()
+    }
+  }
+
+  {
+    let release: ((result: { ok: true } | { ok: false; error: string }) => void) | undefined
+    const pending = new Promise<{ ok: true } | { ok: false; error: string }>(resolve => { release = resolve })
+    const editor = await mountEditor({ directories: [main], unavailableDirectories: [], onSave: () => pending })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      await editor.write('\r\r')
+      check('R8: two Returns in one chunk save once while the first write is pending',
+        await settled(() => editor.calls.length === 1, { timeoutMs: 1_500 }) && editor.calls.length === 1,
+        JSON.stringify(editor.calls))
+      release?.({ ok: true })
+      check('R8: the pending batched save closes once',
+        await settled(() => editor.closed() === 1, { timeoutMs: 1_500 })
+          && editor.calls.length === 1 && editor.closed() === 1,
+        JSON.stringify({ calls: editor.calls.length, closed: editor.closed() }))
+    } finally {
+      editor.close()
+    }
+  }
+
+  {
+    const editor = await mountEditor({ cols: 60, rows: 20, directories: [main], unavailableDirectories: [] })
+    try {
+      await settled(() => editor.text().includes('Workspace folders'), { timeoutMs: 2_000 })
+      await editor.write('a')
+      await editor.write('/a-very-long-folder-name-that-needs-tail-truncation-in-the-add-row')
+      const lines = viewportLines(editor.term)
+      check('R8: typing a long folder path at 60 columns stays within the terminal width',
+        lines.every(line => stringWidth(line) <= 60),
+        lines.map(line => `${stringWidth(line)}:${line}`).join('\n'))
+    } finally {
+      editor.close()
+    }
+  }
+
+  // R2: changing the edited workspace remounts the editor by entry id, so
+  // workspace A's staged folders can never be saved into workspace B.
+  {
+    const wsB = join(editorRoot, 'ws-b')
+    const bMain = join(wsB, 'main')
+    const bExtra = join(wsB, 'extra')
+    for (const dir of [bMain, bExtra]) mkdirSync(dir, { recursive: true })
+    const editor = await mountEditor({
+      entryId: 'w-alpha', title: 'Alpha', directories: [main, sub], unavailableDirectories: [],
+    })
+    try {
+      await settled(() => editor.text().includes('Workspace folders · Alpha'), { timeoutMs: 2_000 })
+      await editor.write('a')
+      await editor.write('staged')
+      await editor.write('\r')
+      await editor.rerender({ entryId: 'w-beta', title: 'Beta', directories: [bMain, bExtra], unavailableDirectories: [] })
+      await settled(() => editor.text().includes('Workspace folders · Beta'), { timeoutMs: 1_500 })
+      await editor.write('\r')
+      check('R2: switching the entry id resets staged folders to the new workspace',
+        await settled(() => editor.calls.length === 1, { timeoutMs: 1_500 })
+          && JSON.stringify(editor.calls[0]?.dirs) === JSON.stringify([bMain, bExtra]),
+        JSON.stringify({ calls: editor.calls, text: editor.text() }))
+    } finally {
+      editor.close()
+    }
+  }
   rmSync(editorRoot, { recursive: true, force: true })
 }
 
@@ -960,8 +1286,10 @@ console.log('/context: session-environment:other-directories block is rendered')
 {
   setLang('en')
   let directoriesReady = false
+  let assembleCalls = 0
   const systemPrompt = {
     async assemble() {
+      assembleCalls += 1
       return {
         sections: [],
         contexts: [{
@@ -1009,21 +1337,42 @@ console.log('/context: session-environment:other-directories block is rendered')
       await settled(() => raw.loadedContext !== undefined
         && !raw.loadedContext.contexts.some(entry => entry.name === 'session-environment:other-directories'), { timeoutMs: 4_000 }),
       JSON.stringify(raw.loadedContext))
+    const beforeCalls = assembleCalls
     directoriesReady = true
-    const preStep = listeners.get('agent/pre-step') ?? []
-    const payload = {
-      step: 1, turn: 1, messages: [],
-      signal: new AbortController().signal,
-      modelSelection: { provider: 'mock', model: 'mock' },
+    const otherAgent = { ...agent, id: 'ctx-pre-step-other' }
+    const invokeWith = async (payload: {
+      agent?: unknown
+      step: number
+    }): Promise<void> => {
+      const preStep = listeners.get('agent/pre-step') ?? []
+      const fullPayload = {
+        ...payload,
+        turn: 1, messages: [],
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'mock', model: 'mock' },
+      }
+      const run = (index: number): Promise<unknown> => index >= preStep.length
+        ? Promise.resolve({ kind: 'enter', messages: [] })
+        : Promise.resolve(preStep[index]!(fullPayload as never, (() => run(index + 1)) as never))
+      await run(0)
+      await new Promise<void>(resolve => setImmediate(resolve))
     }
-    const invoke = (index: number): Promise<unknown> => index >= preStep.length
-      ? Promise.resolve({ kind: 'enter', messages: [] })
-      : Promise.resolve(preStep[index]!(payload as never, (() => invoke(index + 1)) as never))
-    await invoke(0)
+    await invokeWith({ agent: otherAgent, step: 1 })
+    check('R9: a non-current agent step 1 does not refresh the foreground loaded context',
+      assembleCalls === beforeCalls
+        && !raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'),
+      JSON.stringify({ beforeCalls, assembleCalls, loaded: raw.loadedContext }))
+    await invokeWith({ agent, step: 2 })
+    check('R9: the current agent step 2 does not refresh the loaded context',
+      assembleCalls === beforeCalls
+        && !raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'),
+      JSON.stringify({ beforeCalls, assembleCalls, loaded: raw.loadedContext }))
+    await invokeWith({ agent, step: 1 })
     check('Q2: real pre-step listener refreshes loaded context for session-environment:other-directories',
       await settled(() => raw.loadedContext?.contexts.some(entry => entry.name === 'session-environment:other-directories'
-        && entry.text.includes(apiDir)), { timeoutMs: 4_000 }),
-      JSON.stringify(raw.loadedContext))
+        && entry.text.includes(apiDir)), { timeoutMs: 4_000 })
+        && assembleCalls > beforeCalls,
+      JSON.stringify({ beforeCalls, assembleCalls, loaded: raw.loadedContext }))
   } finally {
     raw.releaseContributions()
   }
@@ -1066,6 +1415,7 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
     rows?: number
     setterEnabled?: boolean
     setter?: (id: string, directories: readonly string[]) => Promise<readonly string[]>
+    approval?: PermissionPanelSnapshot | null
   }
   const mountSupervisor = async (config: SupervisorConfig) => {
     const cols = config.cols ?? 120
@@ -1107,7 +1457,8 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
       notify: (text: string) => { calls.push(`notify:${text}`); return () => undefined },
       subscribe: () => () => undefined,
     } as never
-    const app = await render(
+    const approvals: { outcome: PermissionPanelOutcome; decision: PermissionPanelDecision }[] = []
+    const tree = (approval: PermissionPanelSnapshot | null) => (
       <ThemeProvider theme="dark">
         <AlternateScreen>
           <SessionSupervisor
@@ -1120,12 +1471,16 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
             }}
             onNewSession={async () => true}
             onStopSession={async () => true}
-            approval={null}
-            onApprove={() => {}}
+            approval={approval}
+            onApprove={(outcome, decision) => { approvals.push({ outcome, decision }) }}
             liveStateOf={() => undefined}
           />
         </AlternateScreen>
-      </ThemeProvider>,
+      </ThemeProvider>
+    )
+    let currentApproval = config.approval ?? null
+    const app = await render(
+      tree(currentApproval),
       {
         stdin: input as never,
         stdout: out as never,
@@ -1141,7 +1496,15 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
       input.write(data)
       await settled(() => out.frames.length > before, { timeoutMs: 1_500 })
     }
-    return { term, lines, text, write, calls, setCalls, close: () => { app.unmount() } }
+    const setApproval = (next: PermissionPanelSnapshot | null): void => {
+      currentApproval = next
+      app.rerender(tree(currentApproval))
+    }
+    const send = (data: string): void => { input.write(data) }
+    return {
+      term, lines, text, write, send, calls, setCalls, approvals, setApproval,
+      close: () => { app.unmount() },
+    }
   }
 
   const baseRegistry: RegistryRow[] = [
@@ -1340,6 +1703,139 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
       narrow.close()
     }
   }
+
+  // R1: an active approval owns the keyboard; the mounted folder editor keeps
+  // its staged state without handling digits, Return or Esc.
+  {
+    const approvalSnapshot: PermissionPanelSnapshot = {
+      key: 'bg-approval-1',
+      toolName: 'Bash',
+      agentId: 'bg-agent',
+      command: 'rm -rf /tmp/test',
+    }
+    const app = await mountSupervisor({
+      registry: [
+        { id: 'w-alpha-first', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, directories: [alphaDir, apiDir], unavailableDirectories: [] },
+      ],
+      sessions: [sessionRow({ id: 'alpha-a', title: { text: 'alpha one', source: 'prompt' } })],
+      cwd: alphaDir,
+      agentId: 'alpha-a',
+      rows: 36,
+    })
+    try {
+      await settled(() => app.text().includes('Sessions in Alpha'), { timeoutMs: 6_000 })
+      await app.write('\u001b[D')
+      await app.write('\r')
+      await settled(() => app.text().includes('Manage folders'), { timeoutMs: 2_000 })
+      await app.write('\u001b[B\u001b[B\r')
+      await settled(() => app.text().includes('Workspace folders · Alpha'), { timeoutMs: 2_500 })
+      await app.write('a')
+      await app.write('draft')
+      await settled(() => app.text().includes('draft') && app.text().includes('＋'), { timeoutMs: 1_500 })
+      app.setApproval(approvalSnapshot)
+      await settled(() => app.text().includes('rm -rf /tmp/test') && app.text().includes('Workspace folders · Alpha'), { timeoutMs: 2_500 })
+
+      app.send('1')
+      check('R1: a digit during an active approval approves it without typing into the folder editor',
+        await settled(() => app.approvals.length === 1 && app.text().includes('＋') && !app.text().includes('draft1')
+          && app.setCalls.length === 0, { timeoutMs: 1_500 })
+          && app.approvals[0]?.outcome === 'allowed-once'
+          && app.approvals[0]?.decision.key === 'bg-approval-1',
+        JSON.stringify({ approvals: app.approvals, setCalls: app.setCalls, text: app.text() }))
+
+      app.send('\r')
+      check('R1: Return approves the parked approval without committing or saving the staged folder',
+        await settled(() => app.approvals.length === 2 && app.text().includes('＋') && app.setCalls.length === 0, { timeoutMs: 1_500 })
+          && app.approvals.at(-1)?.outcome === 'allowed-once',
+        JSON.stringify({ approvals: app.approvals, setCalls: app.setCalls, text: app.text() }))
+
+      app.send('\u001b')
+      check('R1: Esc rejects the parked approval without cancelling or closing the folder editor',
+        await settled(() => app.approvals.length === 3 && app.approvals.at(-1)?.outcome === 'rejected'
+          && app.text().includes('Workspace folders · Alpha') && app.text().includes('＋')
+          && app.setCalls.length === 0, { timeoutMs: 1_500 }),
+        JSON.stringify({ approvals: app.approvals, setCalls: app.setCalls, text: app.text() }))
+    } finally {
+      app.close()
+    }
+  }
+
+  {
+    const app = await mountSupervisor({
+      registry: [
+        { id: 'w-alpha-first', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, directories: [alphaDir, apiDir], unavailableDirectories: [] },
+      ],
+      sessions: [sessionRow({ id: 'alpha-a', title: { text: 'alpha one', source: 'prompt' } })],
+      cwd: alphaDir,
+      agentId: 'alpha-a',
+      rows: 36,
+    })
+    try {
+      await settled(() => app.text().includes('Sessions in Alpha'), { timeoutMs: 6_000 })
+      await app.write('\u001b[D')
+      await app.write('\r')
+      await settled(() => app.text().includes('Manage folders'), { timeoutMs: 2_000 })
+      await app.write('\u001b[B\u001b[B\r')
+      await settled(() => app.text().includes('Workspace folders · Alpha'), { timeoutMs: 2_500 })
+      app.setApproval({ key: 'bg-approval-2', toolName: 'Bash', agentId: 'bg-agent', command: 'echo hi' })
+      await settled(() => app.text().includes('echo hi'), { timeoutMs: 2_500 })
+      app.send('\u001b')
+      check('R1: Esc while parked on an approval does not close the folder editor',
+        await settled(() => app.approvals.length === 1 && app.approvals.at(-1)?.outcome === 'rejected'
+          && app.text().includes('Workspace folders · Alpha') && app.setCalls.length === 0, { timeoutMs: 1_500 }),
+        JSON.stringify({ approvals: app.approvals, text: app.text() }))
+    } finally {
+      app.close()
+    }
+  }
+
+  // R2: while the editor is open, clicks on the workspace rail and its context
+  // menu cannot switch the edit target to another workspace.
+  {
+    const app = await mountSupervisor({
+      registry: [
+        { id: 'w-alpha-first', path: alphaDir, title: 'Alpha', present: true, sessionCount: 0, directories: [alphaDir, apiDir], unavailableDirectories: [] },
+        { id: 'w-beta', path: betaDir, title: 'Beta', present: true, sessionCount: 0, directories: [betaDir], unavailableDirectories: [] },
+      ],
+      sessions: [
+        sessionRow({ id: 'alpha-a', title: { text: 'alpha one', source: 'prompt' } }),
+        sessionRow({ id: 'beta-one', title: { text: 'beta session', source: 'prompt' }, cwd: betaDir }),
+      ],
+      cwd: alphaDir,
+      agentId: 'alpha-a',
+      rows: 32,
+    })
+    try {
+      await settled(() => app.text().includes('Sessions in Alpha'), { timeoutMs: 6_000 })
+      await app.write('\u001b[D')
+      await app.write('\r')
+      await settled(() => app.text().includes('Manage folders'), { timeoutMs: 2_000 })
+      await app.write('\u001b[B\u001b[B\r')
+      await settled(() => app.text().includes('Workspace folders · Alpha') && app.text().includes(apiDir), { timeoutMs: 2_500 })
+      const betaCell = findText(app.term, 'Beta')
+      check('R2: Beta rail row is visible outside the editor', betaCell !== null, app.text())
+      if (betaCell !== null) {
+        const col = betaCell.col + 1
+        const row = betaCell.row + 1
+        app.send(`\u001b[<2;${col};${row}M\u001b[<2;${col};${row}m`)
+        await app.write('\u001b[B')
+        check('R2: right-clicking another workspace row while editing does not open its menu or change the target',
+          await settled(() => app.lines().some(line => line.includes('❯') && line.includes(apiDir)), { timeoutMs: 1_500 })
+            && !app.text().includes('Manage folders')
+            && app.text().includes('Workspace folders · Alpha')
+            && !app.text().includes('Workspace folders · Beta'),
+          app.text())
+        app.send(`\u001b[<0;${col};${row}M\u001b[<0;${col};${row}m`)
+        await app.write('\u001b[A')
+        check('R2: left-clicking another workspace row while editing does not switch the selected workspace',
+          await settled(() => app.text().includes('Workspace folders · Alpha') && !app.text().includes('beta session'), { timeoutMs: 1_500 })
+            && !app.text().includes('Workspace folders · Beta'),
+          app.text())
+      }
+    } finally {
+      app.close()
+    }
+  }
 }
 
 // ── 7. Source-level wiring guards for startup and slash dispatch ─────────────
@@ -1349,18 +1845,38 @@ console.log('SessionSupervisor: merged rail, unique sessions, editor, narrow lay
   const workspaceSource = readFileSync(join(repoRoot, 'src', 'dsh-adapter', 'workspace.ts'), 'utf8')
   const chatSource = readFileSync(join(repoRoot, 'src', 'screens', 'Chat.tsx'), 'utf8')
   const completionsSource = readFileSync(join(repoRoot, 'src', 'dsh-adapter', 'channel', 'command-completions.ts'), 'utf8')
+  const supervisorSource = readFileSync(join(repoRoot, 'src', 'screens', 'SessionSupervisor.tsx'), 'utf8')
+  const commandsSource = readFileSync(join(repoRoot, 'src', 'screens', 'chat', 'workspaceFolderCommands.ts'), 'utf8')
   check('plugin startup consumes launch extras, validates paths, and syncs before attach',
     pluginSource.includes('WORKSPACE_EXTRA_DIRECTORIES_ENV')
       && pluginSource.includes('parseWorkspaceExtraDirectories')
       && pluginSource.includes('validateWorkspaceExtraDirectories')
-      && /syncWorkspaceEnvironmentForLaunch\(ctx, meta\.cwd, launchExtras\)[\s\S]{0,4000}const ownershipCwd = agent\.session\.header\.cwd \?\? meta\.cwd\r?\n\s+const attached = await attachSessionToWorkspace\(ctx, ownershipCwd, agent\.session\.id\)/u.test(pluginSource)
+      && pluginSource.includes('attachLaunchWorkspaceSession')
+      && /attachLaunchWorkspaceSession\(ctx, \{[\s\S]{0,500}headerCwd: agent\.session\.header\.cwd[\s\S]{0,500}launchDirectory,/u.test(pluginSource)
+      && pluginSource.includes('takeOpened(opened, startupMeta.cwd)')
+      && /openDshSession[\s\S]{0,700}takeOpened\(created\)/u.test(pluginSource)
       && pluginSource.includes("backendChoice !== 'dsh'")
-      && pluginSource.includes("synced === 'unsupported'")
+      && pluginSource.includes("outcome.synced === 'unsupported'")
+      && pluginSource.includes("outcome.synced === 'failed'")
+      && pluginSource.includes("workspace-extras-sync-failed")
       && pluginSource.includes('notifyChannel(workspaceExtrasNotice.text'),
     'plugin startup wiring')
+  check('workspace adapter sync targets the resolved directory and isolates sync from attach',
+    workspaceSource.includes('export async function attachLaunchWorkspaceSession')
+      && workspaceSource.includes('const ownershipCwd = launch.headerCwd ?? launch.launchDirectory ?? launch.fallbackCwd')
+      && /try \{\s+synced = await syncWorkspaceEnvironmentForLaunch[\s\S]{0,500}catch \(error\)[\s\S]{0,400}attachSessionToWorkspace/u.test(workspaceSource))
   check('workspace adapter keeps public shim free of setRegistryWorkspaceDirectories',
     workspaceSource.includes('export async function syncWorkspaceEnvironmentForLaunch')
       && !readFileSync(join(repoRoot, 'src', 'workspaces.ts'), 'utf8').includes('setRegistryWorkspaceDirectories'))
+  check('supervisor gates the folder editor behind approvals and blocks underlying rail/menu/tab clicks',
+    /<WorkspaceDirsEditor[\s\S]{0,700}key=\{dirsEditor\.entry\.id\}[\s\S]{0,700}isActive=\{approval === null\}/u.test(supervisorSource)
+      && (supervisorSource.match(/if \(dirsEditor !== undefined\) return/gu) ?? []).length >= 6
+      && supervisorSource.includes('if (dirsEditor === undefined) switchTab(id)'))
+  check('folder commands fence async races through symlinks and serialize writes',
+    commandsSource.includes('realpathSync')
+      && commandsSource.includes('serializeWorkspaceWrite')
+      && commandsSource.includes('snapshotOrigin')
+      && commandsSource.includes('originChanged'))
   check('Chat dispatches all folder subcommands and advertises them in menu/completions',
     ["subcommand === 'dirs'", "subcommand === 'add-dir'", "subcommand === 'remove-dir'"].every(branch => chatSource.includes(branch))
       && ["id: 'dirs'", "id: 'add-dir'", "id: 'remove-dir'"].every(entry => chatSource.includes(entry))
@@ -1580,6 +2096,184 @@ console.log('ChannelUi: optional setWorkspaceDirectories exposure and /workspace
     const failingHost = { ...host, notices: [] as string[], async setWorkspaceDirectories() { throw new Error('environment directory is listed twice') } }
     await addWorkspaceDirectory(failingHost, './api')
     check('/workspace add-dir failure surfaces the upstream error', failingHost.notices.at(-1)?.includes('listed twice'), failingHost.notices.at(-1))
+
+    // R5: symlinked main/additional folders match their realpath-normalized
+    // registry resources (macOS /tmp, /var and arbitrary workspace symlinks).
+    const linkRoot = join(root, 'links')
+    const newDir = join(root, 'linked-new')
+    mkdirSync(linkRoot, { recursive: true })
+    mkdirSync(newDir)
+    const linkMain = join(linkRoot, 'link-main')
+    const linkExtra = join(linkRoot, 'link-extra')
+    const linkNew = join(linkRoot, 'link-new')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    let symlinksReady = true
+    try {
+      symlinkSync(mainDir, linkMain, linkType)
+      symlinkSync(extraDir, linkExtra, linkType)
+      symlinkSync(newDir, linkNew, linkType)
+    } catch {
+      symlinksReady = false
+    }
+    if (symlinksReady) {
+      const symlinkHost = {
+        cwd: linkMain,
+        pushed: [] as { title: string; lines: readonly string[] }[],
+        notices: [] as string[],
+        calls: [] as { id: string; dirs: readonly string[] }[],
+        async listWorkspaceRegistry() {
+          return [...await listRegistryWorkspaces(runtime)]
+        },
+        async setWorkspaceDirectories(id: string, dirs: readonly string[]) {
+          this.calls.push({ id, dirs })
+          return setRegistryWorkspaceDirectories(runtime, id, dirs)
+        },
+        pushLocal(title: string, lines: readonly string[]) { this.pushed.push({ title, lines }) },
+        notify(text: string) { this.notices.push(text); return () => undefined },
+      }
+      const symlinkEntries = await listRegistryWorkspaces(runtime)
+      check('R5: workspaceEntryForCwd matches a symlinked main folder against realpath resources',
+        workspaceEntryForCwd(symlinkEntries, linkMain)?.id === String(workspace.id),
+        JSON.stringify({ entries: symlinkEntries.map(entry => entry.path), linkMain }))
+      await showWorkspaceDirectories(symlinkHost)
+      check('R5: /workspace dirs works from a symlinked main folder',
+        symlinkHost.pushed.length === 1
+          && symlinkHost.pushed[0]?.lines.some(line => line.includes(mainDir)),
+        JSON.stringify({ pushed: symlinkHost.pushed, notices: symlinkHost.notices }))
+      await addWorkspaceDirectory(symlinkHost, linkNew)
+      check('R5: /workspace add-dir stores the physical path and reports the setter result',
+        symlinkHost.calls.length === 1
+          && symlinkHost.notices.at(-1)?.includes(newDir) === true
+          && symlinkHost.notices.at(-1)?.includes(linkNew) === false
+          && JSON.stringify(await listRegistryWorkspaces(runtime).then(list => list[0]?.directories))
+            === JSON.stringify([mainDir, extraDir, nestedExtra, newDir]),
+        JSON.stringify({ calls: symlinkHost.calls, notices: symlinkHost.notices }))
+      check('R5: workspaceEntryForCwd matches a symlinked additional folder',
+        workspaceEntryForCwd(await listRegistryWorkspaces(runtime), linkExtra)?.id === String(workspace.id))
+      await removeWorkspaceDirectory(symlinkHost, linkNew)
+      check('R5: /workspace remove-dir removes a symlink-spelled additional folder',
+        symlinkHost.calls.length === 2
+          && symlinkHost.notices.at(-1)?.includes('applies from the next turn') === true
+          && JSON.stringify(await listRegistryWorkspaces(runtime).then(list => list[0]?.directories))
+            === JSON.stringify([mainDir, extraDir, nestedExtra]),
+        JSON.stringify({ calls: symlinkHost.calls, notices: symlinkHost.notices }))
+      await removeWorkspaceDirectory(symlinkHost, linkExtra)
+      check('R5: /workspace remove-dir matches an additional folder through a symlink',
+        symlinkHost.calls.length === 3
+          && symlinkHost.notices.at(-1)?.includes('applies from the next turn') === true
+          && JSON.stringify(await listRegistryWorkspaces(runtime).then(list => list[0]?.directories))
+            === JSON.stringify([mainDir, nestedExtra]),
+        JSON.stringify({ calls: symlinkHost.calls, notices: symlinkHost.notices }))
+    } else {
+      check('R5: symlink checks skipped (symlinks unavailable on this platform)', true)
+    }
+
+    // R6: async binding/cwd fences abort stale output and writes; concurrent
+    // add/remove commands serialize instead of losing an update.
+    const r6Root = join(root, 'r6')
+    const r6A = join(r6Root, 'a')
+    const r6B = join(r6Root, 'b')
+    const r6Extra1 = join(r6Root, 'extra-1')
+    const r6Extra2 = join(r6Root, 'extra-2')
+    for (const dir of [r6A, r6B, r6Extra1, r6Extra2]) mkdirSync(dir, { recursive: true })
+    const r6State = new Map<string, { id: string; path: string; title: string; dirs: string[] }>([
+      ['w-a', { id: 'w-a', path: r6A, title: 'A', dirs: [r6A] }],
+      ['w-b', { id: 'w-b', path: r6B, title: 'B', dirs: [r6B] }],
+    ])
+    let r6Cwd = r6A
+    let r6Generation = 1
+    let r6Gate = false
+    let r6GateStarted: (() => void) | undefined
+    let r6GateRelease: (() => void) | undefined
+    const r6Notices: string[] = []
+    const r6Pushed: string[] = []
+    const r6Writes: string[] = []
+    const r6Host = {
+      get cwd(): string { return r6Cwd },
+      get agentBindingGeneration(): number { return r6Generation },
+      async listWorkspaceRegistry() {
+        if (r6Gate) {
+          r6Gate = false
+          r6GateStarted?.()
+          await new Promise<void>(resolve => { r6GateRelease = resolve })
+        } else {
+          await Promise.resolve()
+        }
+        return [...r6State.values()].map(entry => ({
+          id: entry.id,
+          path: entry.path,
+          title: entry.title,
+          present: true,
+          sessionCount: 0,
+          directories: [...entry.dirs],
+        }))
+      },
+      async setWorkspaceDirectories(id: string, dirs: readonly string[]) {
+        await Promise.resolve()
+        const entry = r6State.get(id)!
+        entry.dirs = [...dirs]
+        r6Writes.push(`${id}:${dirs.join('|')}`)
+        return [...dirs]
+      },
+      pushLocal(_title: string, lines: readonly string[]) { r6Pushed.push(...lines) },
+      notify(text: string) { r6Notices.push(text); return () => undefined },
+    }
+    {
+      r6Gate = true
+      const started = new Promise<void>(resolve => { r6GateStarted = resolve })
+      const pendingAdd = addWorkspaceDirectory(r6Host, r6Extra1)
+      await started
+      r6Cwd = r6B
+      r6Generation = 2
+      r6GateRelease?.()
+      await pendingAdd
+      check('R6: switching cwd during the async list aborts the write instead of editing the new workspace',
+        r6Writes.length === 0 && r6Notices.length === 0
+          && JSON.stringify(r6State.get('w-a')?.dirs) === JSON.stringify([r6A])
+          && JSON.stringify(r6State.get('w-b')?.dirs) === JSON.stringify([r6B]),
+        JSON.stringify({ writes: r6Writes, notices: r6Notices, a: r6State.get('w-a')?.dirs, b: r6State.get('w-b')?.dirs }))
+    }
+    {
+      r6Cwd = r6A
+      r6Generation = 3
+      r6Gate = true
+      const started = new Promise<void>(resolve => { r6GateStarted = resolve })
+      const pendingShow = showWorkspaceDirectories(r6Host)
+      await started
+      r6Generation = 4
+      r6GateRelease?.()
+      await pendingShow
+      check('R6: a binding generation change during the read aborts the stale /workspace dirs output',
+        r6Pushed.length === 0 && r6Notices.length === 0,
+        JSON.stringify({ pushed: r6Pushed, notices: r6Notices }))
+    }
+    {
+      r6State.set('w-a', { id: 'w-a', path: r6A, title: 'A', dirs: [r6A, r6Extra1, r6Extra2] })
+      r6Writes.length = 0
+      r6Notices.length = 0
+      await Promise.all([
+        removeWorkspaceDirectory(r6Host, r6Extra1),
+        removeWorkspaceDirectory(r6Host, r6Extra2),
+      ])
+      check('R6: concurrent remove-dir commands serialize without resurrecting a removed folder',
+        JSON.stringify(r6State.get('w-a')?.dirs) === JSON.stringify([r6A])
+          && r6Notices.length === 2 && r6Notices.every(text => text.includes('applies from the next turn')),
+        JSON.stringify({ dirs: r6State.get('w-a')?.dirs, notices: r6Notices, writes: r6Writes }))
+    }
+    {
+      r6State.set('w-a', { id: 'w-a', path: r6A, title: 'A', dirs: [r6A] })
+      r6Writes.length = 0
+      r6Notices.length = 0
+      await Promise.all([
+        addWorkspaceDirectory(r6Host, r6Extra1),
+        addWorkspaceDirectory(r6Host, r6Extra2),
+      ])
+      const finalDirs = r6State.get('w-a')?.dirs ?? []
+      check('R6: concurrent add-dir commands serialize without losing an added folder',
+        JSON.stringify(finalDirs) === JSON.stringify([r6A, r6Extra1, r6Extra2])
+          && r6Notices.length === 2 && r6Notices.every(text => text.includes('applies from the next turn')),
+        JSON.stringify({ dirs: finalDirs, notices: r6Notices, writes: r6Writes }))
+    }
   } finally {
     for (const dispose of disposers.reverse()) await dispose()
     rmSync(root, { recursive: true, force: true })

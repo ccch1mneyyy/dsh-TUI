@@ -240,6 +240,7 @@ try {
 }
 
 const plugin = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
+const workspaceAdapter = readFileSync(new URL('../src/dsh-adapter/workspace.ts', import.meta.url), 'utf8')
 const channelFiles = Object.fromEntries([
   'channel.ts',
   'channel/session-resume.ts',
@@ -259,9 +260,19 @@ const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf
 // "session ... is accounted by both workspace ...". Pin the source expression
 // because the failure only surfaces one boot later, in another process.
 assert.match(
+  workspaceAdapter,
+  /const ownershipCwd = launch\.headerCwd \?\? launch\.launchDirectory \?\? launch\.fallbackCwd/,
+  'startup ownership prefers the resumed session header cwd, then the resolved startup directory, then the fallback',
+)
+assert.match(
   plugin,
-  /const ownershipCwd = agent\.session\.header\.cwd \?\? meta\.cwd\r?\n\s+const attached = await attachSessionToWorkspace\(ctx, ownershipCwd, agent\.session\.id\)/,
-  'startup attaches both newly-created and resumed sessions, and a resumed session keeps its own workspace',
+  /attachLaunchWorkspaceSession\(ctx, \{[\s\S]{0,400}headerCwd: agent\.session\.header\.cwd[\s\S]{0,400}launchDirectory,/,
+  'startup attaches both newly-created and resumed sessions through the launch helper and passes the resolved startup directory',
+)
+assert.match(
+  plugin,
+  /takeOpened\(opened, startupMeta\.cwd\)/,
+  'attachDsh startup syncs launch folders for the resolved startup directory, not the initial meta guess',
 )
 assert.doesNotMatch(
   plugin,
