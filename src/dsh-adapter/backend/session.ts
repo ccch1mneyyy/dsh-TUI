@@ -58,23 +58,17 @@ const SYNC: AgentEventMeta = { replay: false, wake: 'sync' }
 const FRAME: AgentEventMeta = { replay: false, wake: 'frame' }
 const QUIET: AgentEventMeta = { replay: false, wake: 'none' }
 
-/** Shape-probed `Agent.wake()` (`0.4.0+`): resume inbox work an external
- *  `cancel(..., { keepInbox: true })` left parked after the driver went idle.
- *  Old hosts lack the method and stay inert. */
-function wakePreservedInbox(agent: Agent): void {
-  const target = agent as unknown as {
-    readonly status?: string
-    readonly wake?: unknown
-    readonly inbox?: { readonly nextTurn?: readonly unknown[]; readonly nextStep?: readonly unknown[] }
-  }
-  if (target.status !== 'idle' || typeof target.wake !== 'function') return
-  const pending = (Array.isArray(target.inbox?.nextTurn) ? target.inbox.nextTurn.length : 0)
-    + (Array.isArray(target.inbox?.nextStep) ? target.inbox.nextStep.length : 0)
-  if (pending === 0) return
+/** Shape-probed `Agent.wake()` (`0.4.0+`): resume inbox work this session
+ *  kept across a plain user cancel. The upstream driver latches the wake
+ *  behind an aborting turn and opens the next turn after convergence; old
+ *  hosts lack the method and stay inert. */
+function wakeQueuedInbox(agent: Agent): void {
+  const wake = (agent as unknown as { readonly wake?: unknown }).wake
+  if (typeof wake !== 'function') return
   try {
-    ;(target.wake as () => void).call(agent)
+    ;(wake as () => void).call(agent)
   } catch {
-    // Optional host capability: a wake failure must not break status delivery.
+    // Optional host capability: a wake failure must not break cancellation.
   }
 }
 
@@ -257,12 +251,6 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
         own(ctx.on('agent/status', ({ agent: subject, status }) => {
           if (!active || subject !== agent) return
           listener([{ type: 'session.status', status }], QUIET)
-          // An external `cancel(..., { keepInbox: true })` (a plugin hook, a
-          // peer surface, or the user's plain interrupt) leaves kept input in
-          // the inbox and the driver idle. 0.4.0's `wake()` restarts it; the
-          // dock path withdrew this session's own ids before cancelling, so an
-          // empty inbox makes this a no-op there.
-          if (status === 'idle' && active) wakePreservedInbox(agent)
         }))
         own(ctx.on('agent/disposed', ({ agent: subject }) => {
           if (!active || subject !== agent) return
@@ -401,8 +389,18 @@ export function createDshSession(ctx: Context, target: DshSessionTarget, options
       // inputs in a dock and re-delivers nothing until the user sends it, and
       // a switch/dispose never resumes the old queue. keepInbox is only for
       // the user-cancel and normal turn-end paths.
-      if (cause === 'user') agent.cancel({ kind: 'user' }, { keepInbox: true })
-      else dropOwn(() => agent.cancel({ kind: 'user' }))
+      if (cause === 'user') {
+        const keptQueued = pending.size > 0
+        agent.cancel({ kind: 'user' }, { keepInbox: true })
+        // A plain user cancel keeps this session's queued follow-up/steer
+        // messages, but 0.4 leaves them parked after the turn converges. Wake
+        // only when this session actually had queued work (the driver latches
+        // it behind an aborting turn and runs the queue in order); a cancelled
+        // pre-step prompt or an Esc dock that withdrew its own ids stays parked.
+        if (keptQueued) wakeQueuedInbox(agent)
+      } else {
+        dropOwn(() => agent.cancel({ kind: 'user' }))
+      }
       // The kernel cancel settles its bookkeeping synchronously: the answer
       // is definitive either way (kept ids for a 'user' cancel, an emptied
       // queue otherwise).

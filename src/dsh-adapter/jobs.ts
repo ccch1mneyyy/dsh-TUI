@@ -257,7 +257,9 @@ export class BackgroundJobStore {
         this.seedKernelRead(snap.id, snap.output.earliest)
       }
       changed = true
-      if (wasLive && isTerminal(snap.status)) this.events.onSettled?.(prev)
+      // A foreground job still attached to its waiting caller never joined
+      // the visible background roster, so its settlement is not a toast.
+      if (wasLive && isTerminal(snap.status) && prev.attached !== true) this.events.onSettled?.(prev)
     }
     for (const job of this.jobs.values()) {
       if (seen.has(job.id) || isTerminal(job.status)) continue

@@ -177,7 +177,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     if (resumeTarget !== undefined && deleted.has(resumeTarget)) clearResumeTarget()
     for (const id of fresh) {
       forgetSession(id)
-      deps.forgetAgentView(id)
+      if (deps.owner.current()) deps.forgetAgentView(id)
     }
   }
 
@@ -188,6 +188,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
   }).on
   if (typeof onDeleted === 'function') {
     deps.owner.own(onDeleted.call(ctx, 'workspace/session-deleted' as never, request => {
+      if (!deps.owner.current()) return
       if (typeof request !== 'object' || request === null) return
       const ids = (request as { readonly sessionIds?: unknown }).sessionIds
       if (!Array.isArray(ids)) return
@@ -430,7 +431,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
       try {
         deleted = await registry.deleteSession(sessionId)
       } catch (error) {
-        reportDeleteFailure(sessionId, error)
+        if (deps.owner.current()) reportDeleteFailure(sessionId, error)
         return false
       }
       // The host returns every cascaded member (root first); clean them all.

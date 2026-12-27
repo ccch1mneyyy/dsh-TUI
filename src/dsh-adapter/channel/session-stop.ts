@@ -117,8 +117,11 @@ export async function handleWorkspaceSessionStop(
 
   // Drop background ledger entries for the exact handles being closed, before
   // awaiting disposal, so a concurrent roster read cannot re-adopt them.
+  const removedBackground: Array<{ readonly key: string; readonly handle: AgentHandle }> = []
   for (const [key, handle] of [...holdings.backgroundHandles]) {
-    if (seenHandles.has(handle)) holdings.backgroundHandles.delete(key)
+    if (!seenHandles.has(handle)) continue
+    holdings.backgroundHandles.delete(key)
+    removedBackground.push({ key, handle })
   }
 
   await Promise.all(held.map(async (entry) => {
@@ -129,6 +132,13 @@ export async function handleWorkspaceSessionStop(
       release(entry.sessionId)
     } catch (error) {
       warn(`dsh-tui: releasing session ${entry.sessionId} failed: ${error instanceof Error ? error.message : String(error)}`)
+      // A handle that failed to close stays parked so a retry or the Channel's
+      // teardown can find it again; the mount claim stays held as well.
+      for (const removed of removedBackground) {
+        if (removed.handle === entry.handle && !holdings.backgroundHandles.has(removed.key)) {
+          holdings.backgroundHandles.set(removed.key, removed.handle)
+        }
+      }
     }
   }))
 }
