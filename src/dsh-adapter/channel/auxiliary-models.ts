@@ -10,13 +10,19 @@
  * notify `subscribeSettingsSections` readers. Sections are generated per read
  * so slot registration changes and settings writes are reflected immediately.
  *
+ * The automatic preview and recap resolution share the same provider/model
+ * catalog and `resolveAutomaticTarget()` helper, so the page preview and the
+ * actual recap route cannot drift apart. Catalog and route-metadata failures
+ * stay retryable (the next read/event tries again) and surface a localized
+ * status instead of silently leaving empty options.
+ *
  * Shape detection follows the host: both `ctx.auxiliaryModel` and the
  * `auxiliary-model` namespace must exist to mount the shared card and task
  * slots. A DSH host with `ctx.llm` but neither (≤0.3.0) still gets the recap
  * card with `auxiliary` hidden. Non-DSH backends never attach these sections.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { i18nDict, type I18nKey, type I18nParams, type I18nText } from '../../i18n.js'
+import { getLang, i18nDict, type I18nKey, type I18nParams, type I18nText } from '../../i18n.js'
 import type {
   SettingsNamespaceView,
   TuiSettingsField,
@@ -28,6 +34,23 @@ import type {
 import { RECAP_MODEL_FIELD_META } from '../../settings/definitions.js'
 import { getPath } from '../settingsEditor.js'
 import { logForDebugging } from '../../utils/debug.js'
+import {
+  STANDARD_EFFORT_IDS,
+  errorMessage,
+  isRoute,
+  loadAutomaticCatalog,
+  normalizeReasoning,
+  parseRouteText,
+  readAutomaticPreview,
+  resolveAutomaticTarget,
+  routeKey,
+  routeOf,
+  type AutomaticServiceLike,
+  type CatalogSnapshot,
+  type CatalogSource,
+  type Effort,
+  type Route,
+} from './auxiliary-route.js'
 
 /** The `/settings` tab shared by the host auxiliary cards and the recap card. */
 export const AUXILIARY_MODELS_PAGE: TuiSettingsPage = Object.freeze({
@@ -38,9 +61,11 @@ export const AUXILIARY_MODELS_PAGE: TuiSettingsPage = Object.freeze({
 
 /**
  * Merge section lists in priority order, keeping the first card for each
- * `id ?? ns` key. A plugin/host section therefore wins over a generated
- * auxiliary card with the same key, while two cards may share one namespace
- * through distinct ids.
+ * `id ?? ns` key. This is host-internal assembly: it lets a host-generated card
+ * (e.g. `dsh-tui:recap`) coexist with the single registered section that owns
+ * the same namespace, while a registered/plugin section still wins any key
+ * clash. The public `tuiSettingsSections` registry keeps one section per
+ * namespace.
  */
 export function mergeSettingsSections(...groups: readonly (readonly TuiSettingsSection[])[]): TuiSettingsSection[] {
   const seen = new Set<string>()
@@ -58,30 +83,13 @@ export function mergeSettingsSections(...groups: readonly (readonly TuiSettingsS
 
 const AUXILIARY_NS = 'auxiliary-model'
 const RECAP_SECTION_ID = 'dsh-tui:recap'
-const STANDARD_EFFORT_LADDER = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
-type Route = { readonly provider: string; readonly model: string }
-type Effort = { readonly id: string; readonly name: string }
-type ModelListing = { readonly id: string }
-type ProviderListing = { readonly id: string; readonly name?: string }
-
-interface CatalogSnapshot {
-  readonly providers: readonly ProviderListing[]
-  /** `null` marks a provider whose model listing failed; `previewAutomatic` treats it as blocked. */
-  readonly byProvider: ReadonlyMap<string, readonly ModelListing[] | null>
-}
-
-interface LlmDirectoryLike {
-  listProviders?(): readonly { id?: unknown; name?: unknown }[] | Promise<readonly { id?: unknown; name?: unknown }[]>
-  listModels?(provider: string): Promise<readonly { id?: unknown }[]>
+interface LlmDirectoryLike extends CatalogSource {
   resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<{ reasoning?: unknown }>
 }
 
-interface AuxiliaryModelServiceLike {
+interface AuxiliaryModelServiceLike extends AutomaticServiceLike {
   list?(): readonly unknown[]
-  previewAutomatic?(
-    catalog: ReadonlyMap<string, readonly { id: string }[] | null>,
-  ): { provider: string; model: string } | 'primary' | null
 }
 
 interface NormalizedSlot {
@@ -122,12 +130,17 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
   const { ctx, settingsNamespace, namespaces, primaryRoute, onChange } = deps
   const lifetime = new AbortController()
   let disposed = false
-  let generation = 0
+  let fetchSeq = 0
   let dirty = true
   let inFlight: Promise<void> | undefined
   let catalog: CatalogSnapshot | undefined
-  const routeInfo = new Map<string, readonly Effort[] | null>()
+  let catalogFailed = false
+  let failureNotified = false
+  // Successful metadata is cached; failures are not cached so a later read
+  // retries, while `routeFailures` keeps the degraded status visible meanwhile.
+  const routeInfo = new Map<string, readonly Effort[]>()
   const routePending = new Set<string>()
+  const routeFailures = new Set<string>()
   const eventDisposers: Array<() => void> = []
 
   const lookup = <T>(name: string): T | undefined => {
@@ -155,35 +168,54 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
     const runtime = lookup<LlmDirectoryLike>('llm')
     if (runtime === undefined) return
     dirty = false
-    const token = generation
+    const token = ++fetchSeq
     inFlight = (async () => {
       try {
-        const next = await fetchCatalog(runtime)
-        if (disposed || token !== generation) return
+        const next = await loadAutomaticCatalog(runtime, {
+          signal: lifetime.signal,
+          onProviderFailure: (provider, error) => {
+            logForDebugging(`auxiliary-models: listModels(${provider}) failed (${errorMessage(error)})`)
+          },
+        })
+        if (disposed || token !== fetchSeq) return
         catalog = next
+        catalogFailed = false
+        failureNotified = false
         notify()
       } catch (error) {
-        if (token !== generation) return
+        if (disposed || token !== fetchSeq) return
+        // Keep the previous snapshot (stale-while-revalidate) but make the
+        // failure visible and retryable: clearing the in-flight slot before
+        // notify lets the one-time failure notification trigger a single
+        // retry without looping when the directory stays down.
+        inFlight = undefined
+        dirty = true
+        catalogFailed = true
         logForDebugging(`auxiliary-models: model directory load failed (${errorMessage(error)})`)
-      } finally {
-        if (token === generation) {
-          inFlight = undefined
-          if (dirty && !disposed) ensureCatalog()
+        if (!failureNotified) {
+          failureNotified = true
+          notify()
         }
+      } finally {
+        if (token === fetchSeq) inFlight = undefined
       }
     })()
   }
 
   const invalidate = (reason: string): void => {
     if (disposed) return
-    generation += 1
+    fetchSeq += 1
     dirty = true
     inFlight = undefined
     routeInfo.clear()
     routePending.clear()
+    routeFailures.clear()
     logForDebugging(`auxiliary-models: reloading model directory (${reason})`)
     ensureCatalog()
   }
+
+  const standardEfforts = (): readonly Effort[] =>
+    STANDARD_EFFORT_IDS.map(id => ({ id, name: i18nPair(`effort-tier-${id}` as I18nKey)[getLang()] }))
 
   /** Return cached efforts and lazily resolve one effective route's metadata. */
   const effortsFor = (route: Route | undefined): readonly Effort[] => {
@@ -193,22 +225,24 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
     if (routePending.has(key)) return []
     const runtime = lookup<LlmDirectoryLike>('llm')
     if (runtime === undefined || typeof runtime.resolveModelInfo !== 'function') {
-      routeInfo.set(key, null)
+      routeFailures.add(key)
       return []
     }
     routePending.add(key)
-    const token = generation
+    const token = fetchSeq
     void Promise.resolve()
       .then(() => runtime.resolveModelInfo!(route.provider, route.model, lifetime.signal))
       .then((info) => {
-        if (disposed || token !== generation) return
-        routeInfo.set(key, normalizeReasoning(info?.reasoning) ?? null)
+        if (disposed || token !== fetchSeq) return
         routePending.delete(key)
+        routeFailures.delete(key)
+        routeInfo.set(key, normalizeReasoning(info?.reasoning, standardEfforts()) ?? [])
         notify()
       }, (error: unknown) => {
-        if (disposed || token !== generation) return
-        routeInfo.set(key, null)
+        if (disposed || token !== fetchSeq) return
         routePending.delete(key)
+        // Do not cache the failure: the next section read retries it.
+        routeFailures.add(key)
         logForDebugging(`auxiliary-models: resolveModelInfo(${route.provider}/${route.model}) failed (${errorMessage(error)})`)
       })
     return []
@@ -228,45 +262,43 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
       const route = primaryRoute()
       return isRoute(route) ? { provider: route.provider, model: route.model } : undefined
     }
-    const catalogMap = (): ReadonlyMap<string, readonly ModelListing[] | null> | undefined =>
-      snapshot === undefined
-        ? undefined
-        : new Map(snapshot.providers.map(provider => [provider.id, snapshot.byProvider.get(provider.id) ?? null] as const))
-    const automaticPreview = (): { provider: string; model: string } | 'primary' | null | undefined => {
-      if (auxiliaryService === undefined || typeof auxiliaryService.previewAutomatic !== 'function') return undefined
-      const map = catalogMap()
-      if (map === undefined) return undefined
-      try {
-        return auxiliaryService.previewAutomatic(map)
-      } catch (error) {
-        logForDebugging(`auxiliary-models: previewAutomatic failed (${errorMessage(error)})`)
-        return null
-      }
+    const previewError = (error: unknown): void => {
+      logForDebugging(`auxiliary-models: previewAutomatic failed (${errorMessage(error)})`)
     }
+    const automaticPreview = () => snapshot === undefined || catalogFailed
+      ? undefined
+      : readAutomaticPreview(auxiliaryService, snapshot, previewError)
     const sharedValue = byNs.get(AUXILIARY_NS)?.value
     const sharedModel = getPath(sharedValue, ['model'])
     const sharedEffort = getPath(sharedValue, ['reasoningEffort'])
     const sharedRoute = (): Route | undefined => {
       if (isRoute(sharedModel)) return sharedModel
+      if (catalogFailed) return primary()
+      if (snapshot === undefined) return undefined
       const preview = automaticPreview()
-      if (preview === 'primary') return primary()
-      if (isRoute(preview)) return { provider: preview.provider, model: preview.model }
-      return undefined
+      if (preview === undefined) return undefined
+      return resolveAutomaticTarget(preview, primary()).route
     }
     const sharedPreviewText = (): string | undefined => {
       const route = sharedRoute()
       return route === undefined ? undefined : `${route.provider}/${route.model}`
     }
     const autoLabel = (value: string): TuiSettingsFieldOption => {
-      if (snapshot === undefined) return optionText('auxiliary-option-automatic', value)
+      if (catalogFailed) return optionText('auxiliary-option-automatic-unavailable', value)
+      if (snapshot === undefined) {
+        return optionText('auxiliary-option-automatic', value)
+      }
       const preview = automaticPreview()
-      if (preview === null) return optionText('auxiliary-option-automatic-unavailable', value)
-      if (preview === 'primary') return optionText('auxiliary-option-automatic-primary', value)
-      if (isRoute(preview)) return optionText('auxiliary-option-automatic-route', value, { route: `${preview.provider}/${preview.model}` })
-      return optionText('auxiliary-option-automatic', value)
+      if (preview === undefined) return optionText('auxiliary-option-automatic', value)
+      const target = resolveAutomaticTarget(preview, primary())
+      if (target.kind === 'candidate' && target.route !== undefined) {
+        return optionText('auxiliary-option-automatic-route', value, { route: `${target.route.provider}/${target.route.model}` })
+      }
+      if (target.kind === 'primary') return optionText('auxiliary-option-automatic-primary', value)
+      return optionText('auxiliary-option-automatic-unavailable', value)
     }
     const routeOptions = (): TuiSettingsFieldOption[] => {
-      if (snapshot === undefined) return []
+      if (snapshot === undefined || catalogFailed) return []
       const options: TuiSettingsFieldOption[] = []
       const seen = new Set<string>()
       for (const provider of snapshot.providers) {
@@ -278,6 +310,17 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         }
       }
       return options
+    }
+    const catalogHint = (): Pick<TuiSettingsField, 'hint' | 'hintDescriptions'> | undefined => {
+      if (catalogFailed) return hintText('auxiliary-catalog-failed')
+      if (snapshot !== undefined && snapshot.failures.length > 0) {
+        return hintText('auxiliary-catalog-partial', { providers: snapshot.failures.join(', ') })
+      }
+      return undefined
+    }
+    const routeFailureHint = (route: Route | undefined): Pick<TuiSettingsField, 'hint' | 'hintDescriptions'> | undefined => {
+      if (route === undefined || !routeFailures.has(routeKey(route)) || routeInfo.has(routeKey(route))) return undefined
+      return hintText('auxiliary-effort-metadata-failed')
     }
     const currentSlots = (): readonly NormalizedSlot[] => {
       if (!supportsAuxiliary || auxiliaryService === undefined || typeof auxiliaryService.list !== 'function') return []
@@ -295,6 +338,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
       }
     }
 
+    const catalogDegraded = catalogHint()
     const sectionsOut: TuiSettingsSection[] = []
     if (supportsAuxiliary) {
       const sharedEfforts = effortsFor(sharedRoute())
@@ -306,7 +350,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
           {
             path: ['model'],
             ...labelText('auxiliary-field-model'),
-            ...hintText('auxiliary-shared-model-hint'),
+            ...mergeHints(catalogDegraded, hintText('auxiliary-shared-model-hint')),
             kind: 'text',
             options: [autoLabel('automatic'), ...routeOptions()],
             format: formatSharedModel,
@@ -316,7 +360,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
             path: ['reasoningEffort'],
             efforts: sharedEfforts,
             defaultOption: optionText('auxiliary-effort-default-unset', ''),
-            hint: hintText('auxiliary-shared-effort-hint'),
+            hint: mergeHints(routeFailureHint(sharedRoute()), hintText('auxiliary-shared-effort-hint')),
           }),
         ],
       })
@@ -333,15 +377,11 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         const slotEfforts = effortsFor(targetRoute)
         const defaultOption = slotDefaultEffortOption(slot, effectiveSource, slotEfforts, sharedEffort)
         const notice = slot.notice === undefined ? undefined : i18nPair(NOTICE_KEYS[slot.notice])
-        const baseHint = i18nPair('auxiliary-slot-model-hint')
-        const modelHint = notice === undefined
-          ? {
-              hint: baseHint.en,
-              hintDescriptions: { en: baseHint.en, zh: baseHint.zh },
-            }
+        const noticeHint = notice === undefined
+          ? undefined
           : {
-              hint: `${baseHint.en} ${notice.en}`,
-              hintDescriptions: { en: `${baseHint.en} ${notice.en}`, zh: `${baseHint.zh} ${notice.zh}` },
+              hint: notice.en,
+              hintDescriptions: { en: notice.en, zh: notice.zh },
             }
         const defaultLabel = slot.defaultModel === 'primary'
           ? optionText('auxiliary-option-default-primary', '')
@@ -355,7 +395,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
             {
               path: ['model'],
               ...labelText('auxiliary-field-model'),
-              ...modelHint,
+              ...mergeHints(catalogDegraded, hintText('auxiliary-slot-model-hint'), noticeHint),
               kind: 'text',
               options: [
                 defaultLabel,
@@ -370,7 +410,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
               path: ['reasoningEffort'],
               efforts: slotEfforts,
               defaultOption,
-              hint: hintText('auxiliary-slot-effort-hint'),
+              hint: mergeHints(routeFailureHint(targetRoute), hintText('auxiliary-slot-effort-hint')),
             }),
           ],
         })
@@ -416,10 +456,15 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         fields: [
           {
             path: ['recap', 'model'],
+            ...mergeHints(
+              catalogDegraded,
+              {
+                hint: RECAP_MODEL_FIELD_META.model.hintEn,
+                hintDescriptions: { en: RECAP_MODEL_FIELD_META.model.hintEn, zh: RECAP_MODEL_FIELD_META.model.hintZh },
+              },
+            ),
             label: RECAP_MODEL_FIELD_META.model.label,
             descriptions: { zh: RECAP_MODEL_FIELD_META.model.zh },
-            hint: RECAP_MODEL_FIELD_META.model.hintEn,
-            hintDescriptions: { zh: RECAP_MODEL_FIELD_META.model.hintZh },
             kind: 'text',
             options: recapModelOptions,
             format: value => formatRecapModel(value, supportsAuxiliary),
@@ -433,10 +478,16 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
               label: RECAP_MODEL_FIELD_META.reasoningEffort.label,
               descriptions: { zh: RECAP_MODEL_FIELD_META.reasoningEffort.zh },
             },
-            hint: {
-              hint: RECAP_MODEL_FIELD_META.reasoningEffort.hintEn,
-              hintDescriptions: { zh: RECAP_MODEL_FIELD_META.reasoningEffort.hintZh },
-            },
+            hint: mergeHints(
+              routeFailureHint(recapTarget),
+              {
+                hint: RECAP_MODEL_FIELD_META.reasoningEffort.hintEn,
+                hintDescriptions: {
+                  en: RECAP_MODEL_FIELD_META.reasoningEffort.hintEn,
+                  zh: RECAP_MODEL_FIELD_META.reasoningEffort.hintZh,
+                },
+              },
+            ),
           }),
         ],
       })
@@ -472,38 +523,6 @@ const NOTICE_KEYS: Record<'history' | 'fullAccess' | 'sessionLog', I18nKey> = {
   history: 'auxiliary-notice-history',
   fullAccess: 'auxiliary-notice-fullAccess',
   sessionLog: 'auxiliary-notice-sessionLog',
-}
-
-async function fetchCatalog(runtime: LlmDirectoryLike): Promise<CatalogSnapshot> {
-  const rawProviders = runtime.listProviders === undefined ? [] : await runtime.listProviders()
-  const providers: ProviderListing[] = []
-  for (const entry of rawProviders) {
-    const id = typeof entry?.id === 'string' ? entry.id : undefined
-    if (id === undefined || id === '') continue
-    providers.push({
-      id,
-      ...(typeof entry.name === 'string' && entry.name !== '' ? { name: entry.name } : {}),
-    })
-  }
-  const byProvider = new Map<string, readonly ModelListing[] | null>()
-  await Promise.all(providers.map(async (provider) => {
-    if (typeof runtime.listModels !== 'function') {
-      byProvider.set(provider.id, null)
-      return
-    }
-    try {
-      const listed = await runtime.listModels(provider.id)
-      const models: ModelListing[] = []
-      for (const model of listed) {
-        if (typeof model?.id === 'string' && model.id !== '') models.push({ id: model.id })
-      }
-      byProvider.set(provider.id, models)
-    } catch (error) {
-      byProvider.set(provider.id, null)
-      logForDebugging(`auxiliary-models: listModels(${provider.id}) failed (${errorMessage(error)})`)
-    }
-  }))
-  return { providers, byProvider }
 }
 
 function effortField(args: {
@@ -591,49 +610,6 @@ function normalizeSlot(raw: unknown, namespaceNames: ReadonlySet<string>): Norma
   }
 }
 
-function normalizeReasoning(raw: unknown): readonly Effort[] | undefined {
-  if (raw === true) return standardEfforts()
-  if (typeof raw !== 'object' || raw === null) return undefined
-  const record = raw as Record<string, unknown>
-  if (!Array.isArray(record.efforts)) return standardEfforts()
-  const efforts: Effort[] = []
-  for (const entry of record.efforts) {
-    if (typeof entry !== 'object' || entry === null) continue
-    const candidate = entry as Record<string, unknown>
-    if (typeof candidate.id !== 'string' || candidate.id === '') continue
-    const name = typeof candidate.name === 'string' && candidate.name !== '' ? candidate.name : candidate.id
-    efforts.push({ id: candidate.id, name })
-  }
-  return efforts
-}
-
-function standardEfforts(): readonly Effort[] {
-  return STANDARD_EFFORT_LADDER.map(id => {
-    const key = `effort-tier-${id}` as I18nKey
-    return { id, name: i18nPair(key).en }
-  })
-}
-
-function isRoute(value: unknown): value is Route {
-  return routeOf(value) !== undefined
-}
-
-function routeOf(value: unknown): Route | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const record = value as Record<string, unknown>
-  if (typeof record.provider !== 'string' || record.provider.trim() === '') return undefined
-  if (typeof record.model !== 'string' || record.model.trim() === '') return undefined
-  return { provider: record.provider.trim(), model: record.model.trim() }
-}
-
-function parseRouteText(text: string): Route | undefined {
-  const slash = text.indexOf('/')
-  if (slash <= 0 || slash === text.length - 1) return undefined
-  const provider = text.slice(0, slash).trim()
-  const model = text.slice(slash + 1).trim()
-  return provider === '' || model === '' ? undefined : { provider, model }
-}
-
 function formatSharedModel(value: unknown): string {
   if (value === undefined || value === null || value === 'automatic') return 'automatic'
   if (typeof value === 'string') return value
@@ -692,21 +668,30 @@ function parseRecapModel(text: string, supportsAuxiliary: boolean): TuiSettingsF
   return route === undefined ? undefined : { kind: 'set', value: `${route.provider}/${route.model}`, extraOps }
 }
 
-function routeKey(route: Route): string {
-  return JSON.stringify([route.provider, route.model])
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 function i18nPair(key: I18nKey, params: I18nParams = {}): { en: string; zh: string } {
   const entry = i18nDict[key] as { readonly zh?: I18nText; readonly en?: I18nText } | undefined
   const render = (text: I18nText | undefined): string => {
     const template = typeof text === 'string' ? text : text?.one ?? ''
     return template.replace(/\{\{(\w+)\}\}/g, (match, name: string) => name in params ? String(params[name]) : match)
   }
-  return { en: render(entry?.en), zh: render(entry?.zh) }
+  const pair = { en: render(entry?.en), zh: render(entry?.zh) }
+  // Keep the dictionary complete on both sides even if a future key slips.
+  return { en: pair.en || key, zh: pair.zh || pair.en || key }
+}
+
+function mergeHints(
+  ...parts: readonly (Pick<TuiSettingsField, 'hint' | 'hintDescriptions'> | undefined)[]
+): Pick<TuiSettingsField, 'hint' | 'hintDescriptions'> {
+  const en: string[] = []
+  const zh: string[] = []
+  for (const part of parts) {
+    if (part === undefined) continue
+    if (part.hint !== undefined && part.hint !== '') en.push(part.hint)
+    const partZh = part.hintDescriptions?.zh
+    if (partZh !== undefined && partZh !== '') zh.push(partZh)
+  }
+  const hint = en.join(' ')
+  return { hint, hintDescriptions: { en: hint, zh: zh.join(' ') || hint } }
 }
 
 function titleText(key: I18nKey, params?: I18nParams): Pick<TuiSettingsSection, 'title' | 'descriptions'> {

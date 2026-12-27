@@ -956,7 +956,19 @@ const dict = {
   'auxiliary-option-automatic': { zh: '自动', en: 'Automatic' },
   'auxiliary-option-automatic-route': { zh: '自动（{{route}}）', en: 'Automatic ({{route}})' },
   'auxiliary-option-automatic-primary': { zh: '自动（主模型）', en: 'Automatic (primary)' },
-  'auxiliary-option-automatic-unavailable': { zh: '自动（不可用）', en: 'Automatic (unavailable)' },
+  'auxiliary-option-automatic-unavailable': { zh: '自动（不可用，回退主模型）', en: 'Automatic (unavailable; primary fallback)' },
+  'auxiliary-catalog-failed': {
+    zh: '模型目录加载失败，路由选项暂不可用；稍后会自动重试。',
+    en: 'Model directory failed to load; route options are unavailable and will retry later.',
+  },
+  'auxiliary-catalog-partial': {
+    zh: '部分 provider 模型目录加载失败：{{providers}}。',
+    en: 'Some provider model listings failed: {{providers}}.',
+  },
+  'auxiliary-effort-metadata-failed': {
+    zh: '无法读取有效模型的推理档位，稍后重试。',
+    en: 'Could not read reasoning tiers for the effective model; retrying later.',
+  },
   'auxiliary-shared-model-hint': {
     zh: '自动会按候选顺序选择首个可用模型，都不可用时回退当前主模型；也可固定路由或输入 provider/model。切换模型会清空共享推理强度。',
     en: 'Automatic picks the first available candidate, falling back to the current primary model. Pick a fixed route or type provider/model; changing the model clears the shared reasoning effort.',

@@ -19,6 +19,7 @@ export type { SettingsHost, SettingsNamespaceView, SettingsPathOp } from '../ada
  * translates between drafts and `mutate` path ops.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type { TuiSettingsField, TuiSettingsFieldWrite } from './settings-sections.js'
 
 /** One field as the screen renders it. */
@@ -136,7 +137,7 @@ export class SettingsForm {
   constructor(
     private readonly host: SettingsHost,
     private readonly view: SettingsNamespaceView | undefined,
-    private readonly fields: readonly TuiSettingsField[],
+    private fields: readonly TuiSettingsField[],
   ) {}
 
   get available(): boolean {
@@ -146,6 +147,16 @@ export class SettingsForm {
   /** The namespace view the form was seeded from (undefined = not served). */
   get namespace(): SettingsNamespaceView | undefined {
     return this.view
+  }
+
+  /**
+   * Replace field metadata without dropping staged drafts. The screen reuses a
+   * form while a namespace view is unchanged; async catalogs can still swap
+   * field options and parse closures, so the form must validate against the
+   * same field definitions it renders.
+   */
+  syncFields(fields: readonly TuiSettingsField[]): void {
+    this.fields = fields
   }
 
   field(field: TuiSettingsField): SettingsFieldState {
@@ -221,6 +232,18 @@ export class SettingsForm {
   }
 
   /**
+   * Whether a staged model write is a no-op relative to the effective value.
+   * Re-confirming model text or cycling a single-option model must not clear
+   * the dependent reasoning effort; only real model changes carry `extraOps`.
+   */
+  private isUnchangedModelWrite(field: TuiSettingsField, write: TuiSettingsFieldWrite, staged: StagedEdit): boolean {
+    const current = this.view === undefined ? undefined : getPath(this.view.value, field.path)
+    if (staged.text === defaultFormat(field, current)) return true
+    if (write.kind === 'clear') return current === undefined || current === null
+    return isDeepStrictEqual(current, write.value)
+  }
+
+  /**
    * Write every staged edit. Settings fields land as one revision-fenced
    * `mutate` (one retry on a stale-revision conflict); credential fields
    * write through the credentials seam. Resolves to whether every write
@@ -247,6 +270,7 @@ export class SettingsForm {
       }
       const write: TuiSettingsFieldWrite | undefined = staged.clear ? { kind: 'clear' } : defaultParse(field, staged.text)
       if (write === undefined) return false
+      if (write.extraOps !== undefined && this.isUnchangedModelWrite(field, write, staged)) continue
       ops.push(
         write.kind === 'clear'
           ? { op: 'unset', path: field.path }

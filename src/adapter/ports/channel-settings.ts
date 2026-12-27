@@ -220,10 +220,13 @@ export type SettingsPathOp =
 /** One plugin's section inside the TUI settings screen. */
 export interface TuiSettingsSection {
   /**
-   * Optional stable identity for the section card. Multiple sections may edit
-   * the same namespace (`ns`) when they contribute disjoint fields; the screen
-   * keys forms, focus and staged edits by `id ?? ns` so such cards stay
-   * independent. Absent: `ns` identifies the card.
+   * Optional stable identity for a host-assembled section card (for example
+   * the Auxiliary models page's recap card), which may edit disjoint fields of
+   * a namespace whose single registered section owns the rest. The screen keys
+   * forms, focus and staged edits by `id ?? ns` so the two cards stay
+   * independent. Plugin registrations through `tuiSettingsSections` still own
+   * one section per namespace; `id` does not lift that registry constraint.
+   * Absent: `ns` identifies the card.
    */
   readonly id?: string
   /**

@@ -149,6 +149,9 @@ function registerSection(runtime: TuiSettingsSectionsRuntime | SettingsSectionSt
   if (!ns || (owner !== undefined && !/^[a-z][a-z0-9_-]*$/u.test(ns))) {
     throw new TypeError(`invalid TUI settings-section namespace: ${section.ns}`)
   }
+  // The public registry keeps one active section per namespace (matching the
+  // tui.settings-section contract). `id` identifies host-assembled cards in
+  // /settings and must not collide with another registered card key.
   if (state.sections.has(ns)) throw new Error(`TUI settings section "${ns}" is already registered`)
   const id = section.id === undefined ? undefined : section.id.trim()
   if (id === '') throw new TypeError(`invalid TUI settings-section id: ${section.id ?? ''}`)

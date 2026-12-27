@@ -9,8 +9,10 @@
  * - unset `recap.model` follows the shared auxiliary model on DSH 0.4+ (when
  *   the `auxiliary-model` namespace is present) and the primary model on older
  *   hosts;
- * - `auxiliary` uses the shared fixed route, or probes the ordered candidates
- *   for `automatic` and falls back to the primary route when none is available;
+ * - `auxiliary` uses the shared fixed route, or asks the public
+ *   `ctx.auxiliaryModel.previewAutomatic(catalog)` for `automatic` against the
+ *   same provider/model catalog the settings page uses, falling back to the
+ *   primary route when no candidate is available or the preview is blocked;
  * - explicit `provider/model` is split at the first `/`;
  * - unset `recap.reasoningEffort` uses the target's lowest supported tier and
  *   never inherits the shared auxiliary effort.
@@ -25,12 +27,22 @@ import { LlmError, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { t } from '../../i18n.js'
 import { getPath } from '../settingsEditor.js'
 import { logForDebugging } from '../../utils/debug.js'
+import {
+  errorMessage,
+  loadAutomaticCatalog,
+  normalizeReasoning,
+  parseRouteText,
+  readAutomaticPreview,
+  resolveAutomaticTarget,
+  routeOf,
+  type AutomaticServiceLike,
+  type CatalogSnapshot,
+  type CatalogSource,
+  type Effort,
+  type Route,
+} from './auxiliary-route.js'
 
 const AUXILIARY_NS = 'auxiliary-model'
-const STANDARD_EFFORT_LADDER = ['low', 'medium', 'high', 'xhigh', 'max'] as const
-
-type Route = { readonly provider: string; readonly model: string }
-type Effort = { readonly id: string; readonly name: string }
 
 /** Structural slice of `ctx.settings` used by recap resolution. */
 export interface RecapSettingsLike {
@@ -38,10 +50,8 @@ export interface RecapSettingsLike {
   get?(ns: string): unknown
 }
 
-interface LlmRecapLike {
+interface LlmRecapLike extends CatalogSource {
   stream?(options: object): AsyncIterable<StreamChunk>
-  listModels?(provider: string): Promise<readonly { id?: unknown }[]>
-  isModelInCatalog?(provider: string, model: string): Promise<boolean>
   resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<{ reasoning?: unknown }>
   prepareCall?(
     config: { provider: string; model: string },
@@ -131,7 +141,7 @@ export async function resolveRecapModel(
     source = 'primary'
   } else {
     const llm = lookup<LlmRecapLike>(ctx, 'llm')
-    const resolved = await resolveAuxiliaryRoute(llm, byNs.get(AUXILIARY_NS)?.value, primaryRoute, signal)
+    const resolved = await resolveAuxiliaryRoute(ctx, llm, byNs.get(AUXILIARY_NS)?.value, primaryRoute, signal)
     route = resolved.route
     source = resolved.source
   }
@@ -154,6 +164,7 @@ export async function resolveRecapModel(
 }
 
 async function resolveAuxiliaryRoute(
+  ctx: Context,
   llm: LlmRecapLike | undefined,
   auxiliaryValue: unknown,
   primaryRoute: Route,
@@ -167,41 +178,45 @@ async function resolveAuxiliaryRoute(
     logForDebugging(`recap-model: auxiliary-model.model is not a route or "automatic"; falling back to the primary model`)
     return { route: primary, source: 'primary' }
   }
-  const rawCandidates = getPath(auxiliaryValue, ['candidates'])
-  const candidates = Array.isArray(rawCandidates)
-    ? rawCandidates.map(candidate => routeOf(candidate)).filter((candidate): candidate is Route => candidate !== undefined)
-    : []
-  for (const candidate of candidates) {
-    signal?.throwIfAborted()
-    if (await candidateAvailable(llm, candidate, signal)) return { route: candidate, source: 'auxiliary' }
+  // `candidates` is not volatile in AuxiliaryModel.Config, so real
+  // SettingsForms.describe() never projects it. Resolve through the public
+  // service against the live catalog instead of reading settings internals.
+  const service = lookup<AutomaticServiceLike>(ctx, 'auxiliaryModel')
+  if (service === undefined || typeof service.previewAutomatic !== 'function') {
+    logForDebugging('recap-model: auxiliaryModel.previewAutomatic is unavailable; falling back to the primary model')
+    return { route: primary, source: 'primary' }
   }
-  logForDebugging(`recap-model: no automatic candidate is available; falling back to the primary model`)
-  return { route: primary, source: 'primary' }
-}
-
-async function candidateAvailable(llm: LlmRecapLike | undefined, route: Route, signal?: AbortSignal): Promise<boolean> {
-  if (llm === undefined) return false
-  if (typeof llm.isModelInCatalog === 'function') {
+  let snapshot: CatalogSnapshot | undefined
+  if (llm !== undefined) {
     try {
-      const available = await llm.isModelInCatalog(route.provider, route.model)
-      signal?.throwIfAborted()
-      return available === true
+      snapshot = await loadAutomaticCatalog(llm, {
+        signal,
+        onProviderFailure: (provider, error) => {
+          logForDebugging(`recap-model: listModels(${provider}) failed (${errorMessage(error)})`)
+        },
+      })
     } catch (error) {
       if (signal?.aborted) throw error
-      logForDebugging(`recap-model: isModelInCatalog(${route.provider}/${route.model}) failed; probing listModels instead (${errorMessage(error)})`)
+      logForDebugging(`recap-model: automatic catalog load failed (${errorMessage(error)}); falling back to the primary model`)
     }
   }
-  if (typeof llm.listModels === 'function') {
-    try {
-      const models = await llm.listModels(route.provider)
-      signal?.throwIfAborted()
-      return Array.isArray(models) && models.some(model => model?.id === route.model)
-    } catch (error) {
-      if (signal?.aborted) throw error
-      logForDebugging(`recap-model: listModels(${route.provider}) failed (${errorMessage(error)})`)
-    }
+  if (snapshot === undefined) {
+    logForDebugging('recap-model: automatic catalog is unavailable; falling back to the primary model')
+    return { route: primary, source: 'primary' }
   }
-  return false
+  const preview = readAutomaticPreview(service, snapshot, (error) => {
+    logForDebugging(`recap-model: previewAutomatic failed (${errorMessage(error)})`)
+  })
+  if (preview === undefined) {
+    logForDebugging('recap-model: automatic preview is unavailable; falling back to the primary model')
+    return { route: primary, source: 'primary' }
+  }
+  const target = resolveAutomaticTarget(preview, primary)
+  if (target.kind === 'candidate' && target.route !== undefined) {
+    return { route: target.route, source: 'auxiliary' }
+  }
+  logForDebugging(`recap-model: automatic preview settled on ${target.kind}; using the primary model`)
+  return { route: target.route ?? primary, source: 'primary' }
 }
 
 async function prepareIndependentCall(
@@ -327,46 +342,10 @@ function readNamespaces(settings: RecapSettingsLike | undefined): readonly { rea
   }
 }
 
-function normalizeReasoning(raw: unknown): readonly Effort[] | undefined {
-  if (raw === true) return STANDARD_EFFORT_LADDER.map(id => ({ id, name: id }))
-  if (typeof raw !== 'object' || raw === null) return undefined
-  const record = raw as Record<string, unknown>
-  if (!Array.isArray(record.efforts)) return STANDARD_EFFORT_LADDER.map(id => ({ id, name: id }))
-  const efforts: Effort[] = []
-  for (const entry of record.efforts) {
-    if (typeof entry !== 'object' || entry === null) continue
-    const candidate = entry as Record<string, unknown>
-    if (typeof candidate.id !== 'string' || candidate.id === '') continue
-    const name = typeof candidate.name === 'string' && candidate.name !== '' ? candidate.name : candidate.id
-    efforts.push({ id: candidate.id, name })
-  }
-  return efforts
-}
-
-function routeOf(value: unknown): Route | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const record = value as Record<string, unknown>
-  if (typeof record.provider !== 'string' || record.provider.trim() === '') return undefined
-  if (typeof record.model !== 'string' || record.model.trim() === '') return undefined
-  return { provider: record.provider.trim(), model: record.model.trim() }
-}
-
-function parseRouteText(text: string): Route | undefined {
-  const slash = text.indexOf('/')
-  if (slash <= 0 || slash === text.length - 1) return undefined
-  const provider = text.slice(0, slash).trim()
-  const model = text.slice(slash + 1).trim()
-  return provider === '' || model === '' ? undefined : { provider, model }
-}
-
 function lookup<T>(ctx: Context, name: string): T | undefined {
   try {
     return (ctx as { get(key: string): unknown }).get(name) as T | undefined
   } catch {
     return undefined
   }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

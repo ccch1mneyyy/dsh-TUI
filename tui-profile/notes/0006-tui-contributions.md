@@ -31,6 +31,8 @@ Secret 字段只能包含 credential reference。Secret value 禁止进入 Manif
 
 每个 active `namespace` 只能有一个 owner。发生重复时，composition 或 registration 必须返回 `NAMESPACE_CONFLICT`，不得以 activation 顺序覆盖既有 section。移除 section 只移除 UI metadata，不删除对应设置或 credential。
 
+宿主内部拼装的 `/settings` 卡片（例如辅助模型页的 Recap 卡片）可用 `TuiSettingsSection.id` 与同一命名空间已注册区块区分并在设置屏共存；这不改变本 surface 每个 active `namespace` 一个注册 owner 的语义。
+
 ## `Scene`
 
 `Scene` 是 `local-module` surface，registration policy 为 `declared-handler`。Manifest extension 声明稳定 identity、默认标题与可选本地化标题；active facet 以相同 identity 绑定本地 scene handler。

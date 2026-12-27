@@ -132,7 +132,7 @@ export interface HostChannelStatePort {
 // ── plugins ───────────────────────────────────────────────────────────────
 
 export interface HostChannelSettingsSectionProjection {
-  /** Stable card identity when several sections share one namespace. */
+  /** Card identity for a host-assembled section sharing a registered namespace. */
   readonly id?: string
   readonly ns: string
   readonly title: string

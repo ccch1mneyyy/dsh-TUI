@@ -804,12 +804,15 @@ export function Settings({
 
   React.useEffect(() => channel.subscribeSettingsSections(() => {
     setSections(channel.settingsSections())
-  }), [channel])
+    // A dynamically registered slot card can arrive together with its
+    // settings namespace; refresh both so the new card is editable at once.
+    setNamespaces(host?.listNamespaces() ?? [])
+  }), [channel, host])
 
-  // One form per section card (`id ?? ns`): several cards may edit disjoint
-  // fields of the same namespace. A fresh namespace view replaces the form
-  // only while it holds no edits — replacing a dirty form would discard the
-  // drafts the user is still typing.
+  // One form per section card (`id ?? ns`): host-assembled cards (e.g. the
+  // recap card) may share a namespace whose registered section owns the rest.
+  // A fresh namespace view replaces the form only while it holds no edits —
+  // replacing a dirty form would discard the drafts the user is still typing.
   const formsRef = React.useRef(new Map<string, SettingsForm>())
   const forms = new Map<string, SettingsForm>()
   if (host !== undefined) {
@@ -819,6 +822,9 @@ export function Settings({
       const kept = formsRef.current.get(key)
       const reuse = kept !== undefined && (kept.namespace === view || kept.shell().dirty)
       const form = reuse ? kept : new SettingsForm(host, view, section.fields)
+      // An async catalog can change a reused form's options/parse closures;
+      // keep its validation in step with the rendered section fields.
+      if (kept !== undefined && reuse) form.syncFields(section.fields)
       forms.set(key, form)
     }
   }
