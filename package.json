@@ -501,7 +501,7 @@
     "cli-boxes": "^3.0.0 || ^4.0.0",
     "cli-highlight": "^2.1.11",
     "code-excerpt": "^3.0.0 || ^4.0.0",
-    "diff": "^8.0.4",
+    "diff": "^10.0.1",
     "dsh-working-activity": "^0.7.1",
     "emoji-regex": "^11.0.0",
     "figures": "^6.1.0",
