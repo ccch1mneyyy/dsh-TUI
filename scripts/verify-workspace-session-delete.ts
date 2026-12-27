@@ -13,11 +13,16 @@
  *  2. Host deletion refusals (`WorkspaceSessionDeleteOriginError`,
  *     `SessionAlreadyOwnedError`, `WorkspaceSessionReleaseTimeoutError`,
  *     `WorkspaceUnknownSessionError`, unsupported storage) surface an explicit
- *     localized notification and never delete local cache/resume state.
+ *     localized notification and never delete local cache/resume state; a
+ *     Channel owner unloaded while `deleteSession` awaits suppresses its
+ *     failure notification and dead-channel callbacks, and a late
+ *     `workspace/session-deleted` dispatch is ignored.
  *  3. `workspace/session-stop` release: both `{ sessionIds }` (0.4.0+) and the
  *     legacy `{ sessionId }` payload cancel + dispose only this process's
  *     foreground/background target handles, release only their mount claims,
- *     and leave unrelated handles and a foreign owner ledger untouched. The
+ *     restore an unclosed background handle after a failed dispose so a retry
+ *     can close it and release the claim, and leave unrelated handles and a
+ *     foreign owner ledger untouched. The
  *     listener is also wired through a real Channel foreground binding.
  *  4. Old hosts (no `workspaceRegistry` / no `deleteSession`) keep the local
  *     `deleteSessionLog` fallback.
@@ -169,12 +174,17 @@ function makeMetadata(
     readonly boundId: string
     readonly notify?: (text: string, opts?: { color?: string; timeoutMs?: number }) => unknown
     readonly forgetAgentView?: (id: string) => void
+    readonly ownerCurrent?: () => boolean
   },
 ) {
   const agent = { id: options.boundId, session: { id: options.boundId } }
   const capture = { agent }
   return createSessionMetadataActions(ctx as never, {
-    owner: { current: () => true, signal: new AbortController().signal, own: () => () => undefined },
+    owner: {
+      current: () => options.ownerCurrent?.() ?? true,
+      signal: new AbortController().signal,
+      own: () => () => undefined,
+    },
     binding: {
       agent: agent as never,
       capture: () => capture as never,
@@ -562,6 +572,81 @@ try {
     }
   }
 
+  // ── 2b. Channel owner disposal fences late async deletion callbacks ──────
+  console.log('--- 2b. owner disposal fences late deletion callbacks ---')
+  {
+    // Failure after the owner unloads: the channel must not notify into its
+    // destroyed state.
+    const notices: string[] = []
+    let ownerAlive = true
+    let rejectDelete!: (error: unknown) => void
+    const pendingFailure = new Promise<readonly unknown[]>((_resolve, reject) => { rejectDelete = reject })
+    const failing = makeMetadata({
+      get: (name: string) => name === 'workspaceRegistry'
+        ? { deleteSession: () => pendingFailure }
+        : undefined,
+    }, {
+      boundId: 'bound-owner-a',
+      ownerCurrent: () => ownerAlive,
+      notify: text => { notices.push(text); return () => undefined },
+    })
+    const failedDeletion = failing.deleteSession('late-failure')
+    ownerAlive = false
+    rejectDelete(new Error('registry failed after owner unloaded'))
+    const failedResult = await failedDeletion
+    check('owner unload during deleteSession await suppresses the failure notice',
+      failedResult === false && notices.length === 0, JSON.stringify({ failedResult, notices }))
+
+    // Success after the owner unloads: local disk/MRU cleanup still runs, but
+    // the dead Channel's agent-view callback is skipped.
+    const forgetCalls: string[] = []
+    let successOwnerAlive = true
+    let resolveDelete!: (ids: readonly unknown[]) => void
+    const pendingSuccess = new Promise<readonly unknown[]>((resolve) => { resolveDelete = resolve })
+    sessionHistory.touchSession('late-success')
+    const succeeding = makeMetadata({
+      get: (name: string) => name === 'workspaceRegistry'
+        ? { deleteSession: () => pendingSuccess }
+        : undefined,
+    }, {
+      boundId: 'bound-owner-b',
+      ownerCurrent: () => successOwnerAlive,
+      forgetAgentView: id => { forgetCalls.push(id) },
+    })
+    const successfulDeletion = succeeding.deleteSession('late-success')
+    successOwnerAlive = false
+    resolveDelete(['late-success'])
+    const successResult = await successfulDeletion
+    check('owner unload during successful deleteSession still clears local MRU but skips the dead channel callback',
+      successResult === true && forgetCalls.length === 0 && !('late-success' in sessionHistory.readLastUsed()),
+      JSON.stringify({ successResult, forgetCalls, lastUsed: sessionHistory.readLastUsed() }))
+
+    // A late workspace/session-deleted dispatch is ignored once the owner is
+    // gone; a live owner still receives the same event.
+    const listener: { handler?: (request: unknown) => void } = {}
+    const eventCtx = {
+      on(name: string, handler: (request: unknown) => void) {
+        if (name === 'workspace/session-deleted') listener.handler = handler
+        return () => { listener.handler = undefined }
+      },
+      get: () => undefined,
+    }
+    const lateForgetCalls: string[] = []
+    let eventOwnerAlive = true
+    makeMetadata(eventCtx, {
+      boundId: 'bound-owner-c',
+      ownerCurrent: () => eventOwnerAlive,
+      forgetAgentView: id => { lateForgetCalls.push(id) },
+    })
+    sessionHistory.touchSession('late-event')
+    eventOwnerAlive = false
+    listener.handler?.({ sessionIds: ['late-event'] })
+    check('workspace/session-deleted after owner unload is ignored',
+      listener.handler !== undefined && lateForgetCalls.length === 0
+        && 'late-event' in sessionHistory.readLastUsed(),
+      JSON.stringify({ forgetCalls: lateForgetCalls, lastUsed: sessionHistory.readLastUsed() }))
+  }
+
   // ── 3. workspace/session-stop release ─────────────────────────────────────
   console.log('--- 3. workspace/session-stop handle release ---')
   {
@@ -626,23 +711,38 @@ try {
       oldAgent.canceled.length === 1 && oldDisposed.includes('old-1') && !oldMap.has('old-1') && oldMap.has('keep-1'),
       JSON.stringify({ canceled: oldAgent.canceled, disposed: oldDisposed, keys: [...oldMap.keys()] }))
 
-    // Disposal failure keeps the claim and reports a warning.
+    // Disposal failure keeps the claim, warns, and restores the unclosed
+    // background handle so a retry can close it and release the claim.
     const failAgent = fakeAgent('fail-1')
     const failDisposed: string[] = []
     const failReleased: string[] = []
     const failWarnings: string[] = []
-    await handleWorkspaceSessionStop(
-      { sessionIds: ['fail-1'] },
-      {
-        foreground: () => undefined,
-        backgroundHandles: new Map([['fail-1', fakeHandle(failAgent, failDisposed, new Error('close exploded'))]]) as never,
-        releaseMount: id => { failReleased.push(id) },
-        warn: message => { failWarnings.push(message) },
+    let failAttempts = 0
+    const retryHandle = {
+      agent: failAgent,
+      async dispose(): Promise<void> {
+        failAttempts += 1
+        failDisposed.push('fail-1')
+        if (failAttempts === 1) throw new Error('close exploded')
       },
-    )
-    check('disposal failure warns and does not free the mount claim',
-      failWarnings.length === 1 && failWarnings[0]!.includes('close exploded') && failReleased.length === 0,
-      JSON.stringify({ failWarnings, failReleased }))
+    }
+    const failHandles = new Map<string, unknown>([['fail-1', retryHandle]])
+    const failHoldings = {
+      foreground: () => undefined,
+      backgroundHandles: failHandles as never,
+      releaseMount: (id: string) => { failReleased.push(id) },
+      warn: (message: string) => { failWarnings.push(message) },
+    }
+    await handleWorkspaceSessionStop({ sessionIds: ['fail-1'] }, failHoldings)
+    check('disposal failure warns, keeps the claim and restores the parked handle',
+      failWarnings.length === 1 && failWarnings[0]!.includes('close exploded')
+        && failReleased.length === 0 && failHandles.get('fail-1') === retryHandle,
+      JSON.stringify({ failWarnings, failReleased, keys: [...failHandles.keys()] }))
+    await handleWorkspaceSessionStop({ sessionIds: ['fail-1'] }, failHoldings)
+    check('retrying the failed stop disposes the restored handle, clears the ledger and releases the claim',
+      failAttempts === 2 && failDisposed.length === 2 && failHandles.size === 0
+        && JSON.stringify(failReleased) === JSON.stringify(['fail-1']) && failWarnings.length === 1,
+      JSON.stringify({ failAttempts, failDisposed, failWarnings, failReleased, keys: [...failHandles.keys()] }))
 
     // Registration wires the listener under the host event name and disposes it.
     const registered: { name?: string; listener?: (request: unknown) => Promise<void>; disposed?: boolean } = {}

@@ -26,7 +26,17 @@ const [teamMode, roster, manage] = await Promise.all([
   import('../src/dsh-adapter/team-roster.js'),
   import('../src/dsh-adapter/plugin-manage.js'),
 ])
-const { SettingsConflictError } = await import('@deepseek-ai/dsh-settings')
+const [
+  { Context },
+  { default: Loader },
+  { default: Schema },
+  { default: DshSettings, SettingsConflictError },
+] = await Promise.all([
+  import('@deepseek-ai/cordis'),
+  import('@deepseek-ai/cordis-plugin-loader'),
+  import('@deepseek-ai/schemastery'),
+  import('@deepseek-ai/dsh-settings'),
+])
 const {
   createTeamCommandEntry, filterTeamReplacedTools, parseTeamArgs,
   teamReplacedToolDeny, teamServiceActive, withTeamCommandVisibility,
@@ -536,6 +546,82 @@ try {
     }
   }
   console.log('PASS /team on a selection host (mode status, on/off via setEnabled on the root, token-decided direction, running-subagent confirmation, force, failure, unavailable agent, agent-team.defaultEnabled sync/conflict/fallback)')
+
+  {
+    // Q1: real 0.4.0 SettingsForms + Loader entry with the upstream
+    // TeamService.Config volatile shape. /team on|off drives the real
+    // describe()/mutate()/revision/Loader update path for
+    // agent-team.defaultEnabled, and only volatile fields are projected.
+    const home = mkdtempSync(join(tmpdir(), 'verify-team-settings-'))
+    const root = new Context()
+    try {
+      await root.plugin(Loader)
+      root.provide('profileContext', { home })
+      root.provide('configEditor', {
+        entries: () => [...root.loader.entries()],
+        configuration: () => [...root.loader.entries()].map(entry => ({
+          entry,
+          inherited: {},
+          override: entry.options.config ?? {},
+        })),
+        async edit(entry, change) {
+          await root.loader.update(entry.options.id, { config: change(entry.options.config ?? {}, {}) })
+          await root.loader.await()
+        },
+      })
+      await root.plugin(DshSettings)
+      const TeamShapedConfig = Schema.object({
+        maxTasks: Schema.number().step(1).min(1).default(256),
+        defaultEnabled: Schema.boolean().default(false).volatile(),
+      })
+      root.loader.builtins.teamFixture = { Config: TeamShapedConfig, apply() {} }
+      await root.loader.create({ id: 'agent-team', name: 'cordis:teamFixture', config: {} })
+      await root.loader.await()
+      const initial = root.settings.describe().find(row => row.ns === 'agent-team')
+      assert.ok(initial !== undefined, 'real SettingsForms lists the agent-team namespace')
+      assert.deepEqual(initial.value, { defaultEnabled: false })
+      assert.equal(initial.revision, 0)
+
+      const rootAgent = { id: 'team-root' }
+      const calls: Array<{ enabled: boolean }> = []
+      root.provide('agentTeams', {
+        isEnabled: () => false,
+        setEnabled: async (_agent: unknown, enabled: boolean) => { calls.push({ enabled }) },
+      })
+      root.provide('subagents', { rootOf: agent => agent })
+      const entry = createTeamCommandEntry(root as never, { rootAgent: () => rootAgent })
+      const sink = { members: () => ({ total: 0, active: 0, unseen: 0 }) }
+      const on = [...await entry('on', sink)].join('\n')
+      assert.match(on, /Team mode: on/)
+      assert.match(on, /New sessions will inherit this state/)
+      const saved = root.settings.describe().find(row => row.ns === 'agent-team')
+      assert.deepEqual(saved?.value, { defaultEnabled: true })
+      assert.ok((saved?.revision ?? 0) > initial.revision)
+      assert.equal(root.loader.entries().find(e => e.options.id === 'agent-team')?.options.config?.defaultEnabled, true)
+
+      let conflict: unknown
+      try {
+        await root.settings.mutate('agent-team', [{ op: 'set', path: ['defaultEnabled'], value: false }], initial.revision)
+      } catch (error) {
+        conflict = error
+      }
+      assert.ok(conflict instanceof SettingsConflictError, 'real SettingsForms rejects a stale revision with SettingsConflictError')
+      assert.equal((conflict as { code?: unknown }).code, 'SETTINGS_CONFLICT')
+      assert.deepEqual(root.settings.describe().find(row => row.ns === 'agent-team')?.value, { defaultEnabled: true })
+
+      const off = [...await entry('off', sink)].join('\n')
+      assert.match(off, /Team mode: off/)
+      assert.match(off, /New sessions will inherit this state/)
+      const cleared = root.settings.describe().find(row => row.ns === 'agent-team')
+      assert.deepEqual(cleared?.value, { defaultEnabled: false })
+      assert.equal(root.loader.entries().find(e => e.options.id === 'agent-team')?.options.config?.defaultEnabled, false)
+      assert.deepEqual(calls, [{ enabled: true }, { enabled: false }])
+    } finally {
+      await root.fiber.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+    console.log('PASS /team on|off persists agent-team.defaultEnabled through the real SettingsForms describe/mutate/Loader path')
+  }
 
   {
     // `/plugin disable <team bundle>` asks the same question; another bundle does not.

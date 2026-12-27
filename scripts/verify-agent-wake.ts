@@ -3,18 +3,22 @@
  *
  * Runs against the real 0.4.0-rc.1 agent loop and JSONL-free in-memory
  * session layer:
- *  1. the live Agent exposes `wake()` and an external
- *     `cancel({ kind: 'user' }, { keepInbox: true })` parks queued inbox work
- *     after the turn aborts — the DSH session wrapper shape-probes `wake()`
- *     on the idle transition and resumes the preserved inbox;
- *  2. the channel-level dock path (`pendingRetraction.interrupt(ids, {
- *     abortTurn: true })` followed by dock delivery) withdraws its own ids
- *     first, so the idle wake is a no-op and the parked dock sends exactly
- *     once when delivered;
- *  3. plain user cancellation keeps the queue flowing as the next turn;
- *  4. a real PromptInput + Channel dock: Esc parks the queued follow-up and
- *     keeps it parked after the abort, and empty-draft Enter delivers it once;
- *  5. an old host / fake Agent without `wake()` stays inert on idle.
+ *  1. the session wrapper never wakes on `agent/status: 'idle'`: an external
+ *     `cancel({ kind: 'user' }, { keepInbox: true })` leaves its queue parked
+ *     until an explicit `wake()`;
+ *  2. `dsh.cancel('user')` keeps this session's queued work and wakes it only
+ *     when a running turn was interrupted with queued messages; the upstream
+ *     `wakeRequested` latch resumes the queue in order (`running, idle,
+ *     running, idle`) and each message runs once;
+ *  3. negative regressions on the real loop: a `preStep` failure runs once (no
+ *     idle-wake loop), cancelling a suspended `preStep` with no queued message
+ *     does not replay the cancelled prompt, and an LLM error leaves a queued
+ *     follow-up parked;
+ *  4. the channel dock path (`pendingRetraction.interrupt` + dock delivery)
+ *     withdraws its own ids first, so Esc parks the queue and empty-draft
+ *     Enter delivers it exactly once through the real PromptInput + Channel;
+ *  5. an old host / fake agent without `wake()` stays inert, and `wake()` is
+ *     shape-probed only on the plain user-cancel path with queued work.
  *
  * Run: node --import tsx/esm scripts/verify-agent-wake.ts
  */
@@ -79,9 +83,17 @@ function textResponse(text: string) {
   ]
 }
 
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+type ScriptEntry = unknown[] | 'hang' | { readonly errorAfter: Promise<void> }
+
 class MockAdapter extends LlmAdapter {
   requests: unknown[] = []
-  constructor(private readonly script: (unknown[] | 'hang')[]) { super() }
+  constructor(private readonly script: ScriptEntry[]) { super() }
   override async resolveModel(provider: string, model: string) {
     return { provider, id: model, name: model }
   }
@@ -98,6 +110,10 @@ class MockAdapter extends LlmAdapter {
       })
       return
     }
+    if (!Array.isArray(entry)) {
+      await entry.errorAfter
+      throw new Error('mock LLM failure 401')
+    }
     for (const chunk of entry) {
       if (options.signal?.aborted) throw new Error('aborted')
       yield chunk
@@ -105,7 +121,7 @@ class MockAdapter extends LlmAdapter {
   }
 }
 
-async function setup(script: (unknown[] | 'hang')[]) {
+async function setup(script: ScriptEntry[]) {
   const ctx = new Context()
   const adapter = new MockAdapter(script)
   for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
@@ -131,7 +147,8 @@ const nativeSubmit = (text: string) => {
 }
 
 try {
-  // Scenario 1: external keepInbox cancel leaves inbox + idle; wrapper wakes it.
+  // Scenario 1: external keepInbox cancel leaves the inbox parked while idle;
+  // only an explicit wake() resumes it (the wrapper must not wake on idle).
   {
     const { ctx, adapter } = await setup(['hang', textResponse('q1 reply')])
     const handle = await ctx.agents.create({ sessionId: brandString('wake-a'), agentOptions: { provider: 'mock', model: 'mock' } })
@@ -145,10 +162,17 @@ try {
       send(agent, 'Q1')
       agent.cancel({ kind: 'user' }, { keepInbox: true })
       await agent.whenIdle()
-      // The wrapper's status listener called wake() on idle; wait for the
-      // preserved turn to finish.
-      await settled(() => adapter.requests.length === 2 && agent.inbox.nextTurn.length === 0)
-      check('keepInbox cancel leaves the preserved inbox to the idle wake()',
+      await new Promise(resolve => setImmediate(resolve))
+      check('external keepInbox cancel stays idle-parked without an auto wake',
+        agent.status === 'idle'
+          && JSON.stringify(userTexts(agent)) === JSON.stringify(['active'])
+          && agent.inbox.nextTurn.length === 1
+          && adapter.requests.length === 1,
+        JSON.stringify({ status: agent.status, texts: userTexts(agent), inbox: agent.inbox.nextTurn.length, requests: adapter.requests.length }))
+      agent.wake()
+      await settled(() => adapter.requests.length === 2 && agent.status === 'idle' && agent.inbox.nextTurn.length === 0)
+      await agent.whenIdle()
+      check('explicit wake() resumes the externally parked queue once',
         JSON.stringify(userTexts(agent)) === JSON.stringify(['active', 'Q1'])
           && agent.inbox.nextTurn.length === 0
           && adapter.requests.length === 2,
@@ -181,7 +205,7 @@ try {
         withdrawn.size === 2 && agent.inbox.nextTurn.length + agent.inbox.nextStep.length === 0,
         JSON.stringify({ withdrawn: [...withdrawn], inbox: agent.inbox.nextTurn.length + agent.inbox.nextStep.length }))
       await agent.whenIdle()
-      await Promise.resolve()
+      await new Promise(resolve => setImmediate(resolve))
       check('stopped dock keeps parked work without auto-replaying it',
         JSON.stringify(userTexts(agent)) === JSON.stringify(['active']) && adapter.requests.length === 1,
         JSON.stringify({ texts: userTexts(agent), requests: adapter.requests.length }))
@@ -199,14 +223,19 @@ try {
     }
   }
 
-  // Scenario 3: TUI plain user cancel (keepInbox) keeps the queue and the idle
-  // wake resumes it as the next turn, without inserting a duplicate.
+  // Scenario 3: TUI plain user cancel (keepInbox) keeps the queue and the
+  // latched wake resumes it as the next turn, in order, without a duplicate;
+  // a downstream status listener sees idle before the resumed running turn.
   {
     const { ctx, adapter } = await setup(['hang', textResponse('q2 reply')])
     const handle = await ctx.agents.create({ sessionId: brandString('wake-c'), agentOptions: { provider: 'mock', model: 'mock' } })
     const { agent } = handle
     const dsh = createDshSession(ctx, handle)
     const unsub = dsh.subscribe(() => undefined)
+    const statusSeq: string[] = []
+    const offStatus = ctx.on('agent/status' as never, (({ agent: subject, status }: { agent: unknown; status: string }) => {
+      if (subject === agent) statusSeq.push(status)
+    }) as never)
     try {
       await dsh.submit(nativeSubmit('active'), 'followup')
       await settled(() => adapter.requests.length === 1)
@@ -215,20 +244,127 @@ try {
       check('queued follow-up sits in the inbox while the turn runs', agent.inbox.nextTurn.length === 1)
       const receipt = await dsh.cancel('user')
       check('plain user cancel reports the kept id', receipt.outcome === 'confirmed' && receipt.stillQueued.includes(queued.clientMessageId), JSON.stringify(receipt))
-      await settled(() => adapter.requests.length === 2 && agent.inbox.nextTurn.length === 0)
+      await settled(() => adapter.requests.length === 2 && agent.inbox.nextTurn.length === 0 && agent.status === 'idle')
       await agent.whenIdle()
-      check('idle wake runs the preserved queue once after plain user cancel',
+      await new Promise(resolve => setImmediate(resolve))
+      check('plain user cancel runs the queued follow-up once in order after idle',
         JSON.stringify(userTexts(agent)) === JSON.stringify(['active', 'Q2']) && adapter.requests.length === 2,
         JSON.stringify({ texts: userTexts(agent), requests: adapter.requests.length }))
+      check('downstream agent/status observes ordered transitions across the wake latch',
+        JSON.stringify(statusSeq) === JSON.stringify(['running', 'idle', 'running', 'idle']),
+        JSON.stringify(statusSeq))
     } finally {
+      offStatus()
       unsub()
       await handle.dispose()
       await ctx.fiber.dispose()
     }
   }
 
-  // Scenario 4: real PromptInput + real Channel + real AgentLoop — Esc docks
-  // the queued follow-up (own id withdrawn, inbox empty so idle wake is inert)
+  // Scenario 4: a preStep failure runs exactly once and leaves the returned
+  // claim parked idle — no idle-wake retry loop.
+  {
+    const { ctx, adapter } = await setup([textResponse('should not run')])
+    const handle = await ctx.agents.create({ sessionId: brandString('wake-pre-error'), agentOptions: { provider: 'mock', model: 'mock' } })
+    const { agent } = handle
+    const dsh = createDshSession(ctx, handle)
+    const unsub = dsh.subscribe(() => undefined)
+    let preStepCalls = 0
+    const offPreStep = ctx.on('agent/pre-step' as never, (async () => {
+      preStepCalls += 1
+      if (preStepCalls === 1) throw new Error('preStep failure')
+      // Bound a regression instead of spinning forever; the call count fails.
+      return { kind: 'reject' }
+    }) as never)
+    try {
+      await dsh.submit(nativeSubmit('pre-fail'), 'followup')
+      await agent.whenIdle()
+      await new Promise(resolve => setImmediate(resolve))
+      await agent.whenIdle()
+      check('preStep failure runs once and leaves the returned prompt parked idle',
+        preStepCalls === 1 && adapter.requests.length === 0 && agent.status === 'idle'
+          && JSON.stringify(userTexts(agent)) === JSON.stringify([])
+          && agent.inbox.nextTurn.length === 1,
+        JSON.stringify({ preStepCalls, requests: adapter.requests.length, status: agent.status, texts: userTexts(agent), inbox: agent.inbox.nextTurn.length }))
+    } finally {
+      offPreStep()
+      unsub()
+      await handle.dispose()
+      await ctx.fiber.dispose()
+    }
+  }
+
+  // Scenario 5: cancelling a suspended preStep with no queued message must
+  // not replay the cancelled prompt.
+  {
+    const { ctx, adapter } = await setup([textResponse('cancelled prompt should not run')])
+    const handle = await ctx.agents.create({ sessionId: brandString('wake-pre-cancel'), agentOptions: { provider: 'mock', model: 'mock' } })
+    const { agent } = handle
+    const dsh = createDshSession(ctx, handle)
+    const unsub = dsh.subscribe(() => undefined)
+    let preStepCalls = 0
+    let releasePreStep: (() => void) | undefined
+    const offPreStep = ctx.on('agent/pre-step' as never, (async (_payload: unknown, next: () => Promise<unknown>) => {
+      preStepCalls += 1
+      if (preStepCalls > 1) return { kind: 'reject' }
+      await new Promise<void>(resolve => { releasePreStep = resolve })
+      return next()
+    }) as never)
+    try {
+      await dsh.submit(nativeSubmit('pre-cancel'), 'followup')
+      await settled(() => releasePreStep !== undefined)
+      await dsh.cancel('user')
+      releasePreStep?.()
+      await agent.whenIdle()
+      await new Promise(resolve => setImmediate(resolve))
+      await agent.whenIdle()
+      check('cancelling a suspended preStep with no queued message never replays the cancelled prompt',
+        preStepCalls === 1 && adapter.requests.length === 0 && agent.status === 'idle'
+          && JSON.stringify(userTexts(agent)) === JSON.stringify([])
+          && agent.inbox.nextTurn.length === 1,
+        JSON.stringify({ preStepCalls, requests: adapter.requests.length, status: agent.status, texts: userTexts(agent), inbox: agent.inbox.nextTurn.length }))
+    } finally {
+      releasePreStep?.()
+      offPreStep()
+      unsub()
+      await handle.dispose()
+      await ctx.fiber.dispose()
+    }
+  }
+
+  // Scenario 6: an LLM error ends the turn without auto-sending the queued
+  // follow-up; the failed inbox stays parked.
+  {
+    const gate = deferred()
+    const { ctx, adapter } = await setup([{ errorAfter: gate.promise }, textResponse('Q2 should stay parked')])
+    const handle = await ctx.agents.create({ sessionId: brandString('wake-llm-error'), agentOptions: { provider: 'mock', model: 'mock' } })
+    const { agent } = handle
+    const dsh = createDshSession(ctx, handle)
+    const unsub = dsh.subscribe(() => undefined)
+    try {
+      await dsh.submit(nativeSubmit('active'), 'followup')
+      await settled(() => adapter.requests.length === 1)
+      await dsh.submit(nativeSubmit('Q2'), 'followup')
+      check('queued follow-up waits in the inbox during the failing turn', agent.inbox.nextTurn.length === 1)
+      gate.resolve()
+      await agent.whenIdle()
+      await new Promise(resolve => setImmediate(resolve))
+      await agent.whenIdle()
+      check('LLM error leaves the queued follow-up parked instead of auto-continuing',
+        adapter.requests.length === 1 && agent.status === 'idle'
+          && JSON.stringify(userTexts(agent)) === JSON.stringify(['active'])
+          && agent.inbox.nextTurn.length === 1,
+        JSON.stringify({ requests: adapter.requests.length, status: agent.status, texts: userTexts(agent), inbox: agent.inbox.nextTurn.length }))
+    } finally {
+      gate.resolve()
+      unsub()
+      await handle.dispose()
+      await ctx.fiber.dispose()
+    }
+  }
+
+  // Scenario 7: real PromptInput + real Channel + real AgentLoop — Esc docks
+  // the queued follow-up (own id withdrawn, inbox empty so nothing auto-wakes)
   // and empty-draft Enter delivers the parked dock exactly once.
   {
     const { ctx, adapter } = await setup(['hang', textResponse('dock reply')])
@@ -298,11 +434,10 @@ try {
     }
   }
 
-  // Scenario 5: old host / fake Agent without wake() stays inert and does not throw.
+  // Scenario 8: old host / fake Agent without wake() stays inert and does not
+  // throw; idle status never wakes, and cancel wakes only with queued work.
   {
     const handlers = new Map<string, (payload: unknown) => void>()
-    let wakeCalled = 0
-    const handlersWithWake = new Map<string, (payload: unknown) => void>()
     const fakeCtx = (map: Map<string, (payload: unknown) => void>) => ({
       on(event: string, handler: (payload: unknown) => void) {
         map.set(event, handler)
@@ -311,34 +446,56 @@ try {
       effect: () => () => undefined,
       get: () => undefined,
     })
-    const baseAgent = (id: string) => ({
-      id,
-      status: 'idle',
-      session: { id, header: { cwd: '/tmp' } },
+    const oldAgent = {
+      id: 'old-host',
+      status: 'idle' as 'idle' | 'running',
+      session: { id: 'old-host', header: { cwd: '/tmp' } },
       options: {},
-      inbox: { nextTurn: [messageOf('pending')], nextStep: [] },
+      inbox: { nextTurn: [messageOf('pending')], nextStep: [], remove: () => true },
       followup() {},
       steer() {},
       cancel() {},
-    })
-    const oldAgent = baseAgent('old-host')
+    }
     const oldSession = createDshSession(fakeCtx(handlers) as never, { agent: oldAgent, handle: undefined } as never)
     const oldUnsub = oldSession.subscribe(() => undefined)
-    const oldStatus = handlers.get('agent/status')
     let oldThrew = false
-    try { oldStatus?.({ agent: oldAgent, status: 'idle' }) } catch { oldThrew = true }
-    check('old host without wake() handles an idle pending status without throwing', oldThrew === false)
+    try {
+      handlers.get('agent/status')?.({ agent: oldAgent, status: 'idle' })
+      oldAgent.status = 'running'
+      await oldSession.submit(nativeSubmit('queued'), 'followup')
+      await oldSession.cancel('user')
+    } catch { oldThrew = true }
+    check('old host without wake() handles idle status and a user cancel with queued work without throwing',
+      oldThrew === false)
     oldUnsub()
 
-    const newAgent = { ...baseAgent('new-host'), wake() { wakeCalled += 1 } }
+    let wakeCalled = 0
+    const cancelOptions: unknown[] = []
+    const handlersWithWake = new Map<string, (payload: unknown) => void>()
+    const newAgent = {
+      ...oldAgent,
+      id: 'new-host',
+      status: 'idle' as 'idle' | 'running',
+      inbox: { nextTurn: [messageOf('pending')], nextStep: [], remove: () => true },
+      cancel(cause: unknown, options?: unknown) { cancelOptions.push({ cause, options }) },
+      wake() { wakeCalled += 1 },
+    }
     const newSession = createDshSession(fakeCtx(handlersWithWake) as never, { agent: newAgent, handle: undefined } as never)
     const newUnsub = newSession.subscribe(() => undefined)
-    const newStatus = handlersWithWake.get('agent/status')
-    newStatus?.({ agent: newAgent, status: 'idle' })
-    check('shape-probed wake() runs only for idle agents with pending inbox work', wakeCalled === 1, String(wakeCalled))
-    newAgent.inbox.nextTurn.length = 0
-    newStatus?.({ agent: newAgent, status: 'idle' })
-    check('idle wake is a no-op when the inbox has no pending work', wakeCalled === 1, String(wakeCalled))
+    handlersWithWake.get('agent/status')?.({ agent: newAgent, status: 'idle' })
+    check('idle status never auto-wakes even with pending inbox work and wake()',
+      wakeCalled === 0, String(wakeCalled))
+    // A plain user cancel with no queued session input does not wake either.
+    newAgent.status = 'running'
+    await newSession.cancel('user')
+    check('plain user cancel without queued session input stays parked', wakeCalled === 0, String(wakeCalled))
+    // With queued session input and a running agent, the shape-probed wake runs once.
+    await newSession.submit(nativeSubmit('Q2'), 'followup')
+    await newSession.cancel('user')
+    check('shape-probed wake() runs once for a plain user cancel that keeps queued work',
+      wakeCalled === 1
+        && JSON.stringify(cancelOptions.at(-1)) === JSON.stringify({ cause: { kind: 'user' }, options: { keepInbox: true } }),
+      JSON.stringify({ wakeCalled, cancelOptions }))
     newUnsub()
   }
 
