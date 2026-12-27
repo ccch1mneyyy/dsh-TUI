@@ -1,0 +1,780 @@
+/**
+ * `/settings → 辅助模型` regression.
+ *
+ * Covers the auxiliary-models settings page over both host shapes:
+ * - DSH 0.4+ (ctx.auxiliaryModel + `auxiliary-model` namespace): shared
+ *   automatic preview, task slots, recap card, writes and atomic effort clears;
+ * - DSH ≤0.3.0 (ctx.llm only): recap card with auxiliary hidden;
+ * - dynamic slot add/remove through `auxiliary-model/changed`, catalog refresh
+ *   through `llm/models-updated` / `llm/adapters-updated`;
+ * - same-namespace `dsh-tui` cards (generic recapOnOpen + recap model) stay
+ *   independent in the Settings screen;
+ * - invalid reasoning efforts are rejected before saving;
+ * - Tab navigation and 60-column inline/fullscreen screen output.
+ *
+ * Run: node --import tsx/esm scripts/verify-auxiliary-model-settings.tsx
+ */
+process.env.FORCE_COLOR = '3'
+process.env.DSH_TUI_LANG = 'zh'
+await import('./lib/fake-home.mjs')
+
+const [
+  { PassThrough, Writable },
+  React,
+  { Terminal: XTerm },
+  { render, AlternateScreen },
+  { Settings },
+  { SETTING_DEFINITIONS },
+  { createAuxiliaryModels, AUXILIARY_MODELS_PAGE, mergeSettingsSections },
+  { SettingsForm },
+  { settled, sleep, viewportLines },
+] = await Promise.all([
+  import('node:stream'),
+  import('react'),
+  import('@xterm/headless'),
+  import('../src/ui.js'),
+  import('../src/screens/Settings.js'),
+  import('../src/settings/definitions.js'),
+  import('../src/dsh-adapter/channel/auxiliary-models.js'),
+  import('../src/dsh-adapter/settingsEditor.js'),
+  import('./lib/term-test.mjs'),
+])
+
+const COLS = 180
+const ROWS = 36
+const PROVIDERS = [
+  { id: 'deepseek-account', name: 'DeepSeek Account' },
+  { id: 'deepseek-official', name: 'DeepSeek Official' },
+]
+const MODELS = {
+  'deepseek-account': ['deepseek-flash', 'deepseek-pro'],
+  'deepseek-official': ['deepseek-flash'],
+}
+const REASONING = {
+  'deepseek-account/deepseek-flash': [
+    { id: 'low', name: 'Low' },
+    { id: 'high', name: 'High' },
+    { id: 'max', name: 'Max' },
+  ],
+  'deepseek-account/deepseek-pro': [
+    { id: 'low', name: 'Low' },
+    { id: 'medium', name: 'Medium' },
+  ],
+  'deepseek-official/deepseek-flash': [
+    { id: 'low', name: 'Low' },
+    { id: 'medium', name: 'Medium' },
+    { id: 'high', name: 'High' },
+  ],
+}
+
+type PathOp =
+  | { readonly op: 'set'; readonly path: readonly string[]; readonly value: unknown }
+  | { readonly op: 'unset'; readonly path: readonly string[] }
+
+function setAt(target: Record<string, unknown>, path: readonly string[], value: unknown): void {
+  let cursor = target
+  for (const key of path.slice(0, -1)) {
+    const next = cursor[key]
+    if (typeof next !== 'object' || next === null || Array.isArray(next)) cursor[key] = {}
+    cursor = cursor[key] as Record<string, unknown>
+  }
+  cursor[path.at(-1)!] = value
+}
+
+function unsetAt(target: Record<string, unknown>, path: readonly string[]): void {
+  let cursor: unknown = target
+  for (const key of path.slice(0, -1)) {
+    if (typeof cursor !== 'object' || cursor === null) return
+    cursor = (cursor as Record<string, unknown>)[key]
+  }
+  if (typeof cursor === 'object' && cursor !== null) delete (cursor as Record<string, unknown>)[path.at(-1)!]
+}
+
+function createHost(initial: Record<string, { value: Record<string, unknown>; user?: Record<string, unknown> }>) {
+  const docs = new Map<string, { revision: number; value: Record<string, unknown>; user: Record<string, unknown> }>()
+  for (const [ns, seed] of Object.entries(initial)) {
+    docs.set(ns, {
+      revision: 1,
+      value: structuredClone(seed.value),
+      user: structuredClone(seed.user ?? {}),
+    })
+  }
+  const writes: { ns: string; ops: readonly PathOp[]; expectedRevision: number | undefined }[] = []
+  const host = {
+    docs,
+    writes,
+    listNamespaces: () => [...docs.entries()].map(([ns, doc]) => ({
+      ns,
+      revision: doc.revision,
+      applies: 'live' as const,
+      value: structuredClone(doc.value),
+      user: structuredClone(doc.user),
+    })),
+    write: async (ns: string, ops: readonly PathOp[], expectedRevision?: number) => {
+      writes.push({ ns, ops: structuredClone(ops) as readonly PathOp[], expectedRevision })
+      const doc = docs.get(ns)
+      if (doc === undefined) throw new Error(`unknown namespace ${ns}`)
+      if (expectedRevision !== undefined && expectedRevision !== doc.revision) {
+        throw Object.assign(new Error(`revision conflict for ${ns}`), { code: 'SETTINGS_CONFLICT' })
+      }
+      for (const op of ops) {
+        if (op.op === 'set') {
+          setAt(doc.user, op.path, op.value)
+          setAt(doc.value, op.path, op.value)
+        } else {
+          unsetAt(doc.user, op.path)
+          unsetAt(doc.value, op.path)
+        }
+      }
+      doc.revision += 1
+    },
+    credentialConfigured: async () => false,
+    writeCredential: async () => undefined,
+  }
+  return host
+}
+
+function createFixture(options: { auxiliary: boolean; cols?: number; rows?: number }) {
+  const host = createHost(options.auxiliary ? {
+    'dsh-tui': { value: { recapOnOpen: true, recap: {} } },
+    'auxiliary-model': {
+      value: {
+        model: 'automatic',
+        candidates: [
+          { provider: 'deepseek-account', model: 'deepseek-flash' },
+          { provider: 'deepseek-official', model: 'deepseek-flash' },
+        ],
+      },
+    },
+    'auxiliary-model-session-title': { value: {} },
+    'auxiliary-model-timeline-report': { value: {} },
+    'auxiliary-model-translation': { value: {} },
+    'auxiliary-model-auto-review': { value: {} },
+  } : {
+    'dsh-tui': { value: { recapOnOpen: true, recap: {} } },
+  })
+  const listeners = new Set<() => void>()
+  const emit = (): void => {
+    for (const listener of [...listeners]) listener()
+  }
+  let descriptors: Record<string, unknown>[] = options.auxiliary ? [
+    { id: 'session-title', settingsNs: 'auxiliary-model-session-title', label: { en: 'Session titles', zh: '会话标题' }, defaultModel: 'auxiliary', defaultEffort: 'lowest', notice: 'sessionLog' },
+    { id: 'timeline-report', settingsNs: 'auxiliary-model-timeline-report', label: { en: 'Timeline reports', zh: '时间线报告' }, defaultModel: 'auxiliary', defaultEffort: 'inherit', notice: 'history' },
+    { id: 'translation', settingsNs: 'auxiliary-model-translation', label: { en: 'Translation', zh: '翻译' }, defaultModel: 'auxiliary', defaultEffort: 'lowest' },
+    { id: 'auto-review', settingsNs: 'auxiliary-model-auto-review', label: { en: 'Auto review', zh: '自动审查' }, defaultModel: 'primary', defaultEffort: 'inherit', notice: 'fullAccess' },
+    { id: 'orphan', settingsNs: 'auxiliary-model-orphan', label: { en: 'Orphan', zh: '孤儿' }, defaultModel: 'auxiliary', defaultEffort: 'lowest' },
+  ] : []
+  const events = new Map<string, Set<() => void>>()
+  const ctx = {
+    get(name: string) {
+      if (name === 'llm') return llm
+      if (name === 'auxiliaryModel' && options.auxiliary) return auxiliaryService
+      return undefined
+    },
+    on(event: string, handler: () => void) {
+      const handlers = events.get(event) ?? new Set<() => void>()
+      handlers.add(handler)
+      events.set(event, handlers)
+      return () => { handlers.delete(handler) }
+    },
+  }
+  const fire = (event: string): void => {
+    for (const handler of [...(events.get(event) ?? [])]) handler()
+  }
+  const catalogFailures = new Set<string>()
+  const llm = {
+    async listProviders() {
+      return PROVIDERS
+    },
+    async listModels(provider: string) {
+      if (catalogFailures.has(provider)) throw new Error(`catalog failed for ${provider}`)
+      return (MODELS[provider as keyof typeof MODELS] ?? []).map(id => ({ id, name: id }))
+    },
+    async resolveModelInfo(provider: string, model: string) {
+      const efforts = REASONING[`${provider}/${model}` as keyof typeof REASONING]
+      if (efforts === undefined) throw new Error(`unknown model ${provider}/${model}`)
+      return { provider, id: model, name: model, reasoning: { efforts } }
+    },
+  }
+  const auxiliaryService = {
+    list: () => descriptors,
+    previewAutomatic(catalog: ReadonlyMap<string, readonly { id: string }[] | null>) {
+      const candidates = (host.docs.get('auxiliary-model')?.value.candidates ?? []) as { provider: string; model: string }[]
+      for (const { provider, model } of candidates) {
+        const listing = catalog.get(provider)
+        if (listing === null) return null
+        if (listing?.some(item => item.id === model)) return { provider, model }
+      }
+      return 'primary'
+    },
+  }
+  const controller = createAuxiliaryModels({
+    ctx: ctx as never,
+    settingsNamespace: 'dsh-tui',
+    namespaces: () => host.listNamespaces(),
+    primaryRoute: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
+    onChange: () => emit(),
+  })
+  const mainSection = {
+    ns: 'dsh-tui',
+    title: 'dsh-tui',
+    fields: [{
+      ...SETTING_DEFINITIONS.recapOnOpen,
+      path: ['recapOnOpen'],
+      group: undefined,
+      format: (value: unknown) => String(value ?? true),
+    }],
+  }
+  const channel = {
+    settingsHost: () => host,
+    settingsSections: () => [mainSection, ...controller.sections()],
+    subscribeSettingsSections: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+  return {
+    host,
+    controller,
+    channel,
+    emit,
+    fire,
+    catalogFailures,
+    setDescriptors(next: Record<string, unknown>[]) { descriptors = next },
+  }
+}
+
+class FakeStderr extends Writable { isTTY = true; _write(_chunk: unknown, _encoding: BufferEncoding, callback: () => void) { callback() } }
+class FakeStdin extends PassThrough { isTTY = true; setRawMode() { return this } ref() { return this } unref() { return this } }
+
+async function openSettings(fixture: ReturnType<typeof createFixture>, options: { cols?: number; rows?: number; alternate?: boolean } = {}) {
+  const cols = options.cols ?? COLS
+  const rows = options.rows ?? ROWS
+  const alternate = options.alternate ?? true
+  const term = new XTerm({ cols, rows, scrollback: 200, allowProposedApi: true })
+  class Stdout extends Writable {
+    columns = cols
+    rows = rows
+    isTTY = true
+    _write(chunk: unknown, _encoding: BufferEncoding, callback: () => void) { term.write(String(chunk), callback) }
+  }
+  const stdin = new FakeStdin()
+  const screenTree = alternate
+    ? <AlternateScreen><Settings channel={fixture.channel as never} onClose={() => {}} /></AlternateScreen>
+    : <Settings channel={fixture.channel as never} onClose={() => {}} />
+  const instance = await render(screenTree, {
+    stdout: new Stdout() as never,
+    stdin: stdin as never,
+    stderr: new FakeStderr() as never,
+    exitOnCtrlC: false,
+    patchConsole: false,
+  })
+  const screen = (): string => viewportLines(term, rows).join('\n')
+  const bufferLines = (): string[] => {
+    const buffer = term.buffer.active
+    const out: string[] = []
+    for (let y = 0; y < buffer.length; y += 1) out.push(buffer.getLine(y)?.translateToString(true) ?? '')
+    return out
+  }
+  const lineOf = (text: string): string => screen().split('\n').find(line => line.includes(text)) ?? ''
+  const titleLine = (): string => screen().split('\n').find(line => line.includes('插件设置')) ?? ''
+  const focusPosition = (): { index: number; total: number } => {
+    const match = /(\d+)\/(\d+)/u.exec(titleLine())
+    return match === null ? { index: 0, total: 0 } : { index: Number(match[1]), total: Number(match[2]) }
+  }
+  const focusTo = async (index: number): Promise<void> => {
+    for (let tries = 0; tries < 80; tries += 1) {
+      const before = focusPosition().index
+      if (before === index) return
+      stdin.write(before < index ? '\x1b[B' : '\x1b[A')
+      const moved = await settled(() => focusPosition().index !== before, { timeoutMs: 3000 })
+      if (!moved) throw new Error(`focus did not move from ${before} toward ${index}\n${screen()}`)
+    }
+    throw new Error(`focus did not reach ${index}\n${screen()}`)
+  }
+  return {
+    term,
+    stdin,
+    screen,
+    bufferLines,
+    lineOf,
+    focusPosition,
+    focusTo,
+    unmount: async (): Promise<void> => { await instance.unmount(); term.dispose() },
+  }
+}
+
+let failures = 0
+function check(condition: boolean, label: string, dump = ''): void {
+  console.log(`${condition ? 'ok' : 'FAIL'} — ${label}`)
+  if (!condition) {
+    failures += 1
+    if (dump !== '') console.log('--- screen ---\n' + dump)
+  }
+}
+function assert(condition: boolean, label: string, dump = ''): void {
+  if (!condition) {
+    check(false, label, dump)
+    throw new Error(`assertion failed: ${label}`)
+  }
+  check(true, label)
+}
+
+async function waitFor(condition: () => boolean, label: string, dump: () => string): Promise<void> {
+  const ok = await settled(condition, { timeoutMs: 6000 })
+  if (!ok) {
+    check(false, label, dump())
+    throw new Error(`wait failed: ${label}`)
+  }
+  check(true, label)
+}
+
+async function typeInFocusedField(ui: Awaited<ReturnType<typeof openSettings>>, oldLength: number, text: string): Promise<void> {
+  ui.stdin.write('\r')
+  await waitFor(() => ui.screen().includes('▌'), 'Enter opens the draft editor', ui.screen)
+  if (oldLength > 0) ui.stdin.write('\x7f'.repeat(oldLength))
+  ui.stdin.write(text)
+  await waitFor(() => ui.screen().includes(text), 'typed value renders in the draft', ui.screen)
+  ui.stdin.write('\r')
+}
+
+function lastWrite(host: ReturnType<typeof createHost>) {
+  return host.writes.at(-1)
+}
+
+// ── 1. DSH 0.4+: page, cards, automatic preview, writes, atomic clears ─────
+{
+  const fixture = createFixture({ auxiliary: true })
+  const ui = await openSettings(fixture)
+  try {
+    await waitFor(() => ui.screen().includes('插件设置') && ui.screen().includes('常规') && ui.screen().includes('辅助模型'),
+      'the tab strip lists 常规 and 辅助模型', ui.screen)
+    assert(ui.lineOf('自动总结').includes('❯'), 'the general page focuses its dsh-tui field first', ui.screen())
+    assert(!ui.screen().includes('共享辅助模型'), 'the auxiliary page is not rendered before selecting it', ui.screen())
+    assert(AUXILIARY_MODELS_PAGE.id === 'auxiliary-models' && AUXILIARY_MODELS_PAGE.descriptions?.zh === '辅助模型',
+      'the auxiliary page identity matches the shared page contract')
+
+    // Same namespace on the general page: toggle recapOnOpen; both cards must
+    // keep independent forms when the auxiliary card later edits `recap.*`.
+    ui.stdin.write('\r')
+    await waitFor(() => fixture.host.writes.length === 1 && fixture.host.writes[0]?.ns === 'dsh-tui'
+      && fixture.host.writes[0]?.ops.some(op => op.op === 'set' && op.path.join('.') === 'recapOnOpen' && op.value === false),
+    'the general dsh-tui card writes recapOnOpen', ui.screen)
+    assert(ui.screen().includes('已保存 dsh-tui'), 'the save notice names the dsh-tui namespace', ui.screen())
+
+    ui.stdin.write('\t')
+    await waitFor(() => ui.screen().includes('共享辅助模型') && ui.screen().includes('会话标题')
+      && ui.screen().includes('时间线报告') && ui.screen().includes('翻译') && ui.screen().includes('自动审查')
+      && ui.screen().includes('会话回顾（Recap）'),
+    'Tab opens the auxiliary page with shared, four served slots and recap', ui.screen)
+    assert(!ui.screen().includes('孤儿'), 'a slot without a served settings namespace is omitted', ui.screen())
+    assert(ui.focusPosition().total === 12, 'the auxiliary page exposes 12 focusable fields', ui.screen())
+
+    // Automatic preview resolves through the real catalog shape.
+    await waitFor(() => ui.screen().includes('自动（deepseek-account/deepseek-flash）'),
+      'shared automatic shows the live preview route', ui.screen)
+
+    // Shared fixed route via typed provider/model; effort is atomically unset.
+    await typeInFocusedField(ui, 'automatic'.length, 'deepseek-official/deepseek-flash')
+    await waitFor(() => fixture.host.writes.length === 2, 'shared fixed route saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'auxiliary-model', 'shared route writes the auxiliary-model namespace')
+      assert(write?.ops.length === 2
+        && write.ops[0]?.op === 'set' && write.ops[0].path.join('.') === 'model'
+        && JSON.stringify(write.ops[0].value) === JSON.stringify({ provider: 'deepseek-official', model: 'deepseek-flash' })
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'reasoningEffort',
+      'a shared model change writes the route and unsets reasoningEffort in one mutate', JSON.stringify(write))
+    }
+    await waitFor(() => ui.screen().includes('deepseek-official/deepseek-flash'), 'the saved shared route renders', ui.screen)
+
+    // Selecting automatic again also clears the effort atomically.
+    await typeInFocusedField(ui, 'deepseek-official/deepseek-flash'.length, 'automatic')
+    await waitFor(() => fixture.host.writes.length === 3, 'shared automatic saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ops.length === 2 && write.ops[0]?.op === 'set' && write.ops[0].value === 'automatic'
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'reasoningEffort',
+      'automatic is written with an atomic effort unset', JSON.stringify(write))
+    }
+    await waitFor(() => ui.screen().includes('自动（deepseek-account/deepseek-flash）'), 'automatic preview returns after the write', ui.screen)
+
+    // Shared effort: dynamic options follow the automatic preview target.
+    await ui.focusTo(2)
+    await waitFor(() => ui.screen().includes('默认（不设置）'), 'shared effort starts on the unset default', ui.screen)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 4, 'shared effort right-arrow saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'auxiliary-model' && write.ops.length === 1 && write.ops[0]?.op === 'set'
+        && write.ops[0].path.join('.') === 'reasoningEffort' && write.ops[0].value === 'low',
+      'the first effort option is the preview target’s lowest tier', JSON.stringify(write))
+    }
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 5, 'shared effort left-arrow clears back to default', ui.screen)
+    assert(lastWrite(fixture.host)?.ops[0]?.op === 'unset' && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'reasoningEffort',
+      'default effort writes an unset op')
+
+    // Slot: session-title model cycles default -> auxiliary -> primary -> default,
+    // then wraps left to the last fixed route; each write clears effort atomically.
+    await ui.focusTo(3)
+    await waitFor(() => ui.screen().includes('默认（跟随共享辅助模型）'), 'session-title starts on the declared default', ui.screen)
+    const slotModelWrites: { ns: string; ops: readonly PathOp[] }[] = []
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 6, 'slot model right-arrow to auxiliary saves', ui.screen)
+    slotModelWrites.push(lastWrite(fixture.host)!)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 7, 'slot model right-arrow to primary saves', ui.screen)
+    slotModelWrites.push(lastWrite(fixture.host)!)
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 8, 'slot model left-arrow back to auxiliary saves', ui.screen)
+    slotModelWrites.push(lastWrite(fixture.host)!)
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 9, 'slot model left-arrow back to default saves', ui.screen)
+    slotModelWrites.push(lastWrite(fixture.host)!)
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 10, 'slot model wraps to the last fixed route', ui.screen)
+    slotModelWrites.push(lastWrite(fixture.host)!)
+    assert(slotModelWrites[0]?.ns === 'auxiliary-model-session-title' && slotModelWrites[0]?.ops[0]?.op === 'set'
+      && slotModelWrites[0]?.ops[0].value === 'auxiliary' && slotModelWrites[0]?.ops[1]?.op === 'unset'
+      && slotModelWrites[0]?.ops[1].path.join('.') === 'reasoningEffort', 'slot auxiliary write clears effort atomically', JSON.stringify(slotModelWrites[0]))
+    assert(slotModelWrites[1]?.ops[0]?.op === 'set' && slotModelWrites[1]?.ops[0].value === 'primary'
+      && slotModelWrites[1]?.ops[1]?.op === 'unset', 'slot primary write clears effort atomically', JSON.stringify(slotModelWrites[1]))
+    assert(slotModelWrites[2]?.ops[0]?.op === 'set' && slotModelWrites[2]?.ops[0].value === 'auxiliary',
+      'slot stepping left lands on auxiliary again', JSON.stringify(slotModelWrites[2]))
+    assert(slotModelWrites[3]?.ops[0]?.op === 'unset' && slotModelWrites[3]?.ops[0].path.join('.') === 'model'
+      && slotModelWrites[3]?.ops[1]?.op === 'unset' && slotModelWrites[3]?.ops[1].path.join('.') === 'reasoningEffort',
+    'slot default clears model and effort in one mutate', JSON.stringify(slotModelWrites[3]))
+    assert(slotModelWrites[4]?.ops[0]?.op === 'set'
+      && JSON.stringify(slotModelWrites[4]?.ops[0].value) === JSON.stringify({ provider: 'deepseek-official', model: 'deepseek-flash' })
+      && slotModelWrites[4]?.ops[1]?.op === 'unset', 'slot fixed route writes the route and clears effort', JSON.stringify(slotModelWrites[4]))
+    // Fixed route target official/flash has Low/Medium/High; the model row shows the route.
+    await waitFor(() => ui.screen().includes('deepseek-official/deepseek-flash'), 'the slot fixed route renders', ui.screen)
+
+    // Slot effort defaults follow the declared policy: lowest for a lowest slot.
+    await ui.focusTo(4)
+    await waitFor(() => ui.screen().includes('默认（最低档：Low）'), 'session-title effort default names the lowest tier', ui.screen)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 11, 'slot effort right-arrow saves', ui.screen)
+    assert(lastWrite(fixture.host)?.ns === 'auxiliary-model-session-title'
+      && lastWrite(fixture.host)?.ops[0]?.op === 'set' && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'reasoningEffort',
+    'slot effort write uses the slot namespace')
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 12, 'slot effort left-arrow clears back to default', ui.screen)
+    assert(lastWrite(fixture.host)?.ops[0]?.op === 'unset', 'slot default effort writes an unset op')
+
+    // Slot notice hints.
+    await ui.focusTo(5) // timeline-report model (notice: history)
+    await waitFor(() => ui.screen().includes('历史/时间'), 'timeline-report hint carries the history notice', ui.screen)
+    await ui.focusTo(9) // auto-review model (notice: fullAccess, default primary)
+    await waitFor(() => ui.screen().includes('完整访问'), 'auto-review hint carries the full-access notice', ui.screen)
+    await waitFor(() => ui.screen().includes('默认（跟随当前主模型）'), 'auto-review defaults to following the primary model', ui.screen)
+    await ui.focusTo(10) // auto-review effort default: inherit from primary -> model default
+    await waitFor(() => ui.screen().includes('默认（模型默认）'), 'auto-review inherit policy on a primary target shows model default', ui.screen)
+    // Switch auto-review to shared auxiliary; inherited default becomes shared effort.
+    await ui.focusTo(9)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 13, 'auto-review model switches to auxiliary', ui.screen)
+    assert(lastWrite(fixture.host)?.ns === 'auxiliary-model-auto-review' && lastWrite(fixture.host)?.ops[0]?.value === 'auxiliary',
+      'auto-review auxiliary write targets its own slot namespace')
+    await ui.focusTo(10)
+    await waitFor(() => ui.screen().includes('默认（继承共享）'), 'inherit policy on a shared target shows inherit shared', ui.screen)
+
+    // Recap card in 0.4+: default follows shared auxiliary with live preview.
+    await waitFor(() => ui.screen().includes('跟随共享辅助模型（默认）· deepseek-account/deepseek-flash'),
+      'recap model default shows the shared auxiliary preview', ui.screen)
+    await ui.focusTo(11)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 14, 'recap model right-arrow to primary saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'dsh-tui' && write.ops.length === 2
+        && write.ops[0]?.op === 'set' && write.ops[0].path.join('.') === 'recap.model' && write.ops[0].value === 'primary'
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'recap.reasoningEffort',
+      'recap primary writes recap.model and unsets recap.reasoningEffort atomically', JSON.stringify(write))
+    }
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 15, 'recap model right-arrow to fixed route saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ops[0]?.op === 'set' && write.ops[0].path.join('.') === 'recap.model'
+        && write.ops[0].value === 'deepseek-account/deepseek-flash'
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'recap.reasoningEffort',
+      'recap fixed route writes a provider/model string and unsets effort', JSON.stringify(write))
+    }
+    // Return to default auxiliary: clears recap.model and effort while the
+    // general-page recapOnOpen override stays intact.
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 16, 'recap model left-arrow to primary saves', ui.screen)
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 17, 'recap model left-arrow back to default saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'dsh-tui' && write.ops.length === 2
+        && write.ops[0]?.op === 'unset' && write.ops[0].path.join('.') === 'recap.model'
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'recap.reasoningEffort',
+      'recap default clears recap.model and recap.reasoningEffort atomically', JSON.stringify(write))
+      const doc = fixture.host.docs.get('dsh-tui')!
+      assert(doc.user.recapOnOpen === false, 'the same-namespace general card keeps its recapOnOpen override', JSON.stringify(doc.user))
+    }
+    await waitFor(() => ui.screen().includes('跟随共享辅助模型（默认）· deepseek-account/deepseek-flash'),
+      'recap default renders the shared auxiliary preview again', ui.screen)
+
+    // Recap effort follows the effective shared target's lowest tier.
+    await ui.focusTo(12)
+    await waitFor(() => ui.screen().includes('默认（最低档：Low）'), 'recap effort default names the lowest shared tier', ui.screen)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 18, 'recap effort right-arrow saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'dsh-tui' && write.ops.length === 1 && write.ops[0]?.op === 'set'
+        && write.ops[0].path.join('.') === 'recap.reasoningEffort' && write.ops[0].value === 'low',
+      'recap effort writes the explicit tier', JSON.stringify(write))
+    }
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 19, 'recap effort left-arrow clears back to default', ui.screen)
+    assert(lastWrite(fixture.host)?.ops[0]?.op === 'unset' && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'recap.reasoningEffort',
+      'recap default effort writes an unset op')
+
+    // Dynamic slot add/remove + catalog refresh.
+    const added = {
+      id: 'custom-slot', settingsNs: 'auxiliary-model-custom-slot',
+      label: { en: 'Custom slot', zh: '自定义槽' }, defaultModel: 'auxiliary', defaultEffort: 'lowest',
+    }
+    fixture.host.docs.set('auxiliary-model-custom-slot', { revision: 1, value: {}, user: {} })
+    fixture.setDescriptors([
+      // Rebuild the served list with the custom slot appended.
+      { id: 'session-title', settingsNs: 'auxiliary-model-session-title', label: { en: 'Session titles', zh: '会话标题' }, defaultModel: 'auxiliary', defaultEffort: 'lowest', notice: 'sessionLog' },
+      { id: 'timeline-report', settingsNs: 'auxiliary-model-timeline-report', label: { en: 'Timeline reports', zh: '时间线报告' }, defaultModel: 'auxiliary', defaultEffort: 'inherit', notice: 'history' },
+      { id: 'translation', settingsNs: 'auxiliary-model-translation', label: { en: 'Translation', zh: '翻译' }, defaultModel: 'auxiliary', defaultEffort: 'lowest' },
+      { id: 'auto-review', settingsNs: 'auxiliary-model-auto-review', label: { en: 'Auto review', zh: '自动审查' }, defaultModel: 'primary', defaultEffort: 'inherit', notice: 'fullAccess' },
+      added,
+    ])
+    fixture.fire('auxiliary-model/changed')
+    await waitFor(() => ui.screen().includes('自定义槽'), 'auxiliary-model/changed adds a new slot card', ui.screen)
+    await waitFor(() => ui.focusPosition().total === 14, 'the new slot adds two focusable fields', ui.screen)
+
+    fixture.host.docs.delete('auxiliary-model-custom-slot')
+    fixture.setDescriptors([
+      { id: 'session-title', settingsNs: 'auxiliary-model-session-title', label: { en: 'Session titles', zh: '会话标题' }, defaultModel: 'auxiliary', defaultEffort: 'lowest', notice: 'sessionLog' },
+      { id: 'timeline-report', settingsNs: 'auxiliary-model-timeline-report', label: { en: 'Timeline reports', zh: '时间线报告' }, defaultModel: 'auxiliary', defaultEffort: 'inherit', notice: 'history' },
+      { id: 'translation', settingsNs: 'auxiliary-model-translation', label: { en: 'Translation', zh: '翻译' }, defaultModel: 'auxiliary', defaultEffort: 'lowest' },
+      { id: 'auto-review', settingsNs: 'auxiliary-model-auto-review', label: { en: 'Auto review', zh: '自动审查' }, defaultModel: 'primary', defaultEffort: 'inherit', notice: 'fullAccess' },
+    ])
+    fixture.fire('auxiliary-model/changed')
+    await waitFor(() => !ui.screen().includes('自定义槽'), 'auxiliary-model/changed removes a slot card', ui.screen)
+    await waitFor(() => ui.focusPosition().total === 12, 'the removed slot shrinks the focus list', ui.screen)
+
+    // Model-directory invalidation refreshes route options and preview.
+    ;(MODELS['deepseek-official'] as string[]).push('deepseek-v4')
+    REASONING['deepseek-official/deepseek-v4'] = [{ id: 'low', name: 'Low' }]
+    fixture.fire('llm/models-updated')
+    await waitFor(() => {
+      const sections = fixture.controller.sections()
+      const shared = sections.find(section => section.ns === 'auxiliary-model')
+      return shared?.fields[0]?.options?.some(option => option.value === 'deepseek-official/deepseek-v4') === true
+    }, 'llm/models-updated reloads the route options', ui.screen)
+    MODELS['deepseek-official'].pop()
+    delete (REASONING as Record<string, unknown>)['deepseek-official/deepseek-v4']
+    fixture.fire('llm/adapters-updated')
+    await waitFor(() => {
+      const shared = fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      return shared?.fields[0]?.options?.some(option => option.value === 'deepseek-official/deepseek-v4') === false
+    }, 'llm/adapters-updated reloads the route options', ui.screen)
+
+    // Back on the general page, the same-namespace recapOnOpen card still
+    // reflects its own saved value (the recap card never overwrote it).
+    ui.stdin.write('\x1b[Z')
+    await waitFor(() => ui.screen().includes('自动总结'), 'Shift+Tab returns to the general page', ui.screen)
+    assert(ui.lineOf('自动总结').includes('[  ]'), 'the general card shows the saved recapOnOpen=false', ui.screen)
+    assert(!ui.lineOf('自动总结').includes('[✓]'), 'the general card did not inherit a recap field state', ui.screen)
+  } finally {
+    ui.unmount()
+    fixture.controller.dispose()
+  }
+}
+
+// ── 2. DSH ≤0.3.0: recap-only page, primary default, auxiliary hidden ───────
+{
+  const fixture = createFixture({ auxiliary: false })
+  const ui = await openSettings(fixture)
+  try {
+    await waitFor(() => ui.screen().includes('辅助模型'), '≤0.3.0 still exposes the auxiliary page tab for recap', ui.screen)
+    ui.stdin.write('\t')
+    await waitFor(() => ui.screen().includes('会话回顾（Recap）'), '≤0.3.0 opens the recap card', ui.screen)
+    assert(!ui.screen().includes('╭─ 共享辅助模型'), '≤0.3.0 hides the shared auxiliary card', ui.screen())
+    assert(!ui.screen().includes('会话标题'), '≤0.3.0 hides host slot cards', ui.screen())
+    assert(ui.focusPosition().total === 2, 'the recap card contributes two focusable fields', ui.screen())
+    await waitFor(() => ui.screen().includes('跟随当前主模型（默认）'), '≤0.3.0 recap defaults to the primary model', ui.screen)
+    {
+      const recap = fixture.controller.sections().find(section => section.id === 'dsh-tui:recap')
+      const values = recap?.fields[0]?.options?.map(option => option.value) ?? []
+      assert(values[0] === 'primary' && !values.includes('auxiliary') && values.includes('deepseek-account/deepseek-flash'),
+        '≤0.3.0 recap options start with primary, hide auxiliary and list routes', JSON.stringify(values))
+    }
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 1, '≤0.3.0 recap fixed route saves', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ns === 'dsh-tui' && write.ops.length === 2 && write.ops[0]?.op === 'set'
+        && write.ops[0].path.join('.') === 'recap.model' && write.ops[0].value === 'deepseek-account/deepseek-flash'
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'recap.reasoningEffort',
+      '≤0.3.0 fixed route saves provider/model and clears effort', JSON.stringify(write))
+    }
+    ui.stdin.write('\x1b[D')
+    await waitFor(() => fixture.host.writes.length === 2, '≤0.3.0 recap returns to primary default', ui.screen)
+    {
+      const write = lastWrite(fixture.host)
+      assert(write?.ops.length === 2 && write.ops[0]?.op === 'unset' && write.ops[0].path.join('.') === 'recap.model'
+        && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'recap.reasoningEffort',
+      '≤0.3.0 primary default clears model and effort', JSON.stringify(write))
+    }
+    await waitFor(() => ui.screen().includes('跟随当前主模型（默认）'), '≤0.3.0 default label returns', ui.screen)
+    // Effort options follow the primary route (official/flash: Low/Medium/High).
+    await ui.focusTo(2)
+    await waitFor(() => ui.screen().includes('默认（最低档：Low）'), '≤0.3.0 recap effort starts at the primary lowest tier', ui.screen)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 3, '≤0.3.0 recap effort saves', ui.screen)
+    assert(lastWrite(fixture.host)?.ops[0]?.op === 'set' && lastWrite(fixture.host)?.ops[0]?.value === 'low',
+      `≤0.3.0 recap effort writes the primary model’s lowest tier: ${JSON.stringify(lastWrite(fixture.host))}`)
+  } finally {
+    ui.unmount()
+    fixture.controller.dispose()
+  }
+}
+
+// ── 3. Invalid effort interception + no-llm shape ──────────────────────────
+{
+  const fixture = createFixture({ auxiliary: true })
+  try {
+    await waitFor(() => fixture.controller.sections().length > 0, 'the controller builds sections synchronously', () => '')
+    await waitFor(() => {
+      const shared = fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      return shared?.fields[1]?.options?.length === 4
+    }, 'shared effort options load asynchronously', () => '')
+    // Automatic preview states: primary fallback and unavailable provider.
+    const auxiliaryDoc = fixture.host.docs.get('auxiliary-model')!
+    const candidates = auxiliaryDoc.value.candidates
+    auxiliaryDoc.value.candidates = []
+    fixture.fire('llm/models-updated')
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（主模型）',
+    'automatic preview reports the primary fallback when candidates are exhausted', () => '')
+    auxiliaryDoc.value.candidates = candidates
+    fixture.catalogFailures.add('deepseek-account')
+    fixture.fire('llm/models-updated')
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（不可用）',
+    'automatic preview reports an unavailable candidate lookup', () => '')
+    fixture.catalogFailures.delete('deepseek-account')
+    fixture.fire('llm/models-updated')
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（deepseek-account/deepseek-flash）',
+    'automatic preview recovers after a catalog refresh', () => '')
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      ?.fields[1]?.options?.length === 4,
+    'effective-route efforts reload after the catalog refresh', () => '')
+    const sections = fixture.controller.sections()
+    const shared = sections.find(section => section.ns === 'auxiliary-model')!
+    const sharedEffort = shared.fields[1]!
+    assert(sharedEffort.parse?.('bogus') === undefined, 'an unknown effort draft is rejected by parse')
+    assert(sharedEffort.parse?.('low')?.kind === 'set', 'a supported effort draft is accepted')
+    const slot = sections.find(section => section.ns === 'auxiliary-model-session-title')!
+    const slotEffort = slot.fields[1]!
+    assert(slotEffort.parse?.('bogus') === undefined, 'a slot rejects an unsupported effort draft')
+    const recap = sections.find(section => section.id === 'dsh-tui:recap')!
+    assert(recap.fields[1]?.parse?.('bogus') === undefined, 'recap rejects an unsupported effort draft')
+    // Direct form-level check: an edited invalid tier makes the form invalid
+    // and blocks the write entirely.
+    const host = fixture.host
+    const view = host.listNamespaces().find(entry => entry.ns === 'auxiliary-model')!
+    const form = new SettingsForm({ ...host, write: host.write } as never, view, [sharedEffort])
+    form.edit(sharedEffort, 'bogus')
+    assert(form.field(sharedEffort).invalid, 'an unsupported effort marks the form field invalid')
+    assert(form.shell().invalid, 'the invalid draft blocks form saving')
+    const before = host.writes.length
+    assert(await form.save() === false && host.writes.length === before, 'an invalid effort never reaches settings.mutate')
+  } finally {
+    fixture.controller.dispose()
+  }
+  // No llm service: no auxiliary page is mounted (non-DSH / bare host).
+  const bare = createAuxiliaryModels({
+    ctx: { get: () => undefined, on: () => () => {} } as never,
+    settingsNamespace: 'dsh-tui',
+    namespaces: () => [],
+    primaryRoute: () => ({ provider: 'p', model: 'm' }),
+    onChange: () => {},
+  })
+  assert(bare.sections().length === 0, 'a host without ctx.llm mounts no auxiliary sections')
+  bare.dispose()
+
+  // Same section key dedupe keeps the first card (plugin/host wins) while a
+  // distinct id on the same namespace stays a separate card.
+  const merged = mergeSettingsSections(
+    [{ ns: 'dsh-tui', title: 'host dsh-tui', fields: [] }, { ns: 'auxiliary-model', title: 'host shared', fields: [] }],
+    [
+      { ns: 'auxiliary-model', title: 'generated shared', fields: [] },
+      { ns: 'dsh-tui', id: 'dsh-tui:recap', title: 'recap', fields: [] },
+    ],
+  )
+  assert(merged.map(section => section.id ?? section.ns).join(',') === 'dsh-tui,auxiliary-model,dsh-tui:recap',
+    'mergeSettingsSections keeps first-wins dedupe and same-namespace recap cards', JSON.stringify(merged.map(section => section.title)))
+}
+
+// ── 4. 60-column fullscreen + inline screen captures ───────────────────────
+{
+  const fixture = createFixture({ auxiliary: true })
+  const ui = await openSettings(fixture, { cols: 60, rows: 28 })
+  try {
+    await waitFor(() => ui.screen().includes('辅助模型'), '60-col fullscreen renders the settings page', ui.screen)
+    ui.stdin.write('\t')
+    await waitFor(() => ui.screen().includes('共享辅助模型') && ui.screen().includes('自动（deepseek-account/deepseek-flash）'),
+      '60-col fullscreen renders the auxiliary page with the automatic preview', ui.screen)
+    console.log('SCREEN 60col fullscreen auxiliary page (top)\n' + ui.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
+    await ui.focusTo(12)
+    await waitFor(() => ui.screen().includes('会话回顾'), '60-col fullscreen scrolls to the recap card', ui.screen)
+    console.log('SCREEN 60col fullscreen auxiliary page (recap)\n' + ui.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
+    assert(ui.screen().split('\n').every(line => line.length <= 60), '60-col fullscreen frame stays within the terminal width')
+  } finally {
+    ui.unmount()
+    fixture.controller.dispose()
+  }
+  const inlineFixture = createFixture({ auxiliary: true })
+  const inline = await openSettings(inlineFixture, { cols: 80, rows: 28, alternate: false })
+  try {
+    await waitFor(() => inline.screen().includes('辅助模型'), 'inline mode renders the settings page', inline.screen)
+    inline.stdin.write('\t')
+    await waitFor(() => inline.screen().includes('共享辅助模型'), 'inline mode opens the auxiliary page', inline.screen)
+    console.log('SCREEN 80col inline auxiliary page (top)\n' + inline.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
+    // Inline scrollback may move the title/header row out of the viewport, so
+    // drive the known focus order directly instead of reading the header count.
+    for (let step = 0; step < 12; step += 1) {
+      inline.stdin.write('\x1b[B')
+      await sleep(60) // 固定窗:pacing 内联视口随焦点下移并重绘
+    }
+    await waitFor(() => inline.bufferLines().some(line => line.includes('会话回顾')), 'inline mode scrolls to and paints the recap card', inline.screen)
+    console.log('SCREEN 80col inline auxiliary page (recap)\n'
+      + inline.bufferLines().map(line => line.trimEnd()).filter(Boolean).slice(-28).join('\n'))
+  } finally {
+    inline.unmount()
+    inlineFixture.controller.dispose()
+  }
+  const narrowInlineFixture = createFixture({ auxiliary: true })
+  const narrowInline = await openSettings(narrowInlineFixture, { cols: 60, rows: 28, alternate: false })
+  try {
+    await waitFor(() => narrowInline.screen().includes('辅助模型'), '60-col inline mode renders the settings page', narrowInline.screen)
+    narrowInline.stdin.write('\t')
+    await waitFor(() => narrowInline.screen().includes('共享辅助模型'), '60-col inline mode opens the auxiliary page', narrowInline.screen)
+    console.log('SCREEN 60col inline auxiliary page\n' + narrowInline.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
+  } finally {
+    narrowInline.unmount()
+    narrowInlineFixture.controller.dispose()
+  }
+}
+
+if (failures > 0) process.exit(1)
+console.log('verify-auxiliary-model-settings: all assertions passed')

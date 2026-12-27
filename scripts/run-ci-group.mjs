@@ -1021,6 +1021,11 @@ const GROUPS = {
 // 尾部占位行、至少保留一个、高级原始编辑（改序/手填 id、非法草稿拒绝）。
     ["verify-panel-settings-picker", ['node', '--import', 'tsx/esm', 'scripts/verify-panel-settings-picker.tsx']],
     ["verify-settings-effort-catalog", ['node', '--import', 'tsx/esm', 'scripts/verify-settings-effort-catalog.tsx']],
+// 辅助模型设置页（DSH 0.4+ / ≤0.3.0 形状探测）：共享 automatic 预览与固定路由、
+// 任务槽 auxiliary/primary/默认/固定路由写入、切换模型原子清空 reasoningEffort、
+// 动态槽与目录刷新、Recap 卡片（两代宿主）与同命名空间 dsh-tui 多卡片、无效 effort
+// 拦截、Tab 切换与 60 列 inline/fullscreen 屏幕。
+    ["verify-auxiliary-model-settings", ['node', '--import', 'tsx/esm', 'scripts/verify-auxiliary-model-settings.tsx']],
     ["verify-compact", ['node', '--import', 'tsx/esm', 'scripts/verify-compact.mjs']],
     ["verify-compaction-progress", ['node', '--import', 'tsx/esm', 'scripts/verify-compaction-progress.tsx']],
 // #1030：隔离 locale、持久化 /lang 与环境变量，不能靠 CI 的 zh 默认掩盖脚本依赖。
@@ -1643,6 +1648,10 @@ const GROUPS = {
 // hover 提示与关闭 chip、点击展开完整面板、a 应用标题、Esc 收起、
 // × 关闭、会话切换重新触发、失败静默、设置关闭不再触发。
     ["verify-auto-recap", ['node', '--import', 'tsx/esm', 'scripts/verify-auto-recap.tsx']],
+// Recap 独立模型：真实 LlmRuntime + TUI 设置服务下的 primary/auxiliary（固定、
+// automatic 探测与回退）/显式 provider-model 路由、采样参数隔离、prepareCall 与
+// 旧宿主回退、显式无效档位拦截、dsh-tui.recap 热更新、autoRecapOnOpen 与手动 /recap。
+    ["verify-recap-model", ['node', '--import', 'tsx/esm', 'scripts/verify-recap-model.ts']],
 // @ 引用行区间回归（issue #359）：`#L12-14` 后缀按 1-based 闭区间切片
 // 附加、endLine 越界 clamp 到文件尾、startLine 越界回退整文件并在块内
 // 注明、剥后路径未命中时回退字面路径（真叫 `…#L…` 的文件按整文件附加

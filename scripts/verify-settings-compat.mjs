@@ -355,6 +355,17 @@ if (modernSchema) for (const registry of ['service', 'local']) for (const entryI
       Object.keys(Config.dict.statusBar.dict).sort(),
       `${registry}: the legacy settings scope must declare the same statusBar slots as Config`,
     )
+    // Session recap model preference (dsh-tui.recap.*) lives in the TUI's own
+    // settings document; its hand-written scope schema must declare both
+    // nested leaves or the file-backed layer would strip them on read.
+    for (const path of [['recap', 'model'], ['recap', 'reasoningEffort']]) {
+      assert.equal(isDeclaredPath(legacyScopeSchema, path), true,
+        `${registry}: the TUI settings scope declares ${path.join('.')}`)
+    }
+    assert.equal(isVolatilePath(Config, ['recap', 'model']), true,
+      `${registry}: Config.recap is volatile so settings.mutate accepts nested recap paths`)
+    assert.equal(isDeclaredPath(Config, ['recap', 'reasoningEffort']), true,
+      `${registry}: Config declares recap.reasoningEffort`)
     // 打开会话自动总结（recapOnOpen）：可写之外还要真的存得进、读得回。
     // channel.autoRecapOnOpen 读的是 describe().value.recapOnOpen !== false，漏掉
     // Config 声明时它恒为 undefined，于是自动回顾永远关不掉。
