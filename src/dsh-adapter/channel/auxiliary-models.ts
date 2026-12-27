@@ -34,7 +34,9 @@ import type {
 import { RECAP_MODEL_FIELD_META } from '../../settings/definitions.js'
 import { getPath } from '../settingsEditor.js'
 import { logForDebugging } from '../../utils/debug.js'
+import { cleanRenderText, cleanScalarText } from '../../channel/sanitize.js'
 import {
+  DISPLAY_TEXT_CELLS,
   STANDARD_EFFORT_IDS,
   errorMessage,
   isRoute,
@@ -135,7 +137,8 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
   let inFlight: Promise<void> | undefined
   let catalog: CatalogSnapshot | undefined
   let catalogFailed = false
-  let failureNotified = false
+  let catalogFailureNotified = false
+  let partialFailureNotified = false
   // Successful metadata is cached; failures are not cached so a later read
   // retries, while `routeFailures` keeps the degraded status visible meanwhile.
   const routeInfo = new Map<string, readonly Effort[]>()
@@ -181,8 +184,22 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         if (disposed || token !== fetchSeq) return
         catalog = next
         catalogFailed = false
-        failureNotified = false
-        notify()
+        if (next.failures.length > 0) {
+          // Keep the successful part of the snapshot for display, but stay
+          // dirty so a later read/event (or the one bounded notification
+          // retry) can recover the failed provider listings.
+          inFlight = undefined
+          dirty = true
+          catalogFailureNotified = false
+          if (!partialFailureNotified) {
+            partialFailureNotified = true
+            notify()
+          }
+        } else {
+          catalogFailureNotified = false
+          partialFailureNotified = false
+          notify()
+        }
       } catch (error) {
         if (disposed || token !== fetchSeq) return
         // Keep the previous snapshot (stale-while-revalidate) but make the
@@ -192,9 +209,10 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
         inFlight = undefined
         dirty = true
         catalogFailed = true
+        partialFailureNotified = false
         logForDebugging(`auxiliary-models: model directory load failed (${errorMessage(error)})`)
-        if (!failureNotified) {
-          failureNotified = true
+        if (!catalogFailureNotified) {
+          catalogFailureNotified = true
           notify()
         }
       } finally {
@@ -208,6 +226,8 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
     fetchSeq += 1
     dirty = true
     inFlight = undefined
+    catalogFailureNotified = false
+    partialFailureNotified = false
     routeInfo.clear()
     routePending.clear()
     routeFailures.clear()
@@ -316,7 +336,9 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
           const value = `${provider.id}/${model.id}`
           if (seen.has(value)) continue
           seen.add(value)
-          options.push({ value, label: value })
+          // Keep the protocol write-back id raw; only the displayed label is
+          // sanitized against untrusted provider/model text.
+          options.push({ value, label: cleanRenderText(value, DISPLAY_TEXT_CELLS) || '…' })
         }
       }
       return options
@@ -324,7 +346,11 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
     const catalogHint = (): Pick<TuiSettingsField, 'hint' | 'hintDescriptions'> | undefined => {
       if (catalogFailed) return hintText('auxiliary-catalog-failed')
       if (snapshot !== undefined && snapshot.failures.length > 0) {
-        return hintText('auxiliary-catalog-partial', { providers: snapshot.failures.join(', ') })
+        const providers = snapshot.failures
+          .map(id => snapshot.providers.find(provider => provider.id === id)?.name ?? cleanScalarText(id, DISPLAY_TEXT_CELLS))
+          .filter(name => name !== '')
+          .join(', ')
+        return hintText('auxiliary-catalog-partial', { providers })
       }
       return undefined
     }
@@ -429,10 +455,9 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
 
     const recapValue = getPath(byNs.get(settingsNamespace)?.value, ['recap'])
     const recapModel = getPath(recapValue, ['model'])
-    const recapEffort = getPath(recapValue, ['reasoningEffort'])
     const recapSource = recapEffectiveSource(recapModel, supportsAuxiliary)
     const recapTarget = recapSource === 'fixed'
-      ? routeOf(recapModel)
+      ? (typeof recapModel === 'string' ? parseRouteText(recapModel.trim()) : routeOf(recapModel))
       : recapSource === 'primary'
         ? primary()
         : sharedRoute()
@@ -450,9 +475,15 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
           optionText('auxiliary-option-recap-primary-default', 'primary'),
           ...routeOptions(),
         ]
-    const lowestOption = recapEfforts[0] === undefined
-      ? optionText('auxiliary-effort-default-lowest', '')
-      : optionText('auxiliary-effort-default-lowest-named', '', { name: recapEfforts[0].name })
+    // On ≤0.3.0 the default primary path keeps the main session's effort
+    // (legacy request config), so its default label must not promise the
+    // target model's lowest tier. Explicit/fixed routes and DSH 0.4+ still
+    // prepare independently and default to the lowest supported tier.
+    const recapEffortDefault = !supportsAuxiliary && recapSource === 'primary'
+      ? optionText('auxiliary-effort-default-main-session', '')
+      : recapEfforts[0] === undefined
+        ? optionText('auxiliary-effort-default-lowest', '')
+        : optionText('auxiliary-effort-default-lowest-named', '', { name: recapEfforts[0].name })
     // The recap card edits `dsh-tui.recap.*`; without the served namespace
     // there is no form to write, and bare channel fixtures without the TUI row
     // should not grow an unavailable card.
@@ -483,7 +514,7 @@ export function createAuxiliaryModels(deps: AuxiliaryModelsDeps): AuxiliaryModel
           effortField({
             path: ['recap', 'reasoningEffort'],
             efforts: recapEfforts,
-            defaultOption: lowestOption,
+            defaultOption: recapEffortDefault,
             label: {
               label: RECAP_MODEL_FIELD_META.reasoningEffort.label,
               descriptions: { zh: RECAP_MODEL_FIELD_META.reasoningEffort.zh },
@@ -549,7 +580,7 @@ function effortField(args: {
     ...args.hint,
     kind: 'select',
     options: [args.defaultOption, ...args.efforts.map(effort => ({ value: effort.id, label: effort.name }))],
-    format: value => typeof value === 'string' ? value : '',
+    format: value => typeof value === 'string' ? cleanScalarText(value, DISPLAY_TEXT_CELLS) : '',
     parse: (text) => {
       const draft = text.trim()
       if (draft === '') return { kind: 'clear' }
@@ -595,18 +626,23 @@ function normalizeSlot(raw: unknown, namespaceNames: ReadonlySet<string>): Norma
     ? record.notice
     : undefined
   const label = record.label
-  let title = id
+  let title = cleanScalarText(id, DISPLAY_TEXT_CELLS) || '…'
   const descriptions: { en?: string; zh?: string } = {}
-  if (typeof label === 'string' && label.trim() !== '') {
-    title = label.trim()
-    descriptions.en = title
+  if (typeof label === 'string') {
+    const cleaned = cleanScalarText(label, DISPLAY_TEXT_CELLS)
+    if (cleaned !== '') {
+      title = cleaned
+      descriptions.en = cleaned
+    }
   } else if (typeof label === 'object' && label !== null) {
     const localized = label as Record<string, unknown>
-    if (typeof localized.en === 'string' && localized.en.trim() !== '') {
-      descriptions.en = localized.en.trim()
+    const en = typeof localized.en === 'string' ? cleanScalarText(localized.en, DISPLAY_TEXT_CELLS) : ''
+    if (en !== '') {
+      descriptions.en = en
       title = descriptions.en
     }
-    if (typeof localized.zh === 'string' && localized.zh.trim() !== '') descriptions.zh = localized.zh.trim()
+    const zh = typeof localized.zh === 'string' ? cleanScalarText(localized.zh, DISPLAY_TEXT_CELLS) : ''
+    if (zh !== '') descriptions.zh = zh
     if (title === id && descriptions.zh !== undefined) title = descriptions.zh
   }
   return {
@@ -622,9 +658,9 @@ function normalizeSlot(raw: unknown, namespaceNames: ReadonlySet<string>): Norma
 
 function formatSharedModel(value: unknown): string {
   if (value === undefined || value === null || value === 'automatic') return 'automatic'
-  if (typeof value === 'string') return value
+  if (typeof value === 'string') return cleanScalarText(value, DISPLAY_TEXT_CELLS) || 'automatic'
   const route = routeOf(value)
-  return route === undefined ? 'automatic' : `${route.provider}/${route.model}`
+  return route === undefined ? 'automatic' : cleanScalarText(`${route.provider}/${route.model}`, DISPLAY_TEXT_CELLS) || 'automatic'
 }
 
 function parseSharedModel(text: string): TuiSettingsFieldWrite | undefined {
@@ -637,9 +673,9 @@ function parseSharedModel(text: string): TuiSettingsFieldWrite | undefined {
 }
 
 function formatSlotModel(value: unknown): string {
-  if (typeof value === 'string') return value
+  if (typeof value === 'string') return cleanScalarText(value, DISPLAY_TEXT_CELLS)
   const route = routeOf(value)
-  return route === undefined ? '' : `${route.provider}/${route.model}`
+  return route === undefined ? '' : cleanScalarText(`${route.provider}/${route.model}`, DISPLAY_TEXT_CELLS)
 }
 
 function parseSlotModel(text: string): TuiSettingsFieldWrite | undefined {
@@ -660,7 +696,10 @@ function recapEffectiveSource(value: unknown, supportsAuxiliary: boolean): 'prim
 }
 
 function formatRecapModel(value: unknown, supportsAuxiliary: boolean): string {
-  if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  if (typeof value === 'string' && value.trim() !== '') {
+    const cleaned = cleanScalarText(value, DISPLAY_TEXT_CELLS)
+    if (cleaned !== '') return cleaned
+  }
   return supportsAuxiliary ? 'auxiliary' : 'primary'
 }
 
@@ -680,9 +719,14 @@ function parseRecapModel(text: string, supportsAuxiliary: boolean): TuiSettingsF
 
 function i18nPair(key: I18nKey, params: I18nParams = {}): { en: string; zh: string } {
   const entry = i18nDict[key] as { readonly zh?: I18nText; readonly en?: I18nText } | undefined
+  // Interpolated values include host/plugin-controlled routes, provider names
+  // and effort names; sanitize them here so every label/hint is render-safe.
+  const safeParams: I18nParams = Object.fromEntries(
+    Object.entries(params).map(([name, value]) => [name, cleanScalarText(value, DISPLAY_TEXT_CELLS)]),
+  )
   const render = (text: I18nText | undefined): string => {
     const template = typeof text === 'string' ? text : text?.one ?? ''
-    return template.replace(/\{\{(\w+)\}\}/g, (match, name: string) => name in params ? String(params[name]) : match)
+    return template.replace(/\{\{(\w+)\}\}/g, (match, name: string) => name in safeParams ? String(safeParams[name]) : match)
   }
   const pair = { en: render(entry?.en), zh: render(entry?.zh) }
   // Keep the dictionary complete on both sides even if a future key slips.

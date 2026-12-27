@@ -653,8 +653,8 @@ export const RECAP_MODEL_FIELD_META = {
   reasoningEffort: {
     label: 'Recap reasoning effort',
     zh: '回顾推理强度',
-    hintEn: 'Reasoning effort for recap calls. Default uses the lowest tier the target model supports; an explicit unsupported tier is rejected.',
-    hintZh: '回顾调用的推理强度。默认使用目标模型支持的最低档位；不支持的显式档位会被拒绝。',
+    hintEn: 'Reasoning effort for recap calls. On DSH ≤0.3.0 with the default/primary route the default follows the main session; otherwise it uses the lowest tier the target model supports. An explicit unsupported tier is rejected.',
+    hintZh: '回顾调用的推理强度。DSH ≤0.3.0 且使用默认/主模型路由时默认沿用主会话；其余情况默认使用目标模型支持的最低档位；不支持的显式档位会被拒绝。',
   },
 } as const
 

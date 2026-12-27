@@ -4,6 +4,12 @@
  * and independent recap resolution feed the same provider/model catalog into
  * `ctx.auxiliaryModel.previewAutomatic()` and interpret its answer here.
  */
+import { addAbortListener } from 'node:events'
+import { cleanScalarText } from '../../channel/sanitize.js'
+
+/** Display-cell budget for plugin/host-supplied labels and names. */
+export const DISPLAY_TEXT_CELLS = 80
+
 export interface Route {
   readonly provider: string
   readonly model: string
@@ -58,6 +64,31 @@ export const STANDARD_EFFORTS: readonly Effort[] = Object.freeze(
 )
 
 /**
+ * Wait for `work`, but stop waiting as soon as `signal` aborts. The abandoned
+ * promise keeps a no-op rejection handler so late failures (e.g. a provider
+ * listing that rejects after cancellation) never surface as unhandled.
+ * @param work - operation to race against cancellation.
+ * @param signal - optional cancellation signal; already-aborted signals reject immediately.
+ * @returns `work`'s value, or rejects with the abort reason when cancelled.
+ */
+export function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return work
+  if (signal.aborted) {
+    void work.catch(() => undefined)
+    return Promise.reject(signal.reason ?? new Error('aborted'))
+  }
+  let dispose: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const listener = addAbortListener(signal, () => {
+      void work.catch(() => undefined)
+      reject(signal.reason ?? new Error('aborted'))
+    })
+    dispose = () => { listener[Symbol.dispose]() }
+  })
+  return Promise.race([work, aborted]).finally(() => { dispose?.() })
+}
+
+/**
  * Fetch the provider/model directory that `previewAutomatic` reads. Provider
  * listing failures become `null` entries (matching upstream's blocked-lookup
  * marker) and are reported through `onProviderFailure` and `failures`.
@@ -71,28 +102,39 @@ export async function loadAutomaticCatalog(
 ): Promise<CatalogSnapshot> {
   const { signal, onProviderFailure } = options
   signal?.throwIfAborted()
-  const rawProviders = source.listProviders === undefined ? [] : await source.listProviders()
+  const listProviders = source.listProviders
+  const rawProviders = listProviders === undefined
+    ? []
+    : await raceWithAbort(Promise.resolve().then(() => {
+      signal?.throwIfAborted()
+      return listProviders.call(source)
+    }), signal)
   signal?.throwIfAborted()
   const providers: ProviderListing[] = []
   for (const entry of rawProviders ?? []) {
     const id = typeof entry?.id === 'string' ? entry.id : undefined
     if (id === undefined || id === '') continue
+    const name = typeof entry.name === 'string' ? cleanScalarText(entry.name, DISPLAY_TEXT_CELLS) : ''
     providers.push({
       id,
-      ...(typeof entry.name === 'string' && entry.name !== '' ? { name: entry.name } : {}),
+      ...(name === '' ? {} : { name }),
     })
   }
   const byProvider = new Map<string, readonly ModelListing[] | null>()
   const failed = new Set<string>()
+  const listModels = source.listModels
   await Promise.all(providers.map(async (provider) => {
-    if (typeof source.listModels !== 'function') {
+    if (typeof listModels !== 'function') {
       byProvider.set(provider.id, null)
       failed.add(provider.id)
       onProviderFailure?.(provider.id, new Error('listModels is unavailable'))
       return
     }
     try {
-      const listed = await source.listModels(provider.id)
+      const listed = await raceWithAbort(Promise.resolve().then(() => {
+        signal?.throwIfAborted()
+        return listModels.call(source, provider.id)
+      }), signal)
       signal?.throwIfAborted()
       const models: ModelListing[] = []
       for (const model of listed ?? []) {
@@ -171,7 +213,9 @@ export function normalizeReasoning(raw: unknown, standard: readonly Effort[] = S
     if (typeof entry !== 'object' || entry === null) continue
     const candidate = entry as Record<string, unknown>
     if (typeof candidate.id !== 'string' || candidate.id === '') continue
-    const name = typeof candidate.name === 'string' && candidate.name !== '' ? candidate.name : candidate.id
+    const rawName = typeof candidate.name === 'string' && candidate.name !== '' ? candidate.name : candidate.id
+    const name = cleanScalarText(rawName, DISPLAY_TEXT_CELLS) || cleanScalarText(candidate.id, DISPLAY_TEXT_CELLS) || '…'
+    // Keep the protocol id byte-for-byte; only the rendered name is sanitized.
     efforts.push({ id: candidate.id, name })
   }
   return efforts

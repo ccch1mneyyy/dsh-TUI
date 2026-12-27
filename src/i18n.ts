@@ -995,6 +995,7 @@ const dict = {
   'auxiliary-effort-default-unset': { zh: '默认（不设置）', en: 'Default (unset)' },
   'auxiliary-effort-default-lowest': { zh: '默认（最低档）', en: 'Default (lowest)' },
   'auxiliary-effort-default-lowest-named': { zh: '默认（最低档：{{name}}）', en: 'Default (lowest: {{name}})' },
+  'auxiliary-effort-default-main-session': { zh: '默认（沿用主会话）', en: 'Default (follows main session)' },
   'auxiliary-effort-default-inherit': { zh: '默认（继承共享）', en: 'Default (inherit shared)' },
   'auxiliary-effort-default-inherit-named': { zh: '默认（继承共享：{{effort}}）', en: 'Default (inherit shared: {{effort}})' },
   'auxiliary-effort-default-model': { zh: '默认（模型默认）', en: 'Default (model default)' },

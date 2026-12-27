@@ -270,7 +270,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
         signal,
       )
     } catch (error) {
-      if (signal.aborted) return { summary: null }
+      if (signal.aborted || !current(capture)) return { summary: null }
       return { summary: null, error: error instanceof Error ? error.message : String(error) }
     }
     if (!current(capture)) return { summary: null }
