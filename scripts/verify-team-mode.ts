@@ -26,6 +26,7 @@ const [teamMode, roster, manage] = await Promise.all([
   import('../src/dsh-adapter/team-roster.js'),
   import('../src/dsh-adapter/plugin-manage.js'),
 ])
+const { SettingsConflictError } = await import('@deepseek-ai/dsh-settings')
 const {
   createTeamCommandEntry, filterTeamReplacedTools, parseTeamArgs,
   teamReplacedToolDeny, teamServiceActive, withTeamCommandVisibility,
@@ -333,8 +334,10 @@ try {
       readonly enabled?: boolean
       readonly fail?: Error
       readonly rootOf?: (agent: unknown) => unknown
+      readonly settings?: unknown
     } = {}) => {
       const calls: SwitchCall[] = []
+      const warnings: string[] = []
       const service = {
         isEnabled: () => options.enabled === true,
         setEnabled: async (target: unknown, enabled: boolean) => {
@@ -344,9 +347,11 @@ try {
       }
       const ctx = {
         get: (name: string) => (name === 'agentTeams' ? service
-          : name === 'subagents' ? { rootOf: options.rootOf ?? ((caller: unknown) => caller) } : undefined),
+          : name === 'subagents' ? { rootOf: options.rootOf ?? ((caller: unknown) => caller) }
+            : name === 'settings' ? options.settings : undefined),
+        logger: { warn: (message: string) => { warnings.push(message) } },
       }
-      return { ctx, calls, agent }
+      return { ctx, calls, agent, warnings }
     }
     const switchLines = async (
       rig: ReturnType<typeof selectionRig>,
@@ -417,6 +422,112 @@ try {
       assert.match((await switchLines(rig, 'off')).join('\n'), /Switching Team mode failed: denied/)
     }
     {
+      // 0.4.0+: the switch also writes `agent-team.defaultEnabled` with the
+      // namespace revision read from settings, so new root sessions inherit it.
+      const mutations: { ns: string; ops: unknown; revision: number | undefined }[] = []
+      let revision = 7
+      const settings = {
+        describe: () => [{ ns: 'agent-team', revision }, { ns: 'dsh-tui', revision: 0 }],
+        mutate: async (ns: string, ops: unknown, expected: number | undefined) => {
+          mutations.push({ ns, ops, revision: expected })
+          revision += 1
+        },
+      }
+      const rig = selectionRig({ enabled: false, settings })
+      const on = (await switchLines(rig, 'on')).join('\n')
+      assert.match(on, /Team mode: on/)
+      assert.match(on, /New sessions will inherit this state/)
+      assert.deepEqual(mutations, [{
+        ns: 'agent-team',
+        ops: [{ op: 'set', path: ['defaultEnabled'], value: true }],
+        revision: 7,
+      }], 'the default write carries the agent-team revision')
+      assert.deepEqual(rig.warnings, [])
+
+      const offRig = selectionRig({ enabled: true, settings })
+      const off = (await switchLines(offRig, 'off')).join('\n')
+      assert.match(off, /Team mode: off/)
+      assert.match(off, /New sessions will inherit this state/)
+      assert.deepEqual(mutations.at(-1), {
+        ns: 'agent-team',
+        ops: [{ op: 'set', path: ['defaultEnabled'], value: false }],
+        revision: 8,
+      }, 'off writes the same default as false')
+    }
+    {
+      // SETTINGS_CONFLICT retries once with the freshly read revision.
+      const mutations: { revision: number | undefined }[] = []
+      let revision = 3
+      const settings = {
+        describe: () => [{ ns: 'agent-team', revision }],
+        mutate: async (_ns: string, _ops: unknown, expected: number | undefined) => {
+          mutations.push({ revision: expected })
+          if (mutations.length === 1) {
+            revision = 5
+            throw new SettingsConflictError('agent-team' as never, 3, 5)
+          }
+          if (expected !== 5) throw new Error(`unexpected revision ${String(expected)}`)
+        },
+      }
+      const rig = selectionRig({ enabled: false, settings })
+      const on = (await switchLines(rig, 'on')).join('\n')
+      assert.match(on, /New sessions will inherit this state/)
+      assert.deepEqual(mutations.map(entry => entry.revision), [3, 5], 'one conflict retry reads the new revision')
+      assert.deepEqual(rig.warnings, [])
+    }
+    {
+      // A second conflict, or any other settings failure, only warns and adds
+      // a report hint; the current session's switch stays in effect.
+      const persistent = { attempts: 0 }
+      const settings = {
+        describe: () => [{ ns: 'agent-team', revision: 1 }],
+        mutate: async () => {
+          persistent.attempts += 1
+          throw new SettingsConflictError('agent-team' as never, 1, 2)
+        },
+      }
+      const rig = selectionRig({ enabled: false, settings })
+      const on = (await switchLines(rig, 'on')).join('\n')
+      assert.match(on, /Team mode: on/)
+      assert.match(on, /default failed: settings namespace "agent-team" changed since it was read/)
+      assert.equal(persistent.attempts, 2, 'a conflict retries exactly once')
+      assert.equal(rig.calls.length, 1, 'the per-session switch still ran')
+      assert.equal(rig.warnings.length, 1)
+      assert.match(rig.warnings[0]!, /agent-team\.defaultEnabled could not be saved: settings namespace "agent-team" changed since it was read/)
+
+      const denied = selectionRig({
+        enabled: false,
+        settings: {
+          describe: () => [{ ns: 'agent-team', revision: 1 }],
+          mutate: async () => { throw new Error('denied') },
+        },
+      })
+      const deniedOn = (await switchLines(denied, 'on')).join('\n')
+      assert.match(deniedOn, /Team mode: on/)
+      assert.match(deniedOn, /default failed: denied/)
+      assert.equal(denied.warnings.length, 1)
+      assert.equal(denied.calls.length, 1)
+    }
+    {
+      // Old hosts keep the original report: no agent-team settings namespace
+      // (registered-only settings or a different namespace) writes nothing and
+      // adds no inheritance/failure line.
+      for (const settings of [
+        undefined,
+        { register: () => ({ get: () => ({}), watch: () => () => undefined }) },
+        { describe: () => [{ ns: 'dsh-tui', revision: 0 }], mutate: async () => { throw new Error('must not be called') } },
+        { describe: () => [{ ns: 'agent-team', revision: 0 }] },
+      ]) {
+        const rig = selectionRig({ enabled: false, settings })
+        const on = await switchLines(rig, 'on')
+        assert.match(on.join('\n'), /Team mode: on/)
+        assert.doesNotMatch(on.join('\n'), /New sessions will inherit/)
+        assert.doesNotMatch(on.join('\n'), /default failed/)
+        assert.deepEqual(rig.calls, [{ agent: rig.agent, enabled: true }])
+        assert.deepEqual(rig.warnings, [])
+      }
+    }
+    {
       // No live Agent: read-only degradation, no bogus switch line.
       const rig = selectionRig({ enabled: true })
       const status = (await switchLines(rig, '', { total: 0, active: 0 }, false)).join('\n')
@@ -424,7 +535,7 @@ try {
       assert.match((await switchLines(rig, 'on', { total: 0, active: 0 }, false)).join('\n'), /cannot resolve the bound session's root agent/)
     }
   }
-  console.log('PASS /team on a selection host (mode status, on/off via setEnabled on the root, token-decided direction, running-subagent confirmation, force, failure, unavailable agent)')
+  console.log('PASS /team on a selection host (mode status, on/off via setEnabled on the root, token-decided direction, running-subagent confirmation, force, failure, unavailable agent, agent-team.defaultEnabled sync/conflict/fallback)')
 
   {
     // `/plugin disable <team bundle>` asks the same question; another bundle does not.

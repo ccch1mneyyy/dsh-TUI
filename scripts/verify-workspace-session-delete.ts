@@ -1,0 +1,846 @@
+/**
+ * Permanent session deletion + `workspace/session-stop` lifecycle regression
+ * (PR 5 / #2314).
+ *
+ * Covers:
+ *  1. `deleteSession` over a real 0.4.0 `WorkspaceRegistry` + real JSONL
+ *     persistence: cascade-deleted root + subagent/side descendants clean every
+ *     local trace (listing snapshot, MRU, agent-view ledger, resume target),
+ *     while an ordinary rewind child and unrelated sessions stay intact; the
+ *     host's `workspace/session-deleted` announcement cleans local traces for
+ *     external deletions too, and deleting a session this process parks in
+ *     `backgroundHandles` releases the handle before the registry takes locks.
+ *  2. Host deletion refusals (`WorkspaceSessionDeleteOriginError`,
+ *     `SessionAlreadyOwnedError`, `WorkspaceSessionReleaseTimeoutError`,
+ *     `WorkspaceUnknownSessionError`, unsupported storage) surface an explicit
+ *     localized notification and never delete local cache/resume state.
+ *  3. `workspace/session-stop` release: both `{ sessionIds }` (0.4.0+) and the
+ *     legacy `{ sessionId }` payload cancel + dispose only this process's
+ *     foreground/background target handles, release only their mount claims,
+ *     and leave unrelated handles and a foreign owner ledger untouched. The
+ *     listener is also wired through a real Channel foreground binding.
+ *  4. Old hosts (no `workspaceRegistry` / no `deleteSession`) keep the local
+ *     `deleteSessionLog` fallback.
+ *  5. Cross-process occupancy: another TUI's mounted session is refused with
+ *     its pid before touching the registry or local state; once free, an
+ *     unrelated foreign claim does not make this process's deletion collide.
+ *
+ * Run: node --import tsx/esm scripts/verify-workspace-session-delete.ts
+ */
+process.env.DSH_TUI_LANG = 'en'
+const { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } = await import('node:fs')
+const { tmpdir } = await import('node:os')
+const { join } = await import('node:path')
+const { spawn } = await import('node:child_process')
+const { randomUUID } = await import('node:crypto')
+
+const sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-tui-ws-delete-')))
+const home = join(sandbox, 'home')
+const dshHome = join(sandbox, 'dsh')
+const sessionRoot = join(dshHome, 'sessions')
+mkdirSync(home, { recursive: true })
+mkdirSync(sessionRoot, { recursive: true })
+process.env.HOME = home
+process.env.USERPROFILE = home
+process.env.DSH_HOME = dshHome
+process.env.DSH_TUI_SESSION_ROOT = sessionRoot
+
+const [
+  { Context },
+  { SessionId },
+  { default: Storage },
+  StorageDomain,
+  StorageJson,
+  JsonlPersistenceModule,
+  { default: WorkspaceRegistry, WorkspaceSessionDeleteUnsupportedError },
+  { createSessionMetadataActions },
+  { createChannel },
+  { registerWorkspaceSessionStop, handleWorkspaceSessionStop, workspaceSessionStopIds },
+  sessionHistory,
+  sessionMounts,
+  { readListingSnapshot },
+  { t },
+  { settled },
+] = await Promise.all([
+  import('@deepseek-ai/cordis'),
+  import('@deepseek-ai/dsh-session'),
+  import('@deepseek-ai/dsh-storage'),
+  import('@deepseek-ai/dsh-storage-domain'),
+  import('@deepseek-ai/dsh-storage-json'),
+  import('@deepseek-ai/dsh-session-persistence-jsonl'),
+  import('@deepseek-ai/dsh-workspace'),
+  import('../src/dsh-adapter/channel/session-metadata.js'),
+  import('../src/dsh-adapter/channel.js'),
+  import('../src/dsh-adapter/channel/session-stop.js'),
+  import('../src/sessionHistory.js'),
+  import('../src/sessionMounts.js'),
+  import('../src/dsh-adapter/sessions/snapshot.js'),
+  import('../src/i18n.js'),
+  import('./lib/term-test.mjs'),
+])
+const JsonlPersistence = 'default' in JsonlPersistenceModule ? JsonlPersistenceModule.default : JsonlPersistenceModule
+
+let failures = 0
+let checks = 0
+function check(name: string, ok: boolean, detail = ''): void {
+  checks += 1
+  if (ok) console.log(`PASS ${name}`)
+  else {
+    failures += 1
+    console.error(`FAIL ${name}${detail === '' ? '' : `\n     ${detail}`}`)
+  }
+}
+
+const projectDir = join(sandbox, 'project')
+mkdirSync(projectDir, { recursive: true })
+
+type Persistence = {
+  create(header: Record<string, unknown>): Promise<{ append(events: readonly unknown[]): Promise<void>; flush(): Promise<void>; close(): Promise<void> }>
+  list(): Promise<readonly { header: { id: unknown } }[]>
+  open(id: unknown, access: 'read' | 'write'): Promise<{ close(): Promise<void> }>
+}
+
+async function createStoredSession(persistence: Persistence, id: string, extra: Record<string, unknown> = {}): Promise<void> {
+  const writer = await persistence.create({
+    version: 4,
+    id: SessionId(id),
+    createdAt: Date.now(),
+    isSeeded: false,
+    cwd: projectDir,
+    ...extra,
+  })
+  try {
+    await writer.append([{
+      type: 'user/message',
+      seq: 0,
+      time: Date.now(),
+      data: {
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: `prompt for ${id}` }],
+        source: { kind: 'user' },
+      },
+      surfaceOp: 'append',
+    }])
+    await writer.flush()
+  } finally {
+    await writer.close()
+  }
+}
+
+interface HostOptions {
+  readonly deleteReleaseTimeoutMs?: number
+  readonly persistenceRoot?: string
+}
+
+async function createHost(options: HostOptions = {}) {
+  const root = options.persistenceRoot === undefined ? mkdtempSync(join(sandbox, 'host-')) : mkdtempSync(join(sandbox, 'host-'))
+  mkdirSync(root, { recursive: true })
+  const persistenceRoot = options.persistenceRoot ?? join(root, 'sessions')
+  mkdirSync(persistenceRoot, { recursive: true })
+  const ctx = new Context()
+  const disposers: Array<() => unknown> = []
+  const remember = (value: unknown): void => { if (typeof value === 'function') disposers.push(value) }
+  remember(await ctx.plugin(Storage))
+  remember(await ctx.plugin(StorageJson, { root: join(root, 'storages') }))
+  remember(await ctx.plugin(StorageDomain, { backend: 'json' }))
+  remember(await ctx.plugin(JsonlPersistence, { root: persistenceRoot, compression: 'zstd' }))
+  const persistence = ctx.get('sessionPersistence') as Persistence
+  return {
+    ctx,
+    persistence,
+    persistenceRoot,
+    remember,
+    async mountRegistry(): Promise<void> {
+      if (options.deleteReleaseTimeoutMs === undefined) remember(await ctx.plugin(WorkspaceRegistry))
+      else remember(await ctx.plugin(WorkspaceRegistry, { deleteReleaseTimeoutMs: options.deleteReleaseTimeoutMs }))
+    },
+    async close(): Promise<void> {
+      for (const dispose of disposers.reverse()) {
+        try { await dispose() } catch { /* teardown */ }
+      }
+    },
+  }
+}
+
+function makeMetadata(
+  ctx: unknown,
+  options: {
+    readonly boundId: string
+    readonly notify?: (text: string, opts?: { color?: string; timeoutMs?: number }) => unknown
+    readonly forgetAgentView?: (id: string) => void
+  },
+) {
+  const agent = { id: options.boundId, session: { id: options.boundId } }
+  const capture = { agent }
+  return createSessionMetadataActions(ctx as never, {
+    owner: { current: () => true, signal: new AbortController().signal, own: () => () => undefined },
+    binding: {
+      agent: agent as never,
+      capture: () => capture as never,
+      isCurrent: () => true,
+    },
+    provider: () => 'deepseek',
+    model: () => 'model',
+    cwd: () => projectDir,
+    emit: () => undefined,
+    sessionTitle: () => '',
+    setSessionTitle: () => undefined,
+    setSessionColor: () => undefined,
+    notify: options.notify,
+    forgetAgentView: options.forgetAgentView ?? (() => undefined),
+    setPersistedSessions: () => undefined,
+    skillRegistryFor: () => undefined,
+    skillViewOptions: () => ({ scope: {} as never, cwd: projectDir }),
+  })
+}
+
+function mountLedgerPath(): string {
+  return join(home, '.dsh-tui', 'session-mounts.json')
+}
+function writeMountLedger(owners: readonly { pid: number; startedAt: number; sessionIds: readonly string[] }[]): void {
+  mkdirSync(join(home, '.dsh-tui'), { recursive: true })
+  writeFileSync(mountLedgerPath(), JSON.stringify({ version: 1, owners }, null, 2))
+}
+
+interface FakeAgent {
+  id: string
+  status: string
+  session: { id: string }
+  canceled: string[]
+  cancel(cause: unknown): void
+}
+function fakeAgent(id: string, status: 'running' | 'idle' = 'running'): FakeAgent {
+  const agent: FakeAgent = {
+    id,
+    status,
+    session: { id },
+    canceled: [],
+    cancel(cause) {
+      agent.canceled.push(String((cause as { kind?: unknown })?.kind ?? cause))
+      agent.status = 'idle'
+    },
+  }
+  return agent
+}
+function fakeHandle(agent: FakeAgent, disposed: string[], fail?: Error) {
+  let calls = 0
+  return {
+    agent,
+    get calls() { return calls },
+    async dispose(): Promise<void> {
+      calls += 1
+      disposed.push(agent.session.id)
+      if (fail !== undefined) throw fail
+    },
+  }
+}
+
+try {
+  // ── 1. Real registry cascade + local cleanup ──────────────────────────────
+  console.log('--- 1. real WorkspaceRegistry deleteSession cascade cleanup ---')
+  {
+    const host = await createHost()
+    try {
+      // An ordinary rewind child stays; subagent/side descendants join the
+      // deletion set, and their local traces must be cleaned too.
+      await createStoredSession(host.persistence, 'bound-1')
+      await createStoredSession(host.persistence, 'root-1')
+      await createStoredSession(host.persistence, 'child-1', { parentSession: SessionId('root-1'), origin: 'subagent' })
+      await createStoredSession(host.persistence, 'side-1', { parentSession: SessionId('root-1'), origin: 'side' })
+      await createStoredSession(host.persistence, 'fork-1', { parentSession: SessionId('root-1'), origin: 'rewind' })
+      await createStoredSession(host.persistence, 'other-1')
+      await host.mountRegistry()
+      const registry = host.ctx.get('workspaceRegistry') as {
+        list(): readonly { sessionIds: readonly string[] }[]
+        archivedSessionIds: readonly string[]
+      }
+      const workspace = registry.list()[0]
+      check('real registry accounts all stored sessions in one workspace',
+        workspace !== undefined && ['bound-1', 'root-1', 'child-1', 'side-1', 'fork-1', 'other-1'].every(id => workspace.sessionIds.includes(id)),
+        JSON.stringify(workspace?.sessionIds))
+
+      const forgetCalls: string[] = []
+      const notices: string[] = []
+      const metadata = makeMetadata(host.ctx, {
+        boundId: 'bound-1',
+        notify: text => { notices.push(text); return () => undefined },
+        forgetAgentView: id => {
+          forgetCalls.push(id)
+          sessionHistory.forgetAgentViewSession(id)
+        },
+      })
+      const rows = await metadata.listSessions()
+      check('listSessions loads the real workspace listing',
+        rows.some(row => row.id === 'root-1') && rows.some(row => row.id === 'child-1') && rows.some(row => row.id === 'other-1'),
+        JSON.stringify(rows.map(row => row.id)))
+      check('cachedSessions is populated before deletion', metadata.cachedSessions()?.some(row => row.id === 'root-1') === true)
+      for (const id of ['bound-1', 'root-1', 'child-1', 'side-1', 'fork-1', 'other-1']) {
+        sessionHistory.touchSession(id)
+        sessionHistory.touchAgentViewSession(id)
+      }
+      sessionHistory.writeResumeTarget('child-1')
+
+      const deleted = await metadata.deleteSession('root-1')
+      check('deleteSession resolves true through the host protocol', deleted === true)
+      check('success emits no failure notice', notices.length === 0, JSON.stringify(notices))
+      check('cascade cleanups root + subagent + side ids',
+        JSON.stringify(forgetCalls.slice().sort()) === JSON.stringify(['child-1', 'root-1', 'side-1']), JSON.stringify(forgetCalls))
+      const remainingIds = (await host.persistence.list()).map(snapshot => String(snapshot.header.id)).sort()
+      check('host storage keeps rewind child, unrelated session and the bound session',
+        JSON.stringify(remainingIds) === JSON.stringify(['bound-1', 'fork-1', 'other-1']), JSON.stringify(remainingIds))
+      check('workspace accounting drops deleted members only',
+        JSON.stringify([...registry.list()[0]!.sessionIds].sort()) === JSON.stringify(['bound-1', 'fork-1', 'other-1']),
+        JSON.stringify(registry.list()[0]!.sessionIds))
+      const cachedIds = (metadata.cachedSessions() ?? []).map(row => row.id).sort()
+      check('listing cache removes every cascaded id',
+        !cachedIds.includes('root-1') && !cachedIds.includes('child-1') && !cachedIds.includes('side-1')
+          && cachedIds.includes('fork-1') && cachedIds.includes('other-1'),
+        JSON.stringify(cachedIds))
+      const snapshotIds = (readListingSnapshot(host.persistence) ?? []).map(row => row.id)
+      check('durable listing snapshot removes every cascaded id',
+        !snapshotIds.includes('root-1') && !snapshotIds.includes('child-1') && !snapshotIds.includes('side-1')
+          && snapshotIds.includes('fork-1') && snapshotIds.includes('other-1'),
+        JSON.stringify(snapshotIds))
+      const lastUsed = sessionHistory.readLastUsed()
+      check('MRU forgets every cascaded id and keeps unrelated entries',
+        !('root-1' in lastUsed) && !('child-1' in lastUsed) && !('side-1' in lastUsed) && 'fork-1' in lastUsed && 'other-1' in lastUsed,
+        JSON.stringify(lastUsed))
+      const agentView = sessionHistory.readAgentViewSessions()
+      check('agent-view ledger forgets every cascaded id',
+        !('root-1' in agentView) && !('child-1' in agentView) && !('side-1' in agentView) && 'fork-1' in agentView && 'other-1' in agentView,
+        JSON.stringify(agentView))
+      check('resume target pointing at a cascaded child is cleared', sessionHistory.readResumeTarget() === undefined, String(sessionHistory.readResumeTarget()))
+
+      // Deleting an unrelated stored session keeps a resume target that is not
+      // part of its deletion set.
+      sessionHistory.writeResumeTarget('fork-1')
+      const deletedOther = await metadata.deleteSession('other-1')
+      check('second deletion succeeds', deletedOther === true)
+      check('unrelated resume target survives another session deletion', sessionHistory.readResumeTarget() === 'fork-1', String(sessionHistory.readResumeTarget()))
+    } finally {
+      await host.close()
+    }
+  }
+
+  // ── 1b. Host-announced deletion cleans local traces (external surface or
+  // partial failure subset) even when this Channel did not call deleteSession.
+  console.log('--- 1b. workspace/session-deleted event cleanup ---')
+  {
+    const host = await createHost()
+    try {
+      await createStoredSession(host.persistence, 'bound-7')
+      await createStoredSession(host.persistence, 'external-7')
+      await createStoredSession(host.persistence, 'keep-7')
+      await host.mountRegistry()
+      const forgetCalls: string[] = []
+      const metadata = makeMetadata(host.ctx, {
+        boundId: 'bound-7',
+        forgetAgentView: id => {
+          forgetCalls.push(id)
+          sessionHistory.forgetAgentViewSession(id)
+        },
+      })
+      await metadata.listSessions()
+      for (const id of ['external-7', 'keep-7']) {
+        sessionHistory.touchSession(id)
+        sessionHistory.touchAgentViewSession(id)
+      }
+      sessionHistory.writeResumeTarget('external-7')
+      const registry = host.ctx.get('workspaceRegistry') as {
+        deleteSession(id: unknown): Promise<readonly unknown[]>
+      }
+      const result = await registry.deleteSession(SessionId('external-7'))
+      check('external registry delete returns its deleted set', JSON.stringify(result.map(String)) === JSON.stringify(['external-7']), JSON.stringify(result))
+      const cleaned = await settled(() =>
+        metadata.cachedSessions()?.some(row => row.id === 'external-7') === false
+        && !('external-7' in sessionHistory.readLastUsed())
+        && !('external-7' in sessionHistory.readAgentViewSessions())
+        && sessionHistory.readResumeTarget() === undefined,
+      )
+      check('workspace/session-deleted cleans listing cache, MRU, agent-view and resume target',
+        cleaned && forgetCalls.includes('external-7'),
+        JSON.stringify({ cleaned, forgetCalls, cached: metadata.cachedSessions()?.map(row => row.id) }))
+      const snapshotIds = (readListingSnapshot(host.persistence) ?? []).map(row => row.id)
+      check('event cleanup rewrites the durable listing snapshot',
+        !snapshotIds.includes('external-7') && snapshotIds.includes('keep-7'),
+        JSON.stringify(snapshotIds))
+      check('event cleanup leaves unrelated local traces intact',
+        metadata.cachedSessions()?.some(row => row.id === 'keep-7') === true
+          && 'keep-7' in sessionHistory.readLastUsed()
+          && 'keep-7' in sessionHistory.readAgentViewSessions(),
+        JSON.stringify({ cached: metadata.cachedSessions()?.map(row => row.id), lastUsed: sessionHistory.readLastUsed() }))
+    } finally {
+      await host.close()
+    }
+  }
+
+  // ── 1c. Deletion of a session this process parks in backgroundHandles:
+  // the host dispatch releases the owned handle, closing the write lock, so
+  // the same-process deletion succeeds rather than hitting a lock conflict.
+  console.log('--- 1c. same-process parked handle deletion ---')
+  {
+    const host = await createHost()
+    try {
+      await createStoredSession(host.persistence, 'bound-8')
+      await createStoredSession(host.persistence, 'parked-8')
+      await host.mountRegistry()
+      const writer = await host.persistence.open(SessionId('parked-8'), 'write')
+      let writerClosed = false
+      const closeWriter = async (): Promise<void> => {
+        if (writerClosed) return
+        writerClosed = true
+        await writer.close()
+      }
+      const disposed: string[] = []
+      const released: string[] = []
+      const parkedAgent = fakeAgent('parked-8', 'idle')
+      const parkedHandle = {
+        agent: parkedAgent,
+        async dispose(): Promise<void> {
+          disposed.push('parked-8')
+          await closeWriter()
+        },
+      }
+      const backgroundHandles = new Map<string, unknown>([['parked-8', parkedHandle]])
+      const disposeStop = registerWorkspaceSessionStop(host.ctx, {
+        foreground: () => undefined,
+        backgroundHandles: backgroundHandles as never,
+        releaseMount: id => { released.push(id) },
+      })
+      const notices: string[] = []
+      const metadata = makeMetadata(host.ctx, {
+        boundId: 'bound-8',
+        notify: text => { notices.push(text); return () => undefined },
+        forgetAgentView: sessionHistory.forgetAgentViewSession,
+      })
+      await metadata.listSessions()
+      sessionHistory.touchSession('parked-8')
+      sessionHistory.writeResumeTarget('parked-8')
+      const deleted = await metadata.deleteSession('parked-8')
+      check('same-process parked handle is stopped and released before deletion succeeds',
+        deleted === true && disposed.includes('parked-8') && released.includes('parked-8')
+          && backgroundHandles.size === 0 && notices.length === 0,
+        JSON.stringify({ deleted, disposed, released, keys: [...backgroundHandles.keys()], notices }))
+      check('parked session is gone from storage and local traces',
+        !(await host.persistence.list()).some(snapshot => String(snapshot.header.id) === 'parked-8')
+          && metadata.cachedSessions()?.some(row => row.id === 'parked-8') === false
+          && !('parked-8' in sessionHistory.readLastUsed())
+          && sessionHistory.readResumeTarget() === undefined)
+      disposeStop()
+      await closeWriter()
+    } finally {
+      await host.close()
+    }
+  }
+
+  // ── 2. Host deletion refusals: explicit notices, no local cleanup ─────────
+  console.log('--- 2. host deletion refusals ---')
+  {
+    // WorkspaceSessionDeleteOriginError: a subagent whose creator still exists.
+    const host = await createHost()
+    try {
+      await createStoredSession(host.persistence, 'bound-2')
+      await createStoredSession(host.persistence, 'creator-2')
+      await createStoredSession(host.persistence, 'child-2', { parentSession: SessionId('creator-2'), origin: 'subagent' })
+      await host.mountRegistry()
+      const notices: string[] = []
+      const metadata = makeMetadata(host.ctx, {
+        boundId: 'bound-2',
+        notify: text => { notices.push(text); return () => undefined },
+      })
+      await metadata.listSessions()
+      sessionHistory.touchSession('child-2')
+      sessionHistory.writeResumeTarget('child-2')
+      const result = await metadata.deleteSession('child-2')
+      check('subagent root refusal returns false and names origin rule',
+        result === false && notices.length === 1 && notices[0] === t('session-delete-origin'), JSON.stringify(notices))
+      check('origin refusal keeps storage, cache, MRU and resume target',
+        (await host.persistence.list()).some(snapshot => String(snapshot.header.id) === 'child-2')
+          && metadata.cachedSessions()?.some(row => row.id === 'child-2') === true
+          && 'child-2' in sessionHistory.readLastUsed()
+          && sessionHistory.readResumeTarget() === 'child-2')
+    } finally {
+      await host.close()
+    }
+
+    // SessionAlreadyOwnedError: an active write handle keeps the session locked.
+    const lockedHost = await createHost()
+    try {
+      await createStoredSession(lockedHost.persistence, 'bound-3')
+      await createStoredSession(lockedHost.persistence, 'locked-3')
+      await lockedHost.mountRegistry()
+      const notices: string[] = []
+      const metadata = makeMetadata(lockedHost.ctx, {
+        boundId: 'bound-3',
+        notify: text => { notices.push(text); return () => undefined },
+      })
+      await metadata.listSessions()
+      sessionHistory.touchSession('locked-3')
+      sessionHistory.writeResumeTarget('locked-3')
+      const writer = await lockedHost.persistence.open(SessionId('locked-3'), 'write')
+      try {
+        const result = await metadata.deleteSession('locked-3')
+        check('live write-holder refusal returns false with owned notice',
+          result === false && notices.length === 1 && notices[0] === t('session-delete-owned'), JSON.stringify(notices))
+        check('owned refusal keeps storage, cache, MRU and resume target',
+          (await lockedHost.persistence.list()).some(snapshot => String(snapshot.header.id) === 'locked-3')
+            && metadata.cachedSessions()?.some(row => row.id === 'locked-3') === true
+            && 'locked-3' in sessionHistory.readLastUsed()
+            && sessionHistory.readResumeTarget() === 'locked-3')
+      } finally {
+        await writer.close()
+      }
+    } finally {
+      await lockedHost.close()
+    }
+
+    // WorkspaceSessionReleaseTimeoutError: a stop listener outlives the wait.
+    const slowHost = await createHost({ deleteReleaseTimeoutMs: 80 })
+    try {
+      await createStoredSession(slowHost.persistence, 'bound-4')
+      await createStoredSession(slowHost.persistence, 'slow-4')
+      await slowHost.mountRegistry()
+      const slow = slowHost.ctx.on('workspace/session-stop' as never, (() => new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 250)
+        timer.unref?.()
+      })) as never)
+      try {
+        const notices: string[] = []
+        const metadata = makeMetadata(slowHost.ctx, {
+          boundId: 'bound-4',
+          notify: text => { notices.push(text); return () => undefined },
+        })
+        await metadata.listSessions()
+        sessionHistory.touchSession('slow-4')
+        sessionHistory.writeResumeTarget('slow-4')
+        const result = await metadata.deleteSession('slow-4')
+        check('release timeout returns false with timeout notice',
+          result === false && notices.length === 1 && notices[0] === t('session-delete-release-timeout'), JSON.stringify(notices))
+        check('timeout keeps storage, cache, MRU and resume target',
+          (await slowHost.persistence.list()).some(snapshot => String(snapshot.header.id) === 'slow-4')
+            && metadata.cachedSessions()?.some(row => row.id === 'slow-4') === true
+            && 'slow-4' in sessionHistory.readLastUsed()
+            && sessionHistory.readResumeTarget() === 'slow-4')
+      } finally {
+        await slow()
+      }
+    } finally {
+      await slowHost.close()
+    }
+
+    // Unknown session + unsupported storage classification.
+    const unknownHost = await createHost()
+    try {
+      await createStoredSession(unknownHost.persistence, 'bound-5')
+      await unknownHost.mountRegistry()
+      const notices: string[] = []
+      const metadata = makeMetadata(unknownHost.ctx, {
+        boundId: 'bound-5',
+        notify: text => { notices.push(text); return () => undefined },
+      })
+      const result = await metadata.deleteSession('missing-5')
+      check('unknown session returns false with unknown notice',
+        result === false && notices.length === 1 && notices[0] === t('session-delete-unknown'), JSON.stringify(notices))
+    } finally {
+      await unknownHost.close()
+    }
+    {
+      const notices: string[] = []
+      const unsupportedCtx = {
+        get: (name: string) => name === 'workspaceRegistry'
+          ? { deleteSession: async () => { throw new WorkspaceSessionDeleteUnsupportedError(SessionId('u-1')) } }
+          : undefined,
+      }
+      const metadata = makeMetadata(unsupportedCtx, {
+        boundId: 'bound-u',
+        notify: text => { notices.push(text); return () => undefined },
+      })
+      const result = await metadata.deleteSession('u-1')
+      check('unsupported storage returns false with unsupported notice',
+        result === false && notices.length === 1 && notices[0] === t('session-delete-unsupported'), JSON.stringify(notices))
+    }
+  }
+
+  // ── 3. workspace/session-stop release ─────────────────────────────────────
+  console.log('--- 3. workspace/session-stop handle release ---')
+  {
+    check('payload parser accepts new and legacy shapes',
+      JSON.stringify(workspaceSessionStopIds({ sessionIds: ['a', 'b'] })) === JSON.stringify(['a', 'b'])
+        && JSON.stringify(workspaceSessionStopIds({ sessionId: 'old-1' })) === JSON.stringify(['old-1'])
+        && JSON.stringify(workspaceSessionStopIds({ sessionIds: ['a', '', 7] })) === JSON.stringify(['a'])
+        && workspaceSessionStopIds(null).length === 0 && workspaceSessionStopIds({}).length === 0)
+
+    const fgAgent = fakeAgent('fg-1')
+    const bgAgent = fakeAgent('bg-1')
+    const otherAgent = fakeAgent('other-1')
+    const rosterAgent = fakeAgent('roster-1')
+    const disposed: string[] = []
+    const released: string[] = []
+    const warnings: string[] = []
+    const fgHandle = fakeHandle(fgAgent, disposed)
+    const bgHandle = fakeHandle(bgAgent, disposed)
+    const otherHandle = fakeHandle(otherAgent, disposed)
+    const backgroundHandles = new Map<string, unknown>([
+      ['bg-1', bgHandle],
+      ['other-1', otherHandle],
+    ])
+    await handleWorkspaceSessionStop(
+      { sessionIds: ['fg-1', 'bg-1', 'roster-1'] },
+      {
+        foreground: () => ({ sessionId: 'fg-1', agentId: 'fg-1', agent: fgAgent as never, handle: fgHandle as never }),
+        backgroundHandles: backgroundHandles as never,
+        agentOf: id => (id === 'roster-1' ? rosterAgent as never : id === 'other-1' ? otherAgent as never : undefined),
+        releaseMount: id => { released.push(id) },
+        warn: message => { warnings.push(message) },
+      },
+    )
+    check('new {sessionIds} payload cancels and disposes foreground + background targets',
+      fgAgent.canceled.length === 1 && bgAgent.canceled.length === 1
+        && disposed.includes('fg-1') && disposed.includes('bg-1'),
+      JSON.stringify({ fg: fgAgent.canceled, bg: bgAgent.canceled, disposed }))
+    check('unrelated parked handle stays untouched and in the ledger',
+      otherAgent.canceled.length === 0 && otherHandle.calls === 0
+        && backgroundHandles.has('other-1') && !backgroundHandles.has('bg-1'),
+      JSON.stringify({ canceled: otherAgent.canceled, calls: otherHandle.calls, keys: [...backgroundHandles.keys()] }))
+    check('roster-only target (no owned handle) is cancelled but not disposed/mounted-released',
+      rosterAgent.canceled.length === 1 && !disposed.includes('roster-1') && !released.includes('roster-1'),
+      JSON.stringify({ canceled: rosterAgent.canceled, disposed, released }))
+    check('only released sessions give back mount claims', JSON.stringify(released.slice().sort()) === JSON.stringify(['bg-1', 'fg-1']), JSON.stringify(released))
+    check('successful release emits no warnings', warnings.length === 0, JSON.stringify(warnings))
+
+    // Legacy { sessionId } payload releases one parked handle.
+    const oldAgent = fakeAgent('old-1')
+    const oldDisposed: string[] = []
+    const oldHandle = fakeHandle(oldAgent, oldDisposed)
+    const oldMap = new Map<string, unknown>([['old-1', oldHandle], ['keep-1', fakeHandle(fakeAgent('keep-1'), [])]])
+    await handleWorkspaceSessionStop(
+      { sessionId: 'old-1' },
+      {
+        foreground: () => undefined,
+        backgroundHandles: oldMap as never,
+        releaseMount: () => undefined,
+      },
+    )
+    check('legacy {sessionId} payload cancels and disposes the parked handle',
+      oldAgent.canceled.length === 1 && oldDisposed.includes('old-1') && !oldMap.has('old-1') && oldMap.has('keep-1'),
+      JSON.stringify({ canceled: oldAgent.canceled, disposed: oldDisposed, keys: [...oldMap.keys()] }))
+
+    // Disposal failure keeps the claim and reports a warning.
+    const failAgent = fakeAgent('fail-1')
+    const failDisposed: string[] = []
+    const failReleased: string[] = []
+    const failWarnings: string[] = []
+    await handleWorkspaceSessionStop(
+      { sessionIds: ['fail-1'] },
+      {
+        foreground: () => undefined,
+        backgroundHandles: new Map([['fail-1', fakeHandle(failAgent, failDisposed, new Error('close exploded'))]]) as never,
+        releaseMount: id => { failReleased.push(id) },
+        warn: message => { failWarnings.push(message) },
+      },
+    )
+    check('disposal failure warns and does not free the mount claim',
+      failWarnings.length === 1 && failWarnings[0]!.includes('close exploded') && failReleased.length === 0,
+      JSON.stringify({ failWarnings, failReleased }))
+
+    // Registration wires the listener under the host event name and disposes it.
+    const registered: { name?: string; listener?: (request: unknown) => Promise<void>; disposed?: boolean } = {}
+    const fakeCtx = {
+      on(name: string, listener: (request: unknown) => Promise<void>) {
+        registered.name = name
+        registered.listener = listener
+        return () => { registered.disposed = true }
+      },
+    }
+    const regAgent = fakeAgent('reg-1')
+    const regDisposed: string[] = []
+    const dispose = registerWorkspaceSessionStop(fakeCtx as never, {
+      foreground: () => ({ sessionId: 'reg-1', agentId: 'reg-1', agent: regAgent as never, handle: fakeHandle(regAgent, regDisposed) as never }),
+      backgroundHandles: new Map() as never,
+      releaseMount: () => undefined,
+    })
+    await registered.listener?.({ sessionIds: ['reg-1'] })
+    check('registerWorkspaceSessionStop registers workspace/session-stop and releases targets',
+      registered.name === 'workspace/session-stop' && regDisposed.includes('reg-1'))
+    dispose()
+    check('registerWorkspaceSessionStop returns the listener disposer', registered.disposed === true)
+
+    // Default mount release touches only the released target and preserves a
+    // live foreign owner record in the cross-process ledger.
+    {
+      const foreignPid = process.ppid
+      writeMountLedger([{ pid: foreignPid, startedAt: Date.now(), sessionIds: ['foreign-keep'] }])
+      sessionMounts.publishMounts(['own-drop', 'own-keep'])
+      const dropAgent = fakeAgent('own-drop')
+      const dropDisposed: string[] = []
+      await handleWorkspaceSessionStop(
+        { sessionIds: ['own-drop'] },
+        {
+          foreground: () => undefined,
+          backgroundHandles: new Map([['own-drop', fakeHandle(dropAgent, dropDisposed)]]) as never,
+        },
+      )
+      const own = [...(sessionMounts.ownMounts() as readonly string[])].sort()
+      const foreignStill = (sessionMounts.readMountLedger() as readonly { pid: number; sessionIds: readonly string[] }[])
+        .some(owner => owner.pid === foreignPid && owner.sessionIds.includes('foreign-keep'))
+      check('default releaseMount drops only the released session and keeps unrelated own claims',
+        JSON.stringify(own) === JSON.stringify(['own-keep']) && dropDisposed.includes('own-drop') && dropAgent.canceled.length === 1,
+        JSON.stringify({ own, dropDisposed, canceled: dropAgent.canceled }))
+      check('default releaseMount preserves live foreign owner records', foreignStill, JSON.stringify(sessionMounts.readMountLedger()))
+      sessionMounts.clearOwnMounts()
+    }
+
+    // Real Channel foreground binding: the registered extension listener closes
+    // the owned foreground handle when the host dispatches the event.
+    const channelHost = await createHost()
+    try {
+      const channelDisposed: string[] = []
+      const channelAgent = {
+        id: 'chan-1',
+        status: 'running',
+        options: {},
+        session: { id: 'chan-1', seq: 0, events: [], header: { cwd: projectDir } },
+        ctx: { on: () => () => undefined },
+        followup() {},
+        steer() {},
+        cancel() { channelAgent.status = 'idle' },
+        inbox: { remove: () => true },
+        whenIdle: () => Promise.resolve(),
+      }
+      const channelHandle = {
+        agent: channelAgent,
+        async dispose() {
+          channelDisposed.push('chan-1')
+          channelHost.ctx.emit('agent/disposed' as never, { agent: channelAgent } as never)
+        },
+      }
+      const channel = createChannel(channelHost.ctx, channelAgent as never, {
+        handle: channelHandle as never,
+        model: 'm', provider: 'p', cwd: projectDir, activity: false, initialHistory: [],
+      })
+      try {
+        await channelHost.ctx.parallel('workspace/session-stop' as never, { sessionIds: ['chan-1'] } as never)
+        check('real Channel listener releases the bound foreground handle',
+          channelDisposed.includes('chan-1') && channel.status === 'disposed',
+          JSON.stringify({ channelDisposed, status: channel.status }))
+      } finally {
+        channel.releaseContributions()
+      }
+    } finally {
+      await channelHost.close()
+    }
+  }
+
+  // ── 4. Old host fallback (deleteSessionLog) ───────────────────────────────
+  console.log('--- 4. old host local log fallback ---')
+  {
+    const legacyRoot = join(sandbox, 'legacy-sessions')
+    mkdirSync(legacyRoot, { recursive: true })
+    const previousRoot = process.env.DSH_TUI_SESSION_ROOT
+    process.env.DSH_TUI_SESSION_ROOT = legacyRoot
+    const host = await createHost({ persistenceRoot: legacyRoot })
+    try {
+      await createStoredSession(host.persistence, 'legacy-1')
+      await createStoredSession(host.persistence, 'legacy-2')
+      const notices: string[] = []
+      const forgetCalls: string[] = []
+      for (const registryValue of [undefined, {}]) {
+        const oldCtx = {
+          get: (name: string) => name === 'sessionPersistence' ? host.persistence
+            : name === 'workspaceRegistry' ? registryValue : undefined,
+        }
+        const metadata = makeMetadata(oldCtx, {
+          boundId: 'bound-old',
+          notify: text => { notices.push(text); return () => undefined },
+          forgetAgentView: id => { forgetCalls.push(id); sessionHistory.forgetAgentViewSession(id) },
+        })
+        await metadata.listSessions()
+        if (registryValue === undefined) {
+          sessionHistory.touchSession('legacy-1')
+          sessionHistory.writeResumeTarget('legacy-1')
+          const deleted = await metadata.deleteSession('legacy-1')
+          check('old host (no workspaceRegistry) deletes through deleteSessionLog and cleans local state',
+            deleted === true && !(await host.persistence.list()).some(snapshot => String(snapshot.header.id) === 'legacy-1')
+              && metadata.cachedSessions()?.some(row => row.id === 'legacy-1') === false
+              && !('legacy-1' in sessionHistory.readLastUsed())
+              && sessionHistory.readResumeTarget() === undefined
+              && forgetCalls.includes('legacy-1'),
+            JSON.stringify({ deleted, notices, forgetCalls }))
+        } else {
+          sessionHistory.touchSession('legacy-2')
+          sessionHistory.writeResumeTarget('legacy-2')
+          const deleted = await metadata.deleteSession('legacy-2')
+          check('registry without deleteSession also falls back to deleteSessionLog',
+            deleted === true && !(await host.persistence.list()).some(snapshot => String(snapshot.header.id) === 'legacy-2')
+              && !('legacy-2' in sessionHistory.readLastUsed())
+              && sessionHistory.readResumeTarget() === undefined,
+            JSON.stringify({ deleted, notices, forgetCalls }))
+        }
+      }
+      const missing = await makeMetadata({
+        get: (name: string) => name === 'sessionPersistence' ? host.persistence : undefined,
+      }, { boundId: 'bound-old' }).deleteSession('legacy-missing')
+      check('old host missing log returns false', missing === false)
+    } finally {
+      process.env.DSH_TUI_SESSION_ROOT = previousRoot
+      await host.close()
+    }
+  }
+
+  // ── 5. Cross-process occupancy boundary ───────────────────────────────────
+  console.log('--- 5. cross-process occupancy boundary ---')
+  {
+    const foreign = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    const foreignPid = foreign.pid
+    const host = await createHost()
+    try {
+      await createStoredSession(host.persistence, 'bound-6')
+      await createStoredSession(host.persistence, 'foreign-1')
+      await createStoredSession(host.persistence, 'other-6')
+      await host.mountRegistry()
+      const notices: string[] = []
+      const metadata = makeMetadata(host.ctx, {
+        boundId: 'bound-6',
+        notify: text => { notices.push(text); return () => undefined },
+        forgetAgentView: sessionHistory.forgetAgentViewSession,
+      })
+      await metadata.listSessions()
+      sessionHistory.touchSession('foreign-1')
+      sessionHistory.writeResumeTarget('foreign-1')
+      writeMountLedger([{ pid: foreignPid!, startedAt: Date.now(), sessionIds: ['foreign-1'] }])
+      const blocked = await metadata.deleteSession('foreign-1')
+      check('foreign TUI occupancy refuses deletion before touching host state',
+        blocked === false && notices.length === 1 && notices[0] === t('session-delete-occupied', { pid: foreignPid! }),
+        JSON.stringify({ blocked, notices }))
+      check('foreign refusal leaves storage, cache, MRU, resume target and foreign claim intact',
+        (await host.persistence.list()).some(snapshot => String(snapshot.header.id) === 'foreign-1')
+          && metadata.cachedSessions()?.some(row => row.id === 'foreign-1') === true
+          && 'foreign-1' in sessionHistory.readLastUsed()
+          && sessionHistory.readResumeTarget() === 'foreign-1'
+          && (sessionMounts.readMountLedger() as readonly { pid: number }[]).some(owner => owner.pid === foreignPid))
+      check('foreign refusal emits no mutation of this process mount claims', (sessionMounts.ownMounts() as readonly string[]).length === 0)
+
+      // Once the foreign terminal is gone, deleting an unoccupied session does
+      // not collide with an unrelated foreign claim still present in the ledger.
+      foreign.kill()
+      await new Promise(resolve => foreign.once('exit', resolve))
+      writeMountLedger([{ pid: 999_999_999, startedAt: Date.now(), sessionIds: ['unrelated-foreign'] }])
+      const deleted = await metadata.deleteSession('foreign-1')
+      check('unoccupied session deletes after foreign owner exits',
+        deleted === true && !(await host.persistence.list()).some(snapshot => String(snapshot.header.id) === 'foreign-1')
+          && metadata.cachedSessions()?.some(row => row.id === 'foreign-1') === false
+          && sessionHistory.readResumeTarget() === undefined,
+        JSON.stringify({ deleted, notices }))
+    } finally {
+      try { foreign.kill() } catch { /* already gone */ }
+      await host.close()
+    }
+  }
+
+  console.log(`\n${checks - failures}/${checks} checks passed`)
+  if (failures > 0) process.exitCode = 1
+} finally {
+  try { sessionMounts.clearOwnMounts() } catch { /* teardown */ }
+  rmSync(sandbox, { recursive: true, force: true })
+}
