@@ -94,7 +94,12 @@ function unsetAt(target: Record<string, unknown>, path: readonly string[]): void
   if (typeof cursor === 'object' && cursor !== null) delete (cursor as Record<string, unknown>)[path.at(-1)!]
 }
 
-function createHost(initial: Record<string, { value: Record<string, unknown>; user?: Record<string, unknown> }>) {
+type BeforeWriteApply = (args: { ns: string; ops: readonly PathOp[]; attempt: number }) => Promise<void> | void
+
+function createHost(
+  initial: Record<string, { value: Record<string, unknown>; user?: Record<string, unknown> }>,
+  beforeWriteApply?: BeforeWriteApply,
+) {
   const docs = new Map<string, { revision: number; value: Record<string, unknown>; user: Record<string, unknown> }>()
   for (const [ns, seed] of Object.entries(initial)) {
     docs.set(ns, {
@@ -104,6 +109,7 @@ function createHost(initial: Record<string, { value: Record<string, unknown>; us
     })
   }
   const writes: { ns: string; ops: readonly PathOp[]; expectedRevision: number | undefined }[] = []
+  let writeAttempts = 0
   const host = {
     docs,
     writes,
@@ -119,12 +125,14 @@ function createHost(initial: Record<string, { value: Record<string, unknown>; us
       user: structuredClone(doc.user),
     })),
     write: async (ns: string, ops: readonly PathOp[], expectedRevision?: number) => {
+      writeAttempts += 1
       writes.push({ ns, ops: structuredClone(ops) as readonly PathOp[], expectedRevision })
       const doc = docs.get(ns)
       if (doc === undefined) throw new Error(`unknown namespace ${ns}`)
       if (expectedRevision !== undefined && expectedRevision !== doc.revision) {
         throw Object.assign(new Error(`revision conflict for ${ns}`), { code: 'SETTINGS_CONFLICT' })
       }
+      await beforeWriteApply?.({ ns, ops, attempt: writeAttempts })
       for (const op of ops) {
         if (op.op === 'set') {
           setAt(doc.user, op.path, op.value)
@@ -142,7 +150,7 @@ function createHost(initial: Record<string, { value: Record<string, unknown>; us
   return host
 }
 
-function createFixture(options: { auxiliary: boolean; cols?: number; rows?: number }) {
+function createFixture(options: { auxiliary: boolean; beforeWriteApply?: BeforeWriteApply }) {
   const host = createHost(options.auxiliary ? {
     'dsh-tui': { value: { recapOnOpen: true, recap: {} } },
     'auxiliary-model': {
@@ -160,9 +168,11 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
     'auxiliary-model-auto-review': { value: {} },
   } : {
     'dsh-tui': { value: { recapOnOpen: true, recap: {} } },
-  })
+  }, options.beforeWriteApply)
   const listeners = new Set<() => void>()
+  let emitCount = 0
   const emit = (): void => {
+    emitCount += 1
     for (const listener of [...listeners]) listener()
   }
   let descriptors: Record<string, unknown>[] = options.auxiliary ? [
@@ -177,6 +187,7 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
   const resolveRouteResponders = new Map<string, Array<() => Promise<unknown>>>()
   const resolveCalls: string[] = []
   const failResolveRoutes = new Set<string>()
+  const listModelsCalls: string[] = []
   const ctx = {
     get(name: string) {
       if (name === 'llm') return llm
@@ -201,6 +212,7 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
       return PROVIDERS
     },
     async listModels(provider: string) {
+      listModelsCalls.push(provider)
       if (catalogFailures.has(provider)) throw new Error(`catalog failed for ${provider}`)
       return (MODELS[provider as keyof typeof MODELS] ?? []).map(id => ({ id, name: id }))
     },
@@ -267,9 +279,39 @@ function createFixture(options: { auxiliary: boolean; cols?: number; rows?: numb
     resolveRouteResponders,
     resolveCalls,
     failResolveRoutes,
+    listModelsCalls,
+    emitCount: () => emitCount,
     setDescriptors(next: Record<string, unknown>[]) { descriptors = next },
   }
 }
+
+/**
+ * R9/R10: a 60-column frame must not wrap any terminal row, must stay within
+ * 60 display cells (not code units), and every visible card edge must close
+ * its left/right borders at the full frame width.
+ */
+function assert60ColumnFrame(ui: Awaited<ReturnType<typeof openSettings>>, label: string): void {
+  const buffer = ui.term.buffer.active
+  const visible = Array.from({ length: ui.term.rows }, (_, offset) => buffer.getLine(buffer.baseY + offset))
+  assert(visible.every(line => line?.isWrapped !== true), `${label}: no terminal row wraps`)
+  const lines = ui.screen().split('\n')
+  assert(lines.every(line => stringWidth(line) <= 60), `${label}: stays within 60 display cells`)
+  let borders = 0
+  for (const line of lines) {
+    if (line.startsWith('╭')) {
+      borders += 1
+      assert(line.endsWith('╮') && stringWidth(line) === 60, `${label}: top border closes at 60 cells`, line)
+    } else if (line.startsWith('╰')) {
+      borders += 1
+      assert(line.endsWith('╯') && stringWidth(line) === 60, `${label}: bottom border closes at 60 cells`, line)
+    } else if (line.startsWith('│')) {
+      borders += 1
+      assert(line.endsWith('│') && stringWidth(line) === 60, `${label}: side border stays closed at 60 cells`, line)
+    }
+  }
+  assert(borders > 0, `${label}: renders intact card borders`)
+}
+
 
 class FakeStderr extends Writable { isTTY = true; _write(_chunk: unknown, _encoding: BufferEncoding, callback: () => void) { callback() } }
 class FakeStdin extends PassThrough { isTTY = true; setRawMode() { return this } ref() { return this } unref() { return this } }
@@ -661,6 +703,9 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       const values = recap?.fields[0]?.options?.map(option => option.value) ?? []
       assert(values[0] === 'primary' && !values.includes('auxiliary') && values.includes('deepseek-account/deepseek-flash'),
         '≤0.3.0 recap options start with primary, hide auxiliary and list routes', JSON.stringify(values))
+      assert(recap?.fields[1]?.options?.[0]?.descriptions?.zh === '默认（沿用主会话）',
+        '≤0.3.0 default primary recap effort says it follows the main session',
+        JSON.stringify(recap?.fields[1]?.options?.[0]))
     }
     ui.stdin.write('\x1b[C')
     await waitFor(() => fixture.host.writes.length === 1, '≤0.3.0 recap fixed route saves', ui.screen)
@@ -671,6 +716,13 @@ function lastWrite(host: ReturnType<typeof createHost>) {
         && write.ops[1]?.op === 'unset' && write.ops[1].path.join('.') === 'recap.reasoningEffort',
       '≤0.3.0 fixed route saves provider/model and clears effort', JSON.stringify(write))
     }
+    await waitFor(() => {
+      const recap = fixture.controller.sections().find(section => section.id === 'dsh-tui:recap')
+      return recap?.fields[1]?.options?.map(option => option.value).join(',') === ',low,high,max'
+    }, '≤0.3.0 fixed recap route lists its own effort tiers', ui.screen)
+    assert(fixture.controller.sections().find(section => section.id === 'dsh-tui:recap')
+      ?.fields[1]?.options?.[0]?.descriptions?.zh === '默认（最低档：Low）',
+    '≤0.3.0 fixed recap route defaults to the target lowest tier')
     ui.stdin.write('\x1b[D')
     await waitFor(() => fixture.host.writes.length === 2, '≤0.3.0 recap returns to primary default', ui.screen)
     {
@@ -680,9 +732,13 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       '≤0.3.0 primary default clears model and effort', JSON.stringify(write))
     }
     await waitFor(() => ui.screen().includes('跟随当前主模型（默认）'), '≤0.3.0 default label returns', ui.screen)
-    // Effort options follow the primary route (official/flash: Low/Medium/High).
+    // Primary route on ≤0.3.0 keeps legacy main-session effort by default, but
+    // its effort options still follow the primary model's tiers.
     await ui.focusTo(2)
-    await waitFor(() => ui.screen().includes('默认（最低档：Low）'), '≤0.3.0 recap effort starts at the primary lowest tier', ui.screen)
+    await waitFor(() => ui.screen().includes('默认（沿用主会话）'), '≤0.3.0 recap effort default follows the main session', ui.screen)
+    assert(fixture.controller.sections().find(section => section.id === 'dsh-tui:recap')
+      ?.fields[1]?.options?.map(option => option.value).join(',') === ',low,medium,high',
+    '≤0.3.0 primary recap route still lists its effort tiers')
     ui.stdin.write('\x1b[C')
     await waitFor(() => fixture.host.writes.length === 3, '≤0.3.0 recap effort saves', ui.screen)
     assert(lastWrite(fixture.host)?.ops[0]?.op === 'set' && lastWrite(fixture.host)?.ops[0]?.value === 'low',
@@ -1028,6 +1084,292 @@ function lastWrite(host: ReturnType<typeof createHost>) {
   }
 }
 
+// ── 3e. R1: fixed recap.model resolves real effort tiers and saves them ─────
+{
+  // 0.4+: fixed recap route uses a model whose tiers differ from the shared
+  // automatic target (deepseek-account/deepseek-pro: Low/Medium vs flash's
+  // Low/High/Max).
+  const fixture = createFixture({ auxiliary: true })
+  fixture.host.docs.get('dsh-tui')!.value.recap = { model: 'deepseek-account/deepseek-pro' }
+  fixture.host.docs.get('dsh-tui')!.user.recap = { model: 'deepseek-account/deepseek-pro' }
+  const ui = await openSettings(fixture)
+  try {
+    await waitFor(() => ui.screen().includes('辅助模型'), 'R1 0.4+ scenario renders the tab strip', ui.screen)
+    ui.stdin.write('\t')
+    await waitFor(() => ui.screen().includes('deepseek-account/deepseek-pro'),
+      'R1 0.4+ fixed recap model renders its route chip', ui.screen)
+    await waitFor(() => fixture.controller.sections().find(section => section.id === 'dsh-tui:recap')
+      ?.fields[1]?.options?.map(option => option.value).join(',') === ',low,medium',
+    'R1 0.4+ fixed recap model lists its real effort tiers', ui.screen)
+    await ui.focusTo(12)
+    await waitFor(() => ui.screen().includes('默认（最低档：Low）'),
+      'R1 0.4+ fixed recap effort defaults to the target lowest tier', ui.screen)
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 1, 'R1 0.4+ fixed recap effort low saves', ui.screen)
+    assert(lastWrite(fixture.host)?.ns === 'dsh-tui'
+      && lastWrite(fixture.host)?.ops[0]?.op === 'set'
+      && lastWrite(fixture.host)?.ops[0]?.path.join('.') === 'recap.reasoningEffort'
+      && lastWrite(fixture.host)?.ops[0]?.value === 'low',
+    'R1 0.4+ fixed recap effort writes dsh-tui.recap.reasoningEffort', JSON.stringify(lastWrite(fixture.host)))
+    ui.stdin.write('\x1b[C')
+    await waitFor(() => fixture.host.writes.length === 2, 'R1 0.4+ fixed recap effort medium saves', ui.screen)
+    assert(lastWrite(fixture.host)?.ops[0]?.value === 'medium',
+      'R1 0.4+ fixed recap effort cycles to the next real tier', JSON.stringify(lastWrite(fixture.host)))
+    await waitFor(() => ui.lineOf('回顾推理强度').includes('Medium'),
+      'R1 0.4+ fixed recap effort chip renders the selected tier', ui.screen)
+  } finally {
+    ui.unmount()
+    fixture.controller.dispose()
+  }
+
+  // ≤0.3.0: fixed route also resolves its own tiers and saves effort.
+  const legacy = createFixture({ auxiliary: false })
+  legacy.host.docs.get('dsh-tui')!.value.recap = { model: 'deepseek-account/deepseek-pro' }
+  legacy.host.docs.get('dsh-tui')!.user.recap = { model: 'deepseek-account/deepseek-pro' }
+  const legacyUi = await openSettings(legacy)
+  try {
+    await waitFor(() => legacyUi.screen().includes('辅助模型'), 'R1 ≤0.3.0 scenario renders the tab strip', legacyUi.screen)
+    legacyUi.stdin.write('\t')
+    await waitFor(() => legacyUi.screen().includes('会话回顾（Recap）'), 'R1 ≤0.3.0 opens the recap card', legacyUi.screen)
+    await waitFor(() => legacy.controller.sections().find(section => section.id === 'dsh-tui:recap')
+      ?.fields[1]?.options?.map(option => option.value).join(',') === ',low,medium',
+    'R1 ≤0.3.0 fixed recap model lists its real effort tiers', legacyUi.screen)
+    await legacyUi.focusTo(2)
+    await waitFor(() => legacyUi.screen().includes('默认（最低档：Low）'),
+      'R1 ≤0.3.0 fixed recap effort defaults to the target lowest tier', legacyUi.screen)
+    legacyUi.stdin.write('\x1b[C')
+    await waitFor(() => legacy.host.writes.length === 1, 'R1 ≤0.3.0 fixed recap effort low saves', legacyUi.screen)
+    assert(lastWrite(legacy.host)?.ns === 'dsh-tui'
+      && lastWrite(legacy.host)?.ops[0]?.op === 'set'
+      && lastWrite(legacy.host)?.ops[0]?.path.join('.') === 'recap.reasoningEffort'
+      && lastWrite(legacy.host)?.ops[0]?.value === 'low',
+    'R1 ≤0.3.0 fixed recap effort writes dsh-tui.recap.reasoningEffort', JSON.stringify(lastWrite(legacy.host)))
+  } finally {
+    legacyUi.unmount()
+    legacy.controller.dispose()
+  }
+}
+
+// ── 3f. R4: listModels failures stay retryable and bounded ──────────────────
+{
+  // First failure, then success: no llm/* event, repeated sections() retries.
+  const fixture = createFixture({ auxiliary: true })
+  fixture.catalogFailures.add('deepseek-account')
+  try {
+    fixture.controller.sections()
+    await waitFor(() => fixture.listModelsCalls.includes('deepseek-account'),
+      'R4 first listModels attempt runs', () => JSON.stringify(fixture.listModelsCalls))
+    await settled(() => fixture.emitCount() >= 1, { timeoutMs: 1000 })
+    await settle(() => fixture.listModelsCalls.filter(provider => provider === 'deepseek-account').length > 1, { timeoutMs: 150 })
+    assert(fixture.listModelsCalls.filter(provider => provider === 'deepseek-account').length === 1,
+      'R4 partial failure does not auto-loop without a read or event', JSON.stringify(fixture.listModelsCalls))
+    fixture.catalogFailures.delete('deepseek-account')
+    await waitFor(() => {
+      const shared = fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
+      return shared?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（deepseek-account/deepseek-flash）'
+        && shared.fields[0].options?.some(option => option.value === 'deepseek-account/deepseek-flash') === true
+    }, 'R4 repeated sections() recovers a listModels failure without events',
+    () => JSON.stringify(fixture.listModelsCalls))
+  } finally {
+    fixture.controller.dispose()
+  }
+
+  // Permanent partial failure behind a Settings-like listener: one bounded
+  // retry and one notification, then quiet until a later read/event.
+  const permanent = createFixture({ auxiliary: true })
+  permanent.catalogFailures.add('deepseek-account')
+  const unsubscribe = permanent.channel.subscribeSettingsSections(() => { permanent.controller.sections() })
+  try {
+    permanent.controller.sections()
+    await waitFor(() => permanent.listModelsCalls.filter(provider => provider === 'deepseek-account').length >= 2,
+      'R4 permanent listModels failure gets one bounded retry', () => JSON.stringify(permanent.listModelsCalls))
+    await settle(() => permanent.listModelsCalls.filter(provider => provider === 'deepseek-account').length > 2, { timeoutMs: 220 })
+    assert(permanent.listModelsCalls.filter(provider => provider === 'deepseek-account').length === 2,
+      'R4 permanent listModels failure stops after two attempts', JSON.stringify(permanent.listModelsCalls))
+    // One notify announces the partial failure (plus one when route metadata
+    // resolves); after those settle, neither listing attempts nor notifications
+    // keep growing on their own.
+    const settledNotify = permanent.emitCount()
+    await settle(() => permanent.listModelsCalls.filter(provider => provider === 'deepseek-account').length > 2
+      || permanent.emitCount() > settledNotify, { timeoutMs: 220 })
+    assert(permanent.listModelsCalls.filter(provider => provider === 'deepseek-account').length === 2
+      && permanent.emitCount() === settledNotify,
+    'R4 permanent listModels failure stays quiet after one bounded retry',
+    `attempts=${JSON.stringify(permanent.listModelsCalls)} emits=${permanent.emitCount()}`)
+    permanent.catalogFailures.delete('deepseek-account')
+    await waitFor(() => {
+      const shared = permanent.controller.sections().find(section => section.ns === 'auxiliary-model')
+      return shared?.fields[0]?.options?.find(option => option.value === 'automatic')?.descriptions?.zh === '自动（deepseek-account/deepseek-flash）'
+    }, 'R4 a later section read recovers after listModels succeeds',
+    () => JSON.stringify(permanent.listModelsCalls))
+  } finally {
+    unsubscribe()
+    permanent.controller.dispose()
+  }
+}
+
+// ── 3g. R2: SettingsForm concurrent save + stale effort draft ordering ──────
+{
+  // (a) save #1 is in flight while the user changes back to the original
+  // value; save #2 must actually write and restore the persisted value.
+  const gate = Promise.withResolvers<void>()
+  const fixture = createFixture({
+    auxiliary: true,
+    beforeWriteApply: async ({ attempt }) => { if (attempt === 1) await gate.promise },
+  })
+  try {
+    await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')?.fields[1]?.options?.length === 4,
+      'R2(a) shared effort catalog loads', () => '')
+    const shared = fixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
+    const modelField = shared.fields[0]!
+    const view = fixture.host.listNamespaces().find(entry => entry.ns === 'auxiliary-model')!
+    const form = new SettingsForm(fixture.host as never, view, shared.fields)
+    form.edit(modelField, 'deepseek-official/deepseek-flash')
+    const save1 = form.save()
+    await waitFor(() => fixture.host.writes.length === 1, 'R2(a) first model save is in flight', () => JSON.stringify(fixture.host.writes))
+    form.edit(modelField, 'automatic')
+    gate.resolve()
+    assert(await save1 === true, 'R2(a) first model save resolves')
+    assert(fixture.host.docs.get('auxiliary-model')?.value.model?.provider === 'deepseek-official',
+      'R2(a) first write persisted the fixed route', JSON.stringify(fixture.host.docs.get('auxiliary-model')?.value))
+    const save2 = await form.save()
+    assert(save2 === true, 'R2(a) chained save resolves')
+    assert(fixture.host.writes.length === 2,
+      'R2(a) chained save actually writes back the original value', JSON.stringify(fixture.host.writes))
+    const second = fixture.host.writes[1]!
+    assert(second.ops[0]?.op === 'set' && second.ops[0]?.path.join('.') === 'model' && second.ops[0]?.value === 'automatic',
+      'R2(a) second write restores automatic', JSON.stringify(second))
+    assert(fixture.host.docs.get('auxiliary-model')?.value.model === 'automatic',
+      'R2(a) persistence returns to automatic', JSON.stringify(fixture.host.docs.get('auxiliary-model')?.value))
+  } finally {
+    fixture.controller.dispose()
+  }
+
+  // (b) a failed effort write leaves a staged draft; changing the model then
+  // must let the model's extra unset win instead of the stale effort set.
+  let failFirstWrite = true
+  const effortFixture = createFixture({
+    auxiliary: true,
+    beforeWriteApply: async () => {
+      if (failFirstWrite) {
+        failFirstWrite = false
+        throw new Error('simulated effort write failure')
+      }
+    },
+  })
+  try {
+    const doc = effortFixture.host.docs.get('auxiliary-model')!
+    doc.value.reasoningEffort = 'low'
+    doc.user.reasoningEffort = 'low'
+    await waitFor(() => effortFixture.controller.sections().find(section => section.ns === 'auxiliary-model')?.fields[1]?.options?.length === 4,
+      'R2(b) shared effort catalog loads', () => '')
+    const shared = effortFixture.controller.sections().find(section => section.ns === 'auxiliary-model')!
+    const [modelField, effortField] = shared.fields
+    const view = effortFixture.host.listNamespaces().find(entry => entry.ns === 'auxiliary-model')!
+    const form = new SettingsForm(effortFixture.host as never, view, shared.fields)
+    form.edit(effortField!, 'high')
+    assert(await form.save() === false, 'R2(b) failed effort write reports failure')
+    assert(form.shell().dirty && form.isStaged(effortField!), 'R2(b) failed effort draft stays staged')
+    form.edit(modelField!, 'deepseek-official/deepseek-flash')
+    assert(await form.save() === true, 'R2(b) model change after a failed effort save succeeds')
+    const write = effortFixture.host.writes.at(-1)!
+    const paths = write.ops.map(op => `${op.op}:${op.path.join('.')}`)
+    assert(paths.join(',') === 'set:model,unset:reasoningEffort',
+      'R2(b) model extra unset lands last and the stale effort set is dropped', JSON.stringify(write.ops))
+    const persisted = effortFixture.host.docs.get('auxiliary-model')!
+    assert(persisted.value.model?.provider === 'deepseek-official' && persisted.value.reasoningEffort === undefined,
+      'R2(b) persisted route changed and effort was cleared', JSON.stringify(persisted.value))
+    assert(!form.isStaged(effortField!) && !form.shell().dirty,
+      'R2(b) stale effort draft is cleared after the model save')
+  } finally {
+    effortFixture.controller.dispose()
+  }
+}
+
+// ── 3h. R7: hostile slot labels, effort names, provider/model route text ────
+{
+  const fixture = createFixture({ auxiliary: true })
+  const originalProviders = PROVIDERS.map(provider => ({ ...provider }))
+  const officialEfforts = REASONING['deepseek-official/deepseek-flash']
+  const originalOfficialEfforts = officialEfforts.map(effort => ({ ...effort }))
+  const officialModels = MODELS['deepseek-official']
+  const evilModelId = '\x1b[31mEvil\nModel\x1b[0m'
+  const evilSlotLabel = '\x1b[31mEvil\nSlot\x1b[0m'
+  try {
+    PROVIDERS[0].name = '\x1b[36mAccount\nEvil\x1b[0m'
+    PROVIDERS[1].name = '\x1b[36mOfficial\nEvil\x1b[0m'
+    officialEfforts.splice(0, officialEfforts.length,
+      { id: 'low', name: '\x1b[31mLow\nTier\x1b[0m' },
+      { id: 'medium', name: 'Medium' },
+      { id: 'high', name: 'High' })
+    officialModels.push(evilModelId)
+    fixture.host.docs.get('auxiliary-model')!.value.reasoningEffort = 'low'
+    fixture.catalogFailures.add('deepseek-account')
+    fixture.setDescriptors([
+      { id: 'session-title', settingsNs: 'auxiliary-model-session-title', label: { en: evilSlotLabel, zh: evilSlotLabel }, defaultModel: 'auxiliary', defaultEffort: 'lowest', notice: 'sessionLog' },
+      { id: 'timeline-report', settingsNs: 'auxiliary-model-timeline-report', label: { en: 'Timeline reports', zh: '时间线报告' }, defaultModel: 'auxiliary', defaultEffort: 'inherit', notice: 'history' },
+      { id: 'translation', settingsNs: 'auxiliary-model-translation', label: { en: 'Translation', zh: '翻译' }, defaultModel: 'auxiliary', defaultEffort: 'lowest' },
+      { id: 'auto-review', settingsNs: 'auxiliary-model-auto-review', label: { en: 'Auto review', zh: '自动审查' }, defaultModel: 'primary', defaultEffort: 'inherit', notice: 'fullAccess' },
+    ])
+    const ui = await openSettings(fixture)
+    try {
+      await waitFor(() => ui.screen().includes('辅助模型'), 'R7 scenario renders the tab strip', ui.screen)
+      ui.stdin.write('\t')
+      await waitFor(() => ui.screen().includes('Evil Slot'), 'R7 sanitized slot title reaches the screen', ui.screen)
+      // Section metadata must be render-safe; protocol route ids stay raw.
+      const displayTexts: string[] = []
+      const sections = fixture.controller.sections()
+      for (const section of sections) {
+        displayTexts.push(section.title, ...Object.values(section.descriptions ?? {}))
+        for (const field of section.fields) {
+          if (field.label !== undefined) displayTexts.push(field.label)
+          if (field.hint !== undefined) displayTexts.push(field.hint)
+          if (field.descriptions !== undefined) displayTexts.push(...Object.values(field.descriptions))
+          if (field.hintDescriptions !== undefined) displayTexts.push(...Object.values(field.hintDescriptions))
+          for (const option of field.options ?? []) {
+            if (option.label !== undefined) displayTexts.push(option.label)
+            if (option.descriptions !== undefined) displayTexts.push(...Object.values(option.descriptions))
+          }
+        }
+      }
+      assert(displayTexts.every(text => !/[\u001b\u0000-\u001f\u007f-\u009f]/u.test(text)),
+        'R7 all displayed section text is free of ANSI/control/newline bytes',
+        JSON.stringify(displayTexts.filter(text => /[\u001b\u0000-\u001f\u007f-\u009f]/u.test(text))))
+      assert(sections.find(section => section.ns === 'auxiliary-model-session-title')?.title === 'Evil Slot',
+        'R7 slot title is sanitized to one display line', JSON.stringify(sections.find(section => section.ns === 'auxiliary-model-session-title')?.title))
+      const shared = sections.find(section => section.ns === 'auxiliary-model')!
+      const lowOption = shared.fields[1]?.options?.find(option => option.value === 'low')
+      assert(lowOption?.label === 'Low Tier', 'R7 effort display name is sanitized while id stays raw', JSON.stringify(lowOption))
+      const evilRoute = shared.fields[0]?.options?.find(option => String(option.value).includes('Evil'))
+      assert(evilRoute?.value === `deepseek-official/${evilModelId}` && evilRoute?.label === 'deepseek-official/Evil Model',
+        'R7 route option label is sanitized while protocol value stays raw', JSON.stringify(evilRoute))
+      assert(shared.fields[0]?.hint?.includes('Account Evil') === true,
+        'R7 partial-failure provider name is sanitized', String(shared.fields[0]?.hint))
+      // Rendered frame: no raw escape, no split title, borders closed.
+      const screen = ui.screen()
+      assert(!screen.includes('\x1b') && !screen.includes('[31m') && !screen.includes('[0m'),
+        'R7 rendered frame leaks no escape bytes or SGR residue', screen)
+      const slotLines = screen.split('\n').filter(line => line.includes('Evil Slot'))
+      assert(slotLines.length === 1 && slotLines[0]!.startsWith('╭─') && slotLines[0]!.endsWith('╮'),
+        'R7 hostile slot title stays on a closed single card header line', slotLines.join('\n'))
+      await waitFor(() => ui.screen().includes('Account Evil'),
+        'R7 sanitized failure provider hint reaches the shared model hint', ui.screen)
+      await ui.focusTo(2)
+      await waitFor(() => ui.lineOf('Low Tier').includes('‹ Low Tier ›'),
+        'R7 sanitized effort name renders in the focused effort chip', ui.screen)
+      assert(ui.lineOf('Low Tier').includes('›') && ui.screen().includes('Low Tier'),
+        'R7 effort chip stays on one line inside the card', ui.screen)
+    } finally {
+      ui.unmount()
+    }
+  } finally {
+    PROVIDERS.splice(0, PROVIDERS.length, ...originalProviders)
+    officialEfforts.splice(0, officialEfforts.length, ...originalOfficialEfforts)
+    officialModels.pop()
+    fixture.controller.dispose()
+  }
+}
+
 // ── 4. 60-column fullscreen + inline screen captures ───────────────────────
 {
   const fixture = createFixture({ auxiliary: true })
@@ -1038,11 +1380,11 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     await waitFor(() => ui.screen().includes('共享辅助模型') && ui.screen().includes('自动（deepseek-account/deepseek-flash）'),
       '60-col fullscreen renders the auxiliary page with the automatic preview', ui.screen)
     console.log('SCREEN 60col fullscreen auxiliary page (top)\n' + ui.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
+    assert60ColumnFrame(ui, '60-col fullscreen top')
     await ui.focusTo(12)
     await waitFor(() => ui.screen().includes('会话回顾'), '60-col fullscreen scrolls to the recap card', ui.screen)
     console.log('SCREEN 60col fullscreen auxiliary page (recap)\n' + ui.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
-    assert(ui.screen().split('\n').every(line => stringWidth(line) <= 60),
-      '60-col fullscreen frame stays within 60 display cells')
+    assert60ColumnFrame(ui, '60-col fullscreen recap')
   } finally {
     ui.unmount()
     fixture.controller.dispose()
@@ -1074,8 +1416,7 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     narrowInline.stdin.write('\t')
     await waitFor(() => narrowInline.screen().includes('共享辅助模型'), '60-col inline mode opens the auxiliary page', narrowInline.screen)
     console.log('SCREEN 60col inline auxiliary page\n' + narrowInline.screen().split('\n').map(line => line.trimEnd()).filter(Boolean).join('\n'))
-    assert(narrowInline.screen().split('\n').every(line => stringWidth(line) <= 60),
-      '60-col inline frame stays within 60 display cells')
+    assert60ColumnFrame(narrowInline, '60-col inline')
   } finally {
     narrowInline.unmount()
     narrowInlineFixture.controller.dispose()

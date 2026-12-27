@@ -300,12 +300,14 @@ function createFixture(options: FixtureOptions = {}) {
     requestHeader: () => ({ config: headerConfig }),
     deriveMessages: () => [{ role: 'system', content: [{ type: 'text', text: 'MAIN SYSTEM PROMPT' }] }],
   }
-  const agent = { id: 'agent-1', session }
+  let generation = 1
+  let activeAgent = { id: 'agent-1', session }
   const owner = createChannelOwner()
   const binding = {
-    agent,
-    capture: () => ({ agent, generation: 1 }),
-    isCurrent: (capture: { agent: unknown; generation: number }) => owner.current() && capture.agent === agent && capture.generation === 1,
+    get agent() { return activeAgent },
+    capture: () => ({ agent: activeAgent, generation }),
+    isCurrent: (capture: { agent: unknown; generation: number }) =>
+      owner.current() && capture.agent === activeAgent && capture.generation === generation,
   }
   const metadata = createSessionMetadataActions(ctx as never, {
     owner,
@@ -321,8 +323,13 @@ function createFixture(options: FixtureOptions = {}) {
     forgetAgentView: () => undefined,
     setPersistedSessions: () => undefined,
     skillRegistryFor: () => undefined,
-    skillViewOptions: () => ({ scope: agent as never, cwd: '/repo' }),
+    skillViewOptions: () => ({ scope: activeAgent as never, cwd: '/repo' }),
   })
+  function switchAgent() {
+    generation += 1
+    activeAgent = { id: `agent-${generation}`, session: { ...session, id: `session-${generation}` } }
+    return activeAgent
+  }
 
   async function setRecap(recap: { model?: string; reasoningEffort?: string }): Promise<void> {
     const view = tuiSettings.describe().find(row => row.ns === 'dsh-tui')
@@ -360,6 +367,7 @@ function createFixture(options: FixtureOptions = {}) {
     auxiliaryCandidates,
     settingsNamespaces: () => tuiSettings.describe(),
     setHostLlm(next: Record<string, unknown>) { hostLlm = next },
+    switchAgent,
     setRecap,
     recap,
     async dispose() {
@@ -781,6 +789,127 @@ await scenario('resolveRecapModel direct contract', async () => {
       && resolved.source === 'primary' && resolved.legacy === false && resolved.call !== undefined,
     'resolveRecapModel exposes route, source, legacy flag and prepared call', JSON.stringify({ route: resolved.route, source: resolved.source, legacy: resolved.legacy }))
   } finally {
+    await fixture.dispose()
+  }
+})
+
+// ── 7a. R6: abort interrupts a hung listModels; R8: switched-session error ──
+await scenario('abort interrupts hung listModels and switched-session errors are dropped', async () => {
+  const fixture = createFixture({
+    auxiliary: {
+      model: 'automatic',
+      candidates: [
+        { provider: 'deepseek-account', model: 'deepseek-flash' },
+        { provider: 'deepseek-official', model: 'deepseek-flash' },
+      ],
+    },
+  })
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  const withTimeout = async <T,>(promise: Promise<T>, ms: number): Promise<
+    | { kind: 'done'; value: T }
+    | { kind: 'error'; error: unknown }
+    | { kind: 'timeout' }
+  > => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        promise.then(
+          value => ({ kind: 'done' as const, value }),
+          error => ({ kind: 'error' as const, error }),
+        ),
+        new Promise<{ kind: 'timeout' }>(resolve => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), ms)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+  try {
+    let accountListingStarted = false
+    let rejectLate: ((error: Error) => void) | undefined
+    const hangingLlm = {
+      ...fixture.wrappedLlm,
+      listModels: (provider: string) => {
+        if (provider === 'deepseek-account') {
+          accountListingStarted = true
+          return new Promise<never>((_resolve, reject) => { rejectLate = reject })
+        }
+        return (fixture.wrappedLlm.listModels as (provider: string) => Promise<readonly { id: string }[]>)(provider)
+      },
+    }
+    fixture.setHostLlm(hangingLlm)
+    const primaryRoute = { provider: 'deepseek-official', model: 'deepseek-flash' }
+
+    // Direct resolveRecapModel: a provider listing that never settles must not
+    // hold cancellation hostage.
+    {
+      const controller = new AbortController()
+      const started = Date.now()
+      const pending = resolveRecapModel(fixture.ctx as never, fixture.tuiSettings as never, 'dsh-tui', primaryRoute, controller.signal)
+      await settled(() => accountListingStarted, { timeoutMs: 3000 })
+      check(accountListingStarted, 'hanging provider listModels starts for resolveRecapModel')
+      controller.abort()
+      const result = await withTimeout(pending, 500)
+      const elapsed = Date.now() - started
+      check(result.kind === 'error' && elapsed < 500,
+        'resolveRecapModel rejects promptly when listModels hangs and the signal aborts',
+        `${result.kind} ${elapsed}ms`)
+      rejectLate?.(new Error('late direct listing rejection'))
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+
+    // recapRecent: the public entry point returns { summary: null } promptly
+    // on abort instead of waiting for the hung provider.
+    {
+      accountListingStarted = false
+      rejectLate = undefined
+      const controller = new AbortController()
+      const started = Date.now()
+      const pending = fixture.metadata.recapRecent({ signal: controller.signal })
+      await settled(() => accountListingStarted, { timeoutMs: 3000 })
+      check(accountListingStarted, 'hanging provider listModels starts for recapRecent')
+      controller.abort()
+      const result = await withTimeout(pending, 500)
+      const elapsed = Date.now() - started
+      check(result.kind === 'done' && result.value.summary === null && !('error' in result.value) && elapsed < 500,
+        'recapRecent returns { summary: null } promptly when listModels hangs and the signal aborts',
+        `${JSON.stringify(result)} ${elapsed}ms`)
+      rejectLate?.(new Error('late recap listing rejection'))
+      await new Promise<void>(resolve => setImmediate(resolve))
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+
+    check(unhandled.length === 0, 'aborted catalog probes produce no unhandled rejection',
+      JSON.stringify(unhandled.map(reason => reason instanceof Error ? reason.message : String(reason))))
+
+    // R8: a failure from resolveRecapModel after the active session switched
+    // must be dropped, not reported as the new session's recap error.
+    fixture.setHostLlm(fixture.wrappedLlm)
+    await fixture.setRecap({ model: 'primary' })
+    const gate = Promise.withResolvers<never>()
+    let prepareCalled = false
+    fixture.setHostLlm({
+      ...fixture.wrappedLlm,
+      prepareCall: async () => {
+        prepareCalled = true
+        return await gate.promise
+      },
+    })
+    const pendingRecap = fixture.metadata.recapRecent()
+    await settled(() => prepareCalled, { timeoutMs: 3000 })
+    check(prepareCalled, 'R8 recap resolution reaches prepareCall before the session switch')
+    fixture.switchAgent()
+    gate.reject(new Error('stale session resolve failure'))
+    const outcome = await pendingRecap
+    check(outcome.summary === null && !('error' in outcome),
+      'R8 recapRecent drops a resolve error after the session switched',
+      JSON.stringify(outcome))
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
     await fixture.dispose()
   }
 })
