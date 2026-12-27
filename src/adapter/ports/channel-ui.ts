@@ -627,6 +627,14 @@ export interface ChannelUi {
   removeWorkspace(path: string): Promise<boolean>
   /** Rename the durable workspace owning `path` (title only; the path is immutable). */
   renameWorkspaceAt(path: string, title: string): Promise<boolean>
+  /**
+   * Replace one workspace's ordered folder list (host environment resources).
+   * The first folder is the main directory; `cwdOrWorkspaceId` addresses a
+   * workspace by ledger id or by its first matching main directory. Absent on
+   * legacy DSH hosts and non-DSH backends; the UI then hides folder controls
+   * and slash subcommands report the capability as unsupported.
+   */
+  setWorkspaceDirectories?(cwdOrWorkspaceId: string, directories: readonly string[]): Promise<readonly string[]>
   /** Resolve an absolute path, file URL, or provider URI. */
   resolveWorkspace(reference: string): Promise<TuiWorkspaceTarget | undefined>
   /** Start a fresh session in the selected workspace. */

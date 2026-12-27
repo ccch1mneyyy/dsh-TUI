@@ -74,6 +74,7 @@ export const CHANNEL_UI_EFFECTS = Object.freeze({
   'listWorkspaceRegistry': 'read-only',
   'removeWorkspace': 'mutate',
   'renameWorkspaceAt': 'mutate',
+  'setWorkspaceDirectories': 'mutate',
   'resolveWorkspace': 'mutate',
   'switchWorkspace': 'mutate',
   'renameWorkspace': 'mutate',

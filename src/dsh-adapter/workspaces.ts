@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { statSync } from 'node:fs'
 import { Context, Service } from '@deepseek-ai/cordis'
+import { resolveDirectoryInput } from '../utils/paths.js'
 import { activationFiber, bindCallerEffect, compositionRoot, concreteService, requirePluginCaller } from './host-access.js'
 import {
   assertCapabilityShadowPolicy,
@@ -70,6 +71,13 @@ export interface TuiWorkspaceHost {
    * entries whose directory has disappeared.
    */
   listRegistry(): Promise<readonly TuiWorkspaceEntry[]>
+  /**
+   * Replace the ordered folder list of one workspace (host-only).
+   *
+   * Absent on ≤0.3.0 hosts and on the local-only fallback, so the UI hides
+   * multi-folder controls instead of offering an action that cannot work.
+   */
+  setWorkspaceDirectories?(cwdOrWorkspaceId: string, directories: readonly string[]): Promise<readonly string[]>
   commands(): readonly Pick<TuiWorkspaceCommand, 'name' | 'aliases' | 'description'>[]
   runCommand(name: string, input: string, cwd: string, signal?: AbortSignal): Promise<TuiWorkspaceCommandResult | undefined>
 }
@@ -86,8 +94,19 @@ interface WorkspaceRecordLike {
   status?(): Promise<'ok' | 'missing-dir'>
 }
 
+interface DirectoryResourceLike {
+  readonly kind: 'dir'
+  readonly path: string
+}
+
+interface WorkspaceEnvironmentLike {
+  readonly resources?: readonly DirectoryResourceLike[]
+}
+
 interface WorkspaceEnvironmentStoreLike {
   mainDirectory(id: unknown): string
+  get?(id: unknown): WorkspaceEnvironmentLike | undefined
+  setResources?(id: unknown, resources: readonly DirectoryResourceLike[]): Promise<WorkspaceEnvironmentLike | undefined>
   unavailable?(resources: readonly { kind: 'dir'; path: string }[]): Promise<readonly unknown[]>
 }
 
@@ -95,6 +114,7 @@ interface WorkspaceRegistryLike {
   list(): readonly WorkspaceRecordLike[]
   create(path: string, title?: string): Promise<WorkspaceRecordLike>
   delete(id: never): Promise<boolean>
+  resolveByPath?(path: string): Promise<WorkspaceRecordLike | undefined>
   /** 0.4.0+ workspace environments; absent on ≤0.3.0 registries. */
   environments?: WorkspaceEnvironmentStoreLike
 }
@@ -152,6 +172,75 @@ async function workspacePathPresent(
   }
 }
 
+/**
+ * The workspace's stored directory resources, or undefined when the host has
+ * no readable 0.4.0+ environment record for it.
+ */
+function workspaceResources(
+  registry: WorkspaceRegistryLike,
+  workspace: WorkspaceRecordLike,
+): readonly DirectoryResourceLike[] | undefined {
+  const environments = registry.environments
+  if (environments === undefined || workspace.defaultEnvironmentId === undefined) return undefined
+  if (typeof environments.get !== 'function') return undefined
+  let environment: WorkspaceEnvironmentLike | undefined
+  try {
+    environment = environments.get(workspace.defaultEnvironmentId)
+  } catch {
+    return undefined
+  }
+  const resources = environment?.resources
+  if (!Array.isArray(resources) || resources.length === 0) return undefined
+  if (!resources.every(resource => resource !== null && typeof resource === 'object'
+    && typeof resource.path === 'string' && resource.path.length > 0)) return undefined
+  return resources
+}
+
+/** Whether a workspace registry exposes writable 0.4.0+ environments. */
+function supportsWorkspaceDirectories(registry: WorkspaceRegistryLike | undefined): boolean {
+  const environments = registry?.environments
+  return environments !== undefined
+    && typeof environments.mainDirectory === 'function'
+    && typeof environments.setResources === 'function'
+}
+
+/**
+ * Which resources of a workspace environment are unavailable now. Uses the
+ * host's own `unavailable()` when mounted; otherwise falls back to a direct
+ * directory stat. Returns undefined when the availability probe failed so the
+ * caller keeps the existing "unreadable is not missing" behavior.
+ */
+async function workspaceUnavailablePaths(
+  registry: WorkspaceRegistryLike,
+  resources: readonly DirectoryResourceLike[],
+): Promise<readonly string[] | undefined> {
+  const environments = registry.environments
+  if (typeof environments?.unavailable === 'function') {
+    try {
+      const missing = await environments.unavailable(resources)
+      const missingPaths = new Set<string>()
+      for (const item of missing ?? []) {
+        if (item !== null && typeof item === 'object' && typeof (item as { path?: unknown }).path === 'string') {
+          missingPaths.add((item as { path: string }).path)
+        }
+      }
+      return resources.filter(resource => missingPaths.has(resource.path)).map(resource => resource.path)
+    } catch {
+      return undefined
+    }
+  }
+  const missing: string[] = []
+  for (const resource of resources) {
+    try {
+      if (!statSync(resource.path).isDirectory()) missing.push(resource.path)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') missing.push(resource.path)
+    }
+  }
+  return missing
+}
+
 /** Registry-backed list surface for the workspace home screen. */
 type RegistryWorkspaceEntry = TuiWorkspaceEntry
 
@@ -174,16 +263,89 @@ export async function listRegistryWorkspaces(
   for (const workspace of registry.list()) {
     const path = workspaceMainPath(registry, workspace)
     if (path === undefined) continue
-    const present = await workspacePathPresent(registry, workspace, path)
+    const resources = workspaceResources(registry, workspace)
+    const directories = resources?.map(resource => resource.path)
+    const unavailableDirectories = resources === undefined
+      ? undefined
+      : await workspaceUnavailablePaths(registry, resources)
+    const present = unavailableDirectories !== undefined
+      ? !unavailableDirectories.includes(path)
+      : await workspacePathPresent(registry, workspace, path)
     out.push({
       id: String(workspace.id),
       path,
       title: workspace.title,
       present,
       sessionCount: 0,
+      ...(directories === undefined ? {} : { directories }),
+      ...(unavailableDirectories === undefined ? {} : { unavailableDirectories }),
     })
   }
   return out
+}
+
+/**
+ * Replace one workspace's ordered folder list.
+ *
+ * Host-only (not re-exported from the public `./workspaces` plugin entry, and
+ * not a plugin-facing service method): unlike provider-owned workspace
+ * controls, this writes the host's durable environment record, so an
+ * unauthenticated activation must never reach it. Callers address a workspace
+ * either by ledger id or by the first main directory equal to
+ * `cwdOrWorkspaceId` (the same first-match rule as `resolveByPath`). Paths are
+ * converted to absolute `{ kind: 'dir' }` resources after `~`/relative
+ * expansion and handed to the registry, whose validation errors pass through
+ * unchanged.
+ *
+ * @param runtime - The workspace service.
+ * @param cwdOrWorkspaceId - Workspace record id or main-directory path.
+ * @param directories - Complete folder list; the first item becomes the main directory.
+ * @param owner - Optional activation owner for future plugin callers; when
+ *   given, the activation's own providers must vouch for the workspace.
+ * @returns The final stored folder list in environment order.
+ */
+export async function setRegistryWorkspaceDirectories(
+  runtime: TuiWorkspaceRuntime,
+  cwdOrWorkspaceId: string,
+  directories: readonly string[],
+  owner?: object,
+): Promise<readonly string[]> {
+  const registry = workspaceRegistry(runtime)
+  if (registry === undefined) throw new Error('workspace registry is unavailable')
+  if (!supportsWorkspaceDirectories(registry)) throw new Error('workspace folders are not supported by this host')
+  const environments = registry.environments
+  const setResources = environments?.setResources
+  if (environments === undefined || typeof setResources !== 'function') {
+    throw new Error('workspace folders are not supported by this host')
+  }
+  const key = String(cwdOrWorkspaceId)
+  const workspaces = registry.list()
+  let workspace = workspaces.find(candidate => String(candidate.id) === key)
+  if (workspace === undefined) {
+    workspace = workspaces.find(candidate => {
+      const path = workspaceMainPath(registry, candidate)
+      return path !== undefined && sameCwd(path, key)
+    })
+  }
+  if (workspace === undefined && typeof registry.resolveByPath === 'function') {
+    try {
+      workspace = await registry.resolveByPath(key)
+    } catch {
+      workspace = undefined
+    }
+  }
+  if (workspace === undefined) throw new Error(`workspace not found: ${key}`)
+  if (owner !== undefined && !ownsWorkspace(runtime, owner, workspaceMainPath(registry, workspace) ?? key)) {
+    throw new Error('workspace is not owned by the calling activation')
+  }
+  if (workspace.defaultEnvironmentId === undefined) throw new Error('workspace has no default environment')
+  const resources = directories.map((directory) => {
+    const path = resolveDirectoryInput(directory)
+    if (path === '') throw new Error('workspace directory path must not be empty')
+    return { kind: 'dir' as const, path }
+  })
+  const updated = await setResources.call(environments, workspace.defaultEnvironmentId, resources)
+  return updated?.resources?.map(resource => resource.path) ?? resources.map(resource => resource.path)
 }
 
 /**
@@ -296,6 +458,13 @@ export class TuiWorkspaceRuntime extends Service {
       remove: (cwd: string) => {
         assertCapabilityShadowPolicy('host.workspaces.remove', state.runtime.mode, state.runtime.slices)
         return removeRegistryWorkspace(runtime, cwd)
+      },
+      get setWorkspaceDirectories() {
+        if (!supportsWorkspaceDirectories(workspaceRegistry(runtime))) return undefined
+        return (cwdOrWorkspaceId: string, directories: readonly string[]) => {
+          assertCapabilityShadowPolicy('host.workspaces.setDirectories', state.runtime.mode, state.runtime.slices)
+          return setRegistryWorkspaceDirectories(runtime, cwdOrWorkspaceId, directories)
+        }
       },
       listRegistry: () => listRegistryWorkspaces(runtime),
       commands: () => workspaceCommands(runtime, undefined),
@@ -668,8 +837,8 @@ function waitForProvider(runtime: TuiWorkspaceRuntime, timeoutMs: number, signal
 /** Local-only fallback for direct embedders that call createChannel() without
  * mounting the optional workspace registry/provider service. */
 export function createLocalWorkspaceRuntime(): Pick<
-  TuiWorkspaceRuntime,
-  'list' | 'resolve' | 'describe' | 'commandShell' | 'rename' | 'remove' | 'listRegistry' | 'commands' | 'runCommand'> {
+  TuiWorkspaceHost,
+  'list' | 'resolve' | 'describe' | 'commandShell' | 'rename' | 'remove' | 'listRegistry' | 'setWorkspaceDirectories' | 'commands' | 'runCommand'> {
   return {
     async list(currentCwd) {
       return [localWorkspaceTarget(currentCwd)]

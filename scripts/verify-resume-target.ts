@@ -117,10 +117,63 @@ const retryEnvAddsMarker = (source: string): boolean => {
   const line = source.slice(at, source.indexOf('\n', at))
   return line.includes('resumeEnvForRetryTarget') && /\[RESUME_RETRY_ENV\]: '1'/u.test(line)
 }
+/** Source of the `envFromLastRun` arrow function, extracted with balanced braces. */
+const envFromLastRunSource = (source: string): string => {
+  const start = source.indexOf('const envFromLastRun =')
+  assert.ok(start >= 0, 'launcher: envFromLastRun exists')
+  const open = source.indexOf('{', start)
+  assert.ok(open > start, 'launcher: envFromLastRun body exists')
+  let depth = 0
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === '{') depth += 1
+    else if (source[index] === '}') {
+      depth -= 1
+      if (depth === 0) return source.slice(start, index + 1)
+    }
+  }
+  throw new Error('launcher: envFromLastRun is not closed')
+}
+const retryEnvFromRecord = (
+  source: string,
+  parent: NodeJS.ProcessEnv,
+  record: Record<string, unknown>,
+): NodeJS.ProcessEnv => {
+  const fakeProcess = { env: parent }
+  const factory = new Function('process', `${envFromLastRunSource(source)}; return envFromLastRun`) as
+    (process: { env: NodeJS.ProcessEnv }) => (record: Record<string, unknown>) => NodeJS.ProcessEnv
+  return factory(fakeProcess)(record)
+}
+const envFromLastRunDropsExtras = (source: string): boolean => {
+  const parent = {
+    PATH: '/usr/bin',
+    DSH_TUI_EXTRA_WORKSPACES: '["/extra"]',
+    DSH_TUI_RESUME_SESSION: 'stale-session',
+  } as NodeJS.ProcessEnv
+  const record = { backendId: 'dsh', sessionId: 'sid-1', cwd: '/work', attemptId: 'run-1', updatedAt: 2 }
+  const env = retryEnvFromRecord(source, parent, record)
+  const cold = retryEnvFromRecord(source, parent, { ...record, sessionId: '' })
+  return env.DSH_TUI_EXTRA_WORKSPACES === undefined
+    && env.DSH_TUI_BACKEND === 'dsh'
+    && env.DSH_TUI_RESUME_SESSION === 'sid-1'
+    && cold.DSH_TUI_EXTRA_WORKSPACES === undefined
+    && cold.DSH_TUI_RESUME_SESSION === undefined
+}
+const retryTargetKeepsFirstStartEnv = (source: string): boolean => {
+  const at = source.indexOf('const resumeEnvForRetryTarget =')
+  assert.ok(at >= 0, 'launcher: resumeEnvForRetryTarget exists')
+  const end = source.indexOf('\n}\n', at)
+  assert.ok(end > at, 'launcher: resumeEnvForRetryTarget is closed')
+  const block = source.slice(at, end)
+  return /if \(record !== undefined && chain !== null && record\.updatedAt >= chain\.startedAt\) \{\s*return envFromLastRun\(record\)\s*\}/u.test(block)
+    && block.includes('return process.env')
+    && block.includes('? process.env')
+    && block.includes('{ ...process.env, DSH_TUI_RESUME_SESSION: target, DSH_TUI_RESUME_BACKEND: source }')
+    && !/DSH_TUI_EXTRA_WORKSPACES/u.test(block)
+}
 
 check('the rescue profile still drops every session-control variable it must',
-  ['DSH_TUI_RESUME_SESSION', 'DSH_TUI_RESUME_BACKEND', 'DSH_TUI_WORKSPACE_TARGET']
-    .every(name => rescueDropped(launcher).includes(name)) && rescueDropped(launcher).length === 3,
+  ['DSH_TUI_RESUME_SESSION', 'DSH_TUI_RESUME_BACKEND', 'DSH_TUI_WORKSPACE_TARGET', 'DSH_TUI_EXTRA_WORKSPACES']
+    .every(name => rescueDropped(launcher).includes(name)) && rescueDropped(launcher).length === 4,
   rescueDropped(launcher))
 check('a bare request the launcher cannot derive is refused with exit code 1, not handed to --continue',
   refusesBareRequest(launcher) && bareRequestBlock(launcher).includes("args.unshift('--continue')"))
@@ -128,6 +181,12 @@ check('the retry marker is one string across the launcher and the host',
   retryEnvMarker(launcher) === RESUME_RETRY_ENV, { launcher: retryEnvMarker(launcher), host: RESUME_RETRY_ENV })
 check('every safe-mode retry env carries the marker (all three branches feed one wrapper)',
   retryEnvAddsMarker(launcher))
+check('safe-mode retry with a current-run record drops the already-consumed launch extras',
+  envFromLastRunDropsExtras(launcher)
+    && envFromLastRunDropsExtras(launcher.replace('  delete env.DSH_TUI_EXTRA_WORKSPACES\n', '')) === false,
+  envFromLastRunSource(launcher))
+check('first-start retry branches keep the inherited env unchanged (nothing consumed yet)',
+  retryTargetKeepsFirstStartEnv(launcher))
 const refusalEntry = /resumeNoLastSession: \{([\s\S]*?)\n  \},/u.exec(launcher)
 check('the refusal message is bilingual in the launcher table',
   refusalEntry !== null && /\ben:/u.test(refusalEntry[1]!) && /\bzh:/u.test(refusalEntry[1]!))
@@ -139,6 +198,7 @@ const mutations: readonly (readonly [string, string, string, (source: string) =>
   ['the refusal goes back to injecting --continue', "console.error(msg('resumeNoLastSession')(bareWithoutTarget))", '', refusesBareRequest],
   ['the rescue profile stops dropping the resume mark', "'DSH_TUI_RESUME_BACKEND', ", '', source => rescueDropped(source).includes('DSH_TUI_RESUME_BACKEND')],
   ['the retry env loses its marker', "[RESUME_RETRY_ENV]: '1'", '[RESUME_RETRY_ENV]: true', retryEnvAddsMarker],
+  ['the retry env replays the consumed launch extras', '  delete env.DSH_TUI_EXTRA_WORKSPACES\n', '', envFromLastRunDropsExtras],
 ]
 for (const [label, from, to, predicate] of mutations) {
   assert.ok(launcher.includes(from), `bad baseline: ${label} has a target to mutate`)

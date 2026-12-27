@@ -195,6 +195,7 @@ dsh-tui
 - 布局：左栏工作区、右栏会话；≥84 列两栏并排，更窄收起工作区栏。
 - 换栏 `←/→`；移动 `↑/↓`/`PgUp`/`PgDn`；**直接打字 = 实时筛选**（按标题/目录/分支/模型）。
 - 全文搜索（DSH 0.4+）：选中已登记工作区后，非空输入停顿约 150ms 会在该工作区历史里搜索标题/提问/回复/思考/工具调用与结果（以宿主索引配置为准；只搜当前工作区，不做全局搜索）；命中行显示字段标签与高亮片段，仅正文命中的会话也会补进列表（仍遵守可见性与占用限制）；首次建索引时搜索栏旁显示「搜索中…／索引中…」并按退避节奏自动续查合并新命中（界面最多续查 5 次），完成或落定后清除；达到上限后显示「索引未完成，改词刷新」并保留已合并命中，改词/切工作区/Esc 重新查询并清除；失败时显示受控错误；命中超过上限时提示缩小查询；改词、切工作区或 Esc 会取消在途搜索与重试；旧宿主、非 DSH 后端与未登记分组保持本地筛选。
+- 多目录工作区（DSH 0.4+）：主目录相同的登记在左侧合并为注册表顺序中的首个代表行；会话仍按自身 `cwd` 归类且每条只出现一次（若历史会话自身 `cwd` 恰为某工作区附加目录，它只在对应的「仅历史」行出现一次，不并入或重复到主工作区行）。含附加目录的行显示 `+N`，有缺失目录时显示 `⚠`。工作区菜单选「管理目录」可在弹层中编辑有序目录：`[主目录]` 标首行、`[不可用]` 标缺失目录；`a` 添加目录（`~` 与相对路径按**当前暂存主目录**展开），`d`/`Delete` 移除非主目录，`m` 将选中附加目录设为主目录（**仅影响新建会话，不移动已有会话**），`Enter` 保存、`Esc` 返回；保存失败（路径不存在或重复等）时弹层保留编辑状态并在内显示错误。
 - 进入 `Enter`（第 0 行 = 在该工作区新建会话）；新建 `Ctrl+Enter`/`Ctrl+N`；停止后台会话 `Ctrl+X`。
 - `Ctrl+L` 重读 · 工作区栏 `Enter` 打开操作菜单 · `Esc` 关提示→清空筛选→离开。
 - 来源标签：本机的 Claude Code / Codex / Grok Build / zcode 有会话时，标题栏右侧出现对应标签，`Tab`/`Shift+Tab` 或点击切换；
@@ -204,7 +205,7 @@ dsh-tui
 
 切换会话只是**停放**——正在跑的回合继续跑；被其他终端占用的会话标红写 `占用 pid <pid>`、点不动，对方退出后恢复。
 固定项存到 `~/.dsh-tui/session-pins.json`。
-工作区菜单四项：编辑 / 在此新建 / 重命名 / 从列表移除（**只删登记**，目录与会话日志都保留）。
+工作区菜单四项：编辑 / 在此新建 / 重命名 / 从列表移除（**只删登记**，目录与会话日志都保留）；宿主提供 DSH 0.4+ 工作区环境时额外显示「管理目录」。
 移除后，仍有历史会话的目录会以「仅历史」行留在侧栏；栏头分别统计已登记工作区与历史目录，移除成功也会显示提示。
 「仅历史」行的菜单只有编辑与在此新建；重命名、移除只适用于已登记工作区。
 
@@ -338,7 +339,7 @@ dsh-tui
 | `/dsh` / `/codex` / `/claude` | 无 | 直接选择对应内核，检查与重启流程同 `/kernel`；选择当前内核不重启，回合运行中不能切换，未安装 Claude 时进入安装向导 |
 | `/rename` | `<新名称>` | 重命名当前会话（无参时显示当前标题与用法） |
 | `/recap` | 无 | 最近活动摘要（一行）+ 建议标题；面板内 `a` 键或点击一键应用标题。设置 `dsh-tui.recapOnOpen`（默认开）开启时，打开/恢复会话自动在底部显示一条分隔线 + `回顾：` 摘要行，悬停可查看操作、点击展开，发送新消息后自动消失。模型与推理强度可在 `/settings → 辅助模型` 单独配置（DSH） |
-| `/workspace` | `resume` / `rename <名称>` / `open <路径或URI>` | 管理工作区；`open` 支持绝对路径、file URI、插件 scheme |
+| `/workspace` | `resume` / `dirs` / `add-dir <路径>` / `remove-dir <路径>` / `rename <名称>` / `open <路径或URI>` | 管理工作区及其目录；`add-dir` / `remove-dir` 下一轮生效（`remove-dir` 拒绝主目录，请先在「管理目录」中把其他目录设为主目录）；`open` 支持绝对路径、file URI、插件 scheme |
 | `/clear` | 无 | 清空当前会话视图（重置展开/选择状态） |
 | `/compact` | 无 | 压缩会话历史（无可压缩内容时会提示） |
 | `/export` | 无 | 导出会话为 Markdown 到会话启动时的项目目录（不跟随 Agent 的 `working_directory` cd） |
@@ -509,8 +510,8 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 ### 4.9 MCP / Workspace / 其他
 
 - `/mcp`：按服务器分组列出 `mcp__服务器__工具`；未配置时给出 `cordis.patch.yml` 插入示例。
-- `/workspace`：`resume` / `rename <名>` / `open <路径|file:// URI>`（打开并新建会话）。
-- `dsh-tui <路径>` 同样接受工作区目标。
+- `/workspace`：`resume` / `dirs` / `add-dir <路径>` / `remove-dir <路径>` / `rename <名>` / `open <路径|file:// URI>`（打开并新建会话；目录增删下一轮生效，需要 DSH 0.4+ 工作区环境）。
+- `dsh-tui <路径>` 同样接受工作区目标；`dsh-tui 路径1 路径2 ... [提示词]` 会把 `路径1` 作为主目录，并将工作区目录同步为恰好 `[路径1, 路径2, ...]`（只传一个路径或不传路径则保留已有附加目录）。目录参数必须是已存在目录：绝对路径、以 `~/`、`./`、`../` 开头或包含 `/` 或 `\` 且不含空白的参数按显式路径校验，不存在或不是目录会在启动前报错；其他不是已存在目录的参数（包括含空白的提示词句，如 `"fix src/index.ts"`）开始作为提示词，`--` 之后的全部内容作为字面提示词。
 - `/doctor` 自检：Node/平台、API key、模型路由、cwd、上下文窗口、会话存储、插件宿主。
 - `/provider` 交互向导管理模型提供方：添加 / 编辑 / 删除。在模型列表聚焦一项后按 `Tab`，可编辑其上下文窗口、最大输出 token、推理档位和图片输入能力；`Enter` 保存到本次 provider 草稿，取消外层向导不会写入。
   - 标准 profile 的内置 OAuth 模块提供 **订阅账号登录**（ChatGPT/Codex / Claude / Grok；较新 pi-ai 另有 OpenAI 直连 / Meta Muse，免 API key）；也可用 `/auth login <provider>`，`/auth logout <provider>` 删除保存的 OAuth 凭据。
@@ -717,7 +718,7 @@ dsh 意外退出时，安全模式给出**只读**的环境诊断、profile 插�
 - `DSH_TUI_LANG`、`DSH_TUI_THEME`、`DSH_TUI_PRESET`、`DSH_TUI_PERSONA`
 - `DSH_TUI_DISABLE_MOUSE`、`DSH_TUI_DISABLE_TERMINAL_IMAGES`、`DSH_TUI_IMAGE_PROTOCOL`、`DSH_TUI_IMAGE_TEXT_FALLBACK`、
   `DSH_TUI_ACCESSIBILITY`（无障碍：关动画/图形预览）
-- `DSH_TUI_RESUME_SESSION`、`DSH_TUI_WORKSPACE_TARGET`、`DSH_TUI_SESSION_ROOT`、`DSH_TUI_DEBUG`、
+- `DSH_TUI_RESUME_SESSION`、`DSH_TUI_WORKSPACE_TARGET`、`DSH_TUI_EXTRA_WORKSPACES`、`DSH_TUI_SESSION_ROOT`、`DSH_TUI_DEBUG`、
   `DSH_TUI_RENDER_LOG`（帧取证）
 - `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`VISUAL`/`EDITOR`（`Ctrl+G` 外部编辑器）、
   `DSH_PERMISSION_MODE`

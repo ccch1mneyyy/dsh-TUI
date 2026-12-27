@@ -212,6 +212,7 @@ Unrecognized keys are ignored, `Esc` does nothing, clear with `Ctrl+C`/`dd`.
 - Layout: left workspace column, right session column; ≥84 columns side-by-side, narrower hides the workspace column.
 - Switch column `←/→`; move `↑/↓`/`PgUp`/`PgDn`; **typing = live filter** (by title/dir/branch/model).
 - Full-text search (DSH 0.4+): with a registered workspace selected, a non-empty query waits ~150 ms and searches that workspace's history (title, prompt, reply, thinking, tool calls and results, as indexed by the host; current workspace only, never global). Matching rows show a field tag and highlighted snippet, and body-only matches supplement the list under the same visibility and occupancy rules. A light `Searching…` / `Indexing…` indicator appears beside the filter while the first index builds and repeats the query with backoff to merge newly indexed hits (at most 5 retries from the UI) until it completes or settles; once the budget is spent it shows `Indexing incomplete — refine to refresh` while keeping merged hits, and editing the query, switching workspaces, or pressing `Esc` starts a fresh query and clears it. Failures show a controlled error, and a hint asks to narrow the query when matches exceed the cap. Changing the query, switching workspaces, or pressing `Esc` cancels in-flight work and retries. Legacy hosts, non-DSH backends and unregistered groups keep local filtering.
+- Multi-folder workspaces (DSH 0.4+): the rail merges registrations that share a main folder into the first registry entry; sessions stay grouped by their own `cwd` and each session appears once (a historical session whose own `cwd` is a workspace's additional folder appears only in its `History only` row, never merged or duplicated under the main workspace). A row with additional folders shows `+N`, and `⚠` when a stored folder is unavailable. Pick **Manage folders** from the workspace menu to edit the ordered list: `[Main folder]` marks the first row and `[Unavailable]` a missing folder; `a` adds a folder (`~` and relative paths resolve against the **current staged main folder**), `d`/`Delete` removes a non-main folder, `m` makes the focused additional folder the main one (**new sessions only — existing sessions stay put**), `Enter` saves and `Esc` backs out. A failed save (missing or duplicate folder) keeps the editor and your edits open with the error shown inline.
 - Enter `Enter` (row 0 = new session in that workspace); new `Ctrl+Enter`/`Ctrl+N`; stop background session `Ctrl+X`.
 - `Ctrl+L` reload · `Enter` on the rail opens the action menu · `Esc` close hint → clear filter → leave.
 - Source tabs: when Claude Code / Codex / Grok Build / zcode have conversations on this machine, tabs appear on the right of the title row; switch with `Tab`/`Shift+Tab` or a click.
@@ -223,7 +224,7 @@ Switching sessions just parks the current one — the running turn keeps going.
 A session taken by another terminal shows red with `占用 pid <pid>`
 and can't be entered; it recovers after that terminal exits.
 Fixed items live in `~/.dsh-tui/session-pins.json`.
-The workspace menu has four items: edit / new here / rename / remove from list (**removes the entry only**, directory and session log stay).
+The workspace menu has four items — edit / new here / rename / remove from list (**removes the entry only**, directory and session log stay) — plus **Manage folders** when the host exposes DSH 0.4+ workspace environments.
 After removal, a directory with past sessions remains in the rail as "History only"; the heading counts registrations and history directories separately, and a success notice confirms the removal.
 A "History only" row offers edit and new here; rename and remove apply only to registered workspaces.
 
@@ -382,7 +383,7 @@ The command menu = built-in commands (aliases included) + DSH registry commands 
 | `/dsh` / `/codex` / `/claude` | none | directly choose the named kernel through the same checks and restart flow as `/kernel`; the current kernel does not restart, a running turn blocks switching, and missing Claude opens the install wizard |
 | `/rename` | `<新名称>` | rename the current session (no arg shows the current title and usage) |
 | `/recap` | none | recent-activity summary (one line) + suggested title; press `a` or click to apply the title. With `dsh-tui.recapOnOpen` (default on), opening/resuming a session auto-shows a divider + `回顾：` summary line at the bottom; hover to view actions, click to expand, gone after the next message. Model and reasoning effort can be set independently under `/settings → Auxiliary models` (DSH) |
-| `/workspace` | `resume` / `rename <名称>` / `open <路径或URI>` | manage workspaces; `open` accepts an absolute path, file URI, or plugin scheme |
+| `/workspace` | `resume` / `dirs` / `add-dir <path>` / `remove-dir <path>` / `rename <name>` / `open <path-or-URI>` | manage workspaces and their folders; `add-dir` / `remove-dir` take effect on the next turn (`remove-dir` refuses the main folder — make another folder main in **Manage folders** first); `open` accepts an absolute path, file URI, or plugin scheme |
 | `/clear` | none | clear the current session view (reset expand/selection state) |
 | `/compact` | none | compact session history (prompts when nothing to compact) |
 | `/export` | none | export the session as Markdown to the project the session opened in (an Agent `working_directory` cd does not move it) |
@@ -561,9 +562,9 @@ Keys are in §2.7. Key points:
 
 - `/mcp`: lists `mcp__服务器__工具` grouped by server;
   shows a `cordis.patch.yml` snippet when unconfigured.
-- `/workspace`: `resume` / `rename <名>` / `open <路径|file:// URI>`
-  (open and start a new session).
-- `dsh-tui <路径>` also accepts a workspace target.
+- `/workspace`: `resume` / `dirs` / `add-dir <path>` / `remove-dir <path>` / `rename <name>` / `open <path|file:// URI>`
+  (open and start a new session; folder changes apply from the next turn and need DSH 0.4+ workspace environments).
+- `dsh-tui <path>` also accepts a workspace target; `dsh-tui path1 path2 ... [prompt]` makes `path1` the main folder and syncs the workspace to exactly `[path1, path2, ...]` (a single path or no path keeps stored additional folders). Folder arguments must be existing directories: tokens that are absolute, start with `~/`, `./`, or `../`, or contain `/` or `\` without whitespace are treated as explicit paths and explicit missing/non-directory paths are rejected before launch; any other token that is not an existing directory — including a phrase with whitespace such as `"fix src/index.ts"` — starts the prompt, and everything after `--` is literal prompt text.
 - `/doctor` check: Node/platform, API key, model routing, cwd, context window, session storage, plugin host.
 - `/provider` interactive wizard to manage model providers: add / edit / delete. Focus a model and press `Tab` to edit its context window, max output tokens, reasoning efforts, and image input; `Enter` saves to the provider draft, and cancelling the outer wizard leaves it unwritten.
   - The standard profile's built-in OAuth module offers **subscription sign-in** (ChatGPT/Codex / Claude / Grok; OpenAI direct / Meta Muse on newer pi-ai, no API key); `/auth login <provider>` also signs in, and `/auth logout <provider>` removes the stored OAuth credential.
@@ -785,7 +786,7 @@ When dsh exits unexpectedly, safe mode gives a **read-only** environment diagnos
 - `DSH_TUI_LANG`, `DSH_TUI_THEME`, `DSH_TUI_PRESET`, `DSH_TUI_PERSONA`
 - `DSH_TUI_DISABLE_MOUSE`, `DSH_TUI_DISABLE_TERMINAL_IMAGES`, `DSH_TUI_IMAGE_PROTOCOL`, `DSH_TUI_IMAGE_TEXT_FALLBACK`,
   `DSH_TUI_ACCESSIBILITY` (accessibility: no animation/graphics preview)
-- `DSH_TUI_RESUME_SESSION`, `DSH_TUI_WORKSPACE_TARGET`, `DSH_TUI_SESSION_ROOT`, `DSH_TUI_DEBUG`,
+- `DSH_TUI_RESUME_SESSION`, `DSH_TUI_WORKSPACE_TARGET`, `DSH_TUI_EXTRA_WORKSPACES`, `DSH_TUI_SESSION_ROOT`, `DSH_TUI_DEBUG`,
   `DSH_TUI_RENDER_LOG` (frame capture)
 - `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `VISUAL`/`EDITOR` (`Ctrl+G` external editor),
   `DSH_PERMISSION_MODE`

@@ -285,14 +285,39 @@ for (const mode of ['new', 'passive-shadow', 'replay-shadow'] as const) {
 }
 
 // All explicit effectful UI commands and nested handles refuse in both shadows.
+{
+  const lease = createChannelUiLease(() => true)
+  const optional = createChannelUi({
+    version: 0,
+    setWorkspaceDirectories: async () => [],
+  } as never, 'passive-shadow', lease)
+  assert.throws(() => optional.setWorkspaceDirectories!('/w', ['/w']), /shadow policy/,
+    'optional workspace-folder setter is guarded before mutating')
+  lease.dispose()
+}
+// Optional host capabilities are read lazily: a mounted view exposes the
+// folder setter as soon as adoption installs it, and stays undefined before.
+{
+  const lease = createChannelUiLease(() => true)
+  const raw: Record<string, unknown> = { version: 0 }
+  const view = createChannelUi(raw as never, 'new', lease)
+  assert.equal(view.setWorkspaceDirectories, undefined, 'not exposed before the host adopts a DSH 0.4+ session')
+  raw.setWorkspaceDirectories = async (_id: string, directories: readonly string[]) => directories
+  assert.equal(typeof view.setWorkspaceDirectories, 'function', 'dynamic optional getter follows adoption')
+  assert.deepEqual(await view.setWorkspaceDirectories!('/w', ['/w']), ['/w'])
+  lease.dispose()
+}
 for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
   const { ctx, raw, writes, creates } = fixture()
   const unregister = registerTuiChannel(ctx, raw)
   const mount = mountChannelUi(ctx, raw, undefined, mode)
   for (const [name, effect] of Object.entries(CHANNEL_UI_EFFECTS)) {
-    if (effect !== 'mutate' || name === 'commandCompletions' || name === 'listEfforts') continue
+    // Optional host capabilities (DSH 0.4+ workspace environments) are absent
+    // on a bare composition; their guarded exposure is asserted separately.
+    if (effect !== 'mutate' || name === 'commandCompletions' || name === 'listEfforts' || name === 'setWorkspaceDirectories') continue
     assert.throws(() => Reflect.apply(mount.channel[name as keyof typeof CHANNEL_UI_EFFECTS], mount.channel, []), /shadow policy/, name)
   }
+  assert.equal(mount.channel.setWorkspaceDirectories, undefined, 'bare channel exposes no optional folder setter')
   assert.ok(Array.isArray(mount.channel.commandCompletions('/')))
   assert.deepEqual(await mount.channel.listEfforts(), { efforts: [], defaultEffort: undefined })
   assert.equal(mount.channel.model, 'model')

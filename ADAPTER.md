@@ -472,6 +472,57 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   动态槽/同命名空间多卡片/无效档位与 60 列 inline/fullscreen；
   `verify-recap-model.ts` 在真实 `LlmRuntime` + TUI 设置服务上覆盖路由解析、采样隔离、
   `prepareCall`/旧宿主回退与 `autoRecapOnOpen` + 手动 `/recap` 双入口。
+- **工作区多目录环境（#2313）**：启动器扫描 `dsh-tui path1 path2 ... [prompt]`（紧随
+  `path1`、`--` 之前且确实为目录的位置参数；遇到首个普通词停止并留给提示词）；
+  `DSH_TUI_WORKSPACE_TARGET` 仍存 `path1`，新增 `DSH_TUI_EXTRA_WORKSPACES`（JSON 数组，
+  同步加入救援剥离清单）。绝对、`~`、`./`、`../` 或无空白含分隔符的显式路径不存在/非
+  目录时在启动器与插件侧响亮报错，含空白且非已存在目录的参数（如 `"fix src/index.ts"`）
+  按提示词处理；无 `path1` 时首个普通词停止后续路径扫描，未知应用 flag 同时停止主目录与
+  附加目录收集（DSH/backend/resume 参数保持各自语义）。
+  插件读取后从环境删除，避免 `/restart` 重放覆盖后续编辑；安全模式崩溃重试命中本次启动
+  写入的 `last-run.json` 时也不再透传已消费的 `DSH_TUI_EXTRA_WORKSPACES`（首启前无新记录
+  分支保持原样）。DSH 0.4.0+ 且
+  `workspaceRegistry.environments` 可用且显式传入附加目录时：
+  `attachLaunchWorkspaceSession` 以解析后的启动目录（`host-entry.ts` 延迟解析的 URI 或
+  `rowConfig.workspace/cwd`，而非初始 shell `meta.cwd`）调用
+  `syncWorkspaceEnvironmentForLaunch` 定位/创建该目录工作区，经
+  `environments.setResources` 将其资源同步为 `[path1, ...附加目录]`（`path1` 居首、绝对化
+  并按物理目录去重、命令未列出的旧附加目录被移除；单目录/无参启动不调用）；同步与归属
+  分步捕获异常，写失败产生可见 notice 告警但不跳过随后的 `resolveBySession` 归属保护与
+  `attachSession`（`/new` 不重放首启一次性附加目录），使
+  `dsh-session-environment` 在首轮授予附加目录写权限并注入上下文。旧宿主（无
+  `environments`）或非 DSH 后端保持 `path1` 为主工作目录，对忽略的附加目录给出一次告警
+  提示而不阻塞启动。`listRegistryWorkspaces` 在 0.4+ 读取
+  `environments.get(defaultEnvironmentId).resources`，用 `environments.unavailable` 标注
+  失效目录，填 `TuiWorkspaceEntry.directories`/`unavailableDirectories`；
+  `setRegistryWorkspaceDirectories`（仅经 host-only facade 暴露，不进入公开
+  `./workspaces` shim，也不作为插件服务方法）按 id 或首个匹配主目录定位工作区，路径转
+  `{ kind: 'dir', path: resolve(dir) }` 交 `setResources` 并原样透传上游校验错误，返回最终
+  目录列表。`ChannelUi.setWorkspaceDirectories` 为可选动态方法（沿用
+  `ui-policy`/`ui.ts` 机制，`host.workspaces.setDirectories` 在 shadow 模式受策略保护），
+  旧宿主与非 DSH 保持 `undefined`。
+  `/resume` 左侧按 `normalizeWorkspaceCwd(mainDirectory)` 合并同 `cwd` 工作区，保留注册表
+  顺序中首个条目作为代表行（管理目录/重命名/删除均只作用该首个匹配工作区）；会话严格按
+  自身 `cwd` 分桶并按 `session.id` 防御去重：工作区声明的附加目录本身不额外生成 rail
+  行，主目录会话只在主工作区行出现一次；若某历史会话自身 `cwd` 恰为附加目录（且不是
+  任何注册工作区主目录），它只按自身 cwd 在 `History only · <cwd>` 行唯一呈现，不重复
+  也不并入主工作区行；保留子代理/分叉祖先/归档/空会话与跨进程占用过滤。
+  `HomeWorkspaceRow` 显示 `+N` 与 `⚠`；
+  `WorkspaceDirsEditor`（`/home` 工作区菜单「管理目录」）支持 `a`/`d`/`Delete`/`m`/
+  `Enter`/`Esc`、缺失与主目录标记、保存失败保留编辑；审批激活时用 `isActive` 让出键盘
+  且不卸载保留暂存，按 entry id 设 `key` 并在弹层打开时阻断底层工作区/菜单/标签点击，
+  批量按键用同步 ref 读最新状态；`/workspace dirs|add-dir|remove-dir` 与补全/菜单同步，
+  目录匹配同时比较词法路径与 `realpathSync` 物理路径，首次 await 前快照 `cwd` 与
+  `agentBindingGeneration` 并在绑定变更时中止写入/输出，同 host 写操作串行化；`/context`
+  经首步 pre-step 后的 loaded-context 刷新展示
+  `session-environment:other-directories`（仅当前绑定 agent 的每 turn `step === 1` 触发一次
+  loaded-context 快照刷新——包含一次 system prompt 组装与基线指令扫描，其他 agent 或后续
+  step 不触发；刷新带序号/绑定代次保护，只允许最新刷新发布，`/clear` 或会话 rebind 使在途
+  刷新失效；未做专门性能基准测试）。`verify-workspace-environments.tsx` 在真实
+  0.4.0 `WorkspaceRegistry` + `TuiWorkspaceRuntime` 上覆盖 CLI 解析、同步/覆盖/去重/失效
+  标注、旧宿主与非 DSH 降级、代表写归属、会话唯一性与 `History only` 分桶口径、弹层
+  交互与审批互斥/跨工作区 key/批量输入、symlink 与并发竞态、启动目录解析与同步失败仍归属、
+  60×20/60×24 布局，以及真实 channel/extensions 的 pre-step loaded-context 多代理过滤。
 - **其余**：pi-ai 1.11.0 模型目录增删由宿主 catalog 透传；`dsh-progress-updates`、
   压缩阈值、PTC `scoped-repl` 等宿主能力由后续 PR 接入（`dsh-auxiliary-model` 已由
   PR 3 接入，见上）；

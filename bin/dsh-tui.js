@@ -614,9 +614,15 @@ const MSG = {
     en: arg => `[dsh-tui] \`update\` does not accept \`${arg}\`. Run \`dsh-tui update --help\` for usage.`,
     zh: arg => `[dsh-tui] \`update\` 不接受参数 \`${arg}\`。运行 \`dsh-tui update --help\` 查看用法。`,
   },
+  workspaceDirInvalid: {
+    en: value => `[dsh-tui] workspace folder does not exist or is not a directory: ${value}\n` +
+      `The first folder is the main directory; following folders are additional directories of the same workspace.`,
+    zh: value => `[dsh-tui] 工作区目录不存在或不是目录：${value}\n` +
+      `第一个目录是主目录，紧随其后的目录作为同一工作区的附加目录。`,
+  },
   helpText: {
     en:
-      `Usage: dsh-tui|dst [command] [options] [path|url]\n\n` +
+      `Usage: dsh-tui|dst [command] [options] [path1 [path2 ...]] [prompt]\n\n` +
       `Commands:\n` +
       `  run / -p              Run one non-interactive DSH task (dst cli --help)\n` +
       `  cli <command>          Independent automation CLI and management commands\n` +
@@ -636,11 +642,20 @@ const MSG = {
       `                         custom ACP (~/.dsh-tui/acp-backends.json), or an installed plugin backend\n` +
       `                         (non-dsh backends: experimental)\n` +
       `  -- <prompt...>        Treat the remaining arguments as literal prompt text\n` +
-      `  <path|url>             Open with the given workspace target\n\n` +
+      `  <path1|url>            Open this folder (or workspace URI) as the main directory\n` +
+      `  [path2 ...]            Additional folders in the same workspace; collected only while\n` +
+      `                         they are existing directories before the first prompt word or --\n\n` +
+      `Passing path2+ syncs the workspace's folders to exactly [path1, path2, ...] (stored\n` +
+      `folders not named are removed). A single folder or no folder keeps existing additional\n` +
+      `folders. Folder arguments must be existing directories. A token is treated as a path\n` +
+      `when it is absolute, starts with ~/, ./, or ../, or contains / or \\ without whitespace;\n` +
+      `explicit missing or non-directory paths are rejected before launch. Any other token that\n` +
+      `is not an existing directory — including a prompt phrase with whitespace such as\n` +
+      `"fix src/index.ts" — starts the initial prompt, and everything after -- is literal prompt text.\n` +
       `Leading DSH options (e.g. --dump-config, --patch <path>) are forwarded unchanged.\n` +
       `Other arguments go to the app in \`dsh --profile ${PROFILE}\`.`,
     zh:
-      `用法：dsh-tui|dst [命令] [选项] [路径|URL]\n\n` +
+      `用法：dsh-tui|dst [命令] [选项] [路径1 [路径2 ...]] [提示词]\n\n` +
       `命令：\n` +
       `  run / -p              无界面运行单个 DSH 任务（dst cli --help）\n` +
       `  cli <命令>             独立自动化 CLI 与管理命令\n` +
@@ -660,7 +675,14 @@ const MSG = {
       `                         自定义 ACP（~/.dsh-tui/acp-backends.json）或已安装的插件后端\n` +
       `                         （非 dsh 后端均为实验性）\n` +
       `  -- <提示词...>         将剩余参数作为字面提示词\n` +
-      `  <路径|URL>             以指定工作区目标启动\n\n` +
+      `  <路径1|URL>            以该目录（或工作区 URI）作为主目录启动\n` +
+      `  [路径2 ...]            同一工作区的附加目录；仅收集首个提示词或 -- 之前、\n` +
+      `                         且确实已存在的目录\n\n` +
+      `传入路径2 及以上时，会把该工作区的目录同步为恰好 [路径1, 路径2, ...]（命令中\n` +
+      `未出现的已存附加目录会被移除）；只传一个目录或不传目录则保留已有附加目录。\n` +
+      `目录参数必须是已存在的目录。绝对路径、以 ~/、./、../ 开头或包含 / 或 \\ 且不含空白的\n` +
+      `参数按显式路径校验，不存在或不是目录会在启动前报错；其他不是已存在目录的参数（包括\n` +
+      `含空白的提示词句如 "fix src/index.ts"）开始作为初始提示词；-- 之后的全部内容作为字面提示词。\n` +
       `前置 DSH 选项（如 --dump-config、--patch <路径>）原样转发。\n` +
       `其余参数交给 \`dsh --profile ${PROFILE}\` 中的应用。`,
   },
@@ -676,6 +698,30 @@ const sameDir = (a, b) => {
     return realpathSync(resolve(a)) === realpathSync(resolve(b))
   } catch {
     return resolve(a) === resolve(b)
+  }
+}
+
+// Workspace positional arguments: the first target may be a directory, absolute
+// path, or workspace URI; immediately following directory arguments extend the
+// same workspace's environment. Tilde forms are expanded for the check (and for
+// `path1`, because the host cannot resolve `~` on its own); other spellings are
+// kept for `DSH_TUI_WORKSPACE_TARGET` compatibility and expanded by the plugin.
+const isWorkspaceUri = value => /^[a-z][a-z0-9+.-]*:\/\//iu.test(value)
+const isTildeArgument = value => value === '~' || value.startsWith('~/') || value.startsWith('~\\')
+const expandHomeArgument = value => {
+  if (value === '~') return homedir()
+  if (value.startsWith('~/') || value.startsWith('~\\')) return join(homedir(), value.slice(2))
+  return value
+}
+const isExplicitPathArgument = value =>
+  !isWorkspaceUri(value)
+  && (isAbsolute(expandHomeArgument(value)) || /^~([/\\]|$)/u.test(value) || /^\.\.?([/\\]|$)/u.test(value)
+    || (!/\s/u.test(value) && /[/\\]/u.test(value)))
+const inspectWorkspaceDirectory = value => {
+  try {
+    return statSync(resolve(expandHomeArgument(value))).isDirectory() ? 'dir' : 'not-directory'
+  } catch (error) {
+    return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? 'missing' : 'unreadable'
   }
 }
 
@@ -1145,7 +1191,7 @@ const startEntrySession = (entry, appArgs, env = process.env) =>
 // 那个会话，dsh 会在恢复时再报一次错，正好污染最该干净的通道。其余宿主变量
 // （PATH / DSH_HOME / 凭据…）是救援能工作的前提，照常继承。
 // home 层补丁不在此列：它由 createRescueProfile 的干净性门禁单独把关。
-const RESCUE_DROPPED_ENV = ['DSH_TUI_RESUME_SESSION', 'DSH_TUI_RESUME_BACKEND', 'DSH_TUI_WORKSPACE_TARGET']
+const RESCUE_DROPPED_ENV = ['DSH_TUI_RESUME_SESSION', 'DSH_TUI_RESUME_BACKEND', 'DSH_TUI_WORKSPACE_TARGET', 'DSH_TUI_EXTRA_WORKSPACES']
 const rescueEnv = () => {
   const env = { ...process.env }
   for (const key of RESCUE_DROPPED_ENV) delete env[key]
@@ -1180,6 +1226,9 @@ const envFromLastRun = record => {
   const env = { ...process.env }
   env.DSH_TUI_BACKEND = record.backendId
   env.DSH_TUI_BACKEND_HANDOFF = record.backendId
+  // 首启已消费的附加目录只属于那一次启动；重试若继续透传，会把用户后来在
+  // TUI 里编辑过的目录列表覆盖回启动时的旧列表。
+  delete env.DSH_TUI_EXTRA_WORKSPACES
   if (typeof record.sessionId === 'string' && record.sessionId.trim() !== '') {
     env.DSH_TUI_RESUME_SESSION = record.sessionId
     env.DSH_TUI_RESUME_BACKEND = record.backendId
@@ -1934,6 +1983,13 @@ if (subcommand === 'update') {
   const hostArgs = []
   const args = []
   const argv = process.argv.slice(2)
+  // `dsh-tui path1 path2 [path3 ...] [prompt]`: only `path1` is the workspace
+  // target; consecutive directory arguments after it are collected as that
+  // workspace's additional folders until a non-directory positional, `--`, or
+  // the end. The remaining positionals keep their prompt/flag path untouched.
+  const extraWorkspaces = []
+  let collectingWorkspaceExtras = false
+  let promptStarted = false
   // Resume flags in command-line order: an explicit id, or `null` for a bare
   // flag. Replayed after the whole line is read, with the original
   // "each flag sets it, the last one wins" semantics — only a bare flag's
@@ -1986,15 +2042,51 @@ if (subcommand === 'update') {
       // 裸 --resume：等整条命令行读完再决定（`--backend` 可能在它后面）。
       resumeFlags.push(sessionId || null)
     } else if (
-      process.env.DSH_TUI_WORKSPACE_TARGET === undefined
+      collectingWorkspaceExtras
       && !a.startsWith('-')
-      && (isAbsolute(a) || /^[a-z][a-z0-9+.-]*:\/\//iu.test(a) || existsSync(resolve(a)))
+      && a !== ''
     ) {
-      process.env.DSH_TUI_WORKSPACE_TARGET = a
+      const state = inspectWorkspaceDirectory(a)
+      if (state === 'dir') {
+        extraWorkspaces.push(a)
+      } else if (isExplicitPathArgument(a)) {
+        console.error(msg('workspaceDirInvalid')(a))
+        process.exit(2)
+      } else {
+        // The first non-directory bare word starts the prompt; later
+        // positionals stay with the prompt instead of joining the workspace.
+        collectingWorkspaceExtras = false
+        promptStarted = true
+        args.push(a)
+      }
+    } else if (
+      !promptStarted
+      && process.env.DSH_TUI_WORKSPACE_TARGET === undefined
+      && !a.startsWith('-')
+      && a !== ''
+      && (isWorkspaceUri(a) || isExplicitPathArgument(a) || inspectWorkspaceDirectory(a) === 'dir')
+    ) {
+      if (isWorkspaceUri(a)) {
+        process.env.DSH_TUI_WORKSPACE_TARGET = a
+      } else {
+        const state = inspectWorkspaceDirectory(a)
+        if (state !== 'dir') {
+          console.error(msg('workspaceDirInvalid')(a))
+          process.exit(2)
+        }
+        process.env.DSH_TUI_WORKSPACE_TARGET = isTildeArgument(a) ? resolve(expandHomeArgument(a)) : a
+      }
+      collectingWorkspaceExtras = true
     } else {
+      // An unknown app flag stops every later path/workspace scan too:
+      // `dsh-tui --fullscreen src/missing.ts` is an app flag plus a prompt,
+      // not a malformed path1. DSH/backend/resume flags were handled above.
+      if (a.startsWith('-')) collectingWorkspaceExtras = false
+      promptStarted = true
       args.push(a)
     }
   }
+  if (extraWorkspaces.length > 0) process.env.DSH_TUI_EXTRA_WORKSPACES = JSON.stringify(extraWorkspaces)
 
   // 按出现顺序重放 --resume：裸 --resume 时 DSH 读 resume.txt（契约不变），
   // 其他内核读各自的上次会话。派生出来的目标同时记下**来源内核**

@@ -118,6 +118,9 @@ export function createCommandCompletions(deps: {
       if (path.length === 1 && path[0] === 'workspace') {
         const builtins: CommandCompletionNode[] = [
           { name: 'resume', description: 'Switch to another workspace', descriptionKey: 'cmd-desc-workspace-resume' },
+          { name: 'dirs', description: 'Show this workspace\'s folders', descriptionKey: 'cmd-desc-workspace-dirs' },
+          { name: 'add-dir', description: 'Add an additional folder (next turn)', descriptionKey: 'cmd-desc-workspace-add-dir' },
+          { name: 'remove-dir', description: 'Remove an additional folder (next turn)', descriptionKey: 'cmd-desc-workspace-remove-dir' },
           { name: 'rename', description: 'Rename the current workspace', descriptionKey: 'cmd-desc-workspace-rename' },
           { name: 'open', description: 'Open a path or workspace URI', descriptionKey: 'cmd-desc-workspace-open' },
         ]

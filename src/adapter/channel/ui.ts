@@ -211,11 +211,11 @@ export function createChannelUi(channel: ChannelUi, mode: AdapterMode, lease: Ch
     return settle(result)
   }
   for (const key of Object.keys(CHANNEL_UI_EFFECTS) as (keyof typeof CHANNEL_UI_EFFECTS)[]) {
-    // Optional capabilities are read lazily so a placeholder channel
-    // mounted before its real session opens still exposes `searchSessions`
-    // through the same UI/facade view once adoption installs it; an
-    // unsupported host keeps `undefined` instead of a throwing stub.
-    if (key === 'searchSessions') {
+    // Optional host capabilities are read lazily so a placeholder channel
+    // mounted before its real session opens still exposes them through the
+    // same UI/facade view once adoption installs them; an unsupported host
+    // keeps `undefined` instead of a throwing stub.
+    if (key === 'searchSessions' || key === 'setWorkspaceDirectories') {
       let wrapped: ((...args: unknown[]) => unknown) | undefined
       Object.defineProperty(view, key, {
         enumerable: true,
