@@ -1564,7 +1564,13 @@ function lastWrite(host: ReturnType<typeof createHost>) {
     },
   })
   const officialModels = MODELS['deepseek-official']
-  const evilModelId = '\x1b[31mEvil\nModel\x1b[0m'
+  // The 80-cell option label truncates before the unique suffix, while the
+  // wider render-boundary fallback shows it in full. Waiting for the marker
+  // proves the fallback assertions run on the post-refresh frame, not the
+  // stale option frame (whose label has the same visible prefix).
+  const UNIQUE_FALLBACK_MARKER = 'UNIQUE_FALLBACK_MARKER'
+  const evilModelId = `\x1b[31mEvil\nModel${'x'.repeat(100)}${UNIQUE_FALLBACK_MARKER}\x1b[0m`
+  const evilVisibleRoute = `deepseek-official/Evil Model${'x'.repeat(100)}${UNIQUE_FALLBACK_MARKER}`
   const evilRouteKey = `deepseek-official/${evilModelId}`
   try {
     officialModels.push(evilModelId)
@@ -1581,17 +1587,25 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       const values = (shared.fields[0]?.options ?? []).map(option => String(option.value))
       assert(values.at(-1) === evilRouteKey,
         'F2 hostile model id is the last option (left-arrow wraps to it)', JSON.stringify(values))
+      const hostileOption = shared.fields[0]?.options?.find(option => String(option.value) === evilRouteKey)
+      assert(hostileOption?.label?.includes('…') === true
+        && hostileOption?.label?.includes('deepseek-official/Evil Model') === true
+        && hostileOption?.label?.includes(UNIQUE_FALLBACK_MARKER) === false,
+      'F2 option label truncates before the unique fallback marker',
+      JSON.stringify(hostileOption))
 
       // Select the hostile route: save fails, leaving the raw staged draft.
       ui.stdin.write('\x1b[D')
       await waitFor(() => fixture.host.writes.length === 1, 'F2 hostile route reaches the write path', ui.screen)
       await waitFor(() => ui.screen().includes('F2 simulated first save failure'),
         'F2 failed save leaves the hostile route staged', ui.screen)
-      await waitFor(() => ui.lineOf('deepseek-official/Evil Model').length > 0,
+      await waitFor(() => ui.lineOf('deepseek-official/Evil Model').includes('…'),
         'F2 list state renders the sanitized option label', ui.screen)
       const listLine = ui.lineOf('deepseek-official/Evil Model')
       assert(listLine.startsWith('│') && listLine.endsWith('│'),
         'F2 list row stays within closed card borders', listLine)
+      assert(!listLine.includes(UNIQUE_FALLBACK_MARKER) && !ui.screen().includes(UNIQUE_FALLBACK_MARKER),
+        'F2 old option frame does not contain the fallback marker', listLine)
       assert(!ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
         'F2 list state leaks no escape/SGR bytes', ui.screen)
       assert(ui.screen().split('\n').filter(line => line.includes('Evil')).length === 1,
@@ -1604,10 +1618,11 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       await waitFor(() => fixture.controller.sections().find(section => section.ns === 'auxiliary-model')
         ?.fields[0]?.options?.some(option => String(option.value).includes('Evil')) === false,
       'F2 catalog refresh drops the hostile option', ui.screen)
-      await waitFor(() => ui.lineOf('deepseek-official/Evil Model').length > 0,
+      // The marker only appears once the refreshed fallback frame renders.
+      await waitFor(() => ui.lineOf(UNIQUE_FALLBACK_MARKER).length > 0,
         'F2 fallback selectLabel sanitizes the staged raw text', ui.screen)
-      const fallbackLine = ui.lineOf('deepseek-official/Evil Model')
-      assert(fallbackLine.startsWith('│') && fallbackLine.endsWith('│')
+      const fallbackLine = ui.lineOf(UNIQUE_FALLBACK_MARKER)
+      assert(fallbackLine.includes(evilVisibleRoute) && fallbackLine.startsWith('│') && fallbackLine.endsWith('│')
         && !ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
       'F2 fallback row is sanitized and border-closed', fallbackLine)
 
@@ -1616,7 +1631,7 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       ui.stdin.write('\r')
       await waitFor(() => ui.screen().includes('▌'), 'F2 Enter opens the hostile draft editor', ui.screen)
       const editLine = ui.screen().split('\n').find(line => line.includes('▌')) ?? ''
-      assert(editLine.includes('deepseek-official/Evil Model▌'),
+      assert(editLine.includes(`${evilVisibleRoute}▌`),
         'F2 editing draft renders sanitized text with a visible cursor', editLine)
       assert(editLine.startsWith('│') && editLine.endsWith('│'),
         'F2 editing row stays single-line within closed borders', editLine)
@@ -1642,7 +1657,8 @@ function lastWrite(host: ReturnType<typeof createHost>) {
       assert(persisted.provider === 'deepseek-official' && persisted.model === evilModelId,
         'F2 persisted route keeps the raw protocol model id', JSON.stringify(persisted))
       await waitFor(() => ui.screen().includes('已保存 auxiliary-model'), 'F2 save success notice appears', ui.screen)
-      assert(!ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
+      assert(ui.screen().includes(UNIQUE_FALLBACK_MARKER)
+        && !ui.screen().includes('\x1b') && !ui.screen().includes('[31m') && !ui.screen().includes('[0m'),
         'F2 post-save frame leaks no escape/SGR bytes', ui.screen)
     } finally {
       ui.unmount()
