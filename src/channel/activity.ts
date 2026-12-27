@@ -557,6 +557,8 @@ export function createActivityProjection(getState: () => ActivityState, deps: Ac
     id: state.id,
     kind: state.kind,
     label: state.label,
+    ...(state.description === undefined ? {} : { description: state.description }),
+    ...(state.command === undefined ? {} : { command: state.command }),
     status: state.status,
     ...(state.detail === undefined ? {} : { detail: state.detail }),
     ...(state.progress === undefined ? {} : { progress: state.progress }),
@@ -564,6 +566,11 @@ export function createActivityProjection(getState: () => ActivityState, deps: Ac
     ...(state.finishedAt === undefined ? {} : { finishedAt: state.finishedAt }),
     outputLines: [...state.outputLines],
   })
+
+  const jobSummaryOf = (state: Pick<BackgroundJobState, 'description' | 'label'>): string => {
+    const description = state.description?.trim()
+    return description !== undefined && description !== '' ? description : state.label
+  }
 
   const publishJobs = (): void => {
     getState().backgroundJobs = [...jobs.values()].map(entry => ({ ...entry.state, outputLines: [...entry.state.outputLines] }))
@@ -573,12 +580,12 @@ export function createActivityProjection(getState: () => ActivityState, deps: Ac
     let row = entry.row
     if (row === undefined) {
       if (!isLiveJob(entry.state.status)) return publishJobs()
-      row = { id: deps.rowIds.value++, kind: 'job', text: entry.state.label, job: undefined }
+      row = { id: deps.rowIds.value++, kind: 'job', text: jobSummaryOf(entry.state), job: undefined }
       entry.row = row
       getState().rows.push(row)
     }
     row.job = jobView(entry.state)
-    row.text = entry.state.label
+    row.text = jobSummaryOf(entry.state)
     touch(row)
     publishJobs()
   }

@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { clearResumeTarget, forgetSession, readResumeTarget, touchSession, writeResumeTarget } from '../../sessionHistory.js'
+import { occupancyOf, readSessionOwners } from '../../sessionMounts.js'
 import { t } from '../../i18n.js'
 import { appendSessionTitle, deleteSessionLog, userTitleData } from '../compat/index.js'
 import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
@@ -35,6 +36,19 @@ declare module '@deepseek-ai/dsh-llm/types' {
 
 const PREVIEW_ENTRIES = 8
 
+/** The host `workspaceRegistry.deleteSession` seam (0.4.0+). */
+interface SessionDeleteWorkspaceRegistry {
+  deleteSession?(sessionId: string): Promise<readonly unknown[]>
+}
+
+const errorNameOf = (error: unknown): string | undefined => {
+  if (typeof error !== 'object' || error === null) return undefined
+  const name = (error as { name?: unknown }).name
+  return typeof name === 'string' ? name : undefined
+}
+
+const errorMessageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
+
 type Capture = DshBindingCapture
 type Binding = Pick<DshChannelBinding, 'agent' | 'capture' | 'isCurrent'>
 
@@ -54,6 +68,8 @@ export function createSessionMetadataActions(ctx: Context, deps: {
   settingsNamespace?: string
   /** TUI settings composite; absent falls back to `ctx.get('settings')`. */
   settingsService?: unknown
+  /** Channel notification sink for explicit deletion failures. */
+  notify?(text: string, options?: { color?: 'success' | 'error' | 'warning'; timeoutMs?: number }): unknown
   forgetAgentView(sessionId: string): void
   setPersistedSessions(rows: readonly SessionSummary[]): void
   skillRegistryFor(agent: Agent): { snapshot(options: { scope: Agent; cwd: string }): Promise<{ skills: readonly { name: string; description: string; source: string; invocation: unknown }[]; complete: boolean }> } | undefined
@@ -137,6 +153,76 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     if (rows === undefined) return
     remember(source, rows)
     save(rows)
+  }
+
+  /** Drop every local trace of Sessions the host confirmed deleted (root and
+   *  every cascade-deleted descendant): listing cache, MRU, agent-view ledger
+   *  and the launcher resume target. Runs once per deletion, after success. */
+  const cleanedDeletionIds = new Set<string>()
+  const cleanupDeletedSessions = (deletedIds: readonly string[]): void => {
+    const fresh = deletedIds.filter(id => !cleanedDeletionIds.has(id))
+    if (fresh.length === 0) return
+    for (const id of fresh) {
+      cleanedDeletionIds.add(id)
+      // A Channel can delete many sessions over its life; keep the dedupe
+      // ledger bounded (host events arrive immediately after our own success).
+      if (cleanedDeletionIds.size > 128) {
+        const oldest = cleanedDeletionIds.values().next().value
+        if (oldest !== undefined) cleanedDeletionIds.delete(oldest)
+      }
+    }
+    const deleted = new Set(fresh)
+    saveMutation(cachedSessions()?.filter(row => !deleted.has(row.id)))
+    const resumeTarget = readResumeTarget()
+    if (resumeTarget !== undefined && deleted.has(resumeTarget)) clearResumeTarget()
+    for (const id of fresh) {
+      forgetSession(id)
+      deps.forgetAgentView(id)
+    }
+  }
+
+  /** Host-announced permanent deletions (0.4.0+): also clean sessions deleted
+   *  by another surface, and the subset already gone after a partial failure. */
+  const onDeleted = (ctx as {
+    on?: (event: never, listener: (request: unknown) => void) => () => void
+  }).on
+  if (typeof onDeleted === 'function') {
+    deps.owner.own(onDeleted.call(ctx, 'workspace/session-deleted' as never, request => {
+      if (typeof request !== 'object' || request === null) return
+      const ids = (request as { readonly sessionIds?: unknown }).sessionIds
+      if (!Array.isArray(ids)) return
+      cleanupDeletedSessions(ids.filter((id): id is string => typeof id === 'string' && id !== ''))
+    }))
+  }
+
+  /** Turn a host deletion refusal into an explicit, localized notification. */
+  const reportDeleteFailure = (sessionId: string, error: unknown): void => {
+    let message: string
+    switch (errorNameOf(error)) {
+      case 'SessionAlreadyOwnedError': {
+        const occupancy = occupancyOf(sessionId, readSessionOwners())
+        message = occupancy.kind === 'occupied'
+          ? t('session-delete-occupied', { pid: occupancy.pid })
+          : t('session-delete-owned')
+        break
+      }
+      case 'WorkspaceSessionDeleteOriginError':
+        message = t('session-delete-origin')
+        break
+      case 'WorkspaceSessionReleaseTimeoutError':
+        message = t('session-delete-release-timeout')
+        break
+      case 'WorkspaceSessionDeleteUnsupportedError':
+        message = t('session-delete-unsupported')
+        break
+      case 'WorkspaceUnknownSessionError':
+        message = t('session-delete-unknown')
+        break
+      default:
+        message = t('session-delete-failed', { err: errorMessageOf(error) })
+        break
+    }
+    deps.notify?.(message, { color: 'error', timeoutMs: 8000 })
   }
 
   const preview = async (sessionId: string) => {
@@ -331,11 +417,33 @@ export function createSessionMetadataActions(ctx: Context, deps: {
   const deleteSession = async (sessionId: string): Promise<boolean> => {
     const capture = deps.binding.capture()
     if (sessionId === capture.agent.session.id || !current(capture)) return false
+    // Another TUI terminal holding the Session will also refuse the host's
+    // write lock; fail fast with its pid and leave local state untouched.
+    const occupancy = occupancyOf(sessionId, readSessionOwners())
+    if (occupancy.kind === 'occupied') {
+      deps.notify?.(t('session-delete-occupied', { pid: occupancy.pid }), { color: 'error', timeoutMs: 8000 })
+      return false
+    }
+    const registry = ctx.get('workspaceRegistry') as SessionDeleteWorkspaceRegistry | undefined
+    if (typeof registry?.deleteSession === 'function') {
+      let deleted: readonly unknown[]
+      try {
+        deleted = await registry.deleteSession(sessionId)
+      } catch (error) {
+        reportDeleteFailure(sessionId, error)
+        return false
+      }
+      // The host returns every cascaded member (root first); clean them all.
+      const returned = Array.isArray(deleted)
+        ? deleted.filter((id): id is string => typeof id === 'string' && id !== '')
+        : []
+      const deletedIds = [...new Set([sessionId, ...returned])]
+      cleanupDeletedSessions(deletedIds)
+      return true
+    }
+    // ≤0.3.0 / no workspace registry: keep the local log-directory fallback.
     if (deleteSessionLog(sessionId) !== 'deleted' || !current(capture)) return false
-    saveMutation(cachedSessions()?.filter(row => row.id !== sessionId))
-    forgetSession(sessionId)
-    deps.forgetAgentView(sessionId)
-    if (readResumeTarget() === sessionId) clearResumeTarget()
+    cleanupDeletedSessions([sessionId])
     return true
   }
   const renameSessionTo = async (sessionId: string, title: string): Promise<boolean> => {

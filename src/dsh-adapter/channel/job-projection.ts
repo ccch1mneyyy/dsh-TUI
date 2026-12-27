@@ -53,7 +53,12 @@ export function createJobProjection(
   const syncRows = (): void => {
     if (!attachmentCurrent()) return
     const state = getState()
-    const jobs = store.snapshot()
+    // `JobRegistry.list()` includes foreground jobs registered as attached
+    // until `detach()` promotes them (the Web roster and `job_list` filter
+    // them the same way). Keep them tracked in the store so the attached →
+    // detached transition is observed, but keep them out of the UI roster and
+    // transcript cards until then.
+    const jobs = store.snapshot().filter(job => job.attached !== true)
     state.backgroundJobs = jobs
     for (const job of jobs) {
       if (!jobRowsByJobId.has(job.id)) {
@@ -74,7 +79,7 @@ export function createJobProjection(
   const materializeRow = (state: Pick<ChannelState, 'rows'>, job: BackgroundJobState): void => {
     let row = jobRowsByJobId.get(job.id)
     if (!row) {
-      row = { id: deps.rowIds.value++, kind: 'job', text: job.label, job: undefined }
+      row = { id: deps.rowIds.value++, kind: 'job', text: jobSummaryOf(job), job: undefined }
       jobRowsByJobId.set(job.id, row)
       state.rows.push(row)
     }
@@ -82,6 +87,8 @@ export function createJobProjection(
       id: job.id,
       kind: job.kind,
       label: job.label,
+      ...(job.description === undefined ? {} : { description: job.description }),
+      ...(job.command === undefined ? {} : { command: job.command }),
       status: job.status,
       ...(job.detail === undefined ? {} : { detail: job.detail }),
       ...(job.progress === undefined ? {} : { progress: job.progress }),
@@ -89,9 +96,15 @@ export function createJobProjection(
       ...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }),
       outputLines: job.outputLines,
     }
-    row.text = job.label
+    row.text = jobSummaryOf(job)
     markChannelReadDirty(row)
     markChannelReadDirty(state.rows)
+  }
+
+  /** Primary card text: the trimmed description when present, else label. */
+  const jobSummaryOf = (job: Pick<BackgroundJobState, 'description' | 'label'>): string => {
+    const description = job.description?.trim()
+    return description !== undefined && description !== '' ? description : job.label
   }
 
   /**

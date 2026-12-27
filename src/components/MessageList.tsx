@@ -348,6 +348,8 @@ function signatureParts(
         row.job?.status ?? '',
         // Script text, including blank-line changes, determines expanded height.
         row.job?.label ?? '',
+        row.job?.description ?? '',
+        row.job?.command ?? '',
         row.job?.outputLines.length ?? 0,
         row.job?.detail?.length ?? 0,
         row.job?.progress?.length ?? 0,
