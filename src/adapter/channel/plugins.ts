@@ -21,6 +21,7 @@ import { CHANNEL_SPLIT_TOKEN } from './internal-token.js'
 
 function projectSettingsSection(section: TuiSettingsSection): HostChannelSettingsSectionProjection {
   return Object.freeze({
+    ...(section.id === undefined ? {} : { id: section.id }),
     ns: section.ns,
     title: section.title,
     ...(section.page === undefined ? {} : {

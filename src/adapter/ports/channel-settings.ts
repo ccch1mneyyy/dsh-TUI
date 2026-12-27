@@ -220,6 +220,13 @@ export type SettingsPathOp =
 /** One plugin's section inside the TUI settings screen. */
 export interface TuiSettingsSection {
   /**
+   * Optional stable identity for the section card. Multiple sections may edit
+   * the same namespace (`ns`) when they contribute disjoint fields; the screen
+   * keys forms, focus and staged edits by `id ?? ns` so such cards stay
+   * independent. Absent: `ns` identifies the card.
+   */
+  readonly id?: string
+  /**
    * Settings namespace this section edits. Should match a namespace the
    * plugin registers on the dsh settings service; the screen marks the
    * section unavailable when the composition serves no such namespace.
@@ -338,6 +345,13 @@ export interface TuiSettingsFieldOption {
 }
 
 /** The write one field's draft stages when the section is saved. */
-export type TuiSettingsFieldWrite =
+export type TuiSettingsFieldWrite = (
   | { kind: 'set'; value: unknown }
   | { kind: 'clear' }
+) & {
+  /**
+   * Companion path ops written in the same revision-fenced `mutate` call as
+   * this field. A model write uses it to unset the dependent effort atomically.
+   */
+  readonly extraOps?: readonly SettingsPathOp[]
+}

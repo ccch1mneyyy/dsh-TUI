@@ -245,11 +245,14 @@ export class SettingsForm {
         if (staged.text !== '') secrets.push({ ref: field.secret.ref, text: staged.text, field })
         continue
       }
-      const write = staged.clear ? ({ kind: 'clear' } as const) : defaultParse(field, staged.text)
+      const write: TuiSettingsFieldWrite | undefined = staged.clear ? { kind: 'clear' } : defaultParse(field, staged.text)
       if (write === undefined) return false
-      ops.push(write.kind === 'clear'
-        ? { op: 'unset', path: field.path }
-        : { op: 'set', path: field.path, value: write.value })
+      ops.push(
+        write.kind === 'clear'
+          ? { op: 'unset', path: field.path }
+          : { op: 'set', path: field.path, value: write.value },
+        ...(write.extraOps ?? []),
+      )
     }
     this.saving = true
     this.clearFailure()
