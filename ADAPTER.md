@@ -448,7 +448,8 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `Settings.tsx` 以 `id ?? ns` 索引表单/焦点/暂存，使通用页 `dsh-tui` 卡片与「辅助模型」
   页 Recap 卡片共享同一命名空间而不互覆。Recap 偏好写入 TUI 自有
   `dsh-tui.recap.{model,reasoningEffort}`（`Config` 与 plugin 内联 settings scope 同步
-  声明，`EDITABLE_CONFIG_KEYS` 追加 `recap`，不向 `cordis.patch.yml` 新增 Recap/slot 行）；
+  声明，`EDITABLE_CONFIG_KEYS` 追加 `recap`；共享辅助模型与任务槽仍经宿主
+  `settings.mutate` 写入 profile 配置，不向 `cordis.patch.yml` 新增 Recap/slot 行）；
   `recapRecent()` 每次调用前经 `channel/recap-model.ts` 解析：0.4+ 未配置默认跟随共享
   辅助模型（固定路由、`automatic` 候选探测与全不可用回退主模型），≤0.3.0 默认主模型
   保持既有请求路径；未设置推理强度取目标模型最低档，不继承共享

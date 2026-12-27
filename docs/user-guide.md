@@ -651,7 +651,7 @@ DSH 会话的 `/settings` 顶部多一个 **辅助模型** 页，用 `Tab`/`Shif
 - **宿主任务槽**（DSH 0.4+）：会话标题、时间线报告、翻译、自动审查，以及插件声明的活跃槽。默认项跟随槽声明的 `auxiliary`/`primary` 来源，也可固定 `auxiliary`、`primary` 或 `provider/model`；只有宿主设置中存在对应命名空间的槽才显示；`history` / `fullAccess` / `sessionLog` 槽会显示对应的数据或权限提示。切换模型会原子清空本槽推理强度。
 - **会话回顾（Recap）**：同时作用于手动 `/recap` 与打开会话自动回顾（`recapOnOpen`），偏好保存在 `dsh-tui.recap.*`（`~/.dsh-tui/settings.json`），修改后下一次回顾立即使用新设置。DSH 0.4+ 未配置时默认跟随共享辅助模型、推理强度取目标模型最低档（选项标注共享解析预览）；DSH ≤0.3.0 默认跟随当前主模型，只显示本卡片并隐藏 `auxiliary` 与宿主槽。可选 `primary` 或自定义 `provider/model`；显式不支持的推理档位会被拒绝（字段标无效并阻止保存）。使用跨 provider 模型时，最近对话摘录会发往所选模型。
 
-**生效与边界**：模型/档位修改即时保存，不写 `cordis.patch.yml`、无需重启；`recapOnOpen` 开关仍在「通用 → 对话」。Recap 解析为 `auxiliary` 或显式 `provider/model` 时与主会话采样参数隔离（不继承主会话的推理强度、temperature、maxTokens、stop），DSH ≤0.3.0 且未显式设置 recap 推理强度时保持原有主模型请求路径。Claude / Codex 等非 DSH 后端不挂载该页，也不消费 `dsh-tui.recap` 中的 DSH 路由。详细规则见[配置参考](configuration.md#辅助模型与会话回顾dsh-04)。
+**生效与边界**：模型/档位修改即时保存、无需重启；共享辅助模型与任务槽经宿主 settings 服务写入当前 profile 配置（DSH 0.4 即 `cordis.patch.yml` 用户层），Recap 偏好写入 `~/.dsh-tui/settings.json`，不新增宿主 patch 行；`recapOnOpen` 开关仍在「通用 → 对话」。Recap 解析为 `auxiliary` 或显式 `provider/model` 时与主会话采样参数隔离（不继承主会话的推理强度、temperature、maxTokens、stop），DSH ≤0.3.0 且未显式设置 recap 推理强度时保持原有主模型请求路径。Claude / Codex 等非 DSH 后端不挂载该页，也不消费 `dsh-tui.recap` 中的 DSH 路由。详细规则见[配置参考](configuration.md#辅助模型与会话回顾dsh-04)。
 
 未声明 TUI 区块的命名空间以只读形式列出，需手工编辑 profile 配置（旧版为 `~/.dsh/settings.yaml`）。
 以下设置**不在 /settings 内**，改 `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml`：

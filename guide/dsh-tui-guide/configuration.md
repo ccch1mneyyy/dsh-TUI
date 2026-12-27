@@ -75,7 +75,7 @@ DSH 0.4 起，`dsh-base` 挂载 `@deepseek-ai/dsh-auxiliary-model`：一个共�
 
 **运行时行为**：`recapRecent()` 每次执行前读取最新 `dsh-tui.recap`。`auxiliary` 来源读取 `auxiliary-model` 的 `model`/`candidates`；`automatic` 依次用 `ctx.llm.isModelInCatalog` 探测候选（受限路径回退 `listModels`），全部不可用或旧宿主回退主模型；不继承共享 `auxiliary-model.reasoningEffort`。除 DSH ≤0.3.0 的默认主模型路径保持原有请求配置外，回顾调用走独立解析路径（DSH 0.4+ 或显式 `recap.reasoningEffort`，以及 `auxiliary` / 显式 `provider/model`），**绝不继承**主会话的 `reasoningEffort`、`temperature`、`maxTokens`、`stop`，通过 `ctx.llm.prepareCall`（旧宿主无该接口时按最小字段构造）仅借用主会话的 `system`、`sessionId` 与 `signal`。
 
-`~/.dsh-tui/settings.json` 由所有内核共享：Claude / Codex 等非 DSH 后端不挂载该页，也不消费 `recap.*` 中的 DSH 路由；`recapOnOpen` 开关仍保留在「通用 → 对话」。Recap 使用跨 provider 模型时，最近对话摘录会发往所选模型；模型切换不写入 `cordis.patch.yml`，不需要新增宿主行。
+`~/.dsh-tui/settings.json` 由所有内核共享：Claude / Codex 等非 DSH 后端不挂载该页，也不消费 `recap.*` 中的 DSH 路由；`recapOnOpen` 开关仍保留在「通用 → 对话」。Recap 使用跨 provider 模型时，最近对话摘录会发往所选模型。共享辅助模型与宿主任务槽的修改经由宿主 settings 服务落盘（DSH 0.4 为当前 profile 的 `cordis.patch.yml` 用户层），Recap 偏好写入 `~/.dsh-tui/settings.json`；不新增 `cordis.patch.yml` 行，也不改现有行清单。
 
 ## 官方请求元数据与反馈上报
 
