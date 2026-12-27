@@ -342,9 +342,12 @@ While the model is working, three paths have different placement:
     with the draft right away.
   - When a turn ends normally, queued messages still flow into the next turn;
     `Ctrl+C` keeps the queue. On DSH 0.4+, a plain interrupt preserves the queue
-    through `cancel({ keepInbox: true })` and the shape-probed `Agent.wake()`
-    resumes it as the next turn once idle; the `Esc` stop dock withdraws its own
-    queued messages first, so it is never auto-replayed by the idle wake.
+    through `cancel({ keepInbox: true })`; only when a queued message was kept
+    does the shape-probed `Agent.wake()` resume it in order once the aborted
+    turn converges. With no queued message, a cancelled pre-step prompt, an
+    external `keepInbox` cancel (a plugin hook or a Web stop in a mixed profile),
+    or the `Esc` stop dock, nothing is replayed automatically (the `Esc` dock
+    withdraws its own queued messages first).
   - On `Esc`, only messages the backend confirmed as withdrawn are held. With an older
     Claude CLI that cannot withdraw them, or when the withdrawal request fails,
     the backend still runs them next turn; dsh-TUI stops holding them, says so,

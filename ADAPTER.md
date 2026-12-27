@@ -536,8 +536,10 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `configForms.get('agent-team').set('defaultEnabled', enabled)`（失败只警告并给
   `mode.defaultFailed` 提示），TUI 的一次冲突重试是计划明确要求。
   `verify-team-mode.ts` 用真实 `SettingsConflictError` 覆盖写入、冲突重试、失败降级与旧
-  宿主兼容；真实 0.4.0 `TeamService.Config` 探针确认 `defaultEnabled` 为
-  `volatile: true`、默认 `false`。
+  宿主兼容，并挂载真实 0.4.0 `SettingsForms` + Loader entry（按上游 `TeamService.Config`
+  的 volatile 形状）验证 `/team on|off` 经真实 `describe()`/`mutate()`/revision/Loader
+  更新落盘 `agent-team.defaultEnabled` 以及 stale revision 抛出真实冲突错误；真实 0.4.0
+  `TeamService.Config` 探针确认 `defaultEnabled` 为 `volatile: true`、默认 `false`。
 - **后台任务 `description` / `attached`（#2314）**：0.4.0 的 `JobSpec`/`JobView` 新增
   `description?: string`（registry 对 trim 后空串归一为 `undefined`）与 `attached?: true`；
   `tool-bash`/`tool-pwsh` 把模型提供的 `description` 传入 `jobs.start`，前台命令以
@@ -551,10 +553,15 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   同步透传 `description`/`command`。`JobCard`/`JobsPanel` 的 `jobDisplayTitle`/
   `jobHasDescription`/`jobCommandText`：标题优先 `description.trim()`，原始命令
   （`command ?? label`）只在有 description 时退居展开详情/次行；空白或缺失 description
-  完全回退既有 label 行为（不显示 command）。`verify-jobs-panel.tsx` 覆盖 store 字段/变更
-  对比/消失处理/runningCount、channel 投影与 attached→detached 刷新、JobCard/JobsPanel
-  渲染优先与空白回退；真实 0.4.0 `dsh-jobs-local` 探针确认 trim、list 含 attached、
-  detach 清除与事件载荷。
+  完全回退既有 label 行为（不显示 command）。`jobDisplayTitle` 位于后端中立的
+  `src/channel/job-format.ts`，`JobCard`/`JobsPanel`、状态栏 jobs 悬停摘要以及
+  `jobs-toast-*` 完成/终止通知（`job-projection.ts` 与 `activity.ts`）统一使用它；
+  `BackgroundJobStore.replace()` 对仍为 `attached === true` 的前台任务直接收敛
+  （completed/killed）不再触发 `onSettled`/toast，刚 detach 后收敛则照常通知。
+  `verify-jobs-panel.tsx` 覆盖 store 字段/变更对比/消失处理/runningCount、attached 直接
+  收敛不 toast 与 detach 后通知、channel 投影与 attached→detached 刷新、kernel `settled`
+  事件、JobCard/JobsPanel 渲染优先与空白回退；真实 0.4.0 `dsh-jobs-local` 探针确认 trim、
+  list 含 attached、detach 清除与事件载荷。
 - **永久删除与 `workspace/session-stop`（#2314）**：0.4.0 的
   `workspaceRegistry.deleteSession(sessionId)` 返回 root-first 级联 `SessionId[]`（含
   subagent/side 后代，保留 rewind 子会话），错误类为 `WorkspaceUnknownSessionError` /
@@ -567,29 +574,40 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   `cancel({ kind: 'user' })`（不带 keepInbox，丢弃队列）停止运行中 Agent，再按 handle
   幂等 dispose，只有 dispose 成功才从跨进程 `sessionMounts` 账本释放该会话 claim；未持有
   handle 的 roster 目标只取消转回；无关会话与其他进程 claim 不被误伤，dispose 失败保留
-  claim 并 warning；全部错误被包含以免 `parallel` 拒绝。前台句柄被 dispose 后 Channel 走
+  claim、warning 并把未关闭的后台句柄放回 `backgroundHandles` 以便重试或退出清理（成功关闭
+  后保持删除）；全部错误被包含以免 `parallel` 拒绝。前台句柄被 dispose 后 Channel 走
   既有 `agent/disposed` 生命周期进入 disposed。`session-metadata.ts` 的 `deleteSession`
   先按跨进程占用账本以 pid 拒绝其他 TUI 占用（保留本地状态），0.4+ 调
   `workspaceRegistry.deleteSession`，成功后清理全部级联 id 的本地列表缓存/列表快照、MRU、
   agent-view 账本与 resume 目标；新增 `workspace/session-deleted` 监听以清理外部入口或部分
   失败已移除子集的本地痕迹（与自身成功清理按 id 去重）；已知错误名映射为本地化提示，
-  失败不动本地状态；≤0.3.0 或无 `deleteSession` 回退 `deleteSessionLog`。
+  失败不动本地状态；异步删除完成后按 `deps.owner.current()` 门控 Channel 回调与失败通知
+  （owner 已卸载时不向已销毁 Channel `notify`/调 `forgetAgentView`，磁盘/MRU 等本地清理
+  继续执行），`workspace/session-deleted` 回调入口同样先检查 owner；≤0.3.0 或无
+  `deleteSession` 回退 `deleteSessionLog`。
   `verify-workspace-session-delete.ts` 在真实 0.4.0 `WorkspaceRegistry` + JSONL 上覆盖级联
   清理、事件清理、同进程停放句柄删除、来源/占用/超时/未知/不支持拒绝提示、
   `{sessionIds}`/`{sessionId}` 前后台句柄释放、真实 Channel 前景绑定、旧宿主回退与跨进程
   账本边界。
 - **`Agent.wake()` 与 `dsh-session-stats` 核对（#2314）**：0.4.0 的 `Agent.wake()` 消费已在
   inbox 中的输入（不插入新消息）；`cancel({ kind: 'user' }, { keepInbox: true })` 只中止当前
-  回合并把队列留在 inbox，空闲后不会自动续跑，官方 Web 用队列“继续”动作显式调用
-  `wake()`。TUI 的 `channel.cancel()`（Ctrl+C/普通中断）保留队列并依赖旧行为继续投递，
-  `backend/session.ts` 的 `wakePreservedInbox` 在 `agent/status` 转 idle 时形状探测
-  `wake()`（仅 `status === 'idle'`、方法存在且 `inbox.nextTurn`/`nextStep` 非空时调用，
-  异常包住），从而恢复普通取消和外部 keepInbox 取消的队列；Esc 停机 dock 先经
-  `pendingRetraction.interrupt` 撤回自身 id 再 keepInbox 取消，inbox 为空所以 idle wake
-  是 no-op，停靠消息只在空输入 ⏎/点击时发送一次。旧宿主无 `wake()` 保持惰性。
-  `verify-agent-wake.ts` 在真实 0.4.0 AgentLoop 上覆盖：真实 `wake()` 存在、外部 keepInbox
-  取消+idle 恢复、普通用户取消保留队列续跑、channel 级 dock 撤回、真实 PromptInput+Channel
-  的 Esc 停靠/不自动重放/空输入 ⏎ 恰好交付一次、假旧宿主无 `wake()` 不抛错。
+  回合并把队列留在 inbox，回合收敛转 idle 后不会自动续跑（`wakeRequested` 默认 false），
+  官方 Web 用队列“继续”动作显式调用 `wake()`。TUI 的 `channel.cancel()`（Ctrl+C/普通中断）
+  保留队列：`backend/session.ts` 不在 `agent/status: 'idle'` 上唤醒（否则 `preStep` 失败会
+  死循环、准备阶段取消会重跑提示词、LLM 报错会续发排队项，并因同步重入打乱下游状态事件
+  顺序），只在 `dsh.cancel('user')` 且本会话确有排队消息（`pending` 非空）时，形状探测
+  `typeof agent.wake === 'function'` 后同步调用 `wake()`，利用上游
+  `wakeRequested` 锁存在当前回合收敛后有序续跑（`running → idle → running → idle`）；
+  无排队消息时保持 idle 停放（准备阶段取消不重跑被取消提示词；Esc 停机 dock 先经
+  `pendingRetraction.interrupt` 撤回自身 id 再 keepInbox 取消，inbox 为空所以不唤醒，停靠
+  消息只在空输入 ⏎/点击时发送一次）。外部 `keepInbox` 取消（插件钩子、混合 profile 的 Web
+  停止、`wakeup: false` 的 `inject()`）按上游设计保持 idle 停放直到显式唤醒，TUI 不越权
+  自动重放。旧宿主无 `wake()` 保持惰性。`verify-agent-wake.ts` 在真实 0.4.0 AgentLoop 上
+  覆盖：真实 `wake()` 存在、外部 keepInbox 取消停放与显式 `wake()` 恢复、普通用户取消保留
+  队列恰好续跑一次且下游 `agent/status` 顺序为 `running, idle, running, idle`、`preStep`
+  抛错只执行一次不死循环、`preStep` 挂起时无排队消息取消不重跑被取消提示词、LLM 报错后
+  排队 Q2 不自动续发、channel 级 dock 撤回、真实 PromptInput+Channel 的 Esc 停靠/不自动
+  重放/空输入 ⏎ 恰好交付一次、假旧宿主无 `wake()` 不抛错。
   `dsh-session-stats` 属 web-app bundle，不在 `dsh-base`（TUI-only profile 不挂载），其
   `sessionStats` 投影是整会话口径（`turns`/`steps` 由 `step/end` 计数、`decodeTokens`/
   `decodeMs` 与 `ttftMs`/`llmMs`/`toolMs` 汇总整段日志供 Web 对话框）；TUI 当前
