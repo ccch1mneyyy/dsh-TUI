@@ -52,8 +52,15 @@ export function createSessionListing(deps: {
   }
 
   const startAttempt = (flight: Flight, ignoreInvalidation: boolean): void => {
-    const version = generation
-    const current = () => flight.fence() && (ignoreInvalidation || version === generation)
+    let attemptVersion = generation
+    let bypassInvalidation = ignoreInvalidation
+    const current = () => flight.fence() && (bypassInvalidation || attemptVersion === generation)
+    const closeInvalidationBypass = (): void => {
+      // Bound the final retry's bypass to this attempt: once it settles, any
+      // later invalidate() must fence off its late recovery callbacks.
+      attemptVersion = generation
+      bypassInvalidation = false
+    }
     flight.rows = undefined
     let pending: ReturnType<ListSessions>
     try {
@@ -74,6 +81,7 @@ export function createSessionListing(deps: {
     pending.then(rows => {
       if (flight.settled) return
       if (current()) {
+        closeInvalidationBypass()
         settle(flight, rows)
         return
       }
@@ -84,9 +92,11 @@ export function createSessionListing(deps: {
         startAttempt(flight, flight.retries === MAX_MUTATION_RETRIES)
         return
       }
+      closeInvalidationBypass()
       settle(flight, [])
     }, error => {
       if (flight.settled) return
+      closeInvalidationBypass()
       flight.settled = true
       if (active === flight) active = undefined
       flight.reject(error)

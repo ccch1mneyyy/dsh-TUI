@@ -60,6 +60,7 @@ const [
   JsonlPersistenceModule,
   { default: WorkspaceRegistry, WorkspaceSessionDeleteUnsupportedError },
   { createSessionMetadataActions },
+  { createSessionListing },
   { createChannel },
   { registerWorkspaceSessionStop, handleWorkspaceSessionStop, workspaceSessionStopIds },
   sessionHistory,
@@ -76,6 +77,7 @@ const [
   import('@deepseek-ai/dsh-session-persistence-jsonl'),
   import('@deepseek-ai/dsh-workspace'),
   import('../src/dsh-adapter/channel/session-metadata.js'),
+  import('../src/dsh-adapter/channel/session-listing.js'),
   import('../src/dsh-adapter/channel.js'),
   import('../src/dsh-adapter/channel/session-stop.js'),
   import('../src/sessionHistory.js'),
@@ -544,6 +546,138 @@ try {
     check('fence-lost in-flight listing still resolves [] without retrying',
       rows.length === 0 && listCalls === 1,
       JSON.stringify({ returnedIds: rows.map(row => row.id), listCalls }))
+  }
+  {
+    // The final retry's invalidation bypass must end when that attempt
+    // settles; otherwise late title recovery outlives a later deletion/rename.
+    const summaryOf = (id: string, title = id) => ({
+      id,
+      backendId: 'fixture',
+      kind: { kind: 'root' as const },
+      title: { text: title, source: 'prompt' as const },
+      cwd: projectDir,
+      createdAt: 1,
+      updatedAt: 2,
+      bytes: undefined,
+      hasPrompt: true,
+      childCount: 0,
+      agentPreset: undefined,
+      model: undefined,
+      label: undefined,
+      branch: undefined,
+    })
+    const rowA = summaryOf('r3-a')
+    const rowB = summaryOf('r3-b')
+    const attempts: Array<{
+      resolve: (rows: readonly ReturnType<typeof summaryOf>[]) => void
+      enrich: (row: ReturnType<typeof summaryOf>) => void
+      partial: (rows: readonly ReturnType<typeof summaryOf>[]) => void
+      current: () => boolean
+    }> = []
+    const listing = createSessionListing({
+      owner: { own: () => () => undefined },
+      capture: () => () => true,
+      retryInvalidated: true,
+      read(current, onEnriched, onPartial) {
+        let resolve!: (rows: readonly ReturnType<typeof summaryOf>[]) => void
+        const promise = new Promise<readonly ReturnType<typeof summaryOf>[]>((done) => { resolve = done })
+        attempts.push({
+          resolve,
+          enrich: row => onEnriched(row),
+          partial: rows => onPartial(rows),
+          current,
+        })
+        return promise
+      },
+    })
+    const enrichedSeen: string[] = []
+    const partialCounts: number[] = []
+    const pending = listing.listSessions(
+      row => { enrichedSeen.push(row.title.text) },
+      rows => { partialCounts.push(rows.length) },
+    )
+    await settled(() => attempts.length === 1, { stepMs: 1 })
+    listing.invalidate()
+    attempts[0]!.resolve([rowA, rowB])
+    await settled(() => attempts.length === 2, { stepMs: 1 })
+    listing.invalidate()
+    attempts[1]!.resolve([rowA, rowB])
+    await settled(() => attempts.length === 3, { stepMs: 1 })
+    const finalAttempt = attempts[2]!
+    check('R3 listing reaches its final retry attempt after two mutations',
+      attempts.length === 3 && finalAttempt.current() === true,
+      JSON.stringify({ attempts: attempts.length }))
+    finalAttempt.resolve([rowA, rowB])
+    const settledRows = await pending
+    finalAttempt.enrich(summaryOf('r3-a', 'Recovered title'))
+    check('R3 settled attempt still allows normal late title recovery without new invalidation',
+      settledRows.map(row => row.id).join(',') === 'r3-a,r3-b'
+        && enrichedSeen.includes('Recovered title'),
+      JSON.stringify({ ids: settledRows.map(row => row.id), enrichedSeen }))
+    listing.invalidate()
+    const enrichedBefore = enrichedSeen.length
+    const partialsBefore = partialCounts.length
+    const currentAfterPostSettleInvalidate = finalAttempt.current()
+    finalAttempt.enrich(summaryOf('r3-a', 'Stale recovered title'))
+    finalAttempt.partial([rowA])
+    check('R3 post-settle invalidation fences the final attempt late enriched and partial callbacks',
+      currentAfterPostSettleInvalidate === false
+        && enrichedSeen.length === enrichedBefore
+        && !enrichedSeen.includes('Stale recovered title')
+        && partialCounts.length === partialsBefore,
+      JSON.stringify({ currentAfterPostSettleInvalidate, enrichedSeen, partialCounts }))
+  }
+  {
+    // Filtering deleted ids must happen inside listSummaries' pre-await
+    // snapshot write, never by re-claiming the generation after await.
+    const r4Root = join(sandbox, 'r4-sessions')
+    mkdirSync(r4Root, { recursive: true })
+    const header = (id: string) => ({ id, cwd: projectDir, createdAt: 1 })
+    let firstStarted!: () => void
+    const started = new Promise<void>(resolve => { firstStarted = resolve })
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+    let listCalls = 0
+    const source = {
+      name: 'session-persistence-jsonl',
+      config: { root: r4Root },
+      identity: Symbol('r4-persistence'),
+      list: async () => {
+        listCalls += 1
+        if (listCalls === 1) {
+          firstStarted()
+          await firstGate
+          return [header('r4-gone'), header('r4-b')]
+        }
+        return [header('r4-b'), header('r4-c')]
+      },
+    }
+    const listener1: { handler?: (request: unknown) => void } = {}
+    const channel1Ctx = {
+      on(name: string, handler: (request: unknown) => void) {
+        if (name === 'workspace/session-deleted') listener1.handler = handler
+        return () => { if (listener1.handler === handler) listener1.handler = undefined }
+      },
+      get: (name: string) => name === 'sessionPersistence' ? source : undefined,
+    }
+    const channel1 = makeMetadata(channel1Ctx, { boundId: 'bound-r4-1' })
+    listener1.handler?.({ sessionIds: ['r4-gone'] })
+    const slowListing = channel1.listSessions()
+    await started
+    const channel2 = makeMetadata({
+      get: (name: string) => name === 'sessionPersistence' ? source : undefined,
+    }, { boundId: 'bound-r4-2' })
+    const fastRows = await channel2.listSessions()
+    const diskAfterFast = (readListingSnapshot(source) ?? []).map(row => row.id).sort()
+    releaseFirst()
+    const slowRows = await slowListing
+    const finalDisk = (readListingSnapshot(source) ?? []).map(row => row.id).sort()
+    check('R4 newer Channel snapshot survives an older listing that filters deleted ids',
+      JSON.stringify(fastRows.map(row => row.id).sort()) === JSON.stringify(['r4-b', 'r4-c'])
+        && JSON.stringify(diskAfterFast) === JSON.stringify(['r4-b', 'r4-c'])
+        && JSON.stringify(slowRows.map(row => row.id).sort()) === JSON.stringify(['r4-b'])
+        && JSON.stringify(finalDisk) === JSON.stringify(['r4-b', 'r4-c']),
+      JSON.stringify({ fastIds: fastRows.map(row => row.id), diskAfterFast, slowIds: slowRows.map(row => row.id), finalDisk }))
   }
 
   // ── 2. Host deletion refusals: explicit notices, no local cleanup ─────────

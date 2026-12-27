@@ -214,6 +214,7 @@ export async function listSummaries(
   onEnriched?: (summary: SessionSummary) => void,
   onPartial?: (summaries: readonly SessionSummary[]) => void,
   priorityCwd?: string,
+  excludeIds?: ReadonlySet<string>,
 ): Promise<readonly SessionSummary[]> {
   const identity = source.identity ?? source
   const version = (listingVersions.get(identity) ?? 0) + 1
@@ -453,7 +454,11 @@ export async function listSummaries(
   // enumerate first, so the same history could list differently twice in a
   // row. Creation time breaks the tie, and the id breaks that.
   summaries.sort(compareSummaries)
-  if (newest) saveSnapshot(summaries)
+  if (newest) {
+    saveSnapshot(excludeIds === undefined || excludeIds.size === 0
+      ? summaries
+      : summaries.filter(row => !excludeIds.has(row.id)))
+  }
   return summaries
 }
 

@@ -141,15 +141,11 @@ export function createSessionMetadataActions(ctx: Context, deps: {
         onEnriched(enriched)
       }, rows => {
         if (listingCurrent()) onPartial(project(rows))
-      }, deps.cwd?.())
+      }, deps.cwd?.(), cleanedDeletionIds)
       if (!listingCurrent()) return []
-      const rawCount = summaries.length
       summaries = project(summaries)
       remember(source, summaries)
       deps.setPersistedSessions(summaries)
-      // listSummaries saved the raw enumeration snapshot before returning;
-      // filtering a deleted id here must replace that snapshot too.
-      if (summaries.length !== rawCount) beginListingSnapshot(source)(summaries)
       return summaries
     },
   })
