@@ -617,6 +617,10 @@ const dict = {
     zh: '当前宿主不支持工作区附加目录，已忽略：{{dirs}}（主目录仍作为工作目录生效）',
     en: 'Additional workspace folders are not supported by this host; ignored: {{dirs}} (the main folder still applies)',
   },
+  'workspace-extras-sync-failed': {
+    zh: '同步工作区附加目录失败，已保留会话归属：{{dirs}} · {{err}}',
+    en: 'Failed to sync additional workspace folders (session ownership kept): {{dirs}} · {{err}}',
+  },
   'workspace-extras-invalid-env': { zh: '工作区附加目录环境变量无效：{{err}}', en: 'Invalid additional workspace folders environment: {{err}}' },
   'workspace-extras-no-main': { zh: '未指定主工作目录，已忽略附加目录：{{dirs}}', en: 'No main workspace target; ignored additional folders: {{dirs}}' },
   'workspace-command-unknown': { zh: '未知的 workspace 子命令：{{command}}', en: 'Unknown workspace subcommand: {{command}}' },

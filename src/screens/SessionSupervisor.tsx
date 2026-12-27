@@ -640,8 +640,11 @@ export function SessionSupervisor({
               layout={tabLayout}
               active={tab}
               leadId={DSH_TAB}
-              onSelect={switchTab}
+              onSelect={(id): void => {
+                if (dirsEditor === undefined) switchTab(id)
+              }}
               onOverflow={(event): void => {
+                if (dirsEditor !== undefined) return
                 closeMenu()
                 const next = { col: event.col, row: event.row, item: 0 }
                 tabMenuRef.current = next
@@ -717,6 +720,7 @@ export function SessionSupervisor({
                   width={railWidth}
                   onSelect={(event): void => {
                     event.stopImmediatePropagation()
+                    if (dirsEditor !== undefined) return
                     setFilterFocused(false)
                     railRef.current = absolute
                     setRailFocus(absolute)
@@ -724,6 +728,7 @@ export function SessionSupervisor({
                   }}
                   onMenu={(event: ContextMenuEvent): void => {
                     event.stopImmediatePropagation()
+                    if (dirsEditor !== undefined) return
                     railRef.current = absolute
                     setRailFocus(absolute)
                     const next = { path: entry.path, col: event.col, row: event.row, item: 0 }
@@ -962,6 +967,7 @@ export function SessionSupervisor({
               onMouseEnter={(): void => setMenu(current => (current === undefined ? current : { ...current, item: index }))}
               onClick={(event): void => {
                 event.stopImmediatePropagation()
+                if (dirsEditor !== undefined) return
                 const entry = railEntries.find(candidate => samePath(candidate.path, menu.path))
                 if (entry !== undefined) activateMenu(entry, index)
               }}
@@ -996,6 +1002,7 @@ export function SessionSupervisor({
               onMouseEnter={(): void => setTabMenu(current => (current === undefined ? current : { ...current, item: index }))}
               onClick={(event): void => {
                 event.stopImmediatePropagation()
+                if (dirsEditor !== undefined) return
                 switchTab(hidden.id)
               }}
             >
@@ -1007,10 +1014,12 @@ export function SessionSupervisor({
 
       {dirsEditor !== undefined && (
         <WorkspaceDirsEditor
+          key={dirsEditor.entry.id}
           title={dirsEditor.entry.title}
           directories={dirsEditor.entry.directories ?? [dirsEditor.entry.path]}
           unavailableDirectories={dirsEditor.entry.unavailableDirectories}
           baseDirectory={dirsEditor.entry.directories?.[0] ?? dirsEditor.entry.path}
+          isActive={approval === null}
           onSave={(directories) => saveWorkspaceDirectories(dirsEditor.entry, directories)}
           onClose={closeDirsEditor}
         />

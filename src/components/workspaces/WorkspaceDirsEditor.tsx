@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import wrapAnsi from 'wrap-ansi'
 import { Box, InputCaret, Text, useInput, useTerminalSize } from '../../ui.js'
 import { t } from '../../i18n.js'
-import { isPlainReturn, isMod } from '../../utils/modifiers.js'
+import { isPlainReturnInput, isMod } from '../../utils/modifiers.js'
 import { resolveDirectoryInput } from '../../utils/paths.js'
 import { stringWidth } from '../../ink/stringWidth.js'
 import { tailWidth, truncateWidth } from '../../sessions/format.js'
@@ -37,6 +37,7 @@ export function WorkspaceDirsEditor({
   directories,
   unavailableDirectories,
   baseDirectory,
+  isActive = true,
   onSave,
   onClose,
 }: {
@@ -48,24 +49,54 @@ export function WorkspaceDirsEditor({
   unavailableDirectories?: readonly string[]
   /** Base directory relative add-input paths resolve against. */
   baseDirectory: string
+  /**
+   * Whether the popup owns the keyboard. A parked ApprovalPanel outranks it,
+   * so the parent keeps this mounted (preserving staged edits) but passes
+   * `false` while approval is active.
+   */
+  isActive?: boolean
   /** Persist the edited list; a rejected write is surfaced and keeps editing. */
   onSave(directories: readonly string[]): Promise<{ ok: true } | { ok: false; error: string }>
   /** Close without saving (Esc, or after a successful save). */
   onClose(): void
 }): React.ReactNode {
   const { columns, rows } = useTerminalSize()
-  const [folders, setFolders] = useState<readonly string[]>(() => [...directories])
-  const [selected, setSelected] = useState(0)
-  const [adding, setAdding] = useState<string | null>(null)
+  const [folders, setFoldersState] = useState<readonly string[]>(() => [...directories])
+  const [selected, setSelectedState] = useState(0)
+  const [adding, setAddingState] = useState<string | null>(null)
   const [error, setError] = useState<string | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
-  const [saving, setSaving] = useState(false)
+  const [saving, setSavingState] = useState(false)
   const unavailable = useMemo(() => new Set(unavailableDirectories ?? []), [unavailableDirectories])
+
+  // App.tsx dispatches every key of one stdin chunk inside one discreteUpdates
+  // batch, so React does not re-render between events. Keep a synchronous copy
+  // of the control state for the handler (the same pattern as SessionSupervisor's
+  // rename ref) and update it alongside the state in every handler branch.
+  const foldersRef = useRef<readonly string[]>(folders)
+  const selectedRef = useRef(selected)
+  const addingRef = useRef<string | null>(adding)
+  const savingRef = useRef(saving)
+  const updateFolders = (next: readonly string[]): void => {
+    foldersRef.current = next
+    setFoldersState(next)
+  }
+  const updateSelected = (next: number): void => {
+    selectedRef.current = next
+    setSelectedState(next)
+  }
+  const updateAdding = (next: string | null): void => {
+    addingRef.current = next
+    setAddingState(next)
+  }
+  const updateSaving = (next: boolean): void => {
+    savingRef.current = next
+    setSavingState(next)
+  }
 
   // Staged edits decide the current main folder (`m` reorders `folders`), so
   // relative add-input paths resolve against the staged main, not the prop
   // captured when the popup opened.
-  const effectiveBase = folders[0] ?? baseDirectory
   const panelWidth = Math.min(columns, Math.max(20, Math.min(columns - 2, 72)))
   const innerWidth = Math.max(8, panelWidth - 4)
   const hint = saving
@@ -91,34 +122,44 @@ export function WorkspaceDirsEditor({
   const top = Math.max(0, Math.min(Math.max(0, rows - panelHeight), Math.floor((rows - panelHeight) / 2)))
 
   useInput((input, key) => {
-    if (saving) return
-    if (adding !== null) {
+    if (savingRef.current) return
+    const currentAdding = addingRef.current
+    const currentFolders = foldersRef.current
+    const currentSelected = selectedRef.current
+    if (currentAdding !== null) {
       if (key.escape) {
-        setAdding(null)
+        updateAdding(null)
         setError(undefined)
         return
       }
-      if (isPlainReturn(key)) {
-        const raw = adding.trim()
+      if (isPlainReturnInput(input, key)
+        || (!key.ctrl && !key.meta && !key.shift && !key.super && /[\r\n]/u.test(input))) {
+        // Some terminals deliver typed text and Return together in one chunk
+        // (the parser folds it into one mixed InputEvent whose name is '').
+        // Take the text before the first line break as the committed suffix.
+        const breakAt = input.search(/[\r\n]/u)
+        const suffix = breakAt < 0 ? input : input.slice(0, breakAt)
+        const raw = `${currentAdding}${suffix}`.trim()
         if (raw === '') {
           setError(t('home-dirs-empty-path'))
           return
         }
-        const resolved = resolveDirectoryInput(raw, effectiveBase)
-        setFolders(current => [...current, resolved])
-        setSelected(folders.length)
-        setAdding(null)
+        const resolved = resolveDirectoryInput(raw, currentFolders[0] ?? baseDirectory)
+        const nextFolders = [...currentFolders, resolved]
+        updateFolders(nextFolders)
+        updateSelected(nextFolders.length - 1)
+        updateAdding(null)
         setError(undefined)
         setNotice(undefined)
         return
       }
       if (key.backspace || key.delete) {
-        setAdding(adding.slice(0, -1))
+        updateAdding(Array.from(currentAdding).slice(0, -1).join(''))
         return
       }
       if (!isMod(key) && !key.meta && !key.super && input && !key.return) {
         const typed = input.replace(/[\r\n]+/gu, '')
-        if (typed !== '') setAdding(adding + typed)
+        if (typed !== '') updateAdding(currentAdding + typed)
       }
       return
     }
@@ -127,47 +168,49 @@ export function WorkspaceDirsEditor({
       return
     }
     if (key.upArrow) {
-      setSelected(current => Math.max(0, current - 1))
+      updateSelected(Math.max(0, currentSelected - 1))
       setError(undefined)
       return
     }
     if (key.downArrow) {
-      setSelected(current => Math.min(folders.length - 1, current + 1))
+      updateSelected(Math.min(currentFolders.length - 1, currentSelected + 1))
       setError(undefined)
       return
     }
-    if (isPlainReturn(key)) {
-      if (folders.length === 0) {
+    if (isPlainReturnInput(input, key)) {
+      if (currentFolders.length === 0) {
         setError(t('home-dirs-empty-list'))
         return
       }
-      setSaving(true)
+      updateSaving(true)
       setError(undefined)
-      void onSave(folders).then((result) => {
+      const snapshot = currentFolders
+      void onSave(snapshot).then((result) => {
         if (result.ok) onClose()
         else {
-          setSaving(false)
+          updateSaving(false)
           setError(result.error)
         }
       }, (failure: unknown) => {
-        setSaving(false)
+        updateSaving(false)
         setError(t('home-dirs-save-failed', { err: failure instanceof Error ? failure.message : String(failure) }))
       })
       return
     }
     if (!isMod(key) && !key.meta && !key.super && input === 'a') {
-      setAdding('')
+      updateAdding('')
       setError(undefined)
       setNotice(undefined)
       return
     }
     if ((!isMod(key) && !key.meta && !key.super && input === 'd') || key.delete) {
-      if (selected === 0) {
+      if (currentSelected === 0) {
         setError(t('home-dirs-main-immovable'))
         return
       }
-      setFolders(current => current.filter((_, index) => index !== selected))
-      setSelected(current => Math.max(0, Math.min(current, folders.length - 2)))
+      const nextFolders = currentFolders.filter((_, index) => index !== currentSelected)
+      updateFolders(nextFolders)
+      updateSelected(Math.max(0, Math.min(currentSelected, nextFolders.length - 1)))
       setError(undefined)
       setNotice(undefined)
       return
@@ -175,12 +218,12 @@ export function WorkspaceDirsEditor({
     if (!isMod(key) && !key.meta && !key.super && input === 'm') {
       setNotice(t('home-dirs-main-moved'))
       setError(undefined)
-      if (selected > 0) {
-        setFolders(current => [current[selected]!, ...current.filter((_, index) => index !== selected)])
-        setSelected(0)
+      if (currentSelected > 0) {
+        updateFolders([currentFolders[currentSelected]!, ...currentFolders.filter((_, index) => index !== currentSelected)])
+        updateSelected(0)
       }
     }
-  })
+  }, { isActive: isActive !== false })
 
   const tagFor = (index: number, path: string): string[] => {
     const tags: string[] = []
@@ -222,7 +265,8 @@ export function WorkspaceDirsEditor({
             overflow="hidden"
             onClick={(event): void => {
               event.stopImmediatePropagation()
-              setSelected(index)
+              if (isActive === false) return
+              updateSelected(index)
               setError(undefined)
             }}
           >
@@ -247,11 +291,11 @@ export function WorkspaceDirsEditor({
           {adding.length === 0 ? (
             <>
               <InputCaret>{' '}</InputCaret>
-              <Text dimColor>{truncateWidth(t('home-dirs-add-placeholder'), Math.max(4, innerWidth - 3))}</Text>
+              <Text dimColor>{truncateWidth(t('home-dirs-add-placeholder'), Math.max(4, innerWidth - 4))}</Text>
             </>
           ) : (
             <>
-              <Text>{tailWidth(adding, Math.max(4, innerWidth - 3))}</Text>
+              <Text>{tailWidth(adding, Math.max(4, innerWidth - 4))}</Text>
               <InputCaret>{' '}</InputCaret>
             </>
           )}

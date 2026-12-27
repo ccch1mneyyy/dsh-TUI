@@ -114,9 +114,8 @@ import { getHostMentions, type TuiMentionRuntime } from './mention-providers.js'
 import { getHostThemes, type TuiThemeHost, type TuiThemeRuntime } from './themes.js'
 import type { DshAuthService } from './oauth/service.js'
 import {
-  attachSessionToWorkspace,
+  attachLaunchWorkspaceSession,
   parseWorkspaceExtraDirectories,
-  syncWorkspaceEnvironmentForLaunch,
   validateWorkspaceExtraDirectories,
   WORKSPACE_EXTRA_DIRECTORIES_ENV,
 } from './workspace.js'
@@ -1818,60 +1817,77 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     )
   let agent: Agent | undefined = resolved.agent
   const { handle, agentPreset, route: createdRoute } = resolved
-  // One-shot launch folders: the first session this boot opens consumes them
-  // (normally the startup session; a `/new` after a failed startup open is the
-  // next chance). Later in-process `/new` and resumes never re-apply them.
+  // One-shot launch folders: only this boot's startup session consumes them.
+  // A `/new` after a failed startup open (and later in-process `/new` or
+  // resumes) never replays them.
   let pendingLaunchExtras = launchExtraWorkspaces
   // Workspace ownership is a DSH session-store fact (skipped off DSH).
   // `ctx` here is the context that owns the session: this plugin's, or the
   // dsh-tui row's for the in-process DSH kernel (`attachDsh`).
-  const attachWorkspaceOwnership = async (ctx: Context, agent: Agent): Promise<void> => {
-    try {
-      const launchExtras = pendingLaunchExtras
-      pendingLaunchExtras = undefined
-      if (launchExtras !== undefined) {
-        const synced = await syncWorkspaceEnvironmentForLaunch(ctx, meta.cwd, launchExtras)
-        if (synced === 'unsupported') {
-          workspaceExtrasNotice.text ??= t('workspace-extras-ignored', { dirs: launchExtras.join(', ') })
-          ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
-        }
+  const attachWorkspaceOwnership = async (
+    ctx: Context,
+    agent: Agent,
+    launchDirectory: string | null = meta.cwd,
+  ): Promise<void> => {
+    const launchExtras = pendingLaunchExtras
+    pendingLaunchExtras = undefined
+    // Opening a persisted TUI session is an explicit ownership action too.
+    // Older TUI versions only wrote the Session log, so attaching on every
+    // startup repairs those durable-but-ungrouped sessions idempotently.
+    //
+    // This is ALSO how a workspace enters the rail: `resolveByPath(cwd) ??
+    // create(cwd)` mints the durable record for the directory this terminal
+    // was launched in, so the session screen lists every directory a TUI has
+    // ever started in. The ledger is DSH's own workspace store, so the Web UI
+    // reads the same records. There is deliberately no rail-side "add a
+    // workspace" control any more: a terminal's launch directory is the whole
+    // registration story.
+    //
+    // A RESUMED session is accounted where its OWN header cwd lives, never
+    // where this terminal was launched. The launch directory can be an
+    // ANCESTOR of the resumed session's: launching in `~/projects` and
+    // resuming a session recorded in `~/projects/app` accounts the same
+    // session in both workspaces, and the next boot dies inside
+    // `validateStoredState` ("session ... is accounted by both workspace
+    // ..."), which leaves `workspaceRegistry` unactivated and the whole TUI
+    // pending forever. Ownership must therefore agree with the `cwd:` handed
+    // to `createChannel` below, which already prefers the persisted header.
+    // Fresh sessions record the startup directory at creation, so the launch
+    // directory still registers through them.
+    //
+    // Folder sync is isolated from attachment: a rejected setResources must
+    // not skip account ownership, and it must be a visible warning rather than
+    // only a debug log. The resolved startup directory (not the initial
+    // shell/cwd guess) is the workspace being synced.
+    const outcome = await attachLaunchWorkspaceSession(ctx, {
+      sessionId: agent.session.id,
+      headerCwd: agent.session.header.cwd,
+      fallbackCwd: meta.cwd,
+      launchDirectory,
+      ...(launchExtras === undefined ? {} : { launchExtras }),
+    })
+    if (launchExtras !== undefined && launchDirectory !== null) {
+      if (outcome.synced === 'unsupported') {
+        workspaceExtrasNotice.text ??= t('workspace-extras-ignored', { dirs: launchExtras.join(', ') })
+        ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
+      } else if (outcome.synced === 'failed') {
+        workspaceExtrasNotice.text ??= t('workspace-extras-sync-failed', {
+          dirs: launchExtras.join(', '),
+          err: outcome.syncError ?? '',
+        })
+        ctx.logger.warn(`dsh-tui: ${workspaceExtrasNotice.text}`)
       }
-      // Opening a persisted TUI session is an explicit ownership action too.
-      // Older TUI versions only wrote the Session log, so attaching on every
-      // startup repairs those durable-but-ungrouped sessions idempotently.
-      //
-      // This is ALSO how a workspace enters the rail: `resolveByPath(cwd) ??
-      // create(cwd)` mints the durable record for the directory this terminal
-      // was launched in, so the session screen lists every directory a TUI has
-      // ever started in. The ledger is DSH's own workspace store, so the Web UI
-      // reads the same records. There is deliberately no rail-side "add a
-      // workspace" control any more: a terminal's launch directory is the whole
-      // registration story.
-      //
-      // A RESUMED session is accounted where its OWN header cwd lives, never
-      // where this terminal was launched. The launch directory can be an
-      // ANCESTOR of the resumed session's: launching in `~/projects` and
-      // resuming a session recorded in `~/projects/app` accounts the same
-      // session in both workspaces, and the next boot dies inside
-      // `validateStoredState` ("session ... is accounted by both workspace
-      // ..."), which leaves `workspaceRegistry` unactivated and the whole TUI
-      // pending forever. Ownership must therefore agree with the `cwd:` handed
-      // to `createChannel` below, which already prefers the persisted header.
-      // Fresh sessions record `meta.cwd` at creation, so the launch directory
-      // still registers through them.
-      const ownershipCwd = agent.session.header.cwd ?? meta.cwd
-      const attached = await attachSessionToWorkspace(ctx, ownershipCwd, agent.session.id)
-      if (!attached) {
-        ctx.logger.warn(
-          `dsh-tui: session "${agent.session.id}" has no workspace ownership because workspaceRegistry is not mounted`,
-        )
-      }
-    } catch (error) {
+    }
+    if (outcome.attachError !== undefined) {
       // The Session is already published and durable, matching Web's partial
       // failure contract. Keep the TUI usable but make the missing ownership
       // loud instead of silently leaving the conversation Ungrouped.
       ctx.logger.warn(
-        `dsh-tui: session "${agent.session.id}" workspace attachment failed: ${error instanceof Error ? error.message : String(error)}`,
+        `dsh-tui: session "${agent.session.id}" workspace attachment failed: ${outcome.attachError}`,
+      )
+    } else if (!outcome.attached) {
+      ctx.logger.warn(
+        `dsh-tui: session "${agent.session.id}" has no workspace ownership because workspaceRegistry is not mounted`,
       )
     }
   }
@@ -4046,9 +4062,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         const openOnRow = (sessionId: string | undefined, openMeta: { cwd: string }) =>
           resolveAgent(dshCtx, sessionId, rowRoute, rowStartupRoute, rowDeploymentRoute, openMeta, rowConfig.preset)
         /** The opened agent is this screen's from now on; returns its route. */
-        const takeOpened = async (opened: Awaited<ReturnType<typeof openOnRow>>): Promise<NonNullable<typeof rowFacts.route>> => {
+        const takeOpened = async (
+          opened: Awaited<ReturnType<typeof openOnRow>>,
+          launchDirectory: string | null = null,
+        ): Promise<NonNullable<typeof rowFacts.route>> => {
           agent = opened.agent
-          await attachWorkspaceOwnership(dshCtx, opened.agent)
+          await attachWorkspaceOwnership(dshCtx, opened.agent, launchDirectory)
           if (workspaceExtrasNotice.text !== undefined) {
             notifyChannel(workspaceExtrasNotice.text, { color: 'warning', timeoutMs: 10000 })
             delete workspaceExtrasNotice.text
@@ -4089,7 +4108,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           await session.dispose().catch(() => undefined)
           return
         }
-        const route = await takeOpened(opened)
+        const route = await takeOpened(opened, startupMeta.cwd)
         loadedAttachDsh ??= (await extensionsPreload).attachDshExtensions
         settleDshStartup?.resolve({
           session,

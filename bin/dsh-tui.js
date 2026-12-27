@@ -648,9 +648,10 @@ const MSG = {
       `Passing path2+ syncs the workspace's folders to exactly [path1, path2, ...] (stored\n` +
       `folders not named are removed). A single folder or no folder keeps existing additional\n` +
       `folders. Folder arguments must be existing directories. A token is treated as a path\n` +
-      `when it is absolute, starts with ~/, ./, or ../, or contains / or \\; explicit missing or\n` +
-      `non-directory paths are rejected before launch. A bare word that is not an existing\n` +
-      `directory starts the initial prompt, and everything after -- is literal prompt text.\n` +
+      `when it is absolute, starts with ~/, ./, or ../, or contains / or \\ without whitespace;\n` +
+      `explicit missing or non-directory paths are rejected before launch. Any other token that\n` +
+      `is not an existing directory — including a prompt phrase with whitespace such as\n` +
+      `"fix src/index.ts" — starts the initial prompt, and everything after -- is literal prompt text.\n` +
       `Leading DSH options (e.g. --dump-config, --patch <path>) are forwarded unchanged.\n` +
       `Other arguments go to the app in \`dsh --profile ${PROFILE}\`.`,
     zh:
@@ -679,9 +680,9 @@ const MSG = {
       `                         且确实已存在的目录\n\n` +
       `传入路径2 及以上时，会把该工作区的目录同步为恰好 [路径1, 路径2, ...]（命令中\n` +
       `未出现的已存附加目录会被移除）；只传一个目录或不传目录则保留已有附加目录。\n` +
-      `目录参数必须是已存在的目录。绝对路径、以 ~/、./、../ 开头或包含 / 或 \\ 的参数按显式\n` +
-      `路径校验，不存在或不是目录会在启动前报错；其他不是已存在目录的普通词开始作为初始\n` +
-      `提示词；-- 之后的全部内容作为字面提示词。\n` +
+      `目录参数必须是已存在的目录。绝对路径、以 ~/、./、../ 开头或包含 / 或 \\ 且不含空白的\n` +
+      `参数按显式路径校验，不存在或不是目录会在启动前报错；其他不是已存在目录的参数（包括\n` +
+      `含空白的提示词句如 "fix src/index.ts"）开始作为初始提示词；-- 之后的全部内容作为字面提示词。\n` +
       `前置 DSH 选项（如 --dump-config、--patch <路径>）原样转发。\n` +
       `其余参数交给 \`dsh --profile ${PROFILE}\` 中的应用。`,
   },
@@ -714,7 +715,8 @@ const expandHomeArgument = value => {
 }
 const isExplicitPathArgument = value =>
   !isWorkspaceUri(value)
-  && (isAbsolute(expandHomeArgument(value)) || /^~([/\\]|$)/u.test(value) || /^\.\.?([/\\]|$)/u.test(value) || /[/\\]/u.test(value))
+  && (isAbsolute(expandHomeArgument(value)) || /^~([/\\]|$)/u.test(value) || /^\.\.?([/\\]|$)/u.test(value)
+    || (!/\s/u.test(value) && /[/\\]/u.test(value)))
 const inspectWorkspaceDirectory = value => {
   try {
     return statSync(resolve(expandHomeArgument(value))).isDirectory() ? 'dir' : 'not-directory'
@@ -1224,6 +1226,9 @@ const envFromLastRun = record => {
   const env = { ...process.env }
   env.DSH_TUI_BACKEND = record.backendId
   env.DSH_TUI_BACKEND_HANDOFF = record.backendId
+  // 首启已消费的附加目录只属于那一次启动；重试若继续透传，会把用户后来在
+  // TUI 里编辑过的目录列表覆盖回启动时的旧列表。
+  delete env.DSH_TUI_EXTRA_WORKSPACES
   if (typeof record.sessionId === 'string' && record.sessionId.trim() !== '') {
     env.DSH_TUI_RESUME_SESSION = record.sessionId
     env.DSH_TUI_RESUME_BACKEND = record.backendId
@@ -1984,6 +1989,7 @@ if (subcommand === 'update') {
   // the end. The remaining positionals keep their prompt/flag path untouched.
   const extraWorkspaces = []
   let collectingWorkspaceExtras = false
+  let promptStarted = false
   // Resume flags in command-line order: an explicit id, or `null` for a bare
   // flag. Replayed after the whole line is read, with the original
   // "each flag sets it, the last one wins" semantics — only a bare flag's
@@ -2050,10 +2056,12 @@ if (subcommand === 'update') {
         // The first non-directory bare word starts the prompt; later
         // positionals stay with the prompt instead of joining the workspace.
         collectingWorkspaceExtras = false
+        promptStarted = true
         args.push(a)
       }
     } else if (
-      process.env.DSH_TUI_WORKSPACE_TARGET === undefined
+      !promptStarted
+      && process.env.DSH_TUI_WORKSPACE_TARGET === undefined
       && !a.startsWith('-')
       && a !== ''
       && (isWorkspaceUri(a) || isExplicitPathArgument(a) || inspectWorkspaceDirectory(a) === 'dir')
@@ -2070,6 +2078,8 @@ if (subcommand === 'update') {
       }
       collectingWorkspaceExtras = true
     } else {
+      if (a.startsWith('-')) collectingWorkspaceExtras = false
+      else promptStarted = true
       args.push(a)
     }
   }

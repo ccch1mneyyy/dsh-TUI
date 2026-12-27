@@ -134,6 +134,67 @@ export async function syncWorkspaceEnvironmentForLaunch(
   return 'applied'
 }
 
+/** Outcome of syncing launch folders and then accounting the startup session. */
+export interface LaunchWorkspaceAttachResult {
+  /** Folder sync outcome; `skipped` when this call must not touch launch extras. */
+  readonly synced: 'skipped' | 'applied' | 'unsupported' | 'failed'
+  /** Upstream write error when `synced === 'failed'`. */
+  readonly syncError?: string
+  /** True when the session is durably accounted by a workspace. */
+  readonly attached: boolean
+  /** Upstream attach error when `attached === false` because attach threw. */
+  readonly attachError?: string
+}
+
+/**
+ * Sync launch-time folders for the resolved startup directory, then attach the
+ * session to its workspace.
+ *
+ * The sync runs in its own guarded step: a failed folder write must not skip
+ * ownership attachment (the session would silently become Ungrouped) or let a
+ * stale launch directory overwrite another workspace's folders. Callers pass
+ * the resolved startup directory for the first session; a `/new` session omits
+ * it and therefore never replays the one-shot launch extras.
+ */
+export async function attachLaunchWorkspaceSession(
+  ctx: Context,
+  launch: {
+    readonly sessionId: SessionId
+    readonly headerCwd?: string
+    readonly fallbackCwd: string
+    /** Resolved startup directory; `null`/`undefined` skips launch-folder sync. */
+    readonly launchDirectory?: string | null
+    readonly launchExtras?: readonly string[]
+  },
+): Promise<LaunchWorkspaceAttachResult> {
+  let synced: LaunchWorkspaceAttachResult['synced'] = 'skipped'
+  let syncError: string | undefined
+  if (launch.launchExtras !== undefined && launch.launchDirectory != null) {
+    try {
+      synced = await syncWorkspaceEnvironmentForLaunch(ctx, launch.launchDirectory, launch.launchExtras)
+    } catch (error) {
+      synced = 'failed'
+      syncError = error instanceof Error ? error.message : String(error)
+    }
+  }
+  const ownershipCwd = launch.headerCwd ?? launch.launchDirectory ?? launch.fallbackCwd
+  try {
+    const attached = await attachSessionToWorkspace(ctx, ownershipCwd, launch.sessionId)
+    return {
+      synced,
+      ...(syncError === undefined ? {} : { syncError }),
+      attached,
+    }
+  } catch (error) {
+    return {
+      synced,
+      ...(syncError === undefined ? {} : { syncError }),
+      attached: false,
+      attachError: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
 /**
  * Find or create the Workspace for `cwd`, then durably account `sessionId`.
  *

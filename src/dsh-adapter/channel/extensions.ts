@@ -580,7 +580,7 @@ export function attachDshExtensions(
   // host has applied it (the step's own assembly was resolved before it).
   owner.own(ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
-    if (payload.step === 1 && owner.current()) void refreshLoadedContext()
+    if (payload.step === 1 && payload.agent === binding.agent && owner.current()) void refreshLoadedContext()
     return decision
   }))
 
