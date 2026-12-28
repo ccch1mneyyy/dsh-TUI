@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, supportsNode, supportsRuntime, validatedRcBaseline, kernelRunsOn } from './policy.mjs'
+import { extractContract, kernelAction, selectKernelVersion, compatibleKernelVersions, newerKernelVersions, assertKernelVersion, tuiNeedsDowngrade, mergeProfile, updatePath, prioritizePath, supportsNode, supportsRuntime, validatedRcBaseline, kernelRunsOn } from './policy.mjs'
 import { FileTransaction, recoverTransaction } from './transaction.mjs'
 import { normalizeBundledWorkspaceReferences } from './payload-lock.mjs'
 import { inspectInstallation, installPayload, prepareStage, uninstallPackages } from './install-engine.mjs'
@@ -199,6 +199,23 @@ test('PATH edits keep unrelated entries, recognize spelling variants, and retain
   assert.equal(updatePath(`C:\\Tool;${prefix};C:\\Other`, prefix, 'remove', true, false).value, 'C:\\Tool;C:\\Other')
 })
 
+test('PATH precedence moves an existing npm prefix only as far as needed to beat a competing user command', () => {
+  const prefix = 'C:\\Users\\A\\AppData\\Roaming\\npm'
+  const desktop = 'C:\\Users\\A\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin'
+  assert.deepEqual(prioritizePath(`C:\\Tools;${desktop};${prefix};C:\\Other`, prefix, desktop), {
+    value: `C:\\Tools;${prefix};${desktop};C:\\Other`, changed: true,
+  })
+  assert.deepEqual(prioritizePath(`${prefix};${desktop};C:\\Tools`, prefix, desktop), {
+    value: `${prefix};${desktop};C:\\Tools`, changed: false,
+  })
+  assert.deepEqual(prioritizePath(`C:\\Tools;${desktop}`, prefix, desktop), {
+    value: `C:\\Tools;${prefix};${desktop}`, changed: true,
+  })
+  assert.equal(prioritizePath(`C:\\Tools;${prefix}`, prefix, 'D:\\System\\cli\\bin'), undefined)
+  assert.equal(prioritizePath(`"%LOCALAPPDATA%\\DSH\\bin";${prefix}`, prefix, 'C:\\Users\\A\\AppData\\Local\\DSH\\bin', { LOCALAPPDATA: 'C:\\Users\\A\\AppData\\Local' }).value,
+    `${prefix};"%LOCALAPPDATA%\\DSH\\bin"`)
+})
+
 test('failed replacements restore files and leave unrelated user data intact', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-installer-transaction-'))
   const stage = join(root, 'stage'); mkdirSync(stage)
@@ -341,6 +358,89 @@ test('an inspect result that carries no real dsh command never reaches path reso
     ? { path: '', pathContainsPrefix: false, running: [], nodePaths: [], dshPath: join('D:', 'elsewhere', 'dsh.cmd'), registration: null }
     : { ok: true }
   assert.throws(() => installPayload(target, payload, metadata, {}, context), /takes precedence on PATH/)
+})
+
+test('fresh install moves an existing npm PATH entry ahead of a competing user DSH command without claiming ownership', () => {
+  const { target, payload, metadata, context } = installationFixture()
+  const desktop = join(context.work, 'desktop-bin')
+  const tools = join(context.work, 'tools')
+  const userPath = `${desktop};${tools};${target.prefix}`
+  const calls = []
+  context.system = (action, data) => {
+    calls.push({ action, data })
+    if (action === 'inspect') return { path: userPath, pathContainsPrefix: true, running: [], nodePaths: [], dshPath: join(desktop, 'dsh.cmd'), registration: null }
+    return { ok: true, notified: true }
+  }
+  installPayload(target, payload, metadata, {}, context)
+  assert.deepEqual(calls.map(call => call.action), ['inspect', 'path', 'register'])
+  assert.deepEqual(calls[1].data, { expected: userPath, value: `${target.prefix};${desktop};${tools}` })
+  assert.ok(calls[1].data.value.toLowerCase().indexOf(target.prefix.toLowerCase()) < calls[1].data.value.toLowerCase().indexOf(desktop.toLowerCase()))
+  assert.ok(existsSync(join(target.prefix, 'dsh.cmd')))
+  assert.equal(JSON.parse(readFileSync(join(target.metadataDir, 'installation.json'))).addedPath, false)
+})
+
+test('fresh install inserts a missing npm prefix ahead of a competing user DSH command and records ownership', () => {
+  const { target, payload, metadata, context } = installationFixture()
+  const desktop = join(context.work, 'desktop-bin')
+  const tools = join(context.work, 'tools')
+  const userPath = `${desktop};${tools}`
+  const calls = []
+  context.system = (action, data) => {
+    calls.push({ action, data })
+    if (action === 'inspect') return { path: userPath, pathContainsPrefix: false, running: [], nodePaths: [], dshPath: join(desktop, 'dsh.cmd'), registration: null }
+    return { ok: true, notified: true }
+  }
+  installPayload(target, payload, metadata, {}, context)
+  assert.deepEqual(calls.map(call => call.action), ['inspect', 'path', 'register'])
+  assert.deepEqual(calls[1].data, { expected: userPath, value: `${target.prefix};${desktop};${tools}` })
+  assert.equal(JSON.parse(readFileSync(join(target.metadataDir, 'installation.json'))).addedPath, true)
+})
+
+test('fresh install proceeds without rewriting PATH when the existing prefix already precedes the competing DSH command', () => {
+  const { target, payload, metadata, context } = installationFixture()
+  const desktop = join(context.work, 'desktop-bin')
+  const userPath = `${target.prefix};${desktop};${join(context.work, 'tools')}`
+  const calls = []
+  context.system = (action, data) => {
+    calls.push({ action, data })
+    if (action === 'inspect') return { path: userPath, pathContainsPrefix: true, running: [], nodePaths: [], dshPath: join(desktop, 'dsh.cmd'), registration: null }
+    return { ok: true, notified: true }
+  }
+  installPayload(target, payload, metadata, {}, context)
+  assert.deepEqual(calls.map(call => call.action), ['inspect', 'register'])
+  assert.ok(existsSync(join(target.prefix, 'dsh.cmd')))
+  assert.equal(JSON.parse(readFileSync(join(target.metadataDir, 'installation.json'))).addedPath, false)
+})
+
+test('a competing DSH command outside the user PATH remains a preflight error', () => {
+  const { target, payload, metadata, context } = installationFixture()
+  const userPath = `${join(context.work, 'tools')};${target.prefix}`
+  const calls = []
+  context.system = action => {
+    calls.push(action)
+    if (action === 'inspect') return { path: userPath, pathContainsPrefix: true, running: [], nodePaths: [], dshPath: 'D:\\System\\dsh\\bin\\dsh.cmd', registration: null }
+    return { ok: true, notified: true }
+  }
+  assert.throws(() => installPayload(target, payload, metadata, {}, context), /could not move .* ahead of it in the user PATH/)
+  assert.deepEqual(calls, ['inspect'])
+  assert.equal(existsSync(join(target.prefix, 'dsh.cmd')), false)
+})
+
+test('failed registration restores a PATH reordered for a competing DSH command', () => {
+  const { target, payload, metadata, context } = installationFixture()
+  const desktop = join(context.work, 'desktop-bin')
+  const tools = join(context.work, 'tools')
+  const original = `${desktop};${tools};${target.prefix}`
+  let current = original
+  context.system = (action, data) => {
+    if (action === 'inspect') return { path: current, pathContainsPrefix: true, running: [], nodePaths: [], dshPath: join(desktop, 'dsh.cmd'), registration: null }
+    if (action === 'path') { assert.equal(current, data.expected); current = data.value; return { ok: true, notified: true } }
+    if (action === 'register') throw new Error('simulated registration failure after PATH move')
+    return { ok: true }
+  }
+  assert.throws(() => installPayload(target, payload, metadata, {}, context), /simulated registration failure after PATH move/)
+  assert.equal(current, original)
+  assert.equal(existsSync(join(target.prefix, 'dsh.cmd')), false)
 })
 
 test('the environment broadcast compiles outside a working directory that shadows System.dll', { skip: process.platform !== 'win32' }, () => {

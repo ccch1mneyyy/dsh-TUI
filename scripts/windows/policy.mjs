@@ -125,3 +125,33 @@ export function updatePath(current, prefix, operation, owned = false, sharedComm
   if (!owned || sharedCommands || !parts.some(matches)) return { value: current, changed: false }
   return { value: parts.filter(item => !matches(item)).join(';'), changed: true }
 }
+
+/**
+ * Put the installer's prefix immediately before a competing command's directory
+ * in the user PATH. The installed dsh.cmd does not exist before a fresh install,
+ * so command resolution alone cannot tell us that putting the empty prefix first
+ * will make the newly installed shim win. Returns undefined when the competing
+ * command does not come from a user PATH entry we can safely reorder.
+ */
+export function prioritizePath(current, prefix, competitor, env = process.env) {
+  const normalize = value => String(value ?? '').trim().replace(/^"(.*)"$/, '$1')
+    .replace(/%([^%]+)%/g, (match, name) => env[name] ?? match)
+    .replace(/[\\/]+$/, '').toLowerCase()
+  const wanted = normalize(prefix)
+  const conflict = normalize(competitor)
+  if (!conflict) return undefined
+  const parts = String(current ?? '').split(';')
+  const conflictIndex = parts.findIndex(item => normalize(item) === conflict)
+  if (conflictIndex < 0) return undefined
+  const prefixIndex = parts.findIndex(item => normalize(item) === wanted)
+  // A fresh install has no dsh.cmd in prefix yet. If that directory already
+  // precedes the competitor, installing the shim is enough for it to win.
+  if (prefixIndex >= 0 && prefixIndex < conflictIndex) return { value: current, changed: false }
+  const entry = prefixIndex >= 0 ? parts[prefixIndex] : prefix
+  const remaining = parts.filter(item => normalize(item) !== wanted)
+  const insertAt = remaining.findIndex(item => normalize(item) === conflict)
+  if (insertAt < 0) return undefined
+  remaining.splice(insertAt, 0, entry)
+  const value = remaining.join(';')
+  return { value, changed: value !== current }
+}

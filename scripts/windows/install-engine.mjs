@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import semver from 'semver'
-import { DSH_PACKAGE, TUI_PACKAGE, kernelAction, tuiNeedsDowngrade, mergeProfile, updatePath, supportsRuntime } from './policy.mjs'
+import { DSH_PACKAGE, TUI_PACKAGE, kernelAction, tuiNeedsDowngrade, mergeProfile, updatePath, prioritizePath, supportsRuntime } from './policy.mjs'
 import { assertWithin, assertSafePath, FileTransaction, recoverTransaction } from './transaction.mjs'
 import { verifyArchive } from './integrity.mjs'
 
@@ -115,10 +115,14 @@ function ensureStopped(state) {
   if (state.system.running.length) throw new Error(`Close dsh / dsh-tui first (PID ${state.system.running.join(', ')})`)
 }
 
-function ensureCommandLocation(state, target) {
-  if (state.system.dshPath && resolve(state.system.dshPath).toLowerCase() !== join(target.prefix, 'dsh.cmd').toLowerCase()) {
-    throw new Error(`Another DSH command takes precedence on PATH: ${state.system.dshPath}. Put ${target.prefix} before that installation and retry.`)
-  }
+function planCommandLocation(state, target) {
+  if (!state.system.dshPath || resolve(state.system.dshPath).toLowerCase() === join(target.prefix, 'dsh.cmd').toLowerCase()) return undefined
+  // A fresh prefix has no dsh.cmd yet, so inspecting the current command lookup
+  // rejects an install that would become unambiguous once the shim is written
+  // and the prefix is moved ahead of the competing user PATH entry.
+  const planned = prioritizePath(state.system.path, target.prefix, dirname(resolve(state.system.dshPath)))
+  if (planned) return planned
+  throw new Error(`Another DSH command takes precedence on PATH: ${state.system.dshPath}. The installer could not move ${target.prefix} ahead of it in the user PATH. Remove or reorder that DSH installation's PATH entry and retry.`)
 }
 
 function copyForReplacement(source, target, scratch, tx, id, parallel = false) {
@@ -192,7 +196,7 @@ export function installPayload(target, payload, metadata, decisions, context) {
   recoverTransaction(target.stage, target.roots)
   const state = inspectInstallation(target, metadata, context)
   ensureStopped(state)
-  ensureCommandLocation(state, target)
+  const commandPathChange = planCommandLocation(state, target)
   if (['downgrade', 'incompatible'].includes(state.kernelAction) && !decisions.kernelDowngrade) throw new Error('Kernel replacement requires both downgrade confirmations')
   if (state.tuiDowngrade && !decisions.tuiDowngrade) throw new Error('TUI downgrade requires both confirmations')
   const installPnpm = state.installPnpm
@@ -303,8 +307,9 @@ export function installPayload(target, payload, metadata, decisions, context) {
         tx.replace(file, join(target.profile, name))
       }
     }
-    pathChange = state.system.pathContainsPrefix ? { value: state.system.path, changed: false } : updatePath(state.system.path, target.prefix, 'add')
-    const receipt = { schemaVersion: 1, tuiVersion: metadata.tuiVersion, kernelVersion: state.kernelAction === 'keep' ? state.kernelInstalled : metadata.kernelVersion, prefix: target.prefix, userHome: target.userHome, addedPath: oldReceipt.addedPath === true || pathChange.changed, installNode: state.installNode || oldReceipt.installNode === true }
+    pathChange = commandPathChange ?? (state.system.pathContainsPrefix ? { value: state.system.path, changed: false } : updatePath(state.system.path, target.prefix, 'add'))
+    const addedPath = oldReceipt.addedPath === true || (!state.system.pathContainsPrefix && pathChange.changed)
+    const receipt = { schemaVersion: 1, tuiVersion: metadata.tuiVersion, kernelVersion: state.kernelAction === 'keep' ? state.kernelInstalled : metadata.kernelVersion, prefix: target.prefix, userHome: target.userHome, addedPath, installNode: state.installNode || oldReceipt.installNode === true }
     const receiptSource = join(metadataScratch, 'installation.json'); writeJson(receiptSource, receipt)
     tx.replace(receiptSource, oldReceiptFile)
     if (decisions.uninstaller) copyForReplacement(decisions.uninstaller, join(target.metadataDir, 'unins000.exe'), metadataScratch, tx, index++)
