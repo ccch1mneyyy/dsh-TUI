@@ -418,7 +418,7 @@ async function uiAutomaticLabel(fixture: ReturnType<typeof createFixture>): Prom
 }
 
 /**
- * Prove against the real installed `@deepseek-ai/dsh-settings@0.4.0-rc.1`
+ * Prove against the real installed `@deepseek-ai/dsh-settings` 0.4.0 line
  * `SettingsForms` that an AuxiliaryModel-shaped Config projects only its
  * volatile fields: `candidates` is absent from describe().value.
  */
@@ -461,7 +461,7 @@ async function realVolatileProjectionProbe(): Promise<void> {
     await root.loader.await()
     const view = root.settings.describe({ redactSecrets: true }).find(row => row.ns === 'auxiliary-model')
     const value = view?.value as Record<string, unknown> | undefined
-    check(view !== undefined && value !== undefined, 'real 0.4.0-rc.1 SettingsForms exposes the auxiliary-shaped namespace')
+    check(view !== undefined && value !== undefined, 'real 0.4.0-line SettingsForms exposes the auxiliary-shaped namespace')
     check(JSON.stringify(value?.model) === JSON.stringify({ provider: 'deepseek-account', model: 'deepseek-pro' }),
       'real projection keeps the volatile model route', JSON.stringify(value?.model))
     check(value !== undefined && !('candidates' in value),
@@ -961,8 +961,8 @@ await scenario('explicit Config.recap fallback', async () => {
   }
 })
 
-// ── 7b. Real installed 0.4.0-rc.1 settings projection probe ─────────────────
-await scenario('real 0.4.0-rc.1 SettingsForms projection probe', async () => {
+// ── 7b. Real installed 0.4.0-line settings projection probe ─────────────────
+await scenario('real 0.4.0-line SettingsForms projection probe', async () => {
   await realVolatileProjectionProbe()
 })
 

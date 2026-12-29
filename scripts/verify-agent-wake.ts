@@ -1,7 +1,7 @@
 /**
  * DSH `Agent.wake()` + PromptInput stopped-dock behavior (PR 5 / #2314).
  *
- * Runs against the real 0.4.0-rc.1 agent loop and JSONL-free in-memory
+ * Runs against the real 0.4.0-line agent loop and JSONL-free in-memory
  * session layer:
  *  1. the session wrapper never wakes on `agent/status: 'idle'`: an external
  *     `cancel({ kind: 'user' }, { keepInbox: true })` leaves its queue parked

@@ -71,6 +71,24 @@ process.env.USERPROFILE = fakeHome
 process.env.DSH_HOME = join(root, 'dsh-home')
 
 const update = await import('../lib/types/update.js')
+const { selectHostTarget } = await import('../lib/types/updateHost.js')
+
+{
+  const rc2 = selectHostTarget({
+    current: '0.4.0-rc.1',
+    allowed: ['0.4.0-rc.1', '0.4.0-rc.2'],
+    available: ['0.4.0-rc.1', '0.4.0-rc.2'],
+  })
+  check('plan: rc.2 is the newest target inside the validated line',
+    rc2.kind === 'install' && rc2.to === '0.4.0-rc.2', JSON.stringify(rc2))
+  const newest = selectHostTarget({
+    current: '0.4.0-rc.2',
+    allowed: ['0.4.0-rc.1', '0.4.0-rc.2'],
+    available: ['0.4.0-rc.1', '0.4.0-rc.2'],
+  })
+  check('plan: rc.2 on an rc.2 engine is already newest',
+    newest.kind === 'none' && newest.reason === 'newest', JSON.stringify(newest))
+}
 
 const hostEntry = `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require('node:fs')
@@ -341,6 +359,7 @@ try {
       && warning({ ...crossing, host: { ...crossing.host, kind: 'none', reason: 'disabled' } }) === undefined
       && warning({ ...crossing, host: { ...crossing.host, kind: 'unavailable' } }) === undefined
       && warning({ ...crossing, host: { ...crossing.host, from: '0.4.0-rc.1', to: '0.4.0' } }) === undefined
+      && warning({ ...crossing, host: { ...crossing.host, from: '0.4.0-rc.1', to: '0.4.0-rc.2' } }) === undefined
       && warning({ ...crossing, host: { ...crossing.host, to: '0.4.0' } }) !== undefined)
     check('migration: an older line needs no confirmation',
       await update.confirmUpdateStorageMigration(plan, questions) && questions.getSnapshot() === null)
@@ -1598,14 +1617,17 @@ appendFileSync(join(${JSON.stringify(noopBin)}, 'calls.jsonl'), JSON.stringify({
 
       installFakeRegistry({
         '/@deepseek-harness-tui/dsh-tui/latest': { version: repoVersion },
-        '/@deepseek-ai/dsh': { versions: { '0.2.1-rc.4': {}, '0.4.0-rc.1': {} } },
+        '/@deepseek-ai/dsh': { versions: { '0.2.1-rc.4': {}, '0.4.0-rc.1': {}, '0.4.0-rc.2': {} } },
       })
       const beforeMigration = readCalls(npmCli.calls).length
       const migration = await withNode('24.24.0', () => capture(() => update.cliUpdate('fixture-profile')))
+      const migrationCalls = readCalls(npmCli.calls)
       check('cli: migration warning on stderr without blocking the installer',
         !unverified.err.includes('workspace.json') && migration.err.includes('workspace.json')
         && migration.err.includes('schedule.json') && migration.err.includes('all DSH processes')
-        && readCalls(npmCli.calls).length > beforeMigration, migration.err.slice(0, 300))
+        && migrationCalls.length > beforeMigration
+        && migrationCalls.at(-1)?.includes?.('@deepseek-ai/dsh@0.4.0-rc.2'),
+        `${migration.err.slice(0, 300)} :: ${JSON.stringify(migrationCalls.at(-1))}`)
 
       // ---- 9b. idle + manual-only engine: full guidance, still exit 0 ----
       // A TUI that is already current leaves the engine step as the only
