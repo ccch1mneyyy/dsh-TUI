@@ -30,6 +30,7 @@ let providerFork
 let owner
 try {
   const { readListingSnapshot } = await import('../lib/types/dsh-adapter/sessions/snapshot.js')
+  const { isJsonlPersistence, JSONL_PERSISTENCE } = await import('../lib/types/dsh-adapter/sessions/jsonl-provider.js')
   const { listSummaries } = await import('../lib/types/dsh-adapter/sessions/list.js')
   const { createChannelOwner } = await import('../lib/types/dsh-adapter/channel/owner.js')
   const { createSessionMetadataActions } = await import('../lib/types/dsh-adapter/channel/session-metadata.js')
@@ -52,11 +53,12 @@ try {
   providerFork = providerCtx.plugin(Jsonl, { root })
   await providerFork.await()
   const provider = providerCtx.get('sessionPersistence')
-  check('the real jsonl provider names itself', provider.name, 'session-persistence-jsonl')
+  // Up to 0.2.2 by its own name; from 0.2.3 by the plugin that publishes it.
+  ok('the real jsonl provider is recognized', isJsonlPersistence(provider))
   ok('and exposes its configured root', typeof provider.config.root === 'string' && provider.config.root.length > 0)
 
   const header = (id, createdAt) => ({ id, cwd: '/proj', createdAt })
-  const sourceOf = (config, headers) => ({ name: provider.name, config, list: async () => headers })
+  const sourceOf = (config, headers) => ({ name: JSONL_PERSISTENCE, config, list: async () => headers })
   const source = (headers, config = { root: provider.config.root }) => sourceOf(config, headers)
   const diskRows = (headers = [], config) => readListingSnapshot(source(headers, config))
   const wire = rows => JSON.parse(JSON.stringify(rows))
@@ -107,8 +109,8 @@ try {
   const identity = Symbol('sessionPersistence')
   let releaseOlder
   const olderGate = new Promise(resolve => { releaseOlder = () => resolve([header('older', 1)]) })
-  const older = { name: provider.name, config: { root: provider.config.root }, identity, list: () => olderGate }
-  const newer = { name: provider.name, config: { root: provider.config.root }, identity, list: async () => [header('newer', 9)] }
+  const older = { name: JSONL_PERSISTENCE, config: { root: provider.config.root }, identity, list: () => olderGate }
+  const newer = { name: JSONL_PERSISTENCE, config: { root: provider.config.root }, identity, list: async () => [header('newer', 9)] }
   const late = listSummaries(older)
   const newest = await listSummaries(newer)
   check('the newest listing answers on its own', newest.map(row => row.id), ['newer'])
@@ -162,7 +164,7 @@ try {
 
   // ── 8. The real Channel forwards the cache without a backend call ───────────
   let backendCalls = 0
-  const live = { name: provider.name, config: { root: provider.config.root }, list: async () => { backendCalls += 1; return [header('live', 5)] } }
+  const live = { name: JSONL_PERSISTENCE, config: { root: provider.config.root }, list: async () => { backendCalls += 1; return [header('live', 5)] } }
   await listSummaries(live)
   const callsAfterSave = backendCalls
   const agent = { id: 'live' }

@@ -31,6 +31,9 @@ export interface SubagentCardProps {
   /** Historical cumulative backfill (`subagentControl.requestTokens`):
    *  absent = the binding serves no persistence; the card keeps its `—`. */
   onRequestTokens?(agentId: string): void
+  /** False while an enabled panel is mounted but hidden: the card must not
+   *  trigger on-demand historical reads before the user opens the view. */
+  visible?: boolean
 }
 
 /** Status glyph and color of a team member (`·`-style in minimal UI). */
@@ -44,7 +47,7 @@ export function teamStatusGlyph(status: TeamMemberStatus, minimalUi: boolean): {
   }
 }
 
-export function SubagentCard({ subagent, focused, onClick, variant = 'default', teamMember, onRequestTokens }: SubagentCardProps): React.ReactNode {
+export function SubagentCard({ subagent, focused, onClick, variant = 'default', teamMember, onRequestTokens, visible = true }: SubagentCardProps): React.ReactNode {
   const panelMode = variant === 'panel'
   const running = teamMember !== undefined
     ? teamMember.status === 'running'
@@ -65,11 +68,12 @@ export function SubagentCard({ subagent, focused, onClick, variant = 'default', 
   // by agent+scope and a miss is final, so a card never spins on its reading.
   const tokenRequestedFor = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
+    if (!visible || onRequestTokens === undefined) return
     if (subagent.cumulativeTokens !== undefined) return
     if (tokenRequestedFor.current === subagent.agentId) return
     tokenRequestedFor.current = subagent.agentId
-    onRequestTokens?.(subagent.agentId)
-  }, [subagent.agentId, subagent.cumulativeTokens, onRequestTokens])
+    onRequestTokens(subagent.agentId)
+  }, [visible, subagent.agentId, subagent.cumulativeTokens, onRequestTokens])
   // Mouse affordance: clickable cards tint on hover; the keyboard-focused
   // card keeps its brand-color header (no double highlight).
   const [hovered, setHovered] = useState(false)

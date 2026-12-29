@@ -92,16 +92,17 @@ export function mountChannelUi(
   bindChannelOwner(channel, () => ownerActive && getTuiChannelRegistration(ctx) === registration)
   const view = Object.create(null) as Record<string, unknown>
   for (const key of Object.keys(local) as (keyof ChannelUi)[]) {
+    let boundMethod: ((...args: unknown[]) => unknown) | undefined
     Object.defineProperty(view, key, {
       enumerable: true,
       get() {
         const value = resolve()[key]
         if (typeof value !== 'function') return value
-        return (...args: unknown[]) => {
+        return (boundMethod ??= (...args: unknown[]) => {
           lease.assertActive()
           const current = resolve()
           return Reflect.apply(current[key] as (...args: unknown[]) => unknown, current, args)
-        }
+        })
       },
     })
   }

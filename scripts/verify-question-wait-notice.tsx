@@ -162,7 +162,8 @@ try {
   earlier = 'return'
   assert.equal(await ask('one').result, answer)
   earlier = 'throw'
-  await assert.rejects(ask('one').result, reason => reason === error)
+  // From 0.2.3 the service wraps a responder's throw (UserQuestionError PROVIDER_ERROR, cause = it).
+  await assert.rejects(ask('one').result, reason => reason === error || (reason as { cause?: unknown }).cause === error)
   assert.equal(calls, 2)
   earlier = undefined
   const foreign = ask('two')

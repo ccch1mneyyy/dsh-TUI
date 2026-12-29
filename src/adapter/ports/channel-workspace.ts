@@ -39,6 +39,14 @@ export interface TuiWorkspaceEntry {
   present: boolean
   /** Sessions currently attached to this workspace. */
   sessionCount: number
+  /**
+   * Complete ordered folder list from the workspace's default environment;
+   * the first entry is the main directory new sessions start in. Present only
+   * on DSH 0.4.0+ hosts whose workspace environments are readable.
+   */
+  readonly directories?: readonly string[]
+  /** Subset of {@link directories} that does not resolve to a directory now. */
+  readonly unavailableDirectories?: readonly string[]
 }
 
 export interface TuiWorkspaceCommand {

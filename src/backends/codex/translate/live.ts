@@ -54,7 +54,7 @@ function todoStatus(status: string | undefined): TodoPanelItem['status'] {
   return status === 'completed' ? 'completed' : status === 'inProgress' || status === 'in_progress' ? 'in_progress' : 'pending'
 }
 
-export function createLiveTranslator(ctx: ItemContext, settings: SettingsSnapshot): LiveTranslator {
+export function createLiveTranslator(ctx: ItemContext, settings: SettingsSnapshot, sandboxAvailable?: boolean): LiveTranslator {
   /** The window last announced (a change re-announces). */
   let contextWindow: number | undefined
   /** Native turn id → our turn number (bounded): a straggler usage update
@@ -231,7 +231,7 @@ export function createLiveTranslator(ctx: ItemContext, settings: SettingsSnapsho
         }
         if (next.approvalPolicy !== undefined) settings.approvalPolicy = next.approvalPolicy
         if (next.sandboxPolicy !== undefined) settings.sandboxPolicy = next.sandboxPolicy
-        const permissionMode = modeIdOf(settings.approvalPolicy, settings.sandboxPolicy)
+        const permissionMode = modeIdOf(settings.approvalPolicy, settings.sandboxPolicy, sandboxAvailable)
         settings.permissionMode = permissionMode
         if (rec(next.collaborationMode) !== undefined) settings.collaborationMode = rec(next.collaborationMode)
         const modeId = settings.collaborationMode?.mode === 'plan' ? 'plan' : permissionMode

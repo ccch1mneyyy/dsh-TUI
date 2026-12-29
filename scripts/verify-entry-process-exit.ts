@@ -13,6 +13,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { rootContext } from '../src/dsh-adapter/cordis-root.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 let passed = 0
@@ -171,7 +172,7 @@ if (process.argv[2] === '--child') {
       },
     } as never)
     const composition = trackComposition(ctx, () => applying)
-    const disposed = disposeRootSettled(ctx, () => { log.push('dispose'); return ctx.root.fiber.dispose() })
+    const disposed = disposeRootSettled(ctx, () => { log.push('dispose'); return rootContext(ctx).fiber.dispose() })
     await tick()
     check('a dispose waits while the composition applies, and marks it disposing',
       log.length === 0 && composition.disposing, log)

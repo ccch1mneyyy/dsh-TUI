@@ -21,8 +21,14 @@
  * @module @deepseek-harness-tui/dsh-tui/compat/liveSession
  */
 import * as dshSession from '@deepseek-ai/dsh-session'
-import type { CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import type { Context } from '@deepseek-ai/cordis'
+import type { AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+
+// Hosts with workspace roots retain the legacy event for decoding old logs,
+// but only host-authorized moves change the working directory.
+export const WORKING_DIRECTORY_EVENT = dshSession.KNOWN_SESSION_EVENT_TYPES.has('workspace-root/change')
+  ? 'workspace-root/change' : 'working-directory/change'
 
 interface LiveSessionShape {
   readonly seq?: unknown
@@ -276,4 +282,126 @@ export function liveSessionCreateOptions(request: LiveSessionCreateRequest): Cre
     agentOptions: request.agentOptions,
     ...(request.setup === undefined ? {} : { setup: request.setup }),
   } as CreateAgentOptions
+}
+
+/** Writable Session data acquired before `agents.createFromData` takes ownership. */
+interface SeededSessionDataHandle {
+  close(): Promise<void>
+}
+
+/** Header metadata `sessionData.create(id, meta, options)` accepts on 0.3.0+. */
+interface SeededSessionMeta {
+  readonly cwd: string
+  readonly parentSession?: SessionId
+  readonly isSeeded?: boolean
+  readonly seedLength?: number
+  readonly agentPreset?: string
+}
+
+/** Seed inputs `sessionData.create` accepts on 0.3.0+. */
+interface SeededSessionDataCreateOptions {
+  readonly seed: readonly SessionEvent[]
+  readonly inheritedEventCount?: number
+}
+
+/** `ctx.sessionData` shape: 0.3.0+ provides `create`; older hosts omit the service. */
+interface SeededSessionDataCreator {
+  create(
+    sessionId: SessionId,
+    meta: SeededSessionMeta,
+    options: SeededSessionDataCreateOptions,
+  ): Promise<SeededSessionDataHandle>
+}
+
+/** Creation options shared by 0.3.0's `mode: 'create'` and 0.4.0's start options. */
+interface SeededAgentStartOptions {
+  /** 0.3.0's `createFromData` requires `'create'`; 0.4.0 only rejects `'restore'`. */
+  readonly mode?: 'create'
+  readonly agentOptions?: CreateAgentOptions['agentOptions']
+  readonly setup?: CreateAgentOptions['setup']
+  readonly signal?: AbortSignal
+}
+
+/**
+ * `ctx.agents` surface used by seeded creation. `createFromData` appears in
+ * 0.3.0; older hosts expose only `create`.
+ */
+export interface SeededAgentRegistry {
+  create(options: CreateAgentOptions): Promise<AgentHandle>
+  createFromData?(data: unknown, options: SeededAgentStartOptions): Promise<AgentHandle>
+}
+
+function warnCloseFailure(ctx: Context, error: unknown): void {
+  const logger = (ctx as { logger?: { warn?: (...args: unknown[]) => void } }).logger
+  logger?.warn?.('dsh-tui: closing rejected seeded Session data failed', error)
+}
+
+/**
+ * Create a seeded child Agent through the current host contract.
+ *
+ * 0.3.0+ splits creation into `sessionData.create` and
+ * `agents.createFromData`; 0.4.0 removed the `seed`/`inheritedEventCount`/
+ * `meta.isSeeded` CreateAgentOptions fields and requires the seed to travel
+ * through writable Session data. A host without `createFromData` or
+ * `sessionData` (≤0.2.2) keeps the legacy `agents.create` path.
+ *
+ * The complete seed plus its exact inherited cut is passed without
+ * `parentSource`: that works for in-memory and cross-session tree forks,
+ * requires no already-stored parent prefix, and commits no child artifact
+ * before `createFromData` is entered. Once entered, the factory flushes the
+ * data before running `setup` (existing 0.3.0/0.4.0 semantics), so a later
+ * setup failure rejects after the child log and inherited marker are stored.
+ */
+export async function createSeededAgent(
+  ctx: Context,
+  agents: SeededAgentRegistry,
+  request: LiveSessionCreateRequest,
+): Promise<AgentHandle> {
+  // Resolve every fallible piece before `sessionData.create`: once it hands
+  // back a writable log, a throw before ownership transfers would leak its
+  // write handle.
+  const createFromData = typeof agents.createFromData === 'function'
+    ? agents.createFromData.bind(agents)
+    : undefined
+  const sessionData = createFromData === undefined
+    ? undefined
+    : ctx.get('sessionData') as SeededSessionDataCreator | undefined
+  if (createFromData === undefined || typeof sessionData?.create !== 'function') {
+    return agents.create(liveSessionCreateOptions(request))
+  }
+  const seedMetadata = liveSessionSeedMetadata(request.runtimeSession, request.inheritedCount)
+  const meta: SeededSessionMeta = {
+    cwd: request.cwd,
+    ...(request.parentSession === undefined ? {} : { parentSession: request.parentSession }),
+    ...seedMetadata.meta,
+    ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+  }
+  const createOptions: SeededSessionDataCreateOptions = {
+    seed: request.seed,
+    ...(seedMetadata.inheritedEventCount === undefined
+      ? {}
+      : { inheritedEventCount: seedMetadata.inheritedEventCount }),
+  }
+  const startOptions: SeededAgentStartOptions = {
+    // 0.3.0's factory reads `mode`; 0.4.0's registry ignores it unless it is
+    // the removed `'restore'` mode.
+    mode: 'create',
+    agentOptions: request.agentOptions,
+    ...(request.setup === undefined ? {} : { setup: request.setup }),
+  }
+  const data = await sessionData.create(request.sessionId, meta, createOptions)
+  let startup: Promise<AgentHandle>
+  try {
+    startup = createFromData(data, startOptions)
+  } catch (error) {
+    // The registry owns `data` from call entry; only a synchronous throw before
+    // entry leaves the write handle ours to release.
+    try {
+      await data.close()
+    } catch (closeError) {
+      warnCloseFailure(ctx, closeError)
+    }
+    throw error
+  }
+  return await startup
 }

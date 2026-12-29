@@ -5,13 +5,14 @@
  * TWO different sources:
  *   - cumulative — the host `tokenUsage` projection for the child Session,
  *     live via its change feed + bind snapshot, historical via
- *     sessionPersistence.stat -> sessionProjectionCache.cachedSnapshot;
+ *     sessionPersistence.stat -> sessionProjections.getProjectionsFromCache
+ *     (0.3.0+; the legacy cachedSnapshot shape is the fallback);
  *   - last request — the last settled `assistant/message|attempt` usage,
  *     folded by the store (turn/step replacement, retry clear, seq dedupe)
  *     and, for history, replayed from the child log's bounded tail.
  *
  * A real cordis Context + createChannel runs over fake agents / subagents /
- * sessionProjections / sessionProjectionCache / sessionPersistence services;
+ * sessionProjections / sessionProjectionCache (0.4.0 shape) / sessionPersistence services;
  * the side-panel block mounts the real SidePanelColumn + AgentsPanelAdapter
  * so requestTokens forwarding cannot hide behind a component-level test.
  *
@@ -209,23 +210,27 @@ const persistence = {
     }
   },
 }
-const projectionCache = {
-  cachedSnapshot(header: unknown): { values?: Record<string, unknown> } {
-    const id = String((header as { id?: unknown } | undefined)?.id ?? '')
-    bump(id, 'cache')
-    const value = cacheRows.get(id)
-    return { values: value === undefined ? {} : { tokenUsage: value } }
-  },
-}
 const sessionProjections = {
-  snapshot(session: { id: unknown }, keys: readonly string[]) {
+  getProjections(session: { id: unknown }, keys: readonly string[]) {
     const value = projectionsBySession.get(String(session.id))
     return { values: keys.includes('tokenUsage') && value !== undefined ? { tokenUsage: value } : {} }
+  },
+  getProjectionsFromCache(header: { id?: unknown } | undefined, keys: readonly string[]) {
+    const id = String(header?.id ?? '')
+    bump(id, 'cache')
+    if (!keys.includes('tokenUsage') || !cacheRows.has(id)) return undefined
+    return { values: { tokenUsage: cacheRows.get(id) } }
   },
   onChanged(listener: (session: unknown, key: string, value: unknown) => void): () => void {
     projectionListeners.add(listener)
     return () => { projectionListeners.delete(listener) }
   },
+}
+// 0.4.0 keeps only raw checkpoint row reads on the cache service; the
+// projection registry decodes and views them. `cachedSnapshot` no longer
+// exists, so the fixture must not define it.
+const projectionCache = {
+  checkpointRowsForHeader(): undefined { return undefined },
 }
 const pushTotals = (session: { id: unknown }, value: Wire): void => {
   projectionsBySession.set(String(session.id), value)
@@ -459,6 +464,59 @@ await withTerminal(
       JSON.stringify(restoredDetailAsks))
   },
   120, 40,
+)
+// Visibility gates: PanelHost keeps an enabled-but-hidden panel mounted with
+// visible=false. Neither the detail nor the dashboard may start historical
+// reads before the view is actually shown, and a missing callback must not
+// consume the one-shot ref before a later render supplies it.
+const hiddenDetailAsks: Array<[string, string | undefined]> = []
+let showHiddenDetail: (visible: boolean) => void = () => {}
+function HiddenDetailHarness(): React.ReactNode {
+  const [visible, setVisible] = React.useState(false)
+  showHiddenDetail = setVisible
+  return React.createElement(SubagentDetailScene, {
+    subagent: restoredRow, onBack: () => {}, visible,
+    onRequestTokens: (id: string, scope?: string) => { hiddenDetailAsks.push([id, scope]) },
+  })
+}
+await withTerminal(
+  () => React.createElement(HiddenDetailHarness),
+  async () => {
+    await sleep(30) // 固定窗:探针 隐藏详情保持零读取，等观察窗
+    check('a hidden detail panel does not request token backfill',
+      hiddenDetailAsks.length === 0, JSON.stringify(hiddenDetailAsks))
+    showHiddenDetail(true)
+    const asked = await settled(() => hiddenDetailAsks.length > 0)
+    check('a detail panel asks once when it becomes visible',
+      asked && hiddenDetailAsks.length === 1 && hiddenDetailAsks[0]?.[0] === 'restored-child'
+      && hiddenDetailAsks[0]?.[1] === 'all',
+      JSON.stringify(hiddenDetailAsks))
+  },
+  120, 40,
+)
+const lateCardAsks: string[] = []
+let setLateCardCallback: (enabled: boolean) => void = () => {}
+function LateCardCallbackHarness(): React.ReactNode {
+  const [enabled, setEnabled] = React.useState(false)
+  setLateCardCallback = setEnabled
+  return React.createElement(SubagentCard, {
+    subagent: restoredRow,
+    ...(enabled ? { onRequestTokens: (id: string) => { lateCardAsks.push(id) } } : {}),
+  })
+}
+await withTerminal(
+  () => React.createElement(LateCardCallbackHarness),
+  async () => {
+    await sleep(30) // 固定窗:探针 无回调渲染不得提前占用 one-shot ref，等观察窗
+    check('a card mounted without the callback does not consume its one-shot guard',
+      lateCardAsks.length === 0, JSON.stringify(lateCardAsks))
+    setLateCardCallback(true)
+    const asked = await settled(() => lateCardAsks.length > 0)
+    check('the card asks once when the callback arrives',
+      asked && lateCardAsks.length === 1 && lateCardAsks[0] === 'restored-child',
+      JSON.stringify(lateCardAsks))
+  },
+  100, 10,
 )
 await withTerminal(
   () => React.createElement(SubagentMessage, { subagent: rowOf('live-child')!, marginTopOnTurn: false, isExpanded: false }),
@@ -694,7 +752,10 @@ logs.set(RACE_LAST, {
   header: { version: sessionVersion, id: RACE_LAST, parentSession: 'parent-session' },
   events: [{ type: 'assistant/message', seq: 1, data: { turn: 1, step: 1, usage: { inputTokens: 7, outputTokens: 3 } } }],
 })
-emit('subagent/start', { id: RACE_LAST, runId: 'race-last-run-1', provider: 'fake-provider' })
+// A resumed live child discovered from the catalog (no fresh run started in
+// this process): its historical last sample is eligible for backfill, so the
+// race below still exercises a real tail read against a landing live sample.
+parentEvent(catalog(RACE_LAST))
 await settled(() => panel(RACE_LAST)?.cumulativeTokens !== undefined)
 
 let releaseOpen!: () => void
@@ -818,6 +879,28 @@ await settled(() => panel('run-child')?.status === 'running')
     parked && delivered && panel(RUN_SWITCH)?.tokens === undefined,
     JSON.stringify({ reads: counterOf(RUN_SWITCH), tokens: panel(RUN_SWITCH)?.tokens ?? null }))
 }
+{
+  // A request issued AFTER run 2 starts must not backfill run 1's last
+  // sample from the persisted tail either: the new run's slot stays `—`
+  // until the new run settles its own first request.
+  const LATE_RUN = 'late-run-child'
+  catalogIds.push(LATE_RUN)
+  parentEvent(catalog(LATE_RUN))
+  await settled(() => channel.subagents.some(row => row.agentId === LATE_RUN))
+  logs.set(LATE_RUN, {
+    header: { version: sessionVersion, id: LATE_RUN, parentSession: 'parent-session' },
+    events: [{ type: 'assistant/message', seq: 1, data: { turn: 1, step: 1, usage: { inputTokens: 120, outputTokens: 20 } } }],
+  })
+  emit('subagent/start', { id: LATE_RUN, runId: 'late-run-2', provider: 'fake-provider' })
+  await settled(() => panel(LATE_RUN)?.runId === 'late-run-2')
+  const beforeLate = { ...counterOf(LATE_RUN) }
+  requestTokens(LATE_RUN, 'all')
+  await sleep(40) // 固定窗:探针 新 run 的首个样本到达前，尾部读取不得回填 last
+  check('a new run does not backfill last from the prior run log tail',
+    panel(LATE_RUN)?.tokens === undefined && counterOf(LATE_RUN).open === beforeLate.open
+    && counterOf(LATE_RUN).rangeEvents === beforeLate.rangeEvents,
+    JSON.stringify({ tokens: panel(LATE_RUN)?.tokens ?? null, reads: counterOf(LATE_RUN) }))
+}
 
 check('a new runId keeps the cumulative and clears only the last sample',
   panel('run-child')?.cumulativeTokens?.total === 1_500 && panel('run-child')?.tokens === undefined,
@@ -856,6 +939,42 @@ check('a same-seq replay does not rewrite the last sample',
 check('the host cumulative counts each billed request once',
   panel('retry-child')?.cumulativeTokens?.total === 500, JSON.stringify(panel('retry-child')?.cumulativeTokens))
 
+// ── streamed usage belongs to the abandoned attempt too ──────────────────
+// The live stream transports (legacy assistant/chunk events and
+// agent/assistant-stream frames) write `tokens` without a durable seq, so
+// llm/retry-started must still close that sample; an abandoned stream end
+// without a retry event closes it as well.
+const streamRetrySession = { id: 'stream-retry-child', seq: 0, events: [], header: { parentSession: 'parent-session', origin: 'subagent' } }
+liveSessions.set('stream-retry-child', { status: 'running', session: streamRetrySession, options: { provider: 'fake-provider', model: 'model-00' } } as never)
+emit('subagent/start', { id: 'stream-retry-child', runId: 'stream-retry-run', provider: 'fake-provider' })
+await settled(() => panel('stream-retry-child') !== undefined)
+childEvent(streamRetrySession, { type: 'assistant/chunk', data: { chunk: { type: 'usage', usage: { inputTokens: 30, outputTokens: 5 } } } })
+await settled(() => panel('stream-retry-child')?.tokens?.total === 35)
+check('a legacy chunk usage sample fills the live last reading',
+  panel('stream-retry-child')?.tokens?.total === 35, JSON.stringify(panel('stream-retry-child')?.tokens))
+childEvent(streamRetrySession, { type: 'llm/retry-started', seq: 30, data: { turn: 1, step: 1 } })
+await settled(() => panel('stream-retry-child')?.tokens === undefined)
+check('llm/retry-started clears a legacy streamed chunk sample',
+  panel('stream-retry-child')?.tokens === undefined, JSON.stringify(panel('stream-retry-child')?.tokens))
+const streamFrame = (frame: Record<string, unknown>): void =>
+  emit('agent/assistant-stream', { agent: { session: streamRetrySession }, frame })
+streamFrame({ type: 'start', attemptId: 'att-1', revision: 1, turn: 1, step: 1 })
+streamFrame({ type: 'chunk', attemptId: 'att-1', revision: 2, index: 0, time: Date.now(), chunk: { type: 'usage', usage: { inputTokens: 40, outputTokens: 4 } } })
+await settled(() => panel('stream-retry-child')?.tokens?.total === 44)
+check('a live stream usage frame fills the last reading',
+  panel('stream-retry-child')?.tokens?.total === 44, JSON.stringify(panel('stream-retry-child')?.tokens))
+childEvent(streamRetrySession, { type: 'llm/retry-started', seq: 31, data: { turn: 1, step: 1 } })
+await settled(() => panel('stream-retry-child')?.tokens === undefined)
+check('llm/retry-started clears the abandoned stream frame sample',
+  panel('stream-retry-child')?.tokens === undefined, JSON.stringify(panel('stream-retry-child')?.tokens))
+streamFrame({ type: 'start', attemptId: 'att-2', revision: 3, turn: 1, step: 2 })
+streamFrame({ type: 'chunk', attemptId: 'att-2', revision: 4, index: 0, time: Date.now(), chunk: { type: 'usage', usage: { inputTokens: 60, outputTokens: 6 } } })
+await settled(() => panel('stream-retry-child')?.tokens?.total === 66)
+streamFrame({ type: 'end', attemptId: 'att-2', revision: 5, index: 1, outcome: { kind: 'abandoned' } })
+await settled(() => panel('stream-retry-child')?.tokens === undefined)
+check('an abandoned stream end clears its live usage sample',
+  panel('stream-retry-child')?.tokens === undefined, JSON.stringify(panel('stream-retry-child')?.tokens))
+
 // ── the side panel asks once per rendered historical row ──────────────────
 // The agents dashboard is not virtualized: every restored row mounts a card,
 // and a card with no cumulative reading asks once. So opening a panel with N
@@ -867,15 +986,69 @@ const { SidePanelColumn } = await import('../src/components/sidePanel/SidePanelC
 const { useSidePanel } = await import('../src/components/sidePanel/useSidePanel.js')
 prefs.applySidePanelOpen(true)
 prefs.applySidePanelRatio(0.68)
-// Only the agents panel: the stub channel intentionally serves no other
-// panel's data, and mounting them would only exercise error boundaries.
-prefs.applySidePanelPanels('agents')
-const forwarded: Array<[string, string | undefined]> = []
 const histState = (agentId: string): Record<string, unknown> => ({
   agentId, runId: 'hist-run-' + agentId, description: 'hist-side-task',
   provider: 'fake-provider', model: 'fx-model', status: 'unknown',
   startedAt: Date.now() - 60_000, output: [], outputEvents: [], toolCalls: [],
 })
+// The agents panel is enabled by default and mounted with visible=false while
+// another panel is active. That hidden mount must not start historical reads;
+// switching to it asks once per row, and switching away/back asks nothing.
+prefs.applySidePanelPanels('jobs,agents')
+const hiddenForwarded: Array<[string, string | undefined]> = []
+const hiddenRows = [histState('hidden-hist-1'), histState('hidden-hist-2')]
+const hiddenListeners = new Set<() => void>()
+const hiddenChannel = {
+  get version() { return 0 },
+  get subagents() { return hiddenRows },
+  backgroundJobs: [] as unknown[],
+  sessionId: 'parent-session',
+  sessionRef: { backendId: 'fake-provider', sessionId: 'parent-session' },
+  subagentControl: {
+    interrupt: () => true,
+    requestTokens: (id: string, scope?: string) => { hiddenForwarded.push([id, scope]) },
+  },
+  notify: () => {},
+  subscribe: (listener: () => void) => { hiddenListeners.add(listener); return () => { hiddenListeners.delete(listener) } },
+}
+let switchHiddenPanel: (id: string) => void = () => {}
+function HiddenAgentsHarness(): React.ReactNode {
+  const controller = useSidePanel({ columns: 120, fullscreen: true, editorOpen: false })
+  const [, bump] = React.useState(0)
+  switchHiddenPanel = (id: string) => controller.openPanel(id, { focus: true })
+  React.useEffect(() => { controller.openPanel('jobs', { focus: true }) }, [])
+  React.useEffect(() => hiddenChannel.subscribe(() => bump(previous => previous + 1)), [])
+  return React.createElement(Box, { flexDirection: 'row', width: 120, height: 22 },
+    React.createElement(Box, { width: controller.split ? controller.chatColumns : 120 }, React.createElement(Text, null, 'chat')),
+    controller.split ? React.createElement(SidePanelColumn, { width: controller.panelColumns, controller, channel: hiddenChannel as never }) : null,
+  )
+}
+await withTerminal(
+  () => React.createElement(HiddenAgentsHarness),
+  async () => {
+    await sleep(40) // 固定窗:探针 隐藏 agents 面板挂载后保持零读取，等观察窗
+    check('an enabled but hidden agents panel performs no historical token reads',
+      hiddenForwarded.length === 0, JSON.stringify(hiddenForwarded))
+    switchHiddenPanel('agents')
+    const opened = await settled(() => hiddenForwarded.length >= hiddenRows.length)
+    check('switching to the agents panel asks once per historical row',
+      opened && hiddenForwarded.length === hiddenRows.length
+      && new Set(hiddenForwarded.map(([id]) => id)).size === hiddenRows.length
+      && hiddenForwarded.every(([, scope]) => scope === 'cumulative'),
+      JSON.stringify(hiddenForwarded))
+    switchHiddenPanel('jobs')
+    await sleep(40) // 固定窗:pacing 切走面板后等隐藏态稳定
+    switchHiddenPanel('agents')
+    await sleep(40) // 固定窗:探针 切回不得重复请求，等观察窗
+    check('switching away and back does not re-request token backfill',
+      hiddenForwarded.length === hiddenRows.length, JSON.stringify(hiddenForwarded))
+  },
+  120, 22,
+)
+// Only the agents panel for the row-open/forwarding check below: the stub
+// channel intentionally serves no other panel's data.
+prefs.applySidePanelPanels('agents')
+const forwarded: Array<[string, string | undefined]> = []
 const histRows = [histState('agent-hist-1'), histState('agent-hist-2'), histState('agent-hist-3')]
 const panelListeners = new Set<() => void>()
 const stubChannel = {
@@ -922,6 +1095,62 @@ await withTerminal(
   },
   120, 22,
 )
+
+// ── binding-invalidated historical reads are retryable ───────────────────
+const { createSubagentProjection, STALE_CHILD_READ_ERROR: STALE_NAME } = await import('../src/dsh-adapter/channel/subagent-projection.js')
+const staleState = {
+  rows: [] as Array<Record<string, unknown>>,
+  subagents: [] as unknown[],
+  subagentCost: [] as unknown[],
+  emit() {},
+  emitStream() {},
+}
+let staleReads = 0
+const staleProjection = createSubagentProjection(() => staleState as never, {
+  rowIds: { value: 0 },
+  agent: () => ({ session: { id: 'parent-session' } }) as never,
+  subagents: () => undefined,
+  lookupChild: () => undefined,
+  historicalTotals: async () => {
+    staleReads += 1
+    if (staleReads === 1) {
+      const error = new Error('binding changed')
+      error.name = STALE_NAME
+      throw error
+    }
+    return { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 }
+  },
+})
+staleProjection.onParentEvent({
+  type: 'subagent/catalog', seq: 0,
+  data: { version: 3, childId: 'stale-child', childCreatedAt: Date.now(), mode: 'continuable', label: 'stale task' },
+})
+staleProjection.control.requestTokens?.('stale-child', 'cumulative')
+await sleep(30) // 固定窗:探针 stale rejection 处理完成后才能确认去重键已释放
+check('a binding-invalidated historical read is not cached as a permanent miss',
+  staleProjection.store.get('stale-child')?.cumulativeTokens === undefined && staleReads === 1,
+  JSON.stringify({ reads: staleReads }))
+staleProjection.control.requestTokens?.('stale-child', 'cumulative')
+const staleRetried = await settled(() => staleReads === 2 && staleProjection.store.get('stale-child')?.cumulativeTokens?.total === 3)
+check('a later view retries the historical read after binding invalidation',
+  staleRetried, JSON.stringify({ reads: staleReads, tokens: staleProjection.store.get('stale-child')?.cumulativeTokens }))
+staleProjection.dispose()
+
+// The ≤0.2.2 cache shape stays a fallback for older host lines.
+const { readChildTokenTotals } = await import('../src/dsh-adapter/channel/subagent-transcript.js')
+const legacyTotals = await readChildTokenTotals({
+  capture: () => ({ sessionId: 'parent-session', generation: 1, session: {} }),
+  isCurrent: () => true,
+  subagents: () => undefined,
+  persistence: () => ({ stat: async () => ({ header: { id: 'legacy-child', parentSession: 'parent-session' } }) }) as never,
+  projectionCache: () => ({
+    cachedSnapshot: (_meta: unknown, keys?: readonly string[]) => ({
+      values: keys?.includes('tokenUsage') ? { tokenUsage: wire(5, 4, 3, 2) } : {},
+    }),
+  }),
+}, 'legacy-child')
+check('the legacy cachedSnapshot shape remains a fallback for older hosts',
+  legacyTotals?.total === 14, JSON.stringify(legacyTotals))
 
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} 项失败`)

@@ -1,6 +1,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { markChannelReadDirty } from '../../adapter/channel/read-view.js'
 import { t } from '../../i18n.js'
+import { jobDisplayTitle } from '../../channel/job-format.js'
 import { BackgroundJobStore, formatJobDuration, type BackgroundJobState, type JobsRuntime } from '../jobs.js'
 import type { ChannelOwner } from './owner.js'
 import { toolCommandOf } from './projection-helpers.js'
@@ -53,7 +54,12 @@ export function createJobProjection(
   const syncRows = (): void => {
     if (!attachmentCurrent()) return
     const state = getState()
-    const jobs = store.snapshot()
+    // `JobRegistry.list()` includes foreground jobs registered as attached
+    // until `detach()` promotes them (the Web roster and `job_list` filter
+    // them the same way). Keep them tracked in the store so the attached →
+    // detached transition is observed, but keep them out of the UI roster and
+    // transcript cards until then.
+    const jobs = store.snapshot().filter(job => job.attached !== true)
     state.backgroundJobs = jobs
     for (const job of jobs) {
       if (!jobRowsByJobId.has(job.id)) {
@@ -74,7 +80,7 @@ export function createJobProjection(
   const materializeRow = (state: Pick<ChannelState, 'rows'>, job: BackgroundJobState): void => {
     let row = jobRowsByJobId.get(job.id)
     if (!row) {
-      row = { id: deps.rowIds.value++, kind: 'job', text: job.label, job: undefined }
+      row = { id: deps.rowIds.value++, kind: 'job', text: jobDisplayTitle(job), job: undefined }
       jobRowsByJobId.set(job.id, row)
       state.rows.push(row)
     }
@@ -82,6 +88,8 @@ export function createJobProjection(
       id: job.id,
       kind: job.kind,
       label: job.label,
+      ...(job.description === undefined ? {} : { description: job.description }),
+      ...(job.command === undefined ? {} : { command: job.command }),
       status: job.status,
       ...(job.detail === undefined ? {} : { detail: job.detail }),
       ...(job.progress === undefined ? {} : { progress: job.progress }),
@@ -89,7 +97,7 @@ export function createJobProjection(
       ...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }),
       outputLines: job.outputLines,
     }
-    row.text = job.label
+    row.text = jobDisplayTitle(job)
     markChannelReadDirty(row)
     markChannelReadDirty(state.rows)
   }
@@ -121,7 +129,7 @@ export function createJobProjection(
       deps.notify(
         t(job.status === 'completed' ? 'jobs-toast-completed' : job.status === 'failed' ? 'jobs-toast-failed' : 'jobs-toast-killed', {
           id: job.id,
-          label: job.label,
+          label: jobDisplayTitle(job),
           duration: formatJobDuration(job),
           detail: job.detail ?? '',
         }),
@@ -149,7 +157,7 @@ export function createJobProjection(
         return false
       }
       if (job !== undefined && (job.status === 'running' || job.status === 'stopping')) {
-        deps.steer(t('jobs-steer-killed', { id, label: job.label }))
+        deps.steer(t('jobs-steer-killed', { id, label: jobDisplayTitle(job) }))
       }
       return true
     },

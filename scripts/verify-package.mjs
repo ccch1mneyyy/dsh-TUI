@@ -58,12 +58,9 @@ if (missing.length > 0) {
   throw new Error(`package exports missing from tarball: ${missing.join(', ')}`)
 }
 for (const presetFile of [
-  'presets/liangshen/agent.cordis.yml',
-  'presets/liangshen/preset.yml',
-  'presets/liangshen/.dsh-tui-managed.json',
-  'presets/liangshen/tool-bootstrap.mjs',
+  'presets/winbash.mjs',
 ]) {
-  if (!packed.has(presetFile)) throw new Error(`packaged preset file missing from tarball: ${presetFile}`)
+  if (!packed.has(presetFile)) throw new Error(`packaged preset asset missing from tarball: ${presetFile}`)
 }
 // 随包用户手册必须真的进 tarball：它是 npm 用户机器上唯一的一份手册，
 // 少了 guide/ 就等于"AI 无从查起"。（`skills/` 仍按 #613 的结论不打包。）
@@ -102,6 +99,23 @@ if ([...packed].some(path => path.startsWith('lib/types/backends/codex/protocol/
 if ([...packed].some(path => path.startsWith('skills/') || path.startsWith('.agents/skills/'))) {
   throw new Error('npm package unexpectedly contains developer skills')
 }
+// Only the 6 legacy re-export shim paths under lib/types/**/*.js should ship;
+// all runtime code ships bundled under lib/bundle/.
+const ALLOWED_LIB_TYPES_JS = new Set([
+  'lib/types/index.js',
+  'lib/types/update.js',
+  'lib/types/dsh-adapter/host-entry.js',
+  'lib/types/dsh-adapter/invariant.js',
+  'lib/types/dsh-adapter/migrate/entry.js',
+  'lib/types/dsh-adapter/migrate/cli.js',
+])
+const strayTypesJs = [...packed].filter(path => path.startsWith('lib/types/') && path.endsWith('.js') && !ALLOWED_LIB_TYPES_JS.has(path))
+if (strayTypesJs.length > 0) {
+  throw new Error(`npm package contains unbundled lib/types/*.js files (${strayTypesJs.length}, e.g. ${strayTypesJs.slice(0, 5).join(', ')})`)
+}
+if (![...packed].some(path => path.startsWith('lib/bundle/'))) {
+  throw new Error('npm package is missing lib/bundle/ runtime outputs')
+}
 if (packed.has('lib/invariant.js')) {
   throw new Error('npm package contains the obsolete hand-built invariant entry')
 }
@@ -131,7 +145,7 @@ const settingsCheck = spawnSync(process.execPath, [fileURLToPath(new URL('./gen-
 if (settingsCheck.status !== 0) throw new Error(settingsCheck.stderr.trim() || 'lib/settings.json check failed')
 
 await import(new URL(`../${manifest.main}`, import.meta.url))
-const invariant = await import(new URL('../lib/types/dsh-adapter/invariant.js', import.meta.url))
+const invariant = await import(new URL('../lib/bundle/dsh-adapter/invariant.js', import.meta.url))
 if (invariant.name !== 'dsh-tui-invariant' || typeof invariant.apply !== 'function') {
   throw new Error('compiled invariant entry does not expose the expected contract')
 }

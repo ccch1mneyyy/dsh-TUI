@@ -88,6 +88,7 @@ export function fakeClaudeSdk(init: (index: number, options: FakeQueryOptions) =
       applyFlagSettings: control('applyFlagSettings'),
       supportedModels: control('supportedModels'),
       supportedCommands: control('supportedCommands'),
+      supportedAgents: control('supportedAgents'),
       mcpServerStatus: control('mcpServerStatus'),
       reconnectMcpServer: control('reconnectMcpServer'),
       toggleMcpServer: control('toggleMcpServer'),

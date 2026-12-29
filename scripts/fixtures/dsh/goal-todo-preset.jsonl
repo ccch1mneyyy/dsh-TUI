@@ -1,4 +1,4 @@
-{"type":"agent-preset/selected","seq":0,"time":1767580200000,"data":{"agentPreset":"liangshen"}}
+{"type":"agent-preset/selected","seq":0,"time":1767580200000,"data":{"agentPreset":"minimal"}}
 {"type":"agent-preset/selected","seq":1,"time":1767580200020,"data":{"agentPreset":"code"}}
 {"type":"goal/change","seq":2,"time":1767580200040,"data":{"kind":"goal/change","version":1,"operation":"create","goal":{"id":"goal-1","objective":"Draft the fixture plan","maxGoalRounds":4,"revision":1,"phase":"active"},"roundsStarted":0,"createdAt":1767580200000,"updatedAt":1767580200000},"ignorable":true}
 {"type":"turn/start","seq":3,"time":1767580200060,"data":{"turn":1}}

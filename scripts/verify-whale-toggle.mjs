@@ -103,7 +103,7 @@ const WHALE_OUTLINE = '\x1b[38;2;20;38;96m'
 async function renderHeader({ columns, whale, ready, expect }) {
   const stdout = new FakeOutput(columns)
   const stderr = new FakeOutput(columns)
-  const props = { model: 'whale-model-probe', cwd: '/whale/cwd' }
+  const props = { model: 'whale-model-probe', cwd: '/whale/cwd', egg: null }
   if (whale !== undefined) props.whale = whale
   const instance = await render(
     React.createElement(

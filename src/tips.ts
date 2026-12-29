@@ -223,8 +223,8 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'keys-image-preview',
     group: 'keys',
-    zh: '大图预览：←/→ 换张，缩放走底部按钮（适应/100%/200%/400%/800%），拖动或滚轮平移',
-    en: 'Image preview: ←/→ switch, zoom via bottom buttons (fit/100/200/400/800%), drag or wheel to pan',
+    zh: '大图预览：←/→ 换张，按 o 用系统看图器打开，缩放走底部按钮（适应/100%/200%/400%/800%），拖动或滚轮平移',
+    en: 'Image preview: ←/→ switch, o opens in system viewer, zoom via bottom buttons (fit/100/200/400/800%), drag or wheel to pan',
   },
 
   // ── 命令 ──────────────────────────────────────────────────
@@ -357,14 +357,8 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'cmd-preset',
     group: 'commands',
-    zh: '/preset 切换内核 Agent 预设（standard/ptc 等）',
-    en: '/preset switches the kernel agent preset: standard/ptc/minimal/cordis/liangshen',
-  },
-  {
-    id: 'cmd-preset-liangshen',
-    group: 'commands',
-    zh: '/preset liangshen 梁神模式：首轮最小工具，之后全开',
-    en: '/preset liangshen starts minimal, then opens up',
+    zh: '/preset 切换内核 Agent 预设（standard/chat/ptc 等）',
+    en: '/preset switches the kernel agent preset: standard/chat/ptc/minimal/cordis',
   },
   {
     id: 'cmd-settings',
@@ -867,8 +861,8 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'pit-minimal',
     group: 'pitfalls',
-    zh: '内核「极简模式」预设不压缩、不剪枝：长会话可能撞上限，/compact 与问卷也不可用（与「极简界面」无关）',
-    en: 'Minimal preset: no compaction or pruning — long sessions can hit the limit (not the Minimal UI)',
+    zh: '内核「极简模式」预设不提供问卷。DSH 0.4 支持 /compact 压缩上下文。「极简界面」只改显示',
+    en: 'DSH 0.4 Minimal supports /compact but omits questionnaires. Minimal UI only changes the display',
   },
   {
     id: 'pit-mouse-mode',

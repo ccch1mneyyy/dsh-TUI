@@ -28,6 +28,11 @@ const MAX_PENDING_TASK_DESCRIPTIONS = 32
  *  whole value is the four cumulative buckets). */
 export const TOKEN_USAGE_PROJECTION_KEY = 'tokenUsage'
 
+/** Name of the error the child-history readers raise when the channel
+ *  binding changes mid-read. The view-triggered backfill treats it as a
+ *  retryable cancellation, not a permanent miss. */
+export const STALE_CHILD_READ_ERROR = 'dsh-tui:stale-child-read'
+
 /** A cumulative token count on the wire: non-negative safe integer, else this
  *  bucket is unknown. A malformed bucket is never read as 0 here; how an
  *  incomplete value is treated belongs to the mapping below. */
@@ -201,8 +206,10 @@ interface ProjectionDependencies {
    *  Returns the unsubscribe the projection's `dispose` calls. */
   watchTokenUsage?(listener: (session: unknown, totals: SubagentTokenTotals) => void): () => void
   /** Historical cumulative totals of a child with no live Session:
-   *  `sessionPersistence.stat` -> `sessionProjectionCache.cachedSnapshot(
-   *  header, ['tokenUsage'])`. Zero log reads; `undefined` = nothing to show. */
+   *  `sessionPersistence.stat` -> the host projection cache read
+   *  (`sessionProjections.getProjectionsFromCache(header, ['tokenUsage'])`,
+   *  legacy `sessionProjectionCache.cachedSnapshot`). Zero log reads;
+   *  `undefined` = nothing to show. */
   historicalTotals?(agentId: string): Promise<SubagentTokenTotals | undefined>
   /** The last settled request of a child with no live Session, read from the
    *  child log's bounded tail through the same fold the live path uses. */
@@ -436,6 +443,10 @@ function createSessionSubagentProjection(
   /** One historical backfill per agent and scope. A miss is final, so a row
    *  showing `—` never re-reads the cache/tail on every mount. */
   const tokenBackfill = new Map<string, 'loading' | 'ready' | 'unavailable'>()
+  /** Rows whose current run started in this process. Their last-request slot
+   *  belongs to that run; the persisted tail may only hold a previous run's
+   *  sample until the new run settles its first request. */
+  const startedRuns = new Set<string>()
 
   const syncRows = (snapshot: readonly SubagentState[] = store.snapshot()): void => {
     const state = getState()
@@ -540,8 +551,15 @@ function createSessionSubagentProjection(
       tokenBackfill.set(key, 'ready')
       syncNow()
       getState().emit()
-    }, () => {
-      if (live) tokenBackfill.set(key, 'unavailable')
+    }, error => {
+      if (!live) return
+      if (error instanceof Error && error.name === STALE_CHILD_READ_ERROR) {
+        // The binding changed mid-read: the answer is not a property of the
+        // restored row, so let a later view retry once the binding returns.
+        tokenBackfill.delete(key)
+        return
+      }
+      tokenBackfill.set(key, 'unavailable')
     })
   }
   /** View-triggered historical cumulative backfill. */
@@ -566,6 +584,10 @@ function createSessionSubagentProjection(
     if (read === undefined) return
     const state = store.get(agentId)
     if (state === undefined || state.tokens !== undefined) return
+    // A run started in this process owns the last slot from its start: a
+    // historical tail read can only see the prior run's sample until this run
+    // settles its own request, so the row stays `—` meanwhile.
+    if (startedRuns.has(agentId)) return
     const run = state.runId
     backfillTokens(agentId, 'last', read, sample => {
       const current = store.get(agentId)
@@ -798,6 +820,7 @@ function createSessionSubagentProjection(
   }
   const onStart = (info: { id: string; runId?: string; provider: string; local?: boolean }): void => {
     if (!info?.id) return
+    startedRuns.add(info.id)
     // The fact that the host spawned a child is authoritative even when its
     // optional discovery seam is absent, unloading, or throws.
     // The queue is keyed by nothing, so only a NEW run may consume a term from
@@ -941,6 +964,7 @@ function createSessionSubagentProjection(
   const reset = (): void => {
     live = false
     tokenBackfill.clear()
+    startedRuns.clear()
     dropRows(); cardedIds.clear(); workflowMembers.clear(); pendingTaskDescriptions.length = 0; evictedDescriptionCount = 0; agentMessages.length = 0; store.reset(); getState().subagents = []; getState().subagentCost = []
   }
   return { store, control, pendingTaskDescriptions, agentMessages, onSessionEvent, onStreamFrame, onParentEvent, bootstrapFromLog, onStart, onEnd, syncNow, flush, dropRows, reset, submitPrompt, applyTokenTotals, syncTokenBaseline }

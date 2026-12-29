@@ -15,10 +15,16 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse } from 'yaml'
-import { applyEntryPatches } from '@deepseek-ai/cordis-plugin-include'
+import { applyEntryPatches as applyEntryPatchResult } from '@deepseek-ai/cordis-plugin-include'
 import { evaluate } from '@deepseek-ai/cordis-plugin-loader'
 import { profileEntryRows } from './profile-entry-rows.mjs'
 import { expectedUpstreamSourceVersion, prepareUpstreamSourceResolver } from './upstream-source-baseline.mjs'
+
+// include 1.2 (DSH 0.2.3+) returns `{ data, index }`; 1.1 returned the entries.
+const applyEntryPatches = (data, patches, warn) => {
+  const result = applyEntryPatchResult(data, patches, warn)
+  return Array.isArray(result) ? result : result.data
+}
 
 const yamlOptions = { logLevel: 'silent' }
 const loadPatch = path => parse(readFileSync(path, 'utf8'), yamlOptions)

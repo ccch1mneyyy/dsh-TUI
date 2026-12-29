@@ -31,6 +31,25 @@ const BACKSTOP_MS = PROCESS_SHUTDOWN_TIMEOUT_MS + 2000
 const RERAISE_GRACE_MS = 500
 
 const installed = new Map<TerminationSignal, () => void>()
+const suppressed = new Map<TerminationSignal, number>()
+
+/**
+ * Temporarily suppress an installed entry signal handler (for example,
+ * `'SIGINT'` while an interactive terminal handoff owns the foreground TTY).
+ * Reference-counted across overlapping callers; each returned releaser is
+ * idempotent.
+ */
+export function suppressEntrySignal(signal: TerminationSignal): () => void {
+  suppressed.set(signal, (suppressed.get(signal) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const next = (suppressed.get(signal) ?? 0) - 1
+    if (next <= 0) suppressed.delete(signal)
+    else suppressed.set(signal, next)
+  }
+}
 
 /**
  * End the process by `signal`. Only the entry's own listeners come off, so the
@@ -66,6 +85,7 @@ export interface EntrySignalOptions {
 export function installEntrySignals(options: EntrySignalOptions): void {
   let first: TerminationSignal | undefined
   const onSignal = (signal: TerminationSignal): void => {
+    if ((suppressed.get(signal) ?? 0) > 0) return
     if (first !== undefined) {
       options.log?.('signal: second signal, forcing the exit', { first, signal })
       dieBySignal(signal)

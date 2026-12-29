@@ -10,6 +10,7 @@ import { HintLine } from '../components/design-system/HintLine.js'
 import { SearchBox } from '../components/SearchBox.js'
 import { PageInsetContext } from '../components/PageMargin.js'
 import { HomeWorkspaceRow } from '../components/workspaces/HomeWorkspaceRow.js'
+import { WorkspaceDirsEditor } from '../components/workspaces/WorkspaceDirsEditor.js'
 import { SessionListRow } from '../components/sessions/SessionListRow.js'
 import { SpinnerGlyph } from '../components/Spinner/SpinnerGlyph.js'
 import { ApprovalPanel } from '../components/approvals/ApprovalPanel.js'
@@ -101,10 +102,18 @@ export function SessionSupervisor({
   const { columns, rows } = useTerminalSize()
   const inset = React.useContext(PageInsetContext)
   const isTerminalFocused = useTerminalFocus()
+  /**
+   * The source tab: this screen's own sessions ({@link DSH_TAB}) or another
+   * coding agent's, by agent id. Every open starts on DSH — the screen is
+   * where you manage your sessions first, and a foreign tab is a place you
+   * visit.
+   */
+  const [tab, setTab] = useState<string>(DSH_TAB)
 
   const {
     dshBackend,
     archiveSessions,
+    directoryEditingSupported,
     sessionRename,
     setSessionRename,
     confirmDelete,
@@ -119,6 +128,10 @@ export function SessionSupervisor({
     setNotice,
     query,
     setQuery,
+    contentSearchPhase,
+    contentSearchError,
+    contentSearchHasMore,
+    cancelContentSearch,
     holderOf,
     listedSessions,
     railEntries,
@@ -134,6 +147,9 @@ export function SessionSupervisor({
     setRename,
     confirmRemove,
     setConfirmRemove,
+    dirsEditor,
+    closeDirsEditor,
+    saveWorkspaceDirectories,
     railRef,
     menuRef,
     queryRef,
@@ -164,23 +180,19 @@ export function SessionSupervisor({
     moveRail,
     moveSession,
     focusedSession,
-  } = useSessionSupervisor({ channel, home, onOpenSession, onNewSession, onStopSession, liveStateOf, columns, rows })
+  } = useSessionSupervisor({
+    channel, home, onOpenSession, onNewSession, onStopSession, liveStateOf, columns, rows,
+    contentSearchEnabled: tab === DSH_TAB,
+  })
   const menuEntry = menu === undefined ? undefined : railEntries.find(entry => samePath(entry.path, menu.path))
-  const menuActions = menuEntry === undefined ? [] : menuActionsFor(menuEntry)
+  const menuActions = menuEntry === undefined ? [] : menuActionsFor(menuEntry, directoryEditingSupported)
 
-  /**
-   * The source tab: this screen's own sessions ({@link DSH_TAB}) or another
-   * coding agent's, by agent id. Every open starts on DSH — the screen is
-   * where you manage your sessions first, and a foreign tab is a place you
-   * visit.
-   */
-  const [tab, setTab] = useState<string>(DSH_TAB)
   /** The `+N` dropdown of folded tabs, anchored where it was clicked. */
   const [tabMenu, setTabMenu] = useState<{ col: number; row: number; item: number } | undefined>(undefined)
   // Like ModelPicker, the native caret follows the region last touched.
   // The live filter keeps the rail/list's existing navigation and Enter target.
   const [filterFocused, setFilterFocused] = useState(false)
-  const cursorActive = approval === null && menu === undefined && tabMenu === undefined
+  const cursorActive = approval === null && menu === undefined && tabMenu === undefined && dirsEditor === undefined
     && rename === undefined && confirmRemove === undefined && sessionRename === undefined && confirmDelete === undefined
   const searchCursor = filterFocused || (!railVisible && activePane === 'rail')
   const nativeCursor = useNativeCursor()
@@ -246,6 +258,8 @@ export function SessionSupervisor({
   }, [tabs, tab, switchTab])
 
   useInput((input, key) => {
+    // The folder editor owns its own modal keyboard while it is open.
+    if (dirsEditor !== undefined) return
     // Modal layers own the keyboard, in the same order they render.
     // The draft is read through a ref: keystrokes that arrive in one batch
     // (typing, then Enter) must commit everything typed, not the last render.
@@ -319,7 +333,7 @@ export function SessionSupervisor({
       const current = menuRef.current
       const entry = railEntries.find(candidate => samePath(candidate.path, current.path))
       if (entry === undefined) { closeMenu(); return }
-      const actionCount = menuActionsFor(entry).length
+      const actionCount = menuActionsFor(entry, directoryEditingSupported).length
       if (key.upArrow) {
         const next = { ...current, item: (current.item + actionCount - 1) % actionCount }
         menuRef.current = next
@@ -359,6 +373,7 @@ export function SessionSupervisor({
       }
       if (queryRef.current.length > 0) {
         setFilterFocused(true)
+        cancelContentSearch()
         setQuery('')
         return
       }
@@ -557,6 +572,23 @@ export function SessionSupervisor({
   /** Content-local anchor for a keyboard-opened menu (screen coords minus inset). */
   const keyboardMenuAnchor = { col: inset.x + 2, row: inset.y + 3 }
   const filtered = query.trim().length > 0
+  const searchStatus = contentSearchPhase === 'searching'
+    ? t('session-search-searching')
+    : contentSearchPhase === 'indexing'
+      ? t('session-search-indexing')
+      : contentSearchPhase === 'incomplete'
+        ? t('session-search-incomplete')
+        : contentSearchPhase === 'error'
+          ? (contentSearchError !== undefined && contentSearchError !== '' ? contentSearchError : t('session-search-failed-generic'))
+          : contentSearchHasMore === true
+            ? t('session-search-more')
+            : undefined
+  const searchRowWidth = Math.max(8, sessionWidth - 2)
+  const searchStatusWidth = searchStatus === undefined
+    ? 0
+    : Math.min(stringWidth(searchStatus), Math.max(0, searchRowWidth - 9))
+  const showSearchStatus = searchStatus !== undefined && searchStatusWidth >= 2
+  const searchBoxWidth = Math.max(8, searchRowWidth - (showSearchStatus ? searchStatusWidth + 1 : 0))
 
   // Keep the selected directory in one place for DSH and external sources.
   // Wrap instead of animating a marquee; unusually long paths remain in the tooltip.
@@ -608,8 +640,11 @@ export function SessionSupervisor({
               layout={tabLayout}
               active={tab}
               leadId={DSH_TAB}
-              onSelect={switchTab}
+              onSelect={(id): void => {
+                if (dirsEditor === undefined) switchTab(id)
+              }}
               onOverflow={(event): void => {
+                if (dirsEditor !== undefined) return
                 closeMenu()
                 const next = { col: event.col, row: event.row, item: 0 }
                 tabMenuRef.current = next
@@ -677,12 +712,15 @@ export function SessionSupervisor({
                   sessionCount={countOf(entry)}
                   historyOnly={entry.from === 'unregistered'}
                   present={entry.present}
+                  directories={entry.directories}
+                  unavailableDirectories={entry.unavailableDirectories}
                   selected={selected !== undefined && selected.id === entry.id}
                   focused={activePane === 'rail' && railFocus === absolute}
                   declareCursor={cursorActive && !searchCursor}
                   width={railWidth}
                   onSelect={(event): void => {
                     event.stopImmediatePropagation()
+                    if (dirsEditor !== undefined) return
                     setFilterFocused(false)
                     railRef.current = absolute
                     setRailFocus(absolute)
@@ -690,6 +728,7 @@ export function SessionSupervisor({
                   }}
                   onMenu={(event: ContextMenuEvent): void => {
                     event.stopImmediatePropagation()
+                    if (dirsEditor !== undefined) return
                     railRef.current = absolute
                     setRailFocus(absolute)
                     const next = { path: entry.path, col: event.col, row: event.row, item: 0 }
@@ -734,7 +773,7 @@ export function SessionSupervisor({
               </Text>
             </Box>
           </Box>
-          <Box height={1} flexShrink={0} paddingX={1} onClick={event => {
+          <Box height={1} flexShrink={0} paddingX={1} flexDirection="row" onClick={event => {
             event.stopImmediatePropagation()
             activateList()
             setFilterFocused(true)
@@ -751,8 +790,18 @@ export function SessionSupervisor({
               placeholder={truncateWidth(t('supervisor-filter-placeholder'), Math.max(8, sessionWidth - 6))}
               prefix="/"
               borderless
-              width={Math.max(8, sessionWidth - 2)}
+              width={searchBoxWidth}
             />
+            {showSearchStatus && (
+              <Box flexShrink={1} overflow="hidden" marginLeft={1}>
+                <Text
+                  color={contentSearchPhase === 'error' ? 'error' : contentSearchPhase === 'incomplete' ? 'warning' : 'subtle'}
+                  dimColor={contentSearchPhase === 'searching' || contentSearchPhase === 'indexing'}
+                >
+                  {truncateWidth(searchStatus!, searchStatusWidth)}
+                </Text>
+              </Box>
+            )}
           </Box>
           {/* Start a session in the workspace this pane is showing.
               It lives HERE — first thing under the filter, one session card
@@ -811,6 +860,7 @@ export function SessionSupervisor({
                   liveStatus={state?.live === true ? state.status : undefined}
                   current={state?.current === true}
                   occupiedPid={holder}
+                  match={session.match}
                   onClick={(event): void => {
                     event.stopImmediatePropagation()
                     setFocusSessionId(session.id)
@@ -917,6 +967,7 @@ export function SessionSupervisor({
               onMouseEnter={(): void => setMenu(current => (current === undefined ? current : { ...current, item: index }))}
               onClick={(event): void => {
                 event.stopImmediatePropagation()
+                if (dirsEditor !== undefined) return
                 const entry = railEntries.find(candidate => samePath(candidate.path, menu.path))
                 if (entry !== undefined) activateMenu(entry, index)
               }}
@@ -951,6 +1002,7 @@ export function SessionSupervisor({
               onMouseEnter={(): void => setTabMenu(current => (current === undefined ? current : { ...current, item: index }))}
               onClick={(event): void => {
                 event.stopImmediatePropagation()
+                if (dirsEditor !== undefined) return
                 switchTab(hidden.id)
               }}
             >
@@ -958,6 +1010,19 @@ export function SessionSupervisor({
             </Box>
           ))}
         </Box>
+      )}
+
+      {dirsEditor !== undefined && (
+        <WorkspaceDirsEditor
+          key={dirsEditor.entry.id}
+          title={dirsEditor.entry.title}
+          directories={dirsEditor.entry.directories ?? [dirsEditor.entry.path]}
+          unavailableDirectories={dirsEditor.entry.unavailableDirectories}
+          baseDirectory={dirsEditor.entry.directories?.[0] ?? dirsEditor.entry.path}
+          isActive={approval === null}
+          onSave={(directories) => saveWorkspaceDirectories(dirsEditor.entry, directories)}
+          onClose={closeDirsEditor}
+        />
       )}
 
       {/*

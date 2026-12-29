@@ -12,12 +12,11 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as JsonlSessionPersistenceModule from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { AGENT_LOOP_CONFIG, NativeTools, sessionLayer } from './lib/dsh-runtime.mjs'
 import { settled } from './lib/term-test.mjs'
 
 const JsonlSessionPersistence = 'default' in JsonlSessionPersistenceModule ? JsonlSessionPersistenceModule.default : JsonlSessionPersistenceModule
@@ -72,11 +71,11 @@ class ScriptedAdapter extends LlmAdapter {
 const ctx = new Context()
 let channel
 try {
-  for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeToolExecutor, AgentRegistry]) {
+  for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry]) {
     await ctx.plugin(plugin)
   }
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
   ctx.llm.registerAdapter(['scripted'], new ScriptedAdapter())
   ctx.tools.register(defineTool({
     name: 'echo', description: 'local regression fixture', parameters: {},

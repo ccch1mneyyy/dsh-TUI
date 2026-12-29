@@ -19,8 +19,11 @@ import { detectCodexAuth } from '../src/backends/codex/detect.js'
 import { fileCodexPrefs, memoryCodexPrefs, resolveCodexStartOptions } from '../src/backends/codex/prefs.js'
 import { closeAllCodexHubs, createCodexHub, type HubSettings } from '../src/backends/codex/rpc/hub.js'
 import type { RpcClock } from '../src/backends/codex/rpc/client.js'
+import { openCodexSession } from '../src/backends/codex/session/session.js'
+import { codexText } from '../src/backends/codex/text.js'
 import { channelTokenRef, fileChannelTokens, memoryChannelTokens } from '../src/backends/shared/channel-tokens.js'
-import { createFakeAppServer } from './lib/codex-fake-app-server.js'
+import { createFakeAppServer, FakeRpcError, NO_REPLY } from './lib/codex-fake-app-server.js'
+import { THREAD, threadAnswer } from './lib/codex-session-harness.js'
 
 let passed = 0
 const check = (label: string, ok: boolean): void => { assert.ok(ok, label); passed += 1; console.log('PASS ' + label) }
@@ -52,6 +55,72 @@ function fixture(clock?: RpcClock) {
   const debug: string[] = []
   const hub = createCodexHub(SETTINGS, { transportFactory: fake.transportFactory, ...(clock === undefined ? {} : { clock }), debug: line => debug.push(line) })
   return { fake, hub, debug }
+}
+
+// A confirmed missing login refuses ordinary input before a turn is sent.
+// Any other way to authenticate, or any failed observation, keeps the input.
+for (const kind of ['missing', 'headers', 'project-provider', 'account-unavailable', 'status-unavailable'] as const) {
+  const { fake, hub } = fixture()
+  let loggedIn = false
+  let turnCount = 0
+  const config = { model_provider: 'openai' }
+  // A project layer only the thread's own cwd shows may define the provider.
+  const cwd = kind === 'project-provider' ? SETTINGS.cwd + '/nested' : SETTINGS.cwd
+  const projectConfig = { ...config, model_providers: { openai: { name: 'OpenAI via env', env_key: 'PROVIDER_TOKEN' } } }
+  fake.on('config/read', params => ({ config: params.cwd === SETTINGS.cwd ? config : projectConfig }))
+  fake.on('account/read', () => ({ account: loggedIn ? { type: 'apiKey' } : null, requiresOpenaiAuth: true }))
+  fake.on('getAuthStatus', () => {
+    if (kind === 'status-unavailable') throw new FakeRpcError(-32601, 'method unavailable')
+    return { authMethod: kind === 'headers' ? 'headers' : loggedIn ? 'apikey' : null, authToken: null, requiresOpenaiAuth: true }
+  })
+  fake.on('account/login/start', params => { loggedIn = true; return { type: params.type } })
+  fake.on('thread/start', () => threadAnswer({ cwd, modelProvider: 'openai' }))
+  fake.on('thread/unsubscribe', () => ({ status: 'unsubscribed' }))
+  fake.on('turn/interrupt', () => ({}))
+  fake.on('turn/start', () => ({ turn: { id: 'auth-turn-' + ++turnCount, items: [], status: 'inProgress' } }))
+  const auth = createCodexAuth({ hub, cwd: SETTINGS.cwd, config })
+  await auth.start()
+  if (kind === 'account-unavailable') fake.on('account/read', () => { throw new FakeRpcError(-32603, 'account unavailable') })
+  const session = await openCodexSession({
+    hub, release: hub.retain(), target: { kind: 'create', cwd }, cwd,
+    prefs: memoryCodexPrefs(), config, auth,
+    executable: { path: '/fake/codex', source: 'env', version: '0.177.4' }, host: { debug: () => undefined },
+  })
+  const events: AgentEvent[] = []
+  session.subscribe(batch => events.push(...batch))
+  const starts = () => fake.requests.filter(request => request.method === 'turn/start')
+  try {
+    if (kind === 'headers') fake.on('config/read', () => NO_REPLY)
+    const first = session.submit({ text: 'hello', clientMessageId: 'auth-input' }, 'followup')
+    if (kind === 'headers') {
+      const second = session.submit({ text: 'next', clientMessageId: 'auth-second' }, 'followup')
+      const held = await fake.waitForRequest('config/read')
+      await tick()
+      check('auth input: inputs sent during one confirmation share it', fake.requests.filter(request => request.method === 'config/read').length === 1)
+      fake.reply(held.id, { config })
+      check('auth input: Headers auth keeps both inputs', (await first).accepted && (await second).accepted)
+      fake.notify('turn/started', { threadId: THREAD, turn: { id: 'auth-turn-1', items: [], status: 'inProgress' } })
+      fake.notify('turn/completed', { threadId: THREAD, turn: { id: 'auth-turn-1', items: [], status: 'completed', error: null } })
+      await tick()
+      check('auth input: a shared confirmation keeps input order', JSON.stringify(starts().map(request => request.params.clientUserMessageId)) === '["auth-input","auth-second"]')
+      continue
+    }
+    const result = await first
+    if (kind === 'missing') {
+      check('auth input: missing login is refused with a held-input reason', !result.accepted && result.dropped === true && result.reason === codexText('codex-auth-login-needed'))
+      check('auth input: a refused input sends no turn and emits no conversation events', starts().length === 0 && !events.some(event => event.type === 'user.message' || event.type === 'turn.start' || event.type === 'turn.end'))
+      const status = fake.requests.find(request => request.method === 'getAuthStatus')
+      check('auth input: confirmation asks for no token and no refresh', status?.params.includeToken === false && status.params.refreshToken === false)
+      await auth.apiKeyLogin(API_KEY)
+      const retried = await session.submit({ text: 'hello after login', clientMessageId: 'auth-retry' }, 'followup')
+      check('auth input: after /login the same session sends the next input', retried.accepted && starts().length === 1 && starts()[0]!.params.clientUserMessageId === 'auth-retry')
+    } else {
+      check('auth input: ' + kind + ' keeps the input', result.accepted && starts().length === 1 && starts()[0]!.params.clientUserMessageId === 'auth-input')
+    }
+  } finally {
+    await session.dispose()
+    await hub.close()
+  }
 }
 
 // Every blocked route is independent; no token source is needed to inspect it.

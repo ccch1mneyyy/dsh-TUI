@@ -1,0 +1,75 @@
+diff --git a/index.js b/index.js
+index 81ae857077d1af7cdec8f885ca9b8fe56b32866e..ed16b880ec20e7a84eb3f2bac7561ef5a1431b7b 100755
+--- a/index.js
++++ b/index.js
+@@ -138,19 +138,55 @@ const getTokens = string => {
+ 	return tokens;
+ };
+ 
+-// Split on spaces, ignoring spaces that appear inside a recognized sequence.
++// Text breaks at spaces and between wide (CJK) grapheme clusters. A run of wide
++// characters has no spaces to split on, so it would otherwise move to the next
++// row as one word. Punctuation that cannot start a row stays on the cluster
++// before it; an opening bracket stays on the cluster after it.
++const WIDE_CHARACTER_REGEX = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF01-\uFF60]/u;
++const NO_ROW_START_REGEX = /[.,;:!?)\]}、。，．；：！？）〕］｝〉》」』】〙〗〟’”｠»･]/u;
++const NO_ROW_END_REGEX = /[([{（〔［｛〈《「『【〘〖〝‘“｟«]/u;
+ const splitWords = string => {
+-	let currentWord = {value: '', plainText: ''};
++	let currentWord = {value: '', plainText: '', separator: ''};
+ 	const words = [currentWord];
++	const hasWideCharacters = WIDE_CHARACTER_REGEX.test(string);
++	let lastCluster = '';
++
++	const startWord = separator => {
++		currentWord = {value: '', plainText: '', separator};
++		words.push(currentWord);
++	};
+ 
+ 	forEachSegment(string, plainText => {
+ 		const parts = plainText.split(' ');
++		if (hasWideCharacters) {
++			for (const [index, part] of parts.entries()) {
++				if (index > 0) {
++					startWord(' ');
++				}
++
++				for (const {segment} of segmenter.segment(part)) {
++					const startsRow = !NO_ROW_START_REGEX.test(segment)
++						&& (WIDE_CHARACTER_REGEX.test(segment) || WIDE_CHARACTER_REGEX.test(lastCluster));
++					if (currentWord.plainText !== '' && startsRow && !NO_ROW_END_REGEX.test(lastCluster)) {
++						startWord('');
++					}
++
++					currentWord.value += segment;
++					currentWord.plainText += segment;
++					lastCluster = segment;
++				}
++			}
++
++			return;
++		}
++
+ 		currentWord.value += parts[0];
+ 		currentWord.plainText += parts[0];
+ 
+ 		for (let index = 1; index < parts.length; index++) {
+-			currentWord = {value: parts[index], plainText: parts[index]};
+-			words.push(currentWord);
++			startWord(' ');
++			currentWord.value = parts[index];
++			currentWord.plainText = parts[index];
+ 		}
+ 	}, escape => {
+ 		currentWord.value += escape;
+@@ -594,8 +630,8 @@ const exec = (string, columns, options = {}) => {
+ 			}
+ 
+ 			if (rowLength > 0 || options.trim === false) {
+-				rows[rows.length - 1] += ' ';
+-				rowLength++;
++				rows[rows.length - 1] += word.separator;
++				rowLength += word.separator.length;
+ 			}
+ 		}
+ 

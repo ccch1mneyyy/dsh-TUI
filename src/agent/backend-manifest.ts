@@ -122,6 +122,10 @@ export interface BackendEntry {
   readonly load?: () => Promise<Record<string, unknown>>
 }
 
+/** A directory may serve several instances of one protocol. Array entries use
+ *  `<directory>-<instance>` ids; each still passes the ordinary registry gate. */
+export type BackendManifestSource = BackendManifest | readonly BackendManifest[]
+
 /**
  * The syntax every backend id must match: readable, sortable, usable as a file
  * name. `:` is deliberately excluded — a plugin id could otherwise not become

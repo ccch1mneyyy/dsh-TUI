@@ -14,6 +14,7 @@ import React from 'react'
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { findPackageRoot } from '../../../utils/packageRoot.js'
 import { Box, Text, Image, useTerminalImages, useTerminalImageProtocol, useTerminalImageCellSize } from '../../../ui.js'
 import { WhaleArt, renderSpriteRows, renderCellRows } from '../../Whale.js'
 import type { SplashImageBox } from '../../splashArtRows.js'
@@ -351,9 +352,13 @@ function parseWhaleGirlImageKit(raw: unknown, dir: string): WhaleGirlImageKit | 
 /** 惰性加载 + 缓存图像 timings；缺失/校验失败返回 undefined（退字母格）。 */
 export function loadWhaleGirlImageKit(): WhaleGirlImageKit | undefined {
   if (whaleGirlImageKitCache !== undefined) return whaleGirlImageKitCache ?? undefined
-  for (const candidate of WHALE_GIRL_IMG_DIR_CANDIDATES) {
+  const pkgRoot = findPackageRoot(import.meta.url)
+  const dirs = [
+    ...(pkgRoot === undefined ? [] : [join(pkgRoot, 'assets', 'whaleGirl', 'img')]),
+    ...WHALE_GIRL_IMG_DIR_CANDIDATES.map(candidate => fileURLToPath(new URL(candidate, import.meta.url))),
+  ]
+  for (const dir of dirs) {
     try {
-      const dir = fileURLToPath(new URL(candidate, import.meta.url))
       if (!existsSync(join(dir, 'timings.json'))) continue
       const kit = parseWhaleGirlImageKit(JSON.parse(readFileSync(join(dir, 'timings.json'), 'utf8')), dir)
       if (kit !== undefined) {

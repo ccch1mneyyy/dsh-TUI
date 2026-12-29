@@ -45,6 +45,14 @@ export type Key = {
    * synthetic dispatches) keep compiling; the live pipeline always sets it.
    */
   isPasted?: boolean
+  /**
+   * Auto-repeat metadata from terminals that report press/repeat/release
+   * events: true for a held-key repeat, false for an explicit press, and
+   * undefined when the terminal cannot distinguish them (legacy VT input or
+   * text-producing keys without report-all-keys). Optional for hand-built
+   * key literals.
+   */
+  isRepeat?: boolean
 }
 
 function parseKey(keypress: ParsedKey): [Key, string] {
@@ -79,6 +87,7 @@ function parseKey(keypress: ParsedKey): [Key, string] {
     // bindings like cmd+c can be expressed separately from opt+c.
     super: keypress.super,
     isPasted: keypress.isPasted === true,
+    ...(keypress.isRepeat === undefined ? {} : { isRepeat: keypress.isRepeat }),
     mouseCol: keypress.mouseCol,
     mouseRow: keypress.mouseRow,
   }

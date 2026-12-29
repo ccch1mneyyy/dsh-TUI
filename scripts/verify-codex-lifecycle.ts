@@ -17,7 +17,9 @@ import { createFakeAppServer, FakeRpcError, NO_REPLY, type FakeAppServer } from 
 
 const root = process.env.CODEX_TEST_SOURCE_ROOT ?? fileURLToPath(new URL('../', import.meta.url))
 const fromSource = (path: string) => import(pathToFileURL(resolve(root, 'src', path)).href)
-const { createCodexHub } = await fromSource('backends/codex/rpc/hub.js') as typeof import('../src/backends/codex/rpc/hub.js')
+const { createCodexHub, closeAllCodexHubs } = await fromSource('backends/codex/rpc/hub.js') as typeof import('../src/backends/codex/rpc/hub.js')
+const { openCodexBackendSession } = await fromSource('backends/codex/backend.js') as typeof import('../src/backends/codex/backend.js')
+const { memoryCodexChannels } = await fromSource('backends/codex/channels.js') as typeof import('../src/backends/codex/channels.js')
 const { openCodexSession } = await fromSource('backends/codex/session/session.js') as typeof import('../src/backends/codex/session/session.js')
 const { memoryCodexPrefs, fileCodexPrefs } = await fromSource('backends/codex/prefs.js') as typeof import('../src/backends/codex/prefs.js')
 const { dataUrlImageFacade, CODEX_IMAGE_LIMITS } = await fromSource('backends/codex/session/images.js') as typeof import('../src/backends/codex/session/images.js')
@@ -29,6 +31,8 @@ type Rec = Record<string, unknown>
 const asRec = (value: unknown): Rec | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Rec : undefined
 const THREAD = 'lifecycle-root'
 const CWD = '/TMP/codex-lifecycle'
+const HOST_MCP = { name: 'dsh', command: 'node', args: ['host-mcp.mjs'], env: { DSH_URL: 'http://127.0.0.1:1' } }
+const HOST_MCP_CONFIG = { 'mcp_servers.dsh.command': HOST_MCP.command, 'mcp_servers.dsh.args': HOST_MCP.args, 'mcp_servers.dsh.env': HOST_MCP.env }
 let passed = 0
 const failures: string[] = []
 function check(label: string, value: unknown, expected: unknown = true): void {
@@ -68,6 +72,7 @@ async function fixture(options: {
   readonly store?: ReturnType<typeof memoryCodexPrefs>
   readonly serverVersion?: string | null
   readonly configure?: (fake: FakeAppServer) => void
+  readonly mcpServers?: readonly (typeof HOST_MCP)[]
 } = {}) {
   const fake = createFakeAppServer({ initialize: {
     userAgent: options.serverVersion === null ? 'unknown' : `dsh-tui/${options.serverVersion ?? '0.160.1'} (fake; x86_64)`,
@@ -100,7 +105,7 @@ async function fixture(options: {
   const release = hub.retain()
   let session: AgentSession
   try {
-    session = await openCodexSession({ hub, release: () => { releases += 1; release() }, target: options.resume === undefined ? { kind: 'create', cwd: CWD } : { kind: 'resume', sessionId: THREAD }, cwd: CWD, prefs, config: {}, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang }, clock })
+    session = await openCodexSession({ hub, release: () => { releases += 1; release() }, target: options.resume === undefined ? { kind: 'create', cwd: CWD } : { kind: 'resume', sessionId: THREAD }, cwd: CWD, prefs, config: {}, executable: { path: '/fake/codex', source: 'env', version: '0.160.1' }, host: { debug: line => debug.push(line), locale: getLang, mcpServers: options.mcpServers }, clock })
   } catch (error) { await hub.close(); throw error }
   const events: AgentEvent[] = []
   const off = session.subscribe(batch => events.push(...batch))
@@ -246,7 +251,7 @@ await scenario('Images traverse real submit/live/replay session path', async () 
 })
 
 await scenario('Plan clear-context rebinds every subsequent lifecycle action', async () => {
-  const f = await fixture({ resume: resume([turn('old')]) })
+  const f = await fixture({ resume: resume([turn('old')]), mcpServers: [HOST_MCP] })
   try {
     await f.session.history()
     await f.session.capabilities.modes!.set('plan')
@@ -264,6 +269,7 @@ await scenario('Plan clear-context rebinds every subsequent lifecycle action', a
     await f.fake.waitForRequest(CLIENT.turnStart, { after })
     await tick()
     const resetId = f.session.ref.sessionId
+    check('Plan reset starts the new thread with the host MCP server', f.sent(CLIENT.threadStart).at(-1)?.config, { model_reasoning_effort: 'low', ...HOST_MCP_CONFIG })
     check('Plan reset publishes a new native ref and session reset identity', resetId !== THREAD && f.events.some(event => event.type === 'session.reset') && f.events.some(event => event.type === 'session.ready' && event.sessionId === resetId))
     check('carried Plan implementation is sent on the newly bound thread', f.sent(CLIENT.turnStart).at(-1)?.threadId === resetId && JSON.stringify(f.sent(CLIENT.turnStart).at(-1)?.input).includes('Preserve identity'))
     check('Plan reset removes old transcript/cache and old anchor fact', f.session.capabilities.transcript!.record()!.every(event => event.type !== 'user.message' || event.anchor !== 'user-old') && !f.session.capabilities.transcript!.hasOlder())
@@ -319,6 +325,33 @@ await scenario('Post-open initialization failure releases subscription and hub r
     await tick()
     check('failed open has no hidden retain preventing idle child shutdown', hub.state, 'closed')
   } finally { await hub.close() }
+})
+
+await scenario('Host MCP servers reach native start and resume', async () => {
+  const fake = createFakeAppServer()
+  // A user `dsh` and another server: only per-key overrides are sent, never the whole table.
+  fake.on(CLIENT.configRead, () => ({ config: { mcp_servers: { existing: { command: 'user-server' }, dsh: { command: 'prior-dsh' } } } }))
+  fake.on(CLIENT.threadStart, () => answer())
+  fake.on(CLIENT.threadResume, () => resume([]))
+  const host = { cwd: CWD, locale: getLang, debug: () => undefined, warn: () => undefined, mcpServers: [HOST_MCP] }
+  let session: AgentSession | undefined
+  try {
+    for (const target of [{ kind: 'create', cwd: CWD }, { kind: 'resume', cwd: CWD, sessionId: THREAD }] as const) {
+      session = await openCodexBackendSession(target, host, {
+        executable: { path: '/fake/host-mcp', source: 'env', version: '0.177.4' }, env: {},
+        channels: memoryCodexChannels(), prefs: memoryCodexPrefs({ effort: 'high' }),
+        hubDeps: { transportFactory: fake.transportFactory },
+      })
+      await session.dispose()
+      session = undefined
+    }
+    const expected = { model_reasoning_effort: 'high', ...HOST_MCP_CONFIG }
+    check('backend.open: host MCP is sent as per-key overrides on start and resume',
+      fake.requests.filter(row => row.method === CLIENT.threadStart || row.method === CLIENT.threadResume).map(row => row.params.config), [expected, expected])
+  } finally {
+    await session?.dispose()
+    await closeAllCodexHubs()
+  }
 })
 
 if (failures.length > 0) {

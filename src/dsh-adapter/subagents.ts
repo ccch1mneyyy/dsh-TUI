@@ -49,6 +49,16 @@ function lastStreamUsage(stream: unknown): UsageSample | undefined {
   return undefined
 }
 
+/** The (turn, step) tag of a live stream usage sample, when the transport
+ *  carried one. Absent fields are still marked as a stream sample. */
+function usageAt(turn: unknown, step: unknown): { turn?: number; step?: number } | undefined {
+  if (typeof turn !== 'number' && typeof step !== 'number') return undefined
+  return {
+    ...(typeof turn === 'number' ? { turn } : {}),
+    ...(typeof step === 'number' ? { step } : {}),
+  }
+}
+
 /** Same totals (feed and snapshot deliver the same key repeatedly). */
 function sameTokenTotals(left: SubagentTokenTotals, right: SubagentTokenTotals): boolean {
   return left.input === right.input
@@ -90,6 +100,9 @@ export class SubagentActivityStore {
   private lastUsageAt = new Map<string, { turn?: number; step?: number }>()
   /** 最近一次请求样本已消费的最大 durable seq：重投的事件不重复消费。 */
   private lastUsageSeq = new Map<string, number>()
+  /** 实时流帧 usage 样本所属的 (turn, step)。流式样本不经过 durable 结算，
+   *  `llm/retry-started` 也必须能关闭被放弃尝试写入的展示样本。 */
+  private streamUsageAt = new Map<string, { turn?: number; step?: number }>()
   /** 描述的来源。spawn 首帧的描述来自一条**无身份**的 FIFO 队列（并发派发
    *  时可能是别的 child 的），只有 childId-keyed 的权威 label
    *  （`subagent/catalog`、子会话 `subagent/descriptor`）能定案：`bound`
@@ -180,6 +193,7 @@ export class SubagentActivityStore {
       existing.tokens = undefined
       // 累计属于子会话（跨 run），不随 runId 清空；last 槽位重新开始。
       this.lastUsageAt.delete(agentId)
+      this.streamUsageAt.delete(agentId)
       existing.description = settled ?? existing.description
       if (settled !== undefined) this.descriptionSource.set(agentId, source)
       existing.local = info.local ?? existing.local
@@ -352,7 +366,12 @@ export class SubagentActivityStore {
     if (frame.revision <= stream.revision) return
     stream.revision = frame.revision
     if (frame.type === 'end') {
-      if (stream.attempt?.id === frame.attemptId) this.restoreAttempt(agentId, stream)
+      if (stream.attempt?.id === frame.attemptId) {
+        const attempt = stream.attempt
+        this.restoreAttempt(agentId, stream)
+        const outcome = (frame as { outcome?: { kind?: unknown } }).outcome
+        if (outcome?.kind === 'abandoned') this.clearStreamUsage(agentId, attempt)
+      }
       return
     }
     if (frame.type === 'start' || stream.attempt === undefined) {
@@ -369,7 +388,9 @@ export class SubagentActivityStore {
     const chunk = frame.chunk
     if (chunk.type === 'text-delta' && chunk.text) this.appendOutput(agentId, chunk.text, 'text')
     else if (chunk.type === 'reasoning-delta' && chunk.text) this.appendOutput(agentId, chunk.text, 'thinking')
-    else if (chunk.type === 'usage' && chunk.usage) this.setTokens(agentId, chunk.usage)
+    else if (chunk.type === 'usage' && chunk.usage) {
+      this.setTokens(agentId, chunk.usage, usageAt(stream.attempt?.turn, stream.attempt?.step))
+    }
   }
 
   private restoreAttempt(agentId: string, stream: AssistantOutputStream): void {
@@ -415,7 +436,9 @@ export class SubagentActivityStore {
         const chunk = data.chunk ?? {}
         if (chunk.type === 'text-delta' && chunk.text) this.appendOutput(agentId, chunk.text, 'text')
         else if (chunk.type === 'reasoning-delta' && chunk.text) this.appendOutput(agentId, chunk.text, 'thinking')
-        else if (chunk.type === 'usage' && chunk.usage) this.setTokens(agentId, chunk.usage)
+        else if (chunk.type === 'usage' && chunk.usage) {
+          this.setTokens(agentId, chunk.usage, usageAt(data.turn, data.step))
+        }
         break
       }
       case 'assistant/message': {
@@ -506,9 +529,10 @@ export class SubagentActivityStore {
     this.notify()
   }
 
-  setTokens(agentId: string, usage: UsageSample): void {
+  setTokens(agentId: string, usage: UsageSample, at?: { turn?: number; step?: number }): void {
     const state = this.states.get(agentId)
     if (!state || !this.applyTokens(state, usage)) return
+    this.streamUsageAt.set(agentId, at === undefined ? {} : { ...at })
     this.notify()
   }
 
@@ -553,6 +577,7 @@ export class SubagentActivityStore {
       ...(typeof turn === 'number' ? { turn } : {}),
       ...(typeof step === 'number' ? { step } : {}),
     })
+    this.streamUsageAt.delete(agentId)
     this.notify()
   }
 
@@ -567,7 +592,29 @@ export class SubagentActivityStore {
       this.lastUsageSeq.set(agentId, seq)
     }
     const at = this.lastUsageAt.get(agentId)
-    if (at === undefined || at.turn !== turn || at.step !== step) return
+    const settledMatch = at !== undefined && at.turn === turn && at.step === step
+    const stream = this.streamUsageAt.get(agentId)
+    const streamMatch = stream !== undefined && (
+      turn === undefined || stream.turn === undefined
+      || (stream.turn === turn && stream.step === step)
+    )
+    if (!settledMatch && !streamMatch) return
+    this.lastUsageAt.delete(agentId)
+    this.streamUsageAt.delete(agentId)
+    if (state.tokens === undefined) return
+    state.tokens = undefined
+    this.notify()
+  }
+
+  /** Close a live stream attempt's usage sample when the attempt is abandoned
+   *  without a durable settlement (the stream `end` frame's abandoned arm). */
+  private clearStreamUsage(agentId: string, attempt: { turn?: number; step?: number }): void {
+    const state = this.states.get(agentId)
+    const pending = this.streamUsageAt.get(agentId)
+    if (state === undefined || pending === undefined) return
+    if (pending.turn !== undefined && attempt.turn !== undefined && pending.turn !== attempt.turn) return
+    if (pending.step !== undefined && attempt.step !== undefined && pending.step !== attempt.step) return
+    this.streamUsageAt.delete(agentId)
     this.lastUsageAt.delete(agentId)
     if (state.tokens === undefined) return
     state.tokens = undefined
@@ -695,6 +742,7 @@ export class SubagentActivityStore {
     this.costUnpriced = emptyCostBuckets()
     this.costSeq.clear()
     this.lastUsageAt.clear()
+    this.streamUsageAt.clear()
     this.lastUsageSeq.clear()
     this.descriptionSource.clear()
     this.earlyLabels.clear()

@@ -1,6 +1,6 @@
 /**
  * Declarative row config for the agent presets dsh-tui registers
- * (`standard`, `ptc`, `minimal`, `cordis`, `liangshen`). Rows inside a preset
+ * (`standard`, `ptc`, `minimal`, `cordis`). Rows inside a preset
  * live in its own realm, out of reach of an id-targeted cordis patch; a row
  * naming this module replaces their `config` by id instead. The row itself
  * does nothing when it activates. Usage: seam VII of

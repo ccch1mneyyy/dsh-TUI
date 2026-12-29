@@ -64,8 +64,8 @@ import CursorDeclarationContext, {
 	NativeCursorContext,
 	type CursorDeclarationSetter,
 } from "./CursorDeclarationContext.js";
-import ErrorOverview from "./ErrorOverview.js";
 import StdinContext from "./StdinContext.js";
+import Text from "./Text.js";
 import { TerminalFocusProvider } from "./TerminalFocusContext.js";
 import { TerminalSizeContext } from "./TerminalSizeContext.js";
 import { TerminalWriteProvider } from "../useTerminalNotification.js";
@@ -206,8 +206,12 @@ type Props = {
 // position tolerance allows for trackpad jitter between clicks.
 const MULTI_CLICK_TIMEOUT_MS = 500;
 const MULTI_CLICK_DISTANCE = 1;
+type ErrorOverviewProps = { readonly error: Error };
+type ErrorOverviewComponent = React.ComponentType<ErrorOverviewProps>;
+
 type State = {
 	readonly error?: Error;
+	readonly ErrorOverviewComponent?: ErrorOverviewComponent;
 };
 
 /**
@@ -236,8 +240,9 @@ export default class App extends PureComponent<Props, State> {
 			error,
 		};
 	}
-	override state = {
+	override state: State = {
 		error: undefined,
+		ErrorOverviewComponent: undefined,
 	};
 
 	// Count how many components enabled raw mode to avoid disabling
@@ -473,7 +478,11 @@ export default class App extends PureComponent<Props, State> {
 										value={this.props.onCursorDeclaration ?? (() => {})}
 									>
 										{this.state.error ? (
-											<ErrorOverview error={this.state.error} />
+											this.state.ErrorOverviewComponent ? (
+												<this.state.ErrorOverviewComponent error={this.state.error} />
+											) : (
+												<Text color="ansi:red">{this.state.error.stack ?? this.state.error.message}</Text>
+											)
 										) : (
 											this.props.children
 										)}
@@ -565,6 +574,17 @@ export default class App extends PureComponent<Props, State> {
 				return;
 			}
 		}
+		if (!this.state.ErrorOverviewComponent) {
+			void import("./ErrorOverview.js")
+				.then((mod) => {
+					if (!this.shutdownDetached && this.state.error) {
+						this.setState({ ErrorOverviewComponent: mod.default });
+					}
+				})
+				.catch(() => {
+					// Fallback plain-text error rendering stays in place.
+				});
+		}
 		this.handleExit(error);
 	}
 	scheduleXtversionProbe = (): void => {
@@ -634,7 +654,7 @@ export default class App extends PureComponent<Props, State> {
 				// attach modifiers to Enter (microsoft/terminal#530), so
 				// Shift+Enter is only visible as a win32 INPUT_RECORD
 				// (issue #147). Elsewhere, write both the kitty stack push
-				// (CSI >1u) and xterm modifyOtherKeys level 2 (CSI >4;2m) —
+				// (CSI >3u) and xterm modifyOtherKeys level 2 (CSI >4;2m) —
 				// terminals honor whichever they implement (tmux only accepts
 				// the latter).
 				if (supportsWin32InputMode()) {
@@ -882,6 +902,13 @@ export default class App extends PureComponent<Props, State> {
 			return;
 		}
 		this.props.stdin.setRawMode(true);
+	};
+
+	/** Clear transient held-key tracking when Ink stops observing the keyboard stream. */
+	resetTransientKeyState = (): void => {
+		if (this.keyParseState.win32HeldKeys !== undefined) {
+			this.keyParseState = { ...this.keyParseState, win32HeldKeys: undefined };
+		}
 	};
 }
 

@@ -4,7 +4,11 @@ import { Box } from '../ui.js'
 import type { SpinnerMode } from './Spinner/spinnerMode.js'
 import { SpinnerAnimationRow } from './Spinner/SpinnerAnimationRow.js'
 import { tOr } from '../i18n.js'
-import sample from 'lodash-es/sample.js'
+
+function pickVerb(pool: readonly string[] | undefined): string {
+  if (pool === undefined || pool.length === 0) return 'Working'
+  return pool[Math.floor(Math.random() * pool.length)] ?? 'Working'
+}
 
 /**
  * Which verbs fit which spinner phase: the working line's copy follows the
@@ -56,9 +60,9 @@ export function WorkingSpinner({
 
   // Pick a random verb from the current phase's pool; a phase change
   // re-picks (the copy mirrors the turn's stage).
-  const [randomVerb, setRandomVerb] = useState(() => sample(VERBS_BY_MODE[mode]) ?? 'Working')
+  const [randomVerb, setRandomVerb] = useState(() => pickVerb(VERBS_BY_MODE[mode]))
   useEffect(() => {
-    setRandomVerb(sample(VERBS_BY_MODE[mode]) ?? 'Working')
+    setRandomVerb(pickVerb(VERBS_BY_MODE[mode]))
   }, [mode])
   const message = `${tOr(`spinner-verb-${randomVerb.toLowerCase()}`, randomVerb)}…`
 

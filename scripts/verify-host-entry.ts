@@ -68,6 +68,36 @@ check('a row without backend is no pin', configuredBackend('x', patch) === undef
 writeFileSync(patch, '- id: dsh-tui\n  config:\n    backend: ghost-backend\n')
 check('a row naming an uninstalled backend is no pin', configuredBackend('x', patch) === undefined)
 
+// ── Stage 1 ACP presets & custom ACP backends ─────────────────────────
+for (const preset of ['acp-agy', 'acp-opencode', 'acp-gemini', 'acp-qwen', 'acp-pi'] as const) {
+  check(`Stage 1 allows built-in ACP preset ${preset} via DSH_TUI_BACKEND`,
+    entryKernel({ DSH_TUI_BACKEND: preset }, { memoryFile: noMemory }) === preset)
+}
+const acpMemory = join(root, 'kernel-acp.json')
+writeFileSync(acpMemory, JSON.stringify({ backend: 'acp-pi' }))
+check('Stage 1 allows built-in ACP preset via kernel.json',
+  entryKernel({}, { memoryFile: acpMemory }) === 'acp-pi')
+writeFileSync(patch, '- id: dsh-tui\n  config:\n    backend: acp-gemini\n')
+check('Stage 1 allows built-in ACP preset in profile patch',
+  configuredBackend('x', patch) === 'acp-gemini')
+
+const customAcpFile = join(root, 'acp-backends.json')
+writeFileSync(customAcpFile, JSON.stringify({
+  version: 1,
+  backends: [{ id: 'my-custom-acp', label: 'My Custom ACP', command: 'node', args: ['-v'] }],
+}))
+const customMemory = join(root, 'kernel-custom.json')
+writeFileSync(customMemory, JSON.stringify({ backend: 'my-custom-acp' }))
+check('Stage 1 allows configured custom ACP id via DSH_TUI_BACKEND',
+  entryKernel({ DSH_TUI_BACKEND: 'my-custom-acp' }, { memoryFile: noMemory, customAcpFile }) === 'my-custom-acp')
+check('Stage 1 allows configured custom ACP id via kernel.json',
+  entryKernel({}, { memoryFile: customMemory, customAcpFile }) === 'my-custom-acp')
+writeFileSync(patch, '- id: dsh-tui\n  config:\n    backend: my-custom-acp\n')
+check('Stage 1 allows configured custom ACP id in profile patch',
+  configuredBackend('x', patch, customAcpFile) === 'my-custom-acp')
+check('Stage 1 still routes unregistered ghost-backend to dsh alongside custom ACP config',
+  entryKernel({ DSH_TUI_BACKEND: 'ghost-backend' }, { memoryFile: customMemory, customAcpFile }) === 'dsh')
+
 // ── restartArgv ───────────────────────────────────────────────────────
 const entry = '/pkg/lib/types/dsh-adapter/host-entry.js'
 const dshArgv = ['/node', '/dsh/lib/bin.js', '--profile', 'dsh-tui', '--', '--resume', 'abc', 'foo']
@@ -103,16 +133,32 @@ const binDir = (name: string): string => {
   mkdirSync(dir, { recursive: true })
   return dir
 }
-const located = (dir: string, env: NodeJS.ProcessEnv = {}, platform: NodeJS.Platform = 'linux') => findHostDsh({ PATH: dir, ...env }, platform)
+const located = (dir: string, env: NodeJS.ProcessEnv = {}, platform: NodeJS.Platform = process.platform) => findHostDsh({ PATH: dir, ...env }, platform)
+const dirSymlinkType = process.platform === 'win32' ? 'junction' : 'dir'
+const tryFileSymlink = (target: string, linkPath: string): boolean => {
+  try {
+    symlinkSync(target, linkPath)
+    return true
+  } catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+      console.log(`SKIP file symlink fixture on unprivileged win32 (EPERM): ${linkPath}`)
+      return false
+    }
+    throw error
+  }
+}
+
 // npm on Unix: a link into the package.
 const npmBin = binDir('npm-bin')
-symlinkSync(join(hostDir, 'lib', 'bin.js'), join(npmBin, 'dsh'))
-check('an npm link resolves by realpath', JSON.stringify(located(npmBin)) === JSON.stringify({ packageDir: hostDir, via: 'link' }), located(npmBin))
+const hasNpmLink = tryFileSymlink(join(hostDir, 'lib', 'bin.js'), join(npmBin, 'dsh'))
+if (hasNpmLink) {
+  check('an npm link resolves by realpath', JSON.stringify(located(npmBin)) === JSON.stringify({ packageDir: hostDir, via: 'link' }), located(npmBin))
+}
 // pnpm's global bin: a cmd-shim sh script relative to its own directory.
 const pnpmHome = binDir('pnpm-home')
 const pnpmGlobal = join(pnpmHome, 'global', '5', 'node_modules', '@deepseek-ai')
 mkdirSync(pnpmGlobal, { recursive: true })
-symlinkSync(hostDir, join(pnpmGlobal, 'dsh'))
+symlinkSync(hostDir, join(pnpmGlobal, 'dsh'), dirSymlinkType)
 writeFileSync(join(pnpmHome, 'dsh'), `#!/bin/sh
 basedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")
 
@@ -139,7 +185,7 @@ check('a wrapper script with an absolute path resolves', (located(wrapperBin) as
 const cmdBin = binDir('cmd-bin')
 const cmdModules = join(cmdBin, 'node_modules', '@deepseek-ai')
 mkdirSync(cmdModules, { recursive: true })
-symlinkSync(hostDir, join(cmdModules, 'dsh'))
+symlinkSync(hostDir, join(cmdModules, 'dsh'), dirSymlinkType)
 writeFileSync(join(cmdBin, 'dsh.cmd'), '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n')
 check('script paths in an npm .cmd shim are found', launcherScriptPaths(readFileSync(join(cmdBin, 'dsh.cmd'), 'utf8')).includes('%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js'))
 // A script that starts something else, a binary, an empty PATH: no host, and why.
@@ -154,14 +200,16 @@ check('a binary that is not volta: no host, with the reason', 'reason' in binary
 const voltaHome = join(root, 'volta')
 const voltaBin = binDir('volta/bin')
 writeFileSync(join(root, 'volta-shim'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0]))
-symlinkSync(join(root, 'volta-shim'), join(voltaBin, 'dsh'))
+const hasVoltaLink = tryFileSymlink(join(root, 'volta-shim'), join(voltaBin, 'dsh'))
 const voltaImage = join(voltaHome, 'tools', 'image', 'packages', '@deepseek-ai', 'dsh', 'lib', 'node_modules', '@deepseek-ai')
 mkdirSync(voltaImage, { recursive: true })
-symlinkSync(hostDir, join(voltaImage, 'dsh'))
-check('a volta shim resolves through volta\'s package image', (located(voltaBin, { VOLTA_HOME: voltaHome }) as { via?: string }).via === 'volta', located(voltaBin, { VOLTA_HOME: voltaHome }))
+symlinkSync(hostDir, join(voltaImage, 'dsh'), dirSymlinkType)
+if (hasVoltaLink) {
+  check('a volta shim resolves through volta\'s package image', (located(voltaBin, { VOLTA_HOME: voltaHome }) as { via?: string }).via === 'volta', located(voltaBin, { VOLTA_HOME: voltaHome }))
+}
 const nothing = located(binDir('empty-bin'))
 check('no dsh on PATH: no host, with the reason', 'reason' in nothing && nothing.reason === 'no dsh on PATH', nothing)
-check('the first dsh on PATH decides (a non-host first hides a host later)', 'reason' in findHostDsh({ PATH: [otherBin, npmBin].join(delimiter) }, 'linux'))
+check('the first dsh on PATH decides (a non-host first hides a host later)', 'reason' in findHostDsh({ PATH: [otherBin, hasNpmLink ? npmBin : pnpmHome].join(delimiter) }, process.platform))
 
 // ── win32 launcher paths (expansion only: no Windows file system here) ─
 const npmPrefix = 'C:\\Users\\me\\AppData\\Roaming\\npm'

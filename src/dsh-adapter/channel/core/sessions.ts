@@ -22,7 +22,7 @@ import type { ChannelActionDelegates } from '../action-readiness.js'
 import type { ChannelOwner } from '../owner.js'
 import { createSessionListing } from '../session-listing.js'
 import type { ChannelLaunchOptions } from '../state.js'
-import type { SessionSummary, TuiRewindMode } from '../../../adapter/ports/channel-session.js'
+import type { PreviewEntry, SessionSummary, TuiRewindMode } from '../../../adapter/ports/channel-session.js'
 import type { ChannelState, ChatRow, ResumeResult } from '../types.js'
 
 /** Preview text of a dry-run file restore (`3 files · +10 −2`). */
@@ -73,8 +73,11 @@ export function createCoreSessionActions(deps: {
   }
   const rowOf = (sessionId: string): SessionSummary | undefined => cachedSessions()?.find(row => row.id === sessionId)
   const isBound = (sessionId: string): boolean => deps.session().ref.sessionId === sessionId
-  const failed = (key: I18nKey, error: unknown): void => {
-    if (deps.owner.current()) notify(t(key, { err: errorText(error) }), { color: 'error', timeoutMs: 8000 })
+  const failed = (key: I18nKey, error: unknown, onError?: (message: string) => void): void => {
+    if (!deps.owner.current()) return
+    const message = t(key, { err: errorText(error) })
+    if (onError !== undefined) onError(message)
+    else notify(message, { color: 'error', timeoutMs: 8000 })
   }
 
   const listing = createSessionListing({
@@ -139,7 +142,20 @@ export function createCoreSessionActions(deps: {
       if (preview === undefined) { unavailable('resume'); return [] }
       try {
         const cwd = rowOf(sessionId)?.cwd
-        return await preview(sessionId, { ...(cwd === undefined || cwd === '' ? {} : { cwd }) })
+        const snapshot = await preview(sessionId, { ...(cwd === undefined || cwd === '' ? {} : { cwd }) })
+        if (snapshot === undefined) return []
+        const entries: PreviewEntry[] = []
+        for (const event of snapshot.events) {
+          if (event.type === 'user.message' && event.source === 'user') {
+            const text = event.text.trim() || ((event.images?.length ?? 0) > 0
+              || event.blocks.some(block => block.type === 'image' || block.type === 'localImage') ? `[${t('transcript-image')}]` : '')
+            if (text !== '') entries.push({ role: 'user', text, at: event.time })
+          } else if (event.type === 'assistant.message' && event.canonical && event.parentCallId === undefined) {
+            const text = event.blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('').trim()
+            if (text !== '') entries.push({ role: 'assistant', text, at: event.time })
+          }
+        }
+        return entries.slice(-6)
       } catch {
         return []
       }
@@ -170,20 +186,22 @@ export function createCoreSessionActions(deps: {
      * TUI process has mounted (its transcript is being written). The MRU note
      * and the launcher marker go with it.
      */
-    async deleteSession(sessionId) {
+    async deleteSession(sessionId, options) {
       const remove = deps.catalog?.delete
       if (remove === undefined) { unavailable('resume'); return false }
       if (isBound(sessionId)) return false
       const key = formatSessionRef({ backendId: deps.session().ref.backendId, sessionId })
       const occupancy = occupancyOf(key, readSessionOwners())
       if (occupancy.kind === 'occupied') {
-        notify(t('resume-session-occupied', { pid: occupancy.pid }), { color: 'error', timeoutMs: 8000 })
+        const message = t('resume-session-occupied', { pid: occupancy.pid })
+        if (options?.onError !== undefined) options.onError(message)
+        else notify(message, { color: 'error', timeoutMs: 8000 })
         return false
       }
       try {
         await remove(sessionId, rowOf(sessionId)?.cwd)
       } catch (error) {
-        failed(deps.catalog?.deleteAction === 'archive' ? 'session-archive-failed' : 'session-delete-failed', error)
+        failed(deps.catalog?.deleteAction === 'archive' ? 'session-archive-failed' : 'session-delete-failed', error, options?.onError)
         return false
       }
       deps.prefs?.forget(sessionId)

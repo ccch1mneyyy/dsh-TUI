@@ -59,6 +59,16 @@ export function createWorkspaceActions(
       return false
     }
   }
+  /** Replace the workspace's folder list through the host's environment store. */
+  const setWorkspaceDirectories = async (
+    cwdOrWorkspaceId: string,
+    directories: readonly string[],
+  ): Promise<readonly string[]> => {
+    deps.owner.assertActive()
+    const setter = deps.service.setWorkspaceDirectories
+    if (typeof setter !== 'function') throw new Error('workspace folders are not supported by this host')
+    return await setter.call(deps.service, cwdOrWorkspaceId, directories)
+  }
   const switchWorkspace = async (target: TuiWorkspaceTarget): Promise<boolean> => {
     deps.owner.assertActive()
     if (state.working) { notify(t(WORKING_GATE_NOTICES.workspace), { color: 'warning' }); return false }
@@ -94,5 +104,5 @@ export function createWorkspaceActions(
       return false
     }
   }
-  return { listWorkspaces, listWorkspaceRegistry, removeWorkspace, renameWorkspaceAt, resolveWorkspace, switchWorkspace, renameWorkspace, workspaceCommands: () => deps.service.commands(), runWorkspaceCommand: (name: string, input: string) => deps.service.runCommand(name, input, state.cwd) }
+  return { listWorkspaces, listWorkspaceRegistry, removeWorkspace, renameWorkspaceAt, setWorkspaceDirectories, resolveWorkspace, switchWorkspace, renameWorkspace, workspaceCommands: () => deps.service.commands(), runWorkspaceCommand: (name: string, input: string) => deps.service.runCommand(name, input, state.cwd) }
 }

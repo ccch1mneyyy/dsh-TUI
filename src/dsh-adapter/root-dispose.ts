@@ -5,6 +5,7 @@
  * skips its audit and readiness once a dispose is waiting.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { rootContext } from './cordis-root.js'
 
 interface Composition {
   /** `loader.await()`. */
@@ -23,7 +24,7 @@ export interface CompositionTracker {
 
 /** A root dispose waits for `settle` first. */
 export function trackComposition(root: Context, settle: () => Promise<unknown>): CompositionTracker {
-  const key = root.root
+  const key = rootContext(root)
   const composition: Composition = { settle, disposing: false }
   compositions.set(key, composition)
   return {
@@ -35,8 +36,8 @@ export function trackComposition(root: Context, settle: () => Promise<unknown>):
 }
 
 /** Dispose the root once a composition in progress on it has let its Loader settle. */
-export async function disposeRootSettled(ctx: Context, dispose: () => Promise<unknown> = () => ctx.root.fiber.dispose()): Promise<unknown> {
-  const composition = compositions.get(ctx.root)
+export async function disposeRootSettled(ctx: Context, dispose: () => Promise<unknown> = () => rootContext(ctx).fiber.dispose()): Promise<unknown> {
+  const composition = compositions.get(rootContext(ctx))
   if (composition !== undefined) {
     composition.disposing = true
     try {

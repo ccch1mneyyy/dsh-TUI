@@ -56,11 +56,12 @@ import { envSlotsServeModel, mergedModelEnv } from '../modelEnv.js'
 import { claudeConfigDir } from '../transcript-file.js'
 import { CLAUDE_IMAGE_LIMITS, claudeImageBlocks } from '../images.js'
 import { createClaudeSideQuery } from '../side-query.js'
-import { writeFlagSettingsFile } from '../flag-settings.js'
+import { flagSettingsForHost, writeFlagSettingsFile } from '../flag-settings.js'
 import { createClaudeTranslator } from '../translate.js'
 import { errorText, rec, type Rec } from '../narrow.js'
 import { accountLines, authSourceLabel, createSessionAuth } from './auth.js'
 import { createSessionControls } from './channels.js'
+import { createClaudeInventory } from '../inventory.js'
 import { createInbox, priorityOf, wakeOf } from './input.js'
 import { createSessionStore } from './store.js'
 import { sessionTaskCapabilities } from './subagents.js'
@@ -115,6 +116,8 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
   const listeners = new Set<Listener>()
   /** Batches produced before the channel subscribed (handshake, start notices). */
   const backlog: [readonly AgentEvent[], AgentEventMeta][] = []
+  const deliveries: [readonly AgentEvent[], AgentEventMeta, readonly Listener[]][] = []
+  let delivering = false
   let status: AgentSessionStatus = 'starting'
   let disposing = false
   let settlingPrompts = false
@@ -184,13 +187,21 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     if (events.length === 0) return
     const meta: AgentEventMeta = { replay: false, wake }
     if (listeners.size === 0) { backlog.push([events, meta]); publishActivity(); return }
-    for (const listener of [...listeners]) {
-      try {
-        listener(events, meta)
-      } catch (error) {
-        deps.host.debug(`claude: listener failed (${errorText(error)})`)
+    // Reentrant answers wait until every recipient saw the current batch.
+    deliveries.push([events, meta, [...listeners]])
+    if (delivering) return
+    delivering = true
+    for (const [next, nextMeta, recipients] of deliveries) {
+      for (const listener of recipients) {
+        try {
+          listener(next, nextMeta)
+        } catch (error) {
+          deps.host.debug(`claude: listener failed (${errorText(error)})`)
+        }
       }
     }
+    deliveries.length = 0
+    delivering = false
     publishActivity()
   }
 
@@ -235,12 +246,13 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     },
   })
 
-  const stderrSink = createStderrSink(line => {
-    deps.host.debug(`[claude-stderr] ${line}`)
-    deps.host.stderr?.(line)
-  })
-
   const startRun = (resume: boolean): Run => {
+    // Partial stderr belongs to this query, including any callbacks that
+    // arrive after a replacement query has started.
+    const stderrSink = createStderrSink(line => {
+      deps.host.debug(`[claude-stderr] ${line}`)
+      deps.host.stderr?.(line)
+    })
     const inbox = createInbox<SDKUserMessage>()
     const abortController = new AbortController()
     const startModel = prefs.read().model ?? deps.model
@@ -256,7 +268,8 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     const startEffort = prefs.read().effort ?? deps.effort
     // The plan's flag layer (a channel token may ride it) goes by file, out
     // of the CLI's argv; it lives as long as this run.
-    const flagSettings = authPlan.settings === undefined ? undefined : writeFlagSettingsFile(authPlan.settings)
+    const settings = flagSettingsForHost(authPlan.settings, deps.host.sandboxAvailable)
+    const flagSettings = settings === undefined ? undefined : writeFlagSettingsFile(settings)
     let query: Run['query']
     try {
       query = deps.sdk.query({
@@ -269,6 +282,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
           permissionMode: (translator.mode ?? deps.start.mode) as StartPermissionMode['mode'],
           executable: deps.executable.path,
           env: authPlan.env,
+          mcpServers: deps.host.mcpServers,
           ...(flagSettings === undefined ? {} : { settingsFile: flagSettings.path }),
           canUseTool: bridge.canUseTool,
           onElicitation: dialogs.onElicitation,
@@ -288,16 +302,20 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
       flagSettings?.dispose()
       throw error
     }
+    // The CLI may refuse to start before the handshake below listens; that must reach
+    // whoever opens the session, not end this process as an unhandled rejection.
+    void query.initializationResult().catch(() => {})
     return { inbox, abortController, query, ...(flagSettings === undefined ? {} : { flagSettings }), consumer: Promise.resolve() }
   }
   let run = startRun(resumed)
+  const inventory = createClaudeInventory({ cwd: deps.cwd, configDir, query: () => run.query })
   const sideQuery = createClaudeSideQuery({
     sdk: deps.sdk,
     cwd: deps.cwd,
     sessionId: () => currentSessionId,
     persisted: () => persisted,
     model: () => translator.model,
-    spawn: () => ({ env: authPlan.env, ...(authPlan.settings === undefined ? {} : { settings: authPlan.settings }), executable: deps.executable.path }),
+    spawn: () => ({ env: authPlan.env, settings: flagSettingsForHost(authPlan.settings, deps.host.sandboxAvailable), executable: deps.executable.path }),
     debug: deps.host.debug,
   })
 
@@ -351,6 +369,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
   }
 
   const fetchAccount = (target: Run): void => {
+    if (authPlan.channel === true) return
     const query = target.query as Partial<Pick<Query, 'accountInfo'>>
     if (typeof query.accountInfo !== 'function') return
     void query.accountInfo().then(info => { if (target === run) account = info }, (error: unknown) => {
@@ -497,6 +516,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
         for (const event of events) {
           if (event.type === 'session.status' && event.status !== 'disposed' && !disposing) status = event.status
         }
+        inventory.observe(message)
         emit(events, wakeOf(message, events))
         afterMessage(message, events)
         if (idleWaiters.length > 0) settleIdleWaiters()
@@ -628,6 +648,7 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
     },
     capabilities: {
       native: {},
+      inventory: () => inventory.read(),
       permissions: {
         respond: (requestId, decision) => bridge.respond(requestId, decision),
         pending: () => bridge.pendingViews(),
@@ -673,13 +694,14 @@ export async function openClaudeSession(input: ClaudeSessionDeps): Promise<Agent
       }),
       account: {
         async info(): Promise<AccountView> {
+          if (authPlan.channel === true) return { tokenSource: 'channel' }
           const query = run.query as Partial<Pick<Query, 'accountInfo'>>
           if (typeof query.accountInfo === 'function') account = await query.accountInfo()
           return accountView(account ?? {}, apiKeySource)
         },
       },
       auth: {
-        oauthProvider: CLAUDE_OAUTH_PROVIDER,
+        oauthProvider: authPlan.channel === true ? undefined : CLAUDE_OAUTH_PROVIDER,
         status: auth.authStatus,
         async reconnect(): Promise<void> {
           auth.attempts = 0

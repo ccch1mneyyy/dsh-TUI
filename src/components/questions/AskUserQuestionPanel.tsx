@@ -206,9 +206,11 @@ export function AskUserQuestionPanel({
   // A saved draft wins over the wizard's default selection (returning to a
   // question must restore exactly what the user last had, including an
   // explicit empty answer); the defaults only apply on first display.
+  // A caller can put a persistent grant first. A bare Enter on a new
+  // approval must select the one-shot refusal, independent of option order.
   const initialSelected = initialDraft !== undefined
     ? initialDraft.selected
-    : question.defaultSelected ?? []
+    : intent?.kind === 'approval' ? [intent.reject] : question.defaultSelected ?? []
   const initialCustom = hideCustomInput ? '' : initialDraft?.custom ?? ''
   const selectedIndices = options
     .map((option, index) => initialSelected.includes(option.label) ? index : -1)

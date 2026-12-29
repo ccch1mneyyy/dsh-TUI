@@ -33,7 +33,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import ts from 'typescript'
+import ts from './lib/typescript-api.mjs'
 import { createHostFacade, createShadowGuardedHostFacade, type HostFacade } from '../src/adapter/kernel/host-facade.js'
 import { facadeFromLegacy } from '../src/adapter/kernel/legacy-facade.js'
 import { buildHostDescriptor } from '../src/adapter/standard/descriptor.js'

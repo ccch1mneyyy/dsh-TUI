@@ -42,6 +42,7 @@ type KeySummary = {
   super?: boolean
   seq?: string
   isPasted?: boolean
+  isRepeat?: boolean
 }
 
 function summarize(keys: ParsedInput[]): KeySummary[] {
@@ -56,6 +57,7 @@ function summarize(keys: ParsedInput[]): KeySummary[] {
           super: k.super,
           seq: k.sequence,
           isPasted: k.isPasted,
+          ...(k.isRepeat === true ? { isRepeat: true } : {}),
         }
       : { kind: k.kind },
   )
@@ -287,9 +289,66 @@ check('dedicated Insert (ENHANCED_KEY, Uc=0) stays insert', new Feeder().feed(`$
 
 check('Rc=3 expands to three events', new Feeder().feed(`${CSI}88;45;120;1;32;3_`), [
   wchar('x'),
-  wchar('x'),
-  wchar('x'),
+  wchar('x', { isRepeat: true }),
+  wchar('x', { isRepeat: true }),
 ])
+{
+  const down = (vk: number, sc: number, kd: number, rc = 1) => `${CSI}${vk};${sc};0;${kd};0;${rc}_`
+  const feed = (state: KeyParseState, chunk: string): [ParsedInput[], KeyParseState] =>
+    parseMultipleKeypresses(state, chunk)
+  let state: KeyParseState = {
+    ...INITIAL_STATE,
+    win32Capable: true,
+    win32InputMode: true,
+  }
+  let keys: ParsedInput[]
+  ;[keys, state] = feed(state, down(39, 77, 1))
+  checkBoolean('first win32 keydown is a fresh press',
+    keys[0]?.kind === 'key' && keys[0].name === 'right' && keys[0].isRepeat === false,
+    true)
+  ;[keys, state] = feed(state, down(39, 77, 1))
+  checkBoolean('repeat keydown record is marked repeat',
+    keys[0]?.kind === 'key' && keys[0].name === 'right' && keys[0].isRepeat === true,
+    true)
+  ;[keys, state] = feed(state, down(39, 77, 0))
+  check('keyup clears win32 held state and is swallowed', summarize(keys), [])
+  ;[keys, state] = feed(state, down(39, 77, 1))
+  checkBoolean('a new keydown after keyup is fresh again',
+    keys[0]?.kind === 'key' && keys[0].isRepeat === false,
+    true)
+  ;[keys, state] = feed(state, down(39, 77, 0))
+  check('keyup is still swallowed after the second press', summarize(keys), [])
+  checkBoolean('keyup empties win32HeldKeys', state.win32HeldKeys === undefined, true)
+  checkBoolean('fresh state does not leak into INITIAL_STATE', INITIAL_STATE.win32HeldKeys === undefined, true)
+  // Same-chunk focus-out clears held state in stream order so the post-refocus
+  // press is fresh (`isRepeat: false`) even when FOCUS_OUT and the next press
+  // arrive in one stdin read.
+  ;[keys, state] = feed(state, `${down(39, 77, 1)}\x1b[O\x1b[I${down(39, 77, 1)}${down(39, 77, 1)}`)
+  const rightEvents = keys.filter(k => k.kind === 'key' && k.name === 'right')
+  checkBoolean('same-chunk focus-out resets held state before post-refocus press',
+    rightEvents.length === 3
+      && rightEvents[0]?.kind === 'key' && rightEvents[0].isRepeat === false
+      && rightEvents[1]?.kind === 'key' && rightEvents[1].isRepeat === false
+      && rightEvents[2]?.kind === 'key' && rightEvents[2].isRepeat === true,
+    true)
+  // Modifier-only keydowns, synthetic Vk=0, VK_PACKET, and legacy VT input
+  // must not populate win32HeldKeys or fabricate repeat metadata.
+  let cleanState: KeyParseState = { ...INITIAL_STATE, win32Capable: true, win32InputMode: true }
+  ;[keys, cleanState] = feed(cleanState, down(16, 42, 1))
+  checkBoolean('modifier-only keydown does not populate win32HeldKeys',
+    keys.length === 0 && cleanState.win32HeldKeys === undefined,
+    true)
+  ;[keys, cleanState] = feed(cleanState, `${CSI}0;0;93;1;0;1_`)
+  checkBoolean('synthetic Vk=0 record leaves isRepeat undefined and held map empty',
+    keys[0]?.kind === 'key' && keys[0].isRepeat === undefined && cleanState.win32HeldKeys === undefined,
+    true)
+  ;[keys, cleanState] = feed(cleanState, `${CSI}231;0;93;1;0;1_`)
+  checkBoolean('VK_PACKET record leaves isRepeat undefined and held map empty',
+    keys[0]?.kind === 'key' && keys[0].isRepeat === undefined && cleanState.win32HeldKeys === undefined,
+    true)
+  const [, legacyState] = parseMultipleKeypresses(INITIAL_STATE, '\x1b[C')
+  checkBoolean('legacy VT input leaves win32HeldKeys undefined', legacyState.win32HeldKeys === undefined, true)
+}
 check('IME-composed CJK arrives via Uc', new Feeder().feed(`${CSI}65;30;20320;1;32;1_`), [
   wchar('你'),
 ])

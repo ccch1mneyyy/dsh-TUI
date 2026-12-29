@@ -27,9 +27,27 @@ disabledPluginIds?: Array<string> | null, clientUserMessageId?: string | null, i
  * Optional source classification for the caller that starts this turn.
  * Ignored when this request steers an already-active turn.
  */
-turnTrigger?: string | null, toolOutput?: TurnToolOutput | null,
+turnTrigger?: string | null,
+/**
+ * ID of the turn that caused this new turn to start.
+ *
+ * Set this when starting work on behalf of another turn, such as delegated
+ * work in a different thread. Leave unset for work started directly by the
+ * user. Ignored when this request adds input to an active turn.
+ */
+parentTurnId?: string | null,
+/**
+ * ID of the first turn in the chain of work that led to this new turn.
+ *
+ * When setting `parentTurnId`, set this to the parent turn's `rootTurnId`
+ * when known. This keeps descendant work attributed to the original turn.
+ * If omitted, the new turn becomes its own root. Ignored when this request
+ * adds input to an active turn.
+ */
+rootTurnId?: string | null, toolOutput?: TurnToolOutput | null,
 /**
  * Optional metadata to enrich Codex's ResponsesAPI turn metadata.
+ * Replaces unprotected client-provided entries when supplied; an empty map clears them.
  *
  * Entries are flattened into the JSON string sent as
  * `client_metadata["x-codex-turn-metadata"]` on ResponsesAPI HTTP and websocket requests.
@@ -39,15 +57,22 @@ turnTrigger?: string | null, toolOutput?: TurnToolOutput | null,
  */
 responsesapiClientMetadata?: { [key in string]?: string } | null,
 /**
- * Optional client-provided context fragments keyed by an opaque source identifier.
+ * Merge entries into the ResponsesAPI turn metadata without removing existing entries.
+ * Applied after `responsesapiClientMetadata` if both are provided; reserved keys remain protected.
+ */
+responsesapiClientMetadataPatch?: { [key in string]?: string } | null,
+/**
+ * Client-provided context fragments keyed by an opaque source identifier.
+ * Omit this field or pass `null` to keep the current set. Pass a map to
+ * replace the set when the input is delivered, or `{}` to clear it.
+ * Clearing the set leaves previously recorded messages in the conversation history.
  */
 additionalContext?: { [key in string]?: AdditionalContextEntry } | null,
 /**
  * Optional environments for this turn and subsequent turns.
  *
  * Omitted uses the thread sticky environments. Empty disables
- * environment access for this turn. Non-empty selects the first
- * environment as the current turn environment for this turn.
+ * environment access for this turn. Only a sole selection is the default.
  */
 environments?: Array<TurnEnvironmentParams> | null,
 /**
@@ -122,7 +147,7 @@ collaborationMode?: CollaborationMode | null,
  */
 multiAgentMode?: MultiAgentMode | null,
 /**
- * EXPERIMENTAL - Request a workspace-authorized cyber program for this
+ * EXPERIMENTAL - Request an authorized cyber program for this
  * turn. Omission preserves automatic behavior. This does not grant access.
  */
 cyberAccessProgram?: CyberAccessProgram | null, };

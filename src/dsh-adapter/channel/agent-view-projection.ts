@@ -5,7 +5,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import { resolveModelRoute, validateModelRoute } from '../../modelRoute.js'
 import { readModelPref } from '../../modelPrefs.js'
-import { presetOverrideFromEnv, readPresetPref } from '../../presetPrefs.js'
+import { migratePresetPref, presetOverrideFromEnv, readPresetPref } from '../../presetPrefs.js'
 import { forgetAgentViewSession, readAgentViewSessions, touchAgentViewSession, touchSession } from '../../sessionHistory.js'
 import { t } from '../../i18n.js'
 import {
@@ -77,6 +77,8 @@ export function createAgentViewProjection(
     model: string
     notify(text: string, options?: { color?: 'error' | 'warning'; timeoutMs?: number }): unknown
     listPersisted(): Promise<readonly SessionSummary[]>
+    /** Skip the eager read in `start()` when the channel's post-bind preload feeds `setPersisted`. */
+    deferInitialPersisted?: boolean
     createDetached(create: () => Promise<AgentHandle>): Promise<{ handle: AgentHandle; transfer(): void; release(): Promise<void> }>
     sessionSwitchVetoed(kind: 'agent-view', targetSessionId?: string): Promise<boolean>
     adoptLive(target: Agent): Promise<ResumeResult>
@@ -111,7 +113,7 @@ export function createAgentViewProjection(
   }
   const refreshPersisted = (): void => {
     void deps.listPersisted().then(rows => {
-      if (disposed || !deps.owner.current()) return
+      if (disposed || !deps.owner.current() || persistedRows === rows) return
       persistedRows = rows
       notify()
     }).catch(() => undefined)
@@ -152,7 +154,7 @@ export function createAgentViewProjection(
       backgroundHandles.delete(String(agent.id ?? ''))
       notify()
     })
-    refreshPersisted()
+    if (deps.deferInitialPersisted !== true) refreshPersisted()
   }
 
   const rows = (): readonly AgentViewRow[] => {
@@ -214,7 +216,9 @@ export function createAgentViewProjection(
     let detached: Awaited<ReturnType<typeof deps.createDetached>>
     try {
       deps.owner.assertActive()
-      const composed = await composePreset(ctx, presetOverrideFromEnv() ?? readPresetPref() ?? deps.configuredPreset)
+      const presetOverride = presetOverrideFromEnv()
+      const presetPref = readPresetPref()
+      const composed = await composePreset(ctx, presetOverride ?? presetPref ?? deps.configuredPreset)
       const resolved = resolveModelRoute({ provider: deps.configuredProvider, model: deps.configuredModel }, readModelPref(), { provider: deps.provider, model: deps.model })
       const llm = ctx.get('llm') as { listModels(provider: string): Promise<readonly { id: string }[]> } | undefined
       const { route } = await validateModelRoute(llm, resolved, { provider: deps.provider, model: deps.model })
@@ -225,6 +229,16 @@ export function createAgentViewProjection(
         agentOptions: route,
         ...(composed.setup === undefined ? {} : { setup: composed.setup }),
       }))
+      if (
+        deps.owner.current()
+        && presetOverride === undefined
+        && readPresetPref() === presetPref
+        && !migratePresetPref(presetPref, composed.agentPreset)
+      ) {
+        ctx.logger.warn(
+          `dsh-tui: resolved preset preference "${presetPref}" as "${composed.agentPreset}" but could not persist the migrated id`,
+        )
+      }
     } catch (error) {
       reservation.abandon()
       const message = error instanceof Error ? error.message : String(error)
@@ -355,7 +369,11 @@ export function createAgentViewProjection(
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener) },
     dispatch, stop, attach, peek, reply,
     backgroundCurrent: () => deps.backgroundCurrent?.() ?? Promise.resolve({ ok: false }),
-    setPersisted(rows: readonly SessionSummary[]) { persistedRows = rows; notify() },
+    setPersisted(rows: readonly SessionSummary[]) {
+      if (persistedRows === rows) return
+      persistedRows = rows
+      notify()
+    },
     // Forgetting persisted metadata must not discard an in-process handle:
     // stop and owner teardown continue to own the live background session.
     forget(sessionId: string) { folds.delete(sessionId); forgetAgentViewSession(sessionId); notify() },

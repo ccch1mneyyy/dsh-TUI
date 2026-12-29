@@ -66,10 +66,10 @@ pnpm install --frozen-lockfile          # pnpm 11，Node ^22.19 || >=24
 pnpm build                              # 编译 + 全部构建门禁（含 verify:codex-contract）
 ```
 
-Codex 二进制（验证版本 0.160.1；最低 0.144.0，其余版本会有 drift 提示）：
+Codex 二进制（验证版本 0.177.4；最低 0.144.0，其余版本会有 drift 提示）：
 
 ```sh
-npm i -g @openai/codex@0.160.1          # 或装到任意目录，再 export CODEX_EXECUTABLE=<路径>/codex
+npm i -g @openai/codex@0.177.4          # 或装到任意目录，再 export CODEX_EXECUTABLE=<路径>/codex
 codex --version
 ```
 

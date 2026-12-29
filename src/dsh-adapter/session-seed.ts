@@ -1,4 +1,4 @@
-import { INITIAL_POLICY_EVENTS, isHumanSource } from './fresh-agent.js'
+import { REPLAYABLE_POLICY_EVENTS, isHumanSource } from './fresh-agent.js'
 
 /** Whether an inherited cut contains no human message or started turn. */
 export function holdsNoConversation(events: readonly unknown[]): boolean {
@@ -25,13 +25,13 @@ export interface PolicyFact {
   readonly data: unknown
 }
 
-/** Last value of each policy fact, ordered by its last occurrence in the cut. */
+/** Last value of each replayable policy fact, ordered by its last occurrence in the cut. */
 export function latestPolicyFacts(events: readonly unknown[]): readonly PolicyFact[] {
   const facts = new Map<string, PolicyFact>()
   for (const event of events) {
     if (event === null || typeof event !== 'object' || Array.isArray(event)) continue
     const { type, data } = event as Record<string, unknown>
-    if (typeof type !== 'string' || !INITIAL_POLICY_EVENTS.has(type)) continue
+    if (typeof type !== 'string' || !REPLAYABLE_POLICY_EVENTS.has(type)) continue
     facts.delete(type)
     facts.set(type, { type, data })
   }

@@ -9,6 +9,8 @@
  * starts from another directory: the session must open in the row's `cwd`.
  * Does not copy the credential store or submit a model request. Failed probes keep a
  * private temporary log; successful probes remove their temporary state.
+ * The default launch env and the second launch's stored preference seed a removed
+ * built-in preset id; both launches assert `/preset status` reports the fallback.
  */
 import assert from 'node:assert/strict'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
@@ -18,9 +20,12 @@ import { delimiter, dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import xterm from '@xterm/headless'
 import { resolveWindowsShim } from '../lib/types/utils/externalEditor.js'
+import { PRESET_FALLBACKS } from '../lib/types/preset-migration.js'
 import { settled } from './lib/term-test.mjs'
 
 const isWin = process.platform === 'win32'
+const [removedPreset, fallbackPreset] = Object.entries(PRESET_FALLBACKS)[0] ?? []
+assert.ok(removedPreset !== undefined && fallbackPreset !== undefined, 'the migration table has a removed preset')
 /**
  * Resolve an installed launcher through PATH. POSIX npm publishes a symlink to
  * the package's JS entry; Windows publishes `dsh.cmd` / `dsh-tui.cmd` shims
@@ -87,8 +92,9 @@ function bundleRowConfig() {
  * One launch on a copy of the installed profile. `row` edits the copied
  * dsh-tui row's config; `check` runs once the prompt has painted.
  */
-async function launch(name, { row, cwd = process.cwd(), env: extraEnv = {}, unsetEnv = [], check }) {
+async function launch(name, { row, cwd = process.cwd(), env: extraEnv = {}, unsetEnv = [], prepare, check }) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-tui-startup-'))
+  prepare?.(root)
   const targetHome = join(root, '.dsh')
   const targetProfile = join(targetHome, 'profiles', 'dsh-tui')
   mkdirSync(targetProfile, { recursive: true, mode: 0o700 })
@@ -128,7 +134,7 @@ async function launch(name, { row, cwd = process.cwd(), env: extraEnv = {}, unse
     DSH_HOME: targetHome,
     DSH_TUI_SESSION_ROOT: join(root, 'sessions'),
     DSH_TUI_WORKSPACE_TARGET: process.cwd(),
-    DSH_TUI_PRESET: 'liangshen',
+    DSH_TUI_PRESET: removedPreset,
     DSH_TUI_LANG: 'zh',
     DSH_TELEMETRY_MODE: 'DISABLED',
     NODE_ENV: 'production',
@@ -185,7 +191,7 @@ async function launch(name, { row, cwd = process.cwd(), env: extraEnv = {}, unse
     // workspace target opens on (its banner is art; its footer names the package).
     assert.ok(await settled(() => screen().includes('\u276f') && /dsh-TUI|dsh-tui v/u.test(screen()), { timeoutMs: 5000 }), `${name}: prompt has not painted`)
     const bootMs = Date.now() - startedAt
-    const detail = check === undefined ? '' : await check({ root, screen, servers })
+    const detail = check === undefined ? '' : await check({ root, screen, servers, write: text => child.write(text) })
     child.write('/quit')
     assert.ok(await settled(() => screen().includes('/quit'), { timeoutMs: 5000 }), `${name}: prompt did not accept /quit`)
     child.write('\r')
@@ -216,7 +222,34 @@ async function launch(name, { row, cwd = process.cwd(), env: extraEnv = {}, unse
   return passed
 }
 
-let passed = await launch('installed profile', {}).catch(error => { console.error(error); return false })
+const expectFallbackPreset = async (screen, write, name) => {
+  // Default boots land on the Launchpad after onboarding; `/preset` stays in
+  // `overlayCommandNames` so `/preset status` would write to the hidden chat
+  // transcript unless we dismiss the Launchpad into the chat screen first.
+  const onLaunchpad = () => screen().includes('dsh-tui v') && !screen().includes('dsh-TUI')
+  if (onLaunchpad()) {
+    for (let attempt = 0; attempt < 10 && onLaunchpad(); attempt += 1) {
+      write('\r')
+      await settled(() => !onLaunchpad() && screen().includes('dsh-TUI'), { timeoutMs: 500 })
+    }
+    assert.ok(!onLaunchpad() && screen().includes('dsh-TUI'),
+      `${name}: failed to dismiss the launchpad before /preset status:\n${screen()}`)
+  }
+  write('/preset status')
+  assert.ok(await settled(() => screen().includes('/preset status'), { timeoutMs: 5000 }),
+    `${name}: prompt did not accept /preset status:\n${screen()}`)
+  write('\r')
+  const pattern = new RegExp(`preset\\s+${fallbackPreset.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\b`, 'u')
+  assert.ok(await settled(() => pattern.test(screen()), { timeoutMs: 5000 }),
+    `${name}: /preset status did not report the fallback preset ${fallbackPreset}:\n${screen()}`)
+}
+
+let passed = await launch('installed profile', {
+  check: async ({ screen, write }) => {
+    await expectFallbackPreset(screen, write, 'installed profile')
+    return `removed preset ${removedPreset} falls back to ${fallbackPreset}`
+  },
+}).catch(error => { console.error(error); return false })
 
 // The entry mounts on rebuilt row defaults, then the DSH side attaches with
 // the profile's real dsh-tui row: the session must open in the row's `cwd`,
@@ -225,17 +258,24 @@ const ROW_CWD = 'row-cwd-target'
 const LAUNCH_DIR = 'launch-dir'
 passed = await launch('row cwd from another launch directory', {
   cwd: root => { const launchDir = join(root, LAUNCH_DIR); mkdirSync(launchDir); return launchDir },
-  unsetEnv: ['DSH_TUI_WORKSPACE_TARGET'],
+  unsetEnv: ['DSH_TUI_WORKSPACE_TARGET', 'DSH_TUI_PRESET'],
+  prepare: root => {
+    mkdirSync(join(root, '.dsh-tui'), { recursive: true })
+    writeFileSync(join(root, '.dsh-tui', 'agent-preset.json'), JSON.stringify({ preset: removedPreset }))
+  },
   row: (config, root) => {
     mkdirSync(join(root, ROW_CWD))
     config.cwd = join(root, ROW_CWD)
   },
-  check: async ({ root, screen, servers }) => {
+  check: async ({ root, screen, servers, write }) => {
     // The injection endpoint (what launch() waits for) binds at the adoption.
     assert.ok(await settled(() => screen().includes(ROW_CWD), { timeoutMs: 10000 }), `the session did not open in the row's cwd:\n${screen()}`)
     assert.ok(!screen().includes(LAUNCH_DIR), `the launch directory is still shown:\n${screen()}`)
     assert.ok(servers().some(record => record.cwd === join(root, ROW_CWD)), `the injection record keeps the launch cwd: ${JSON.stringify(servers())}`)
-    return `session cwd ${ROW_CWD}`
+    await expectFallbackPreset(screen, write, 'row cwd from another launch directory')
+    const pref = JSON.parse(readFileSync(join(root, '.dsh-tui', 'agent-preset.json'), 'utf8'))
+    assert.equal(pref.preset, fallbackPreset, 'stored preference is rewritten to the fallback preset')
+    return `session cwd ${ROW_CWD}; preference ${removedPreset} -> ${fallbackPreset}`
   },
 }).catch(error => { console.error(error); return false }) && passed
 

@@ -39,10 +39,11 @@ async function mount(fullscreen: boolean, animated = false) {
     }
   }
   const stdout = new Output()
-  // pin 住字体：这条回归测的是 ConPTY 面/重绘，不是字体轮换——不 pin 的话
-  // 碰上 `wide`（需要 113 列）那天鲸鱼会走阶梯被撤掉，断言就失去前提。
+  // pin 住字体并关掉节日换词：这条回归测的是 ConPTY 面/重绘，不是字体轮换
+  // 或节日彩蛋——不 pin 的话碰上 `wide`（需要 113 列）那天，或 12/25 等
+  // 彩蛋日（`MERRY` 等词更宽），鲸鱼都会走阶梯被撤掉，断言就失去前提。
   const logo = <LogoV2 model="STATIC-MODEL" cwd="/static/cwd" effort="max"
-    intro="classic" skipIntro={!animated} whaleIdle={false} drift={null} fontId="bold"
+    intro="classic" skipIntro={!animated} whaleIdle={false} drift={null} fontId="bold" egg={null}
     tip={{ id: 'surface', group: 'display', zh: 'STATIC-TIP', en: 'STATIC-TIP' }} />
   const instance = await render(fullscreen ? <AlternateScreen>{logo}</AlternateScreen> : logo, {
     stdout: stdout as unknown as NodeJS.WriteStream,

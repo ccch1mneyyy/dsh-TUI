@@ -9,6 +9,7 @@
  */
 import { isAbsolute, relative as pathRelative } from 'node:path'
 import { sessionWorkingDirectory } from '../channel/working-directory.js'
+import { sanitizeHighlightedSnippet } from '../channel/sanitize.js'
 import { t } from '../i18n.js'
 import { stringWidth } from '../ink/stringWidth.js'
 import { getGraphemeSegmenter } from '../utils/intl.js'
@@ -40,6 +41,204 @@ export function truncateWidth(text: string, maxWidth: number): string {
     out += char
   }
   return `${out}…`
+}
+
+/** One same-style run of a highlighted search snippet. */
+export interface HighlightedSnippetSegment {
+  readonly text: string
+  readonly highlighted: boolean
+}
+
+/** A render-safe, display-width-clipped snippet around its first highlight. */
+export interface ClippedHighlightedSnippet {
+  readonly segments: readonly HighlightedSnippetSegment[]
+  /** Display cells occupied by `segments`; never exceeds the requested budget. */
+  readonly width: number
+}
+
+interface SnippetSpan {
+  readonly text: string
+  readonly start: number
+  readonly end: number
+  readonly cells: number
+  readonly cellStart: number
+  readonly cellEnd: number
+}
+
+const SNIPPET_ELLIPSIS = '…'
+
+function joinSnippetSegments(
+  highlighted: readonly boolean[],
+  spans: readonly SnippetSpan[],
+  from: number,
+  to: number,
+): HighlightedSnippetSegment[] {
+  const segments: HighlightedSnippetSegment[] = []
+  for (let index = from; index < to; index++) {
+    const span = spans[index]!
+    const flag = highlighted[index] ?? false
+    const last = segments[segments.length - 1]
+    if (last !== undefined && last.highlighted === flag) {
+      segments[segments.length - 1] = { text: last.text + span.text, highlighted: flag }
+    } else {
+      segments.push({ text: span.text, highlighted: flag })
+    }
+  }
+  return segments
+}
+
+/**
+ * Clip a search snippet to a display-cell budget around its first highlight.
+ *
+ * The snippet is sanitized again here (the adapter already does so) so this
+ * render-path helper can never emit raw ANSI/control bytes. Slicing walks
+ * grapheme clusters, so wide CJK characters, emoji sequences and surrogate
+ * pairs are never cut in half; a clipped side is marked with `…` and the
+ * window is centred on the first highlight. Widths are terminal cells
+ * (`stringWidth`), not JS string length.
+ *
+ * @param snippet - Sanitized (or raw, defensively re-sanitized) snippet text.
+ * @param highlights - Highlight ranges over `snippet`.
+ * @param maxCells - Maximum display cells for the returned segments.
+ * @returns Segments and their exact display width (always `<= maxCells`).
+ */
+export function clipHighlightedSnippet(
+  snippet: string,
+  highlights: readonly { readonly start: number; readonly end: number }[],
+  maxCells: number,
+): ClippedHighlightedSnippet {
+  // Keep non-finite budgets safe: NaN/negative mean "nothing fits", Infinity
+  // means "no clipping" and must still yield a finite reported width.
+  const budget = Number.isFinite(maxCells)
+    ? Math.max(0, Math.floor(maxCells))
+    : maxCells === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : 0
+  if (budget === 0) return { segments: [], width: 0 }
+  const clean = sanitizeHighlightedSnippet(snippet, highlights)
+  if (clean.text === '') return { segments: [], width: 0 }
+
+  const spans: SnippetSpan[] = []
+  let unitOffset = 0
+  let cells = 0
+  for (const { segment } of getGraphemeSegmenter().segment(clean.text)) {
+    const width = Math.max(0, stringWidth(segment))
+    spans.push({
+      text: segment,
+      start: unitOffset,
+      end: unitOffset + segment.length,
+      cells: width,
+      cellStart: cells,
+      cellEnd: cells + width,
+    })
+    unitOffset += segment.length
+    cells += width
+  }
+  if (spans.length === 0) return { segments: [], width: 0 }
+
+  const totalCells = cells
+  const highlighted = spans.map(span =>
+    clean.highlights.some(highlight => highlight.start < span.end && highlight.end > span.start))
+  if (totalCells <= budget) {
+    return { segments: joinSnippetSegments(highlighted, spans, 0, spans.length), width: totalCells }
+  }
+
+  /** Prefix truncation when no highlight is visible to anchor the window. */
+  const leadingClip = (): ClippedHighlightedSnippet => {
+    let used = 0
+    let end = 0
+    while (end < spans.length) {
+      const width = spans[end]!.cells
+      if (used + width > budget - 1) break
+      used += width
+      end += 1
+    }
+    if (end === 0) return { segments: [{ text: SNIPPET_ELLIPSIS, highlighted: false }], width: Math.min(1, budget) }
+    const segments = joinSnippetSegments(highlighted, spans, 0, end)
+    const clipped = end < spans.length
+    if (clipped) segments.push({ text: SNIPPET_ELLIPSIS, highlighted: false })
+    return { segments, width: used + (clipped ? 1 : 0) }
+  }
+
+  /** Cell span of the first highlight that actually covers a visible grapheme. */
+  let firstHighlight: { readonly start: number; readonly end: number } | undefined
+  for (const highlight of clean.highlights) {
+    let first: SnippetSpan | undefined
+    let last: SnippetSpan | undefined
+    for (const span of spans) {
+      if (highlight.start < span.end && highlight.end > span.start) {
+        first ??= span
+        last = span
+      }
+    }
+    if (first !== undefined && last !== undefined) {
+      firstHighlight = { start: first.cellStart, end: last.cellEnd }
+      break
+    }
+  }
+  if (firstHighlight === undefined) return leadingClip()
+
+  const center = (firstHighlight.start + firstHighlight.end) / 2
+  const tinyFallback = (): ClippedHighlightedSnippet => {
+    const anchor = highlighted.findIndex(Boolean)
+    const span = spans[anchor < 0 ? 0 : anchor]!
+    if (span.cells <= budget) {
+      return { segments: joinSnippetSegments(highlighted, spans, anchor < 0 ? 0 : anchor, (anchor < 0 ? 0 : anchor) + 1), width: span.cells }
+    }
+    return { segments: [{ text: SNIPPET_ELLIPSIS, highlighted: false }], width: Math.min(1, budget) }
+  }
+
+  // Initial window reserves one cell on each clipped side for an ellipsis.
+  const windowCells = Math.max(1, budget - 2)
+  const targetStart = Math.max(0, Math.min(Math.max(0, totalCells - windowCells), Math.floor(center - windowCells / 2)))
+  const targetEnd = targetStart + windowCells
+  let start = 0
+  while (start < spans.length && spans[start]!.cellEnd <= targetStart) start += 1
+  let end = start
+  while (end < spans.length && spans[end]!.cellStart < targetEnd) end += 1
+  if (start >= end) {
+    start = Math.max(0, spans.findIndex(span => span.cellEnd > targetStart))
+    end = Math.min(spans.length, start + 1)
+  }
+
+  // Shrink to fit the budget (including whichever side ellipses remain).
+  for (;;) {
+    const lead = start > 0
+    const trail = end < spans.length
+    const available = budget - (lead ? 1 : 0) - (trail ? 1 : 0)
+    if (available < 1) return tinyFallback()
+    const width = spans[end - 1]!.cellEnd - spans[start]!.cellStart
+    if (width <= available) break
+    if (end - start <= 1) return tinyFallback()
+    const first = spans[start]!
+    const last = spans[end - 1]!
+    if (Math.abs(last.cellEnd - center) >= Math.abs(center - first.cellStart)) end -= 1
+    else start += 1
+  }
+
+  // Use spare cells on whichever side is farther from the highlight centre.
+  for (;;) {
+    const lead = start > 0
+    const trail = end < spans.length
+    const available = budget - (lead ? 1 : 0) - (trail ? 1 : 0)
+    const width = spans[end - 1]!.cellEnd - spans[start]!.cellStart
+    const spare = available - width
+    const before = start > 0 ? spans[start - 1]! : undefined
+    const after = end < spans.length ? spans[end]! : undefined
+    const canBefore = before !== undefined && before.cells <= spare
+    const canAfter = after !== undefined && after.cells <= spare
+    if (!canBefore && !canAfter) break
+    const beforeDistance = before === undefined ? Number.NEGATIVE_INFINITY : Math.abs(center - before.cellStart)
+    const afterDistance = after === undefined ? Number.NEGATIVE_INFINITY : Math.abs(after.cellEnd - center)
+    if (canBefore && (!canAfter || beforeDistance >= afterDistance)) start -= 1
+    else end += 1
+  }
+
+  const lead = start > 0
+  const trail = end < spans.length
+  const segments = joinSnippetSegments(highlighted, spans, start, end)
+  if (lead) segments.unshift({ text: SNIPPET_ELLIPSIS, highlighted: false })
+  if (trail) segments.push({ text: SNIPPET_ELLIPSIS, highlighted: false })
+  const width = spans[end - 1]!.cellEnd - spans[start]!.cellStart + (lead ? 1 : 0) + (trail ? 1 : 0)
+  return { segments, width }
 }
 
 /** A row laid out as `left`, blank columns, then `right`. */

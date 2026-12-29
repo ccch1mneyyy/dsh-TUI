@@ -44,7 +44,7 @@ export const manifest: BackendManifest = {
     'native', 'commands', 'workingActivity', 'subagents', 'goals', 'tasks', 'images',
     'transcript', 'color', 'fork', 'rewind', 'sideQuery', 'permissions', 'questions',
     'pendingRetraction', 'diagnostics', 'models', 'effort', 'modes', 'compact',
-    'context', 'account', 'mcp', 'rename', 'init', 'auth', 'channels',
+    'context', 'account', 'mcp', 'rename', 'init', 'auth', 'channels', 'inventory',
   ],
   // See the Claude manifest: a backend's real needs are `BackendHost` capabilities,
   // not host permissions (D-3). Declared rather than omitted.

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, win32 } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cmdEscapeArgument, cmdEscapeCommand } from './utils/shellQuote.js'
 import type { InstallerEvent, InstallerOptions } from './updateProcess.js'
@@ -49,6 +49,27 @@ function readResult(directory: string): NativeResult | undefined {
   } catch { return undefined }
 }
 
+/** Locate `assets/windows-installer.ps1` across src, tsc lib/types, bundled lib/bundle/chunks, and standalone temp copies without importing extra local modules. */
+function resolveInstallerScript(): string {
+  const candidates = [
+    fileURLToPath(new URL('../assets/windows-installer.ps1', import.meta.url)),
+    fileURLToPath(new URL('../../assets/windows-installer.ps1', import.meta.url)),
+    fileURLToPath(new URL('../../../assets/windows-installer.ps1', import.meta.url)),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  let dir = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 8; depth += 1) {
+    const asset = join(dir, 'assets', 'windows-installer.ps1')
+    if (existsSync(asset)) return asset
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return candidates[1]!
+}
+
 /** The supervisor owns a private job handle, including after the root exits. */
 export function runWindowsInstaller(command: string, args: readonly string[], options: InstallerOptions, timeoutMs: number): Promise<number> {
   return new Promise(resolve => {
@@ -60,9 +81,7 @@ export function runWindowsInstaller(command: string, args: readonly string[], op
       writeFileSync(join(directory, 'config.json'), JSON.stringify({
         ...descriptor, parentPid: process.pid, parentNotAfterMs: Date.now(),
       }), { encoding: 'utf8', mode: 0o600 })
-      // Source-mode tools and installed npm packages use different asset paths.
-      const sourceAsset = new URL('../assets/windows-installer.ps1', import.meta.url)
-      const script = fileURLToPath(existsSync(sourceAsset) ? sourceAsset : new URL('../../assets/windows-installer.ps1', import.meta.url))
+      const script = resolveInstallerScript()
       const env = options.env ?? process.env
       const powershell = join(environmentValue(env, 'SystemRoot') || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
       // A restrictive outer Windows job can make spawn throw synchronously.

@@ -325,4 +325,59 @@ await ok('V12 an unresolvable executor skips registration loudly', async () => {
   assert.match(warnings[0], /Git Bash executable unavailable/)
 })
 
+// ── V13: explicit pin precedence and deprecated legacy env warning ─────────
+await ok('V13 explicit pin precedence (config > winbash env > deprecated legacy env) and warning', async () => {
+  assert.deepEqual(
+    preset.windowsBashCandidates(
+      { bashPath: 'X:\\cfg\\bash.exe' },
+      { DSH_TUI_WINBASH_BASH_PATH: 'X:\\win\\bash.exe', DSH_TUI_LIANGSHEN_BASH_PATH: 'X:\\old\\bash.exe' },
+    ),
+    ['X:\\cfg\\bash.exe'],
+    'config.bashPath outranks both env vars',
+  )
+  assert.deepEqual(
+    preset.windowsBashCandidates(
+      {},
+      { DSH_TUI_WINBASH_BASH_PATH: 'X:\\win\\bash.exe', DSH_TUI_LIANGSHEN_BASH_PATH: 'X:\\old\\bash.exe' },
+    ),
+    ['X:\\win\\bash.exe'],
+    'DSH_TUI_WINBASH_BASH_PATH outranks legacy alias',
+  )
+  assert.deepEqual(
+    preset.windowsBashCandidates({}, { DSH_TUI_LIANGSHEN_BASH_PATH: 'X:\\old\\bash.exe' }),
+    ['X:\\old\\bash.exe'],
+    'legacy env remains a fallback pin during deprecation',
+  )
+
+  const prevWinbash = process.env.DSH_TUI_WINBASH_BASH_PATH
+  const prevLegacy = process.env.DSH_TUI_LIANGSHEN_BASH_PATH
+  try {
+    delete process.env.DSH_TUI_WINBASH_BASH_PATH
+    process.env.DSH_TUI_LIANGSHEN_BASH_PATH = BASH
+    const legacyHarness = makeCtx({})
+    await preset.apply(legacyHarness.ctx, {})
+    assert.equal(legacyHarness.registered.length, 1, 'deprecated legacy env still resolves and registers')
+    assert.ok(
+      legacyHarness.ctx.warnings.some((message) => message.includes('DSH_TUI_LIANGSHEN_BASH_PATH') && message.includes('DSH_TUI_WINBASH_BASH_PATH')),
+      'deprecated legacy env emits a migration warning',
+    )
+
+    const configWinsHarness = makeCtx({})
+    await preset.apply(configWinsHarness.ctx, { bashPath: BASH })
+    assert.equal(configWinsHarness.registered.length, 1)
+    assert.equal(configWinsHarness.ctx.warnings.length, 0, 'config.bashPath suppresses the legacy env warning')
+
+    process.env.DSH_TUI_WINBASH_BASH_PATH = BASH
+    const winbashWinsHarness = makeCtx({})
+    await preset.apply(winbashWinsHarness.ctx, {})
+    assert.equal(winbashWinsHarness.registered.length, 1)
+    assert.equal(winbashWinsHarness.ctx.warnings.length, 0, 'DSH_TUI_WINBASH_BASH_PATH suppresses the legacy env warning')
+  } finally {
+    if (prevWinbash === undefined) delete process.env.DSH_TUI_WINBASH_BASH_PATH
+    else process.env.DSH_TUI_WINBASH_BASH_PATH = prevWinbash
+    if (prevLegacy === undefined) delete process.env.DSH_TUI_LIANGSHEN_BASH_PATH
+    else process.env.DSH_TUI_LIANGSHEN_BASH_PATH = prevLegacy
+  }
+})
+
 console.log(`\nverify-winbash: ALL ${passed} PASS`)

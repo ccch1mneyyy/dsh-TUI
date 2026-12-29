@@ -171,8 +171,8 @@ const pluginHostExport = manifest.exports?.['./plugin-host']
 if (typeof pluginHostExport === 'string' || pluginHostExport === undefined) {
   failures.push('package.json ./plugin-host must be an export object')
 } else {
-  if (pluginHostExport.import !== './lib/types/plugin-host.js') {
-    failures.push('package.json ./plugin-host import must point at ./lib/types/plugin-host.js')
+  if (pluginHostExport.import !== './lib/bundle/plugin-host.js') {
+    failures.push('package.json ./plugin-host import must point at ./lib/bundle/plugin-host.js')
   }
   if (pluginHostExport.types !== './lib/types/plugin-host.d.ts') {
     failures.push('package.json ./plugin-host types must point at ./lib/types/plugin-host.d.ts')
@@ -224,11 +224,13 @@ if (!existsSync(publicSurfacePath)) {
 
 // 4. Generated lib (when present) must not re-export old server-side shims.
 if (existsSync(LIB)) {
-  const pluginHostLib = join(LIB, 'types', 'plugin-host.js')
-  if (existsSync(pluginHostLib)) {
-    const source = readFileSync(pluginHostLib, 'utf8')
-    if (source.includes('mountedAdmissionCoordinates') || /admissionCompat(?:Coordinates)?/u.test(source)) {
-      failures.push('lib/types/plugin-host.js still exposes removed admissionCompat helpers')
+  for (const rel of ['types/plugin-host.js', 'bundle/plugin-host.js']) {
+    const pluginHostLib = join(LIB, rel)
+    if (existsSync(pluginHostLib)) {
+      const source = readFileSync(pluginHostLib, 'utf8')
+      if (source.includes('mountedAdmissionCoordinates') || /admissionCompat(?:Coordinates)?/u.test(source)) {
+        failures.push(`lib/${rel} still exposes removed admissionCompat helpers`)
+      }
     }
   }
 }

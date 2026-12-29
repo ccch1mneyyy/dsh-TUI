@@ -27,6 +27,7 @@ function fixture(t, initial = good) {
   let agent = agentA
   let read = async () => initial
   let menu = []
+  const menuStates = []
   let calls = 0
   let warnings = 0
   let hideSkillDescriptors = false
@@ -41,7 +42,12 @@ function fixture(t, initial = good) {
     logger: { warn() { warnings += 1 } },
   }, {
     owner, agent: () => agent, cwd: () => '/tmp', commandDescriptions: () => undefined,
-    setCommands(value) { menu = value }, deliverUserText(_text, placement) { placements.push(placement) }, working: () => working,
+    setCommands(value) {
+      menu = value
+      menuStates.push(value.map(entry => ({ name: entry.name, skill: entry.skill, tag: entry.tag })))
+    },
+    deliverUserText(_text, placement) { placements.push(placement) }, working: () => working,
+    bindAdmittedImages(_text, attachments) { return { images: [], unbound: attachments } },
     commandService: {
       list: target => commands.list(target).filter(entry => !hideSkillDescriptors || entry.name === 'plan'),
       find: (target, name) => commands.find(target, name),
@@ -51,7 +57,7 @@ function fixture(t, initial = good) {
   t.after(() => { owner.dispose(); catalog.release(); disposePlan() })
   return {
     catalog, owner, agentA, agentB,
-    get menu() { return menu }, get calls() { return calls }, get warnings() { return warnings },
+    get menu() { return menu }, get menuStates() { return menuStates }, get calls() { return calls }, get warnings() { return warnings },
     find: name => commands.find(agent, name),
     setAgent(value) { agent = value },
     observe(value) { read = async () => value },
@@ -106,6 +112,7 @@ await test('activation-triggered skill registration belongs to the channel owner
       commandDescriptions: () => undefined, working: () => false,
       setCommands(value) { menu = value },
       deliverUserText(text, placement) { delivered.push({ text, placement }) },
+      bindAdmittedImages(_text, attachments) { return { images: [], unbound: attachments } },
     })
     catalog.start()
     await drain()
@@ -141,6 +148,18 @@ await test('activation-triggered skill registration belongs to the channel owner
   assert.ok(commands.find(agent, 'plan'), 'channel disposal preserves host commands')
   assert.equal((await original.handler({ agent, rawInput: '' })).kind, 'error', 'disposed handlers cannot deliver')
   assert.equal(delivered.length, 1)
+})
+
+// #2225: `commands.register` fires `commands/change` before its disposer is
+// recorded. The first merge must still know the row is a skill, or a
+// synchronous subscriber sees the required hint as a palette tag.
+await test('registration never publishes the descriptor hint on a skill row', async t => {
+  const f = fixture(t)
+  await f.start()
+  await f.change()
+  const states = f.menuStates.flatMap(state => state.filter(entry => entry.name === 'skill-x'))
+  assert.ok(states.some(entry => entry.skill === true), 'the skill row is marked in some merge')
+  assert.ok(states.every(entry => entry.tag === undefined), 'no merge exposes the registration hint')
 })
 
 await test('repeated complete reads cache all skills, independently of registered descriptors', async t => {

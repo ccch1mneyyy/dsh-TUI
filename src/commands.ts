@@ -1,5 +1,6 @@
 import type { LocalCommand, LocalizedDescriptions, CommandCompletion } from './adapter/ports/channel-catalog.js'
 export type { LocalCommand, LocalizedDescriptions, CommandCompletion } from './adapter/ports/channel-catalog.js'
+import { ACP_BUILTIN_PRESET_IDS } from './adapter/ports/acp-backends.js'
 /**
  * Local slash commands for dsh-tui, presented as `/name — description`.
  * The built-in set is merged with plugin-registered commands (plan/goal/…)
@@ -25,6 +26,10 @@ export interface CommandCompletionNode {
   tag?: string
   /** Optional i18n key; plugin nodes normally rely on fallback text. */
   descriptionKey?: string
+  /** Optional backend argument hint shown beside the command name. */
+  argumentHint?: string
+  /** Original backend command name for a disambiguated alias (e.g. `acp:status` → `status`). */
+  backendCommand?: string
   /**
    * Mark this row as a syntax EXAMPLE rather than a candidate: it spells out a
    * shape, not something this person typed. Tab therefore hands the draft back
@@ -73,6 +78,7 @@ export const LOCAL_COMMANDS: LocalCommand[] = [
   { name: 'tree', description: 'Browse the session family tree (rewind / fork / adopt)' },
   { name: 'fork', description: 'Fork the current session into a resumable copy' },
   { name: 'export', description: 'Save the session as a Markdown file' },
+  { name: 'copy', description: 'Copy an assistant reply to the clipboard (/copy N = Nth-latest)' },
   { name: 'btw', description: 'Ask a quick side question without interrupting the conversation' },
   { name: 'trace', description: 'Show the session event trace timeline' },
   { name: 'agentview', description: 'Open the agent view (all sessions)' },
@@ -96,7 +102,7 @@ export const LOCAL_COMMANDS: LocalCommand[] = [
   { name: 'panel', description: 'Side panel: toggle / focus / zoom / switch panels' },
   // Model / display
   { name: 'activity', description: 'Switch the working-activity indicator preset' },
-  { name: 'preset', description: 'Switch the agent preset (including Liangshen mode)' },
+  { name: 'preset', description: 'Switch the agent preset' },
   { name: 'theme', description: 'Switch the color theme (auto, built-in or custom)' },
   { name: 'color', description: 'Set the current session accent color' },
   { name: 'lang', description: 'Switch the UI language (en / zh)' },
@@ -121,15 +127,18 @@ export const LOCAL_COMMANDS: LocalCommand[] = [
   { name: 'vim', description: 'Turn Vim keybindings on or off' },
   { name: 'terminal-setup', description: 'Show terminal setup instructions' },
   { name: 'connect', description: 'Connect to a remote machine' },
-  { name: 'workspace', description: 'Resume, rename, or open a workspace' },
+  { name: 'workspace', description: 'Resume, rename, open, or manage folders of a workspace' },
   { name: 'home', description: 'Workspace home: manage workspaces and open their sessions' },
   // Help / exit
   { name: 'help', description: 'Show shortcuts and commands' },
   { name: 'tips', description: 'Show usage tips and shortcuts' },
-  { name: 'kernel', description: 'Choose the kernel dsh-tui runs on (DSH, Codex or Claude)' },
+  { name: 'kernel', description: 'Choose or switch the kernel dsh-tui runs on (DSH, Codex, Claude or ACP)' },
   { name: 'dsh', description: 'Switch to the DSH kernel (restarts into a new session)' },
   { name: 'codex', description: 'Switch to the Codex kernel (restarts into a new session)' },
   { name: 'claude', description: 'Switch to the Claude kernel (restarts into a new session)' },
+  { name: 'acp', description: 'Open ACP kernels or switch directly (/acp <agy|opencode|gemini|qwen|pi|id>)' },
+  { name: 'agy', description: 'Switch to the Antigravity (ACP) kernel (restarts into a new session)' },
+  { name: 'pi', description: 'Switch to the Pi (ACP) kernel (restarts into a new session)' },
   { name: 'restart', description: 'Restart dsh-tui and resume this session' },
   { name: 'exit', description: 'Exit dsh-tui' },
   { name: 'quit', description: 'Exit dsh-tui', tag: 'alias of /exit' },
@@ -200,10 +209,10 @@ const LOCAL_COMMAND_REQUIREMENTS: ReadonlyMap<string, LocalCommandRequirement> =
   ['settings', 'any'], ['star', 'any'], ['doctor', 'any'], ['help', 'any'], ['tips', 'any'],
   ['exit', 'any'], ['quit', 'any'], ['q', 'any'], ['theme', 'any'], ['lang', 'any'],
   ['activity', 'any'], ['thinking', 'any'], ['vim', 'any'], ['terminal-setup', 'any'],
-  ['connect', 'any'], ['update', 'any'], ['export', 'any'], ['panel', 'any'],
+  ['connect', 'any'], ['update', 'any'], ['export', 'any'], ['copy', 'any'], ['panel', 'any'],
   // The composition root serves these by respawning the process, so every
   // backend offers them, including the direct kernel shortcuts.
-  ['kernel', 'any'], ['dsh', 'any'], ['codex', 'any'], ['claude', 'any'], ['restart', 'any'],
+  ['kernel', 'any'], ['dsh', 'any'], ['codex', 'any'], ['claude', 'any'], ['acp', 'any'], ['agy', 'any'], ['pi', 'any'], ['restart', 'any'],
   ['compact', 'compact'], ['resume', 'resume'], ['home', 'resume'], ['agentview', 'resume'],
   ['bg', 'resume'], ['background', 'resume'], ['rewind', 'rewind'], ['fork', 'fork'],
   ['model', 'models'], ['effort', 'effort'], ['agents', 'subagents'], ['jobs', 'tasks'], ['mcp', 'mcp'],
@@ -292,7 +301,7 @@ const BOOT_SAFE_COMMAND_NAMES: ReadonlySet<string> = new Set([
   'exit', 'quit', 'q',
   'help', 'tips',
   'theme', 'lang', 'vim',
-  'kernel', 'dsh', 'codex', 'claude',
+  'kernel', 'dsh', 'codex', 'claude', 'acp', 'agy', 'pi',
   'deepseek',
   // Opening a session by hand: the retry after a failed startup open. Run
   // while the open is still going, the binding drops the startup candidate.
@@ -356,7 +365,15 @@ export const WORKING_GATE_NOTICES = {
   dsh: 'kernel-switch-while-working',
   codex: 'kernel-switch-while-working',
   claude: 'kernel-switch-while-working',
+  acp: 'kernel-switch-while-working',
+  agy: 'kernel-switch-while-working',
+  pi: 'kernel-switch-while-working',
   channel: 'channel-switch-while-working',
+  // `/timeline` is the DSH timeline bundle's registry row: importing a plan
+  // with it runs as agent maintenance and needs an idle session (Chat refuses
+  // an import mid-turn), and the task-timeline panel's plan removal is the
+  // same tree transfer, so both read this one notice.
+  timeline: 'timeline-transfer-while-working',
 } as const
 
 /**
@@ -542,10 +559,182 @@ export function completeCommands(
       ...(candidate.tag === undefined && candidate.aliases?.length
         ? { tag: `aliases: ${candidate.aliases.join(', ')}` }
         : candidate.tag === undefined ? {} : { tag: candidate.tag }),
+      ...(candidate.argumentHint === undefined ? {} : { argumentHint: candidate.argumentHint }),
+      ...(candidate.backendCommand === undefined ? {} : { backendCommand: candidate.backendCommand }),
       replacement: example ? input : `${commandLine} `,
       commandLine: example ? input : commandLine,
     }]
   })
+}
+
+/**
+ * The whitespace-bounded `/…` token at the caret, or undefined when the caret
+ * is not inside one. Mirrors DSH's explicit skill-gesture grammar: a `/name`
+ * token anywhere in a prompt is a skill invocation, bounded by whitespace (or
+ * the text edges), with kebab-case name characters only — a second `/`, `.`
+ * or `:` keeps paths and other slash-words out.
+ */
+export interface SlashTokenAtCaret {
+  /** Index of the leading `/`. */
+  start: number
+  /** Index just past the token's last character (before the next whitespace). */
+  end: number
+  /** Text after the `/` up to the caret (the completion prefix). */
+  query: string
+  /** True when the token starts after whitespace rather than at index 0. */
+  midMessage: boolean
+}
+
+export function slashTokenAtCaret(value: string, cursor: number): SlashTokenAtCaret | undefined {
+  const caret = Math.max(0, Math.min(cursor, value.length))
+  if (caret === 0 || /\s/u.test(value[caret - 1]!)) return undefined
+  let start = caret
+  while (start > 0 && !/\s/u.test(value[start - 1]!)) start--
+  if (value[start] !== '/') return undefined
+  let end = caret
+  while (end < value.length && !/\s/u.test(value[end]!)) end++
+  const body = value.slice(start + 1, end)
+  // Match DSH's explicit skill-name grammar. A partial name at the caret may
+  // end on a hyphen while the user is still typing (`/grill-`), but every
+  // character already in the token must be lowercase kebab-case.
+  const valid = caret === end
+    ? /^(?:[a-z0-9]+(?:-[a-z0-9]+)*-?)?$/u.test(body)
+    : /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(body)
+  if (!valid) return undefined
+  return { start, end, query: value.slice(start + 1, caret), midMessage: start > 0 }
+}
+
+/**
+ * Replace the slash token with `/<name>` in place, preserving surrounding
+ * text. A horizontal separator following the token is folded into a single
+ * space, and a token at the end gains the same trailing space as root Tab
+ * completion so typing can continue in either direction.
+ *
+ * `protectedSpan` marks an atomic range (such as a folded paste block) whose
+ * characters must never be consumed as the separator. When the boundary
+ * whitespace belongs to that range, keep it in place and insert the token's
+ * own separator before it.
+ */
+export function applySlashTokenCompletion(
+  value: string,
+  token: Pick<SlashTokenAtCaret, 'start' | 'end'>,
+  name: string,
+  protectedSpan?: { readonly start: number; readonly end: number } | null,
+): { value: string; cursor: number } {
+  const boundary = token.end < value.length ? value[token.end] : undefined
+  const protectedBoundary = protectedSpan !== undefined && protectedSpan !== null
+    && token.end >= protectedSpan.start && token.end < protectedSpan.end
+  const consumeSpace = !protectedBoundary && (boundary === ' ' || boundary === '\t')
+  const rangeEnd = consumeSpace ? token.end + 1 : token.end
+  const tail = value.slice(rangeEnd)
+  const separator = tail === '' || consumeSpace || (boundary !== undefined && /\s/u.test(boundary)) ? ' ' : ''
+  const inserted = `/${name}`
+  return {
+    value: value.slice(0, token.start) + inserted + separator + tail,
+    cursor: token.start + inserted.length + separator.length,
+  }
+}
+
+/** A DSH skill entry usable as a `/name` gesture, never a backend slash
+ * command (those share `skill: true` only to mark their model-routed
+ * dispatch, and their backends parse them line-leading). */
+function isSkillGestureCommand(command: LocalCommand): boolean {
+  return command.skill === true && command.origin !== 'backend'
+}
+
+/**
+ * Complete a slash-command draft: a line-leading `/…` goes through the full
+ * command tree (including subcommand arguments, which keep precedence for a
+ * non-skill command line), while a whitespace-bounded `/…` skill gesture in
+ * a single-line message offers the DSH skill catalog only — the same gestures
+ * DSH's pre-step hook resolves anywhere in a prompt.
+ */
+export function completeSlashInput(
+  input: string,
+  roots: readonly LocalCommand[] = LOCAL_COMMANDS,
+  children: CommandChildren = () => [],
+  cursor: number = input.length,
+): CommandCompletion[] {
+  if (/[\r\n]/u.test(input)) return []
+  const token = slashTokenAtCaret(input, cursor)
+  if (token !== undefined && token.midMessage) {
+    // A line-leading command owns its argument positions (for example
+    // `/plugin info /p` completes a path example). A non-skill command line
+    // is dispatched as that command, so a later `/…` never becomes a skill
+    // gesture there; keep the child tree's answer, empty or not.
+    if (input.startsWith('/')) {
+      const legacy = completeCommands(input, roots, children)
+      if (legacy.length > 0) return legacy
+    }
+    // Launchpad trims a leading-whitespace draft before command dispatch, so
+    // ` /plugin info /he` is still a line-leading command there. Suppress the
+    // later slash token for that command, but keep a leading-whitespace skill
+    // gesture like ` /fir` completable (its token is the first token itself).
+    const trimmed = input.trimStart()
+    const leadingOffset = input.length - trimmed.length
+    if (trimmed.startsWith('/') && token.start > leadingOffset) {
+      const first = trimmed.slice(1).split(/[\t ]/u)[0]?.toLowerCase() ?? ''
+      const leading = roots.find(command => command.name.toLowerCase() === first)
+      if (leading !== undefined) {
+        if (!isSkillGestureCommand(leading)) return []
+      } else if (isHiddenCommandName(first) || isLocalCommandName(first)) {
+        return []
+      }
+    }
+    return completeCommands(`/${token.query}`, roots.filter(isSkillGestureCommand))
+      .map(row => ({ ...row, skill: true }))
+  }
+  return completeCommands(input, roots, children)
+}
+
+const ACP_PRESET_SHORT_KEYS: ReadonlySet<string> = new Set(
+  ACP_BUILTIN_PRESET_IDS.map(id => id.replace(/^acp-/u, '')),
+)
+
+/** Whether a kernel/registry entry represents an ACP backend (built-in preset or custom). */
+export function isAcpKernelEntry(entry: {
+  readonly id: string
+  readonly acp?: boolean
+  readonly custom?: boolean
+}): boolean {
+  return entry.acp === true
+    || entry.custom === true
+    || (ACP_BUILTIN_PRESET_IDS as readonly string[]).includes(entry.id)
+    || entry.id.startsWith('acp-')
+}
+
+/**
+ * Normalize an `/acp <key-or-id>` argument: built-in short keys
+ * (`agy|opencode|gemini|qwen|pi`) map to `acp-<key>`, while full IDs (including
+ * custom ACP backend IDs) pass through lowercased.
+ */
+export function normalizeAcpBackendTarget(raw: string): string {
+  const trimmed = raw.trim().toLowerCase()
+  if (trimmed === '') return ''
+  if (ACP_PRESET_SHORT_KEYS.has(trimmed)) return `acp-${trimmed}`
+  return trimmed
+}
+
+/**
+ * Rewrite a disambiguated backend slash command (e.g. `/acp:status foo` where
+ * the catalog entry carries `backendCommand: 'status'`) back to `/<cmd> <args>`
+ * before sending it to the bound backend session.
+ */
+export function resolveBackendCommandLine(
+  line: string,
+  commandList: readonly LocalCommand[],
+): string {
+  const match = /^(\s*)\/([^\s]+)([\s\S]*)$/u.exec(line)
+  if (match === null) return line
+  const [, leading, token, rest] = match
+  const lower = token!.toLowerCase()
+  const entry = commandList.find(
+    command => command.backendCommand !== undefined
+      && command.backendCommand !== ''
+      && command.name.toLowerCase() === lower,
+  )
+  if (entry === undefined) return line
+  return `${leading}/${entry.backendCommand}${rest}`
 }
 
 function resolveCompletionNode(

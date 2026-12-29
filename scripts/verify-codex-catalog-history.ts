@@ -1,16 +1,20 @@
 /** C3 catalog + synchronous prefetch against the real Codex hub/replay.
- * No personal logs, native processes or network.
+ * No personal logs or network; only the version fixture starts a Node process.
  * Run: node --import tsx/esm scripts/verify-codex-catalog-history.ts */
+import fakeHome from './lib/fake-home.mjs'
 import './lib/default-lang-zh.mjs'
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import type { AgentEvent } from '../src/agent/events.js'
 import type { SessionSummary } from '../src/adapter/ports/channel-session.js'
 import { codexSessionSummary, createCodexCatalog } from '../src/backends/codex/catalog.js'
 import { createCodexTranscriptHistory } from '../src/backends/codex/session/history.js'
-import { createCodexHub, type HubSettings } from '../src/backends/codex/rpc/hub.js'
+import { closeAllCodexHubs, createCodexHub, type HubSettings } from '../src/backends/codex/rpc/hub.js'
 import { createItemContext } from '../src/backends/codex/translate/items.js'
 import { createFakeAppServer, FakeRpcError, NO_REPLY } from './lib/codex-fake-app-server.js'
-import { manualClock } from './lib/codex-session-harness.js'
+import { manualClock, threadAnswer } from './lib/codex-session-harness.js'
 
 let passed = 0
 const check = (label: string, ok: boolean): void => { assert.ok(ok, label); passed += 1; console.log('PASS ' + label) }
@@ -34,7 +38,6 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({ id, cwd: SET
     ? { data: [row('A')], nextCursor: null }
     : params.cursor === 'next' ? { data: [row('B', { updatedAt: 30 })], nextCursor: null } : { data: [row('A'), row('child', { parentThreadId: 'A' })], nextCursor: 'next' })
   fake.on('thread/read', params => { if (params.threadId === 'absent') throw new FakeRpcError(-32600, 'thread not found'); return { thread: row(String(params.threadId)) } })
-  fake.on('thread/turns/list', () => ({ data: [turn('newer'), turn('older')], nextCursor: null }))
   fake.on('thread/name/set', () => ({}))
   fake.on('thread/archive', params => { if (params.threadId === 'worker') throw new FakeRpcError(-32600, 'thread has an active internal worker'); return {} })
   const hub = createCodexHub(SETTINGS, { transportFactory: fake.transportFactory })
@@ -51,15 +54,13 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({ id, cwd: SET
   check('catalog list: all-projects omits cwd, archived threads stay excluded', fake.requests.filter(request => request.method === 'thread/list').at(-1)?.params.cwd === undefined && fake.requests.filter(request => request.method === 'thread/list').at(-1)?.params.archived === false)
   check('catalog info: uses thread/read metadata without full turns', (await catalog.info!('A'))?.id === 'A' && fake.requests.find(request => request.method === 'thread/read')?.params.includeTurns === false)
   check('catalog info: native not-found returns undefined without creating a thread', await catalog.info!('absent') === undefined && !fake.requests.some(request => request.method === 'thread/start'))
-  const preview = await catalog.preview!('A', { limit: 3 })
-  check('catalog preview: bounded summary rows are chronological and retain role/time', preview.map(row => row.role).join(',') === 'assistant,user,assistant' && preview[0]?.text === 'answer-older' && preview[0]?.at === 100_000 && fake.requests.find(request => request.method === 'thread/turns/list')?.params.itemsView === 'summary')
   await catalog.rename!('A', 'New name')
   await catalog.delete!('A')
   check('catalog mutations: rename uses native name/set; delete only archives', fake.requests.some(request => request.method === 'thread/name/set' && request.params.name === 'New name') && fake.requests.some(request => request.method === 'thread/archive' && request.params.threadId === 'A'))
   let failed = false
   try { await catalog.delete!('worker') } catch (error) { failed = error instanceof Error && !error.message.includes('active internal worker') }
   check('catalog: active worker archive refusal is localized', failed)
-  check('catalog: every success/failure releases its borrowed runtime', releases === 8)
+  check('catalog: every success/failure releases its borrowed runtime', releases === 7)
   await hub.close()
 }
 {
@@ -219,5 +220,193 @@ for (const unavailable of ['empty', 'unsupported', 'timeout']) {
   check('history reset: stale in-flight page cannot attach to the new record', history.turns.length === 1 && history.turns[0]?.id === 'new' && !history.capability.hasOlder())
   history.close()
   await hub.close()
+}
+{
+  const { codexBackend, openCodexBackendSession } = await import('../src/backends/codex/backend.js')
+  const { fileCodexChannels } = await import('../src/backends/codex/channels.js')
+  const { createCoreSessionActions } = await import('../src/dsh-adapter/channel/core/sessions.js')
+  const { createChannelOwner } = await import('../src/dsh-adapter/channel/owner.js')
+  const { readListingSnapshot } = await import('../src/sessions/listSnapshot.js')
+  const homeA = join(fakeHome, 'home-a'), sqliteA = join(fakeHome, 'sqlite-a')
+  const homeB = join(fakeHome, 'home-b'), sqliteB = join(fakeHome, 'sqlite-b')
+  const gate = join(fakeHome, 'version-gate')
+  const versionProgram = join(fakeHome, 'version.cjs')
+  const executable = join(fakeHome, process.platform === 'win32' ? 'version.cmd' : 'version')
+  const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'"
+  // A controlled version response, never an actual Codex process. File signals
+  // place a channel change inside the real executable-resolution await.
+  writeFileSync(versionProgram, `
+const fs = require('node:fs');
+const path = require('node:path');
+if (process.argv[2] !== '--version') process.exit(91);
+const gate = process.env.CODEX_TEST_VERSION_GATE;
+const done = () => process.stdout.write('codex-cli 0.177.4\\n');
+if (!fs.existsSync(gate + '.armed')) done();
+else {
+  let released = false;
+  const observer = fs.watch(path.dirname(gate), () => {
+    if (!released && fs.existsSync(gate + '.release')) { released = true; observer.close(); done(); }
+  });
+  fs.writeFileSync(gate + '.ready', '1');
+}
+`)
+  writeFileSync(executable, process.platform === 'win32'
+    ? `@"${process.execPath}" "${versionProgram}" %*\r\n`
+    : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(versionProgram)} "$@"\n`, { mode: 0o755 })
+  const saved = { CODEX_EXECUTABLE: process.env.CODEX_EXECUTABLE, CODEX_HOME: process.env.CODEX_HOME, CODEX_SQLITE_HOME: process.env.CODEX_SQLITE_HOME, CODEX_TEST_VERSION_GATE: process.env.CODEX_TEST_VERSION_GATE }
+  const host = { cwd: fakeHome, dataDir: join(fakeHome, 'backend'), debug: () => {}, warn: () => {}, locale: () => 'en' as const }
+  const channels = fileCodexChannels(host.dataDir)
+  const sessions: Awaited<ReturnType<typeof openCodexBackendSession>>[] = []
+  const owner = createChannelOwner()
+  let holdLocal = false
+  let localReceived!: () => void
+  const localReady = new Promise<void>(resolve => { localReceived = resolve })
+  const held: { readonly fake: ReturnType<typeof createFakeAppServer>; readonly id: number | string; readonly channel: string }[] = []
+  const fakeFor = (id: string, home: string) => {
+    const fake = createFakeAppServer({ initialize: { userAgent: 'catalog-capture-fixture', codexHome: home } })
+    fake.on('config/read', () => ({ config: { model_provider: 'dshtui-' + id } }))
+    fake.on('account/read', () => ({ account: null, requiresOpenaiAuth: false }))
+    fake.on('thread/start', () => threadAnswer({ cwd: fakeHome, thread: { id: 'session-' + id, cwd: fakeHome, turns: [] } }))
+    fake.on('thread/unsubscribe', () => ({}))
+    fake.on('model/list', () => ({ data: [], nextCursor: null }))
+    fake.on('thread/list', (params, request) => {
+      if (!holdLocal) return { data: [row('row-' + id, { cwd: fakeHome })], nextCursor: null }
+      held.push({ fake, id: request.id, channel: id })
+      if (params.useStateDbOnly !== true) localReceived()
+      return NO_REPLY
+    })
+    return fake
+  }
+  const a = fakeFor('a', homeA), b = fakeFor('b', homeB)
+  const waitForFile = (file: string): Promise<void> => new Promise((resolve, reject) => {
+    const observer = watch(dirname(file), () => { if (existsSync(file)) finish() })
+    const timeout = setTimeout(() => { observer.close(); reject(new Error('version gate timed out')) }, 5000)
+    function finish(): void { clearTimeout(timeout); observer.close(); resolve() }
+    if (existsSync(file)) finish()
+  })
+  try {
+    process.env.CODEX_EXECUTABLE = executable
+    process.env.CODEX_HOME = homeA
+    process.env.CODEX_SQLITE_HOME = sqliteA
+    process.env.CODEX_TEST_VERSION_GATE = gate
+    for (const [id, home, sqlite, fake] of [['a', homeA, sqliteA, a], ['b', homeB, sqliteB, b]] as const) {
+      channels.save({ id, name: id, baseUrl: 'http://localhost:18801/v1', env: { CODEX_HOME: home, CODEX_SQLITE_HOME: sqlite } })
+      channels.setActive(id)
+      // Preserve the production catalog-runtime registration path.
+      sessions.push(await openCodexBackendSession({ kind: 'create', cwd: fakeHome }, host, { hubDeps: { transportFactory: fake.transportFactory } }))
+    }
+    channels.setActive('a')
+    const catalog = codexBackend.catalog!
+    const key = catalog.snapshotKey!()!
+    const forbidden = (): never => { throw new Error('unexpected non-listing action') }
+    const { delegates } = createCoreSessionActions({
+      owner, session: () => sessions[0]!, state: () => ({ cwd: fakeHome, ready: true, agentBindingGeneration: 0 }) as never,
+      notify: forbidden, unavailable: forbidden, catalog, prefs: undefined, resumeCommand: undefined, resume: async () => forbidden(), canOpen: false,
+    })
+    holdLocal = true
+    writeFileSync(gate + '.armed', '1')
+    const listing = delegates.listSessions!()
+    await waitForFile(gate + '.ready')
+    channels.setActive('b')
+    rmSync(gate + '.armed')
+    writeFileSync(gate + '.release', '1')
+    await Promise.race([localReady, listing.then(() => { throw new Error('listing completed before its gated local reply') })])
+    channels.setActive('a')
+    holdLocal = false
+    for (const request of held) request.fake.reply(request.id, { data: [row('row-' + request.channel, { cwd: fakeHome })], nextCursor: null })
+    const result = await listing
+    const observed = {
+      sourceUnchanged: catalog.snapshotKey!() === key,
+      localSources: [...new Set(held.map(request => request.channel))],
+      result: result.map(row => row.id), memory: delegates.cachedSessions!()?.map(row => row.id),
+      disk: readListingSnapshot(key)?.map(row => row.id),
+    }
+    console.log('catalog capture observations', JSON.stringify(observed))
+    assert.deepEqual(observed, { sourceUnchanged: true, localSources: ['a'], result: ['row-a'], memory: ['row-a'], disk: ['row-a'] }, 'a channel change during executable discovery cannot put B rows in an A snapshot')
+    check('catalog capture: runtime preparation keeps the original store through both asynchronous gates', true)
+  } finally {
+    owner.dispose()
+    for (const session of sessions) await session.dispose()
+    await closeAllCodexHubs()
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+}
+{
+  const { codexBackend, openCodexBackendSession } = await import('../src/backends/codex/backend.js')
+  const { fileCodexChannels } = await import('../src/backends/codex/channels.js')
+  const dir = mkdtempSync(join(tmpdir(), 'codex-catalog-source-'))
+  const homeA = join(dir, 'home-a'), sqliteA = join(dir, 'sqlite-a')
+  const homeB = join(dir, 'home-b'), sqliteB = join(dir, 'sqlite-b')
+  const versionProgram = join(dir, 'version.cjs')
+  const executable = join(dir, process.platform === 'win32' ? 'version.cmd' : 'version')
+  const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'"
+  // This reports a fixture version only. App-server I/O always uses the fake
+  // transport, including catalog preparation through the production registry.
+  writeFileSync(versionProgram, "if (process.argv.length === 3 && process.argv[2] === '--version') process.stdout.write('codex-cli 0.177.4\\n'); else process.exitCode = 91;\n")
+  writeFileSync(executable, process.platform === 'win32'
+    ? `@"${process.execPath}" "${versionProgram}" %*\r\n`
+    : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(versionProgram)} "$@"\n`, { mode: 0o755 })
+  const saved = { CODEX_EXECUTABLE: process.env.CODEX_EXECUTABLE, CODEX_HOME: process.env.CODEX_HOME, CODEX_SQLITE_HOME: process.env.CODEX_SQLITE_HOME }
+  const host = { cwd: dir, dataDir: join(dir, 'backend'), debug: () => {}, warn: () => {}, locale: () => 'en' as const }
+  const channels = fileCodexChannels(host.dataDir)
+  const sessions: Awaited<ReturnType<typeof openCodexBackendSession>>[] = []
+  const fakeFor = (id: string, home: string) => {
+    const fake = createFakeAppServer({ initialize: { userAgent: 'catalog-fixture', codexHome: home } })
+    fake.on('config/read', () => ({ config: { model_provider: 'dshtui-' + id } }))
+    fake.on('account/read', () => ({ account: null, requiresOpenaiAuth: false }))
+    fake.on('thread/start', () => threadAnswer({ cwd: dir, thread: { id: 'session-' + id, cwd: dir, turns: [] } }))
+    fake.on('thread/unsubscribe', () => ({}))
+    fake.on('model/list', () => ({ data: [], nextCursor: null }))
+    fake.on('thread/list', () => ({ data: [row('row-' + id, { cwd: dir })], nextCursor: null }))
+    return fake
+  }
+  const a = fakeFor('a', homeA), b = fakeFor('b', homeB)
+  try {
+    process.env.CODEX_EXECUTABLE = executable
+    process.env.CODEX_HOME = homeA
+    process.env.CODEX_SQLITE_HOME = sqliteA
+    channels.save({ id: 'a', name: 'A', baseUrl: 'http://localhost:18801/v1', env: { CODEX_HOME: homeA, CODEX_SQLITE_HOME: sqliteA } })
+    channels.save({ id: 'b', name: 'B', baseUrl: 'http://localhost:18802/v1', env: { CODEX_HOME: homeB, CODEX_SQLITE_HOME: sqliteB } })
+    channels.setActive('a')
+    // Supplying options.env/executable would bypass catalog-runtime registration.
+    sessions.push(await openCodexBackendSession({ kind: 'create', cwd: dir }, host, { hubDeps: { transportFactory: a.transportFactory } }))
+    const catalog = codexBackend.catalog!
+    const keyA = catalog.snapshotKey!()
+    channels.setActive('b')
+    sessions.push(await openCodexBackendSession({ kind: 'create', cwd: dir }, host, { hubDeps: { transportFactory: b.transportFactory } }))
+    assert.deepEqual([b.spawns[0]?.env.CODEX_HOME, b.spawns[0]?.env.CODEX_SQLITE_HOME], [homeB, sqliteB], 'the actual B launch uses the selected channel roots')
+    const preparedBefore = b.requests.filter(request => request.method === 'config/read').length
+    const firstB = await catalog.list({ allProjects: true })
+    const extraPreparation = b.requests.filter(request => request.method === 'config/read').length - preparedBefore
+    channels.setActive('a')
+    await catalog.list({ allProjects: true })
+    channels.setActive('b')
+    const switchedB = await catalog.list({ allProjects: true })
+    const keyB = catalog.snapshotKey!()
+    const observed = {
+      firstB: firstB.map(row => row.id), extraPreparation,
+      switchedB: switchedB.map(row => row.id),
+      sourceB: keyB === undefined ? undefined : JSON.parse(keyB) as unknown,
+      isolatedSnapshot: keyA !== keyB,
+    }
+    console.log('catalog channel source observations', JSON.stringify(observed))
+    assert.deepEqual(observed, {
+      firstB: ['row-b'], extraPreparation: 0, switchedB: ['row-b'],
+      sourceB: ['codex', homeB, sqliteB], isolatedSnapshot: true,
+    }, 'catalog borrowing and snapshot identity follow the active channel store')
+    check('catalog channel stores: A/B switches select the correct hub and snapshot without re-preparing an active B hub', true)
+  } finally {
+    for (const session of sessions) await session.dispose()
+    await closeAllCodexHubs()
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 console.log('\nverify-codex-catalog-history OK (' + passed + ' checks)')

@@ -132,6 +132,8 @@ export interface HostChannelStatePort {
 // ── plugins ───────────────────────────────────────────────────────────────
 
 export interface HostChannelSettingsSectionProjection {
+  /** Card identity for a host-assembled section sharing a registered namespace. */
+  readonly id?: string
   readonly ns: string
   readonly title: string
   /** Top-level page the section renders on; absent = the default general one. */

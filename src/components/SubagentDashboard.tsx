@@ -394,6 +394,7 @@ export function SubagentDashboard({
                     subagent={subagent}
                     variant={panelMode ? 'panel' : 'default'}
                     focused={index === focusIndex}
+                    visible={visible}
                     {...onRequestTokens === undefined ? {} : { onRequestTokens }}
                     onClick={onSelect !== undefined
                       // Click = view detail, same as Enter on the focused card.

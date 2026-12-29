@@ -1,9 +1,9 @@
 /** Host-owned in-process Channel contract. No runtime or upstream imports. */
-import type { ChatRow, AgentStatus, TokenUsage, TurnUsageSummary, TurnOutcome, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, PendingMessage, ChannelSceneMetadata, SubagentState, SubagentControl, BackgroundJobState, JobControl, StagedImageInput, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PresetOption, LlmModelInfo, LlmProviderInfo, SkillInfo, CredentialStatus, AgentViewRow, AgentViewDispatchResult, BackgroundResult, RawTrajEvent, TrajectoryLane, TrajectorySource, ChannelSelection, AttachedContext, CompactionStatus, ContextOccupancy, ContextBreakdown, TeamView, ChannelCapabilities, ChannelCostReport, ChannelRateLimit, ChannelSessionRef, BackendModeOption, BackendChannelOption, BackendChannelInput } from './channel-view.js'
+import type { ChatRow, AgentStatus, TokenUsage, TurnUsageSummary, TurnOutcome, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, PendingMessage, ChannelSceneMetadata, SubagentState, SubagentControl, BackgroundJobState, JobControl, StagedImageInput, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PresetOption, LlmModelInfo, LlmProviderInfo, SkillInfo, CredentialStatus, AgentViewRow, AgentViewDispatchResult, BackgroundResult, RawTrajEvent, TrajectoryLane, TrajectorySource, ChannelSelection, AttachedContext, CompactionStatus, ContextOccupancy, ContextBreakdown, TeamView, TimelineView, TimelineEditRequest, TimelineEditOutcome, ExecutionHost, ChannelCapabilities, ChannelCostReport, ChannelRateLimit, ChannelSessionRef, BackendModeOption, BackendChannelOption, BackendChannelInput } from './channel-view.js'
 import type { SpinnerMode, ToolBackground, ScrollGutterMode, PageMarginSetting, StatusBarConfig, SessionModeSpec, SplashFontSetting, JobGroupFoldMode, BrandSetting } from './channel-display.js'
 import type { LocalCommand, CommandCompletion, BalanceResult, FileCandidate, RecapOutcome } from './channel-catalog.js'
 import type { AgentCapabilities } from './channel-capabilities.js'
-import type { TuiRewindMode, SessionTreeData, SessionSummary, PreviewEntry, ForeignSource, ForeignSessionRow, ForeignImportOutcome } from './channel-session.js'
+import type { TuiRewindMode, SessionTreeData, SessionSummary, PreviewEntry, ForeignSource, ForeignSessionRow, ForeignImportOutcome, SessionContentHit, SessionContentSearchQuery, SessionContentSearchResult } from './channel-session.js'
 import type { TuiWorkspaceTarget, TuiWorkspaceCommand, TuiWorkspaceCommandResult, TuiWorkspaceEntry } from './channel-workspace.js'
 import type { ProviderSetupHost, OAuthProviderStatus, OAuthSetupHost, SettingsHost, TuiSettingsSection } from './channel-settings.js'
 
@@ -256,6 +256,18 @@ export interface ChannelUi {
    * backend has no teams, or the team is only its implicit Lead.
    */
   readonly team: TeamView | undefined
+  /**
+   * The task timeline of the session on screen (DSH: the optional timeline
+   * bundle's `timeline` session projection). `undefined` when the backend
+   * publishes none — the bundle is off, or the backend has no timeline.
+   * Required-and-undefined for the same inventory reason as `team`.
+   */
+  readonly timeline: TimelineView | undefined
+  /**
+   * The non-local execution host the session's tool calls target (DSH: the
+   * `workingDirectoryHost` projection). `undefined` while they run locally.
+   */
+  readonly executionHost: ExecutionHost | undefined
   /** Output tokens per second of the current/last turn's response, when known. */
   readonly tps: number | undefined
   /** Per-turn tps samples (sparkline history), oldest first. */
@@ -390,8 +402,11 @@ export interface ChannelUi {
    * nothing here; locals win on name collisions.
    */
   readonly commandList: readonly LocalCommand[]
-  /** Context-aware slash completions, including plugin subcommands. */
-  commandCompletions(input: string): readonly CommandCompletion[]
+  /**
+   * Context-aware slash completions, including plugin subcommands and any
+   * whitespace-bounded `/skill` gesture at `cursor` (default: end of input).
+   */
+  commandCompletions(input: string, cursor?: number): readonly CommandCompletion[]
   /**
    * What the CURRENT agent's composition actually serves (compaction, pruning,
    * questionnaire, skills, and the route `/compact` and `/plan` take), with
@@ -612,6 +627,14 @@ export interface ChannelUi {
   removeWorkspace(path: string): Promise<boolean>
   /** Rename the durable workspace owning `path` (title only; the path is immutable). */
   renameWorkspaceAt(path: string, title: string): Promise<boolean>
+  /**
+   * Replace one workspace's ordered folder list (host environment resources).
+   * The first folder is the main directory; `cwdOrWorkspaceId` addresses a
+   * workspace by ledger id or by its first matching main directory. Absent on
+   * legacy DSH hosts and non-DSH backends; the UI then hides folder controls
+   * and slash subcommands report the capability as unsupported.
+   */
+  setWorkspaceDirectories?(cwdOrWorkspaceId: string, directories: readonly string[]): Promise<readonly string[]>
   /** Resolve an absolute path, file URL, or provider URI. */
   resolveWorkspace(reference: string): Promise<TuiWorkspaceTarget | undefined>
   /** Start a fresh session in the selected workspace. */
@@ -656,6 +679,14 @@ export interface ChannelUi {
   /** `/goal` on a session with the typed `goals` capability; undefined
    *  otherwise (DSH's /goal is its command registry row). */
   backendGoals(): BackendGoalsHost | undefined
+  /**
+   * Apply one user edit to the session's task timeline (priority, pause or
+   * continue request, discussion note, tree removal) through the backend's
+   * own timeline service. A request or note is also posted to the
+   * conversation, as the web client does. Never throws: a missing service,
+   * a busy session or a backend refusal resolves `{ ok: false }`.
+   */
+  editTimeline(request: TimelineEditRequest): Promise<TimelineEditOutcome>
   /** Read the official permission preset roster and current identity. */
   permissionPresets(): PermissionPresetSnapshot
   /**
@@ -748,6 +779,21 @@ export interface ChannelUi {
   /** Last successful source-scoped listing for first paint; never authoritative. */
   cachedSessions(): readonly SessionSummary[] | undefined
   listSessions(onEnriched?: (summary: SessionSummary) => void, onPartial?: (rows: readonly SessionSummary[]) => void): Promise<readonly SessionSummary[]>
+  /**
+   * True when the bound backend can search stored session content beyond
+   * metadata (`searchSessions`). Absent on legacy DSH hosts and non-DSH
+   * backends; the session manager then keeps its local metadata filter only.
+   */
+  readonly sessionContentSearchAvailable?: boolean
+  /**
+   * Search the stored content of sessions under the given workspace
+   * directories, streaming sanitized hits through `onBatch`. `workspacePaths`
+   * is required and must be non-empty: the port has no global scope. The
+   * resolved result reports coverage (`progress`), whether more hits exist
+   * (`hasMore`), and localized failure text (`error`); repeat the same query
+   * with `continuation: true` only while `progress.state === 'indexing'`.
+   */
+  searchSessions?(query: SessionContentSearchQuery, onBatch: (hits: readonly SessionContentHit[]) => void, signal?: AbortSignal): Promise<SessionContentSearchResult>
   /** Other coding agents on this machine that have conversations (a cheap
    *  presence probe; nothing is read or remembered). */
   listForeignSources(): Promise<readonly ForeignSource[]>
@@ -774,8 +820,10 @@ export interface ChannelUi {
   recapRecent(options?: { signal?: AbortSignal; onText?: (delta: string) => void }): Promise<RecapOutcome>
   /** Delete a persisted session (`/resume` picker ctrl+d): removes its log
    *  directory, its last-used entry, and the resume marker when it points
-   *  here. False for the live session or a missing/unwritable log. */
-  deleteSession(sessionId: string): Promise<boolean>
+   *  here. False for the live session or a missing/unwritable log. With
+   *  `options.onError`, a mapped deletion failure is reported only to that
+   *  callback instead of also posting a Channel notification. */
+  deleteSession(sessionId: string, options?: { onError?: (message: string) => void }): Promise<boolean>
   /** Rename any persisted session (`/resume` picker ctrl+r): appends a
    *  `session/title` event to its log (live sessions go through the normal
    *  rename path). False when the log is absent or undecodable. */

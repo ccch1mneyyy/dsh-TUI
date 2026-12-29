@@ -71,9 +71,22 @@ this override back to the per-route choice. Only a lower composition layer
 
 The TUI uses DSH's tools, authentication, cancellation and persisted results;
 it does not make an additional model request. Older hosts and compositions
-without the API plugin omit these new settings. The official `deepseek-official`
-and `deepseek-account` routes show a `1017` marker for `DeepSeek-V4.1-Flash` in
-the model list, retaining the original route IDs.
+without the API plugin omit these new settings. The model list appends the
+host-reported `badge` text to a model's display name (currently `1214` for
+`DeepSeek-V4.1-Flash`); models without a host badge keep their plain name.
+Route IDs stay unchanged.
+
+## Auxiliary models and session recap (DSH 0.4+)
+
+DSH 0.4 mounts `@deepseek-ai/dsh-auxiliary-model` from `dsh-base`: one shared auxiliary model plus independent task slots (session titles, timeline reports, translation, auto review, and plugin-declared slots). `/settings` gains an **Auxiliary models** page that manages them together:
+
+- **Shared auxiliary model** (`auxiliary-model` namespace): choose Automatic or a fixed `provider/model`. For Automatic, the host walks its configured candidate order through the same `ctx.llm.listProviders()` / `listModels()` catalog the settings page uses: the label shows the matched route; when the host reports the primary fallback or a candidate provider listing fails (blocked `null`), recap uses the current primary model and the page shows `Automatic (primary)` or `Automatic (unavailable; primary fallback)` with a catalog failure hint. A custom `provider/model` can also be typed. Changing the model atomically unsets `reasoningEffort` in the same `mutate`.
+- **Host task slots** (one card per active slot whose settings namespace is served): the default follows the slot's declared `auxiliary` / `primary` source; a slot can also pin `auxiliary`, `primary`, or a custom `provider/model`. Only slots present in the host settings namespaces are shown, and `history` / `fullAccess` / `sessionLog` slots carry their data/permission notice. Changing a slot model also unsets its `reasoningEffort` atomically.
+- **Session recap** (TUI-owned): preferences live in `dsh-tui.recap.model` / `recap.reasoningEffort` (`~/.dsh-tui/settings.json`) and apply to both `/recap` and auto recap on open (`recapOnOpen`), taking effect on the next recap. On DSH 0.4+, an unset model follows the shared auxiliary model and an unset effort uses the lowest tier the target model supports; on DSH ≤0.3.0 the default is the primary model, an unset effort follows the main session (the default option is labelled “Default (follows main session)”), and choosing a fixed `provider/model` switches to an independent call whose unset effort uses the target’s lowest tier; the page shows only the recap card, hiding `auxiliary` and host slots. `primary` or a fixed `provider/model` may also be chosen; an explicit unsupported `reasoningEffort` is rejected with an error.
+
+**Runtime behaviour**: `recapRecent()` reads the latest `dsh-tui.recap` before every call. Explicit `Config.recap.{model,reasoningEffort}` from `cordis.yml` / `--config` acts as a field-by-field deployment fallback: saved fields in `~/.dsh-tui/settings.json` win, unset fields fall back to the explicit Config, and clearing a saved field re-inherits the fallback. The `auxiliary` source reads the effective `model` from `auxiliary-model` for a fixed route; `automatic` builds the same provider/model catalog as the settings page through `ctx.llm.listProviders()` and each provider's `listModels()` (failed listings are marked `null`), then calls the public `ctx.auxiliaryModel.previewAutomatic(catalog)`: a matched first candidate is used, while `'primary'` and a blocked `null` (candidate provider listing failure) both fall back to the primary model, and the page shows `Automatic (primary)` / `Automatic (unavailable; primary fallback)` with the catalog failure hint. Hosts without the `auxiliary-model` namespace fall back to the primary model; the shared `auxiliary-model.reasoningEffort` is never inherited. Catalog failures are retryable (one notification on first failure, then retries on later reads/events); failed effective-route reasoning metadata is not cached as a permanent negative result: the page shows “Could not read reasoning tiers for the effective model” and retries on the next read. Except for the ≤0.3.0 default-primary path, which keeps the legacy request config unchanged, recap calls take an isolated path (DSH 0.4+ or an explicit `recap.reasoningEffort`, plus `auxiliary` and explicit `provider/model` routes): they **never inherit** the main session's `reasoningEffort`, `temperature`, `maxTokens` or `stop`, and use `ctx.llm.prepareCall` (or minimal fields on hosts without it) borrowing only the main session's `system`, `sessionId` and `signal`.
+
+`~/.dsh-tui/settings.json` is shared by every kernel: Claude / Codex and other non-DSH backends do not mount this page and ignore DSH routes in `recap.*`; the `recapOnOpen` switch stays under General → Conversation. A cross-provider recap model receives a recent-conversation excerpt. Shared auxiliary model and host task slot edits are persisted by the host settings service (the profile's `cordis.patch.yml` user layer on DSH 0.4), while recap preferences live in `~/.dsh-tui/settings.json`; no new `cordis.patch.yml` rows are added and the existing row list stays untouched.
 
 ## Official request metadata and feedback reporting
 
@@ -120,7 +133,7 @@ defaults does not remove existing user patches.
 ## TUI configuration
 
 The `dsh-tui` section of `/settings` lives in the TUI's own
-`~/.dsh-tui/settings.json`, shared by every kernel (DSH, Claude, Codex). When that file
+`~/.dsh-tui/settings.json`, shared by every kernel (DSH, Claude, Codex, ACP). When that file
 does not exist yet, the first launch imports the editable fields of the `dsh-tui`
 row's `config` from the active profile's `cordis.patch.yml` once (read only; the
 profile is not changed and `!!js` expressions are not imported), and never again.
@@ -165,6 +178,7 @@ A complete common override looks like this:
 | `workspace` | unset | Startup workspace target: a local path, `file://` URL, or plugin-provided URI; takes precedence over `cwd` |
 | `effort` | normally `max` in the bundle | Reasoning effort applied to every request (validated against the runtime model's levels; unsupported preferences fall back to a lower offered tier or the model default, with a notice), also shown in the header at startup. Precedence: /settings `effortDefault` (`auto` defers) > the persisted `/effort` choice (`~/.dsh-tui/effort.json`, the level the last session ran on) > this field (deployment default) > the model default |
 | `effortDefault` | unset | Default reasoning effort (`/settings` user layer). On DSH, an explicit value outranks persisted `/effort`; `auto` defers to that choice and `effort`. Claude/Codex apply changes through their own controls and backend preferences; Auto at startup and resumed sessions retain those preferences, and explicitly choosing Auto resets the model default. `/settings` offers the current backend/model's actual effort catalog, including custom IDs. An unsupported saved value remains readable and stored; during loading/failure only Auto is selectable. Explicit changes reach the next request; resuming a session preserves its own effort |
+| `recap.model` / `recap.reasoningEffort` | unset | Independent session-recap model and reasoning effort (DSH kernels only; usually edited under `/settings → Auxiliary models` and stored in `~/.dsh-tui/settings.json`). Unset `model` follows the shared auxiliary model on DSH 0.4+ and the primary model on ≤0.3.0; unset `reasoningEffort` uses the target’s lowest tier on DSH 0.4+ or a fixed route, while the ≤0.3.0 primary route follows the main session; an explicit unsupported tier is rejected. `auxiliary` and explicit `provider/model` routes isolate sampling from the main session; see “Auxiliary models and session recap” |
 | `whale` / `whaleIdle` | `true` / `true` | Turning off header art in `/settings` hides the artwork. The chat title can still animate. `whaleIdle` controls idle animations for the header whale or mascot. To hide the whole header, enable `minimal` below. |
 | `splashFont` | `daily` | Big-text face on the header splash: `daily` rotates by local date (the default), any other value is a face id (`bold` / `square` / `bevel` / `wide` / `dot` / `stencil` / `classic` / `slab`) pinning that one; an unknown value falls back to `daily`. Also editable through `/settings` |
 | `whaleGirl` | `false` | Maid-portrait toggle: For the DeepSeek brand, Companion skins deepy and whaleGirl take the splash art slot; choose whale and enable Maid portrait to show the maid. Claude uses its own artwork; Codex uses its own raster portrait or the maid character-art fallback. Both brands ignore these settings for splash artwork. "Companion skin" is `companion.skin`; when the toggle does apply, the portrait renders the real raster through the terminal image protocols (Kitty/Sixel) and falls back to the character-art maid without them. See the precedence table below |
@@ -188,7 +202,7 @@ A complete common override looks like this:
 | `terminalImages` | `true` | Allow previews in supported terminals; `false` keeps text metadata and skips image probing and preview decoding. Restart to apply changes |
 | `preset` | roster default `standard` | Agent preset for new sessions; precedence: `DSH_TUI_PRESET` (this run) > the persisted `/preset` choice > this field (deployment default) > the roster default |
 | `sessionId` | unset | Session to resume, normally injected by the Windows `--resume` launcher |
-| `backend` | unset (the backend `/kernel` remembers, else `dsh`) | Session backend: the built-in `dsh`, or an installed backend (the experimental `claude` / `codex`, plus plugin backends; case-insensitive). **An unknown or uninstalled value starts on `dsh` with a warning**, never a crash. The profile row reads `DSH_TUI_BACKEND`, which `dsh-tui --backend <id>` sets. When the profile's own patch writes it as a `!!js` expression (other than one that only forwards `DSH_TUI_BACKEND`, such as the bundled row's `process.env.DSH_TUI_BACKEND \|\| undefined`), the launch goes through `dsh --profile` (only the profile's Loader evaluates it), except for a `/kernel` switch. See [Claude backend](claude-backend.en.md) |
+| `backend` | unset (the backend `/kernel` remembers, else `dsh`) | Session backend: the built-in `dsh`, or an installed backend (the experimental `claude` / `codex`, `acp-agy` / `acp-opencode` / `acp-gemini` / `acp-qwen` / `acp-pi`, plus plugin backends; case-insensitive). **An unknown or unregistered id starts on `dsh` with a warning when no resume was requested**. A registered ACP backend whose external CLI is missing is unavailable in `/kernel`; explicitly selecting it raises a startup error without switching to DSH. The profile row reads `DSH_TUI_BACKEND`, which `dsh-tui --backend <id>` sets. When the profile's own patch writes it as a `!!js` expression (other than one that only forwards `DSH_TUI_BACKEND`, such as the bundled row's `process.env.DSH_TUI_BACKEND \|\| undefined`), the launch goes through `dsh --profile` (only the profile's Loader evaluates it), except for a `/kernel` switch. See [Claude backend](claude-backend.en.md) |
 
 For the DeepSeek brand, when header art (`whale`) is enabled, `companion.skin` and the Maid-portrait toggle (`whaleGirl`) choose the splash art with this precedence:
 
@@ -264,11 +278,11 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 
 | ID | Name | Capability |
 | --- | --- | --- |
-| `standard` | Standard (default) | Editing, shell, search, skills, planning, goals, subagents, and workflows |
+| `standard` | Standard (default) | Editing, shell, search, skills, planning, goals, and subagents |
 | `ptc` (0.1.2) / `code` (legacy 0.1.1) | PTC | Standard plus the PTC SDK presentation for composing operations in TypeScript; both names resolve compatibly across versions |
-| `minimal` | Minimal | Kernel agent preset: a single persistent-shell tool (bash on POSIX, pwsh on Windows), with no compaction, no plan mode and no runtime context. `str_replace_editor` has been opt-in since 0.1.3-alpha.2, so this preset does not include it. The cost is stated up front: no compaction and no tool-result pruning (a long session can hit the context limit, oversized tool output stays in full), and `/compact` plus the questionnaire are unavailable — Help and `/` completion mark the entry, and entering/resuming the preset says so once |
+| `chat` | Chat (DSH 0.4) | Conversation, web search, page fetching and compaction. No questionnaire |
+| `minimal` | Minimal | Persistent shell. DSH 0.4 adds `read_image` and `/compact`. No plan mode or questionnaire |
 | `cordis` | Creation | Standard plus runtime inspection and plugin-experimentation tools |
-| `liangshen` | Liangshen mode | Minimal's minimal tool surface first for root and delegated agents, the full catalog after the first tool call, and a fresh anchor after compaction |
 
 > ⚠️ Do not confuse the 「极简模式」 (Minimal) preset here with `/settings → Appearance → 极简界面`
 > (Minimal UI, config key `dsh-tui.minimal`): the preset is a **kernel agent preset** and changes
@@ -278,13 +292,23 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 ### Selecting and switching
 
 - `/preset` opens the picker.
+- Resuming or branching a Chat session requires a working Chat preset on the receiving host.
 - `/preset <id>` selects directly; `/preset status` reports the current state.
 - Picker names and descriptions come from registry declarations (from
   `preset.yml` on older hosts).
 - Under the `en` UI language (`/lang en`), the built-in presets show localized
   English names and descriptions.
-- Built-in presets: `standard` / `minimal` / `ptc` (legacy `code`) / `cordis` / `liangshen`;
+- Built-in presets: `standard` / `chat` (DSH 0.4) / `minimal` / `ptc` (legacy `code`) / `cordis`;
   custom presets are shown as-is.
+- Built-in presets removed in 0.22.0 no longer ship with the package: their
+  ids in a stored preference, `DSH_TUI_PRESET` and old session logs resolve
+  through the migration table to the replacement preset, announce the
+  fallback once per process, and rewrite the preference while leaving session
+  logs untouched. An exact roster hit (your own custom preset or a profile
+  declaration reusing the id) still wins and keeps running. Legacy managed
+  copies installed by dsh-tui under `~/.dsh/.agent-presets/` move to
+  `~/.dsh/.dsh-tui-retired-presets/` on startup; unmanaged directories stay
+  untouched.
 - A blank session can switch in place. Once a conversation has started, the
   official blank-only rule stores the choice as the new default for `/new` or
   the next launch.
@@ -301,27 +325,11 @@ preset registry: `@deepseek-ai/dsh-agent-preset-registry` on 0.1.7, or
 - Resuming a session restores the preset recorded in that session's log and
   does not overwrite it with the current default.
 
-### Liangshen mode
-
-- Liangshen mode ships with dsh-tui. On 0.1.7 it registers with the official
-  registry; an existing profile declaration with the same id takes precedence.
-  Older hosts install it into the user preset root, preserving unmanaged directories.
-- The first-round `bash` on Windows runs an auto-discovered Git Bash, trying
-  in order:
-  - The installation tree of a `git.exe` found on PATH (covers installer,
-    portable, and Scoop layouts; Scoop shims are followed)
-  - Conventional install roots and Scoop's conventional directories
-  - Bare `bash` on PATH (final fallback)
-  - It never accepts the System32 WSL launcher as Git Bash
-- Set `DSH_TUI_LIANGSHEN_BASH_PATH` to an absolute `bash.exe` path to pin it.
-- The pin is the only candidate; a miss warns and skips registration, exposing
-  the full tool catalog on the first round.
-
 ### Windows bash tool (winbash)
 
 `presets/winbash.mjs` is a bundled Windows `bash` tool plugin. Mounted at
-the host layer it serves **every Agent preset** (unrelated to Liangshen mode; it is not a
-`/preset` entry). Its behavior mirrors the official `dsh-tool-bash` — the official bash
+the host layer it serves **every Agent preset** (it is not a `/preset` entry).
+Its behavior mirrors the official `dsh-tool-bash` — the official bash
 executor `dsh-bash-local` is POSIX-only and does not support Windows, hence this plugin.
 
 - Every call runs `bash -c <command>` in a fresh shell; state never persists across calls.
@@ -334,9 +342,16 @@ executor `dsh-bash-local` is POSIX-only and does not support Windows, hence this
 - Non-zero exits are reported as `[exit code: N]` markers, not tool errors.
 - Compositions without a job registry degrade to foreground-only (timeout kills) and do
   not expose `run_in_background`.
-- Git Bash discovery follows the Liangshen chain (see above); set
-  `DSH_TUI_WINBASH_BASH_PATH` (legacy name `DSH_TUI_LIANGSHEN_BASH_PATH` still works)
-  to pin `bash.exe`.
+- Git Bash discovery tries, in order: the installation tree of a `git.exe`
+  found on PATH (covers installer, portable, and Scoop layouts; Scoop shims
+  are followed), conventional install roots and Scoop's conventional
+  directories, then bare `bash` on PATH as the final fallback; it never
+  accepts the System32 WSL launcher as Git Bash.
+- The mount row's `config.bashPath` takes precedence; when unset, set
+  `DSH_TUI_WINBASH_BASH_PATH` to an absolute `bash.exe` path to pin it (legacy
+  `DSH_TUI_LIANGSHEN_BASH_PATH` remains as a deprecated fallback and logs a
+  migration warning). The active explicit pin is the only candidate; a miss
+  warns and skips registration.
 
 Mounting: copy `presets/winbash.mjs` into the profile root and append to the
 plugin list of `cordis.patch.yml`:
@@ -357,10 +372,6 @@ Configuration (the mount row's `config`):
 | `enableRunInBackground` | `true` | Expose the background flag (needs a job registry) |
 | `promoteOnTimeout` | `true` | Promote a timed-out foreground call instead of killing it |
 | `bashPath` | — | Pin `bash.exe` explicitly (same as the env variable) |
-
-> The Liangshen preset's built-in `custom-bash` registers the same `bash` tool name:
-> mount at most one of them per profile. When running the Liangshen preset, set this
-> row's `disabled` to `true` (the Liangshen copy is foreground-only).
 
 ### Custom presets
 
@@ -421,20 +432,22 @@ for the complete field reference.
 | `DSH_TUI_DISABLE_MOUSE` | Temporarily disable mouse handling in fullscreen mode |
 | `DSH_TUI_PROGRAM_STATUS` | Set to `0` (or `false`/`no`/`off`) to stop reporting session state to the terminal with [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status); on by default and a no-op on terminals that do not implement it |
 | `DSH_TUI_DISABLE_TERMINAL_IMAGES` | Set to `1` to force Kitty/Sixel probing, preview reads/decoding, and terminal image rendering off, overriding config and /settings; text metadata remains visible |
-| `DSH_TUI_FORCE_EXTENDED_KEYS` | Set to `1` (or `true`/`yes`/`on`) to send the extended-key enable sequence (`CSI >1u` / `CSI >4;2m`) for a terminal missing from the built-in allowlist. Only useful for a terminal that actually implements the protocol: one that ignores the sequence is unchanged, while one that honors the enable but emits codepoints the parser does not handle turns keys into unbound forms — turn it back off if keys stop working |
+| `DSH_TUI_FORCE_EXTENDED_KEYS` | Set to `1` (or `true`/`yes`/`on`) to send the extended-key enable sequence (`CSI >3u` / `CSI >4;2m`) for a terminal missing from the built-in allowlist. Only useful for a terminal that actually implements the protocol: one that ignores the sequence is unchanged, while one that honors the enable but emits codepoints the parser does not handle turns keys into unbound forms — turn it back off if keys stop working |
 | `DSH_TUI_DISABLE_EXTENDED_KEYS` | Set to `1` (or `true`/`yes`/`on`) to skip extended keys even for an allowlisted terminal, for SSH or nested xterm.js hosts that rewrite input; wins when both switches are set |
-| `DSH_TUI_IMAGE_PROTOCOL` | `auto` (default), `kitty`, `sixel`, or `none`; override protocol selection without bypassing the preview preference, disable switch, non-fullscreen, accessibility or multiplexer guards |
+| `DSH_TUI_IMAGE_PROTOCOL` | `auto` (default), `kitty`, `sixel`, or `none`; override protocol selection. In tmux, only explicit `sixel` enables previews when both tmux and the outer terminal support Sixel (`kitty` remains disabled); still does not bypass the preview preference, disable switch, non-fullscreen, accessibility, or GNU screen guards |
+| `DSH_TUI_IMAGE_TEXT_FALLBACK` | Set to `0` (or `false`/`no`/`off`) to force colored half-block transcript thumbnails off when terminal graphics are unavailable, overriding `/settings` `imageTextFallback` and keeping only `[Image · name]` without decoding pixels; terminals without color (`FORCE_COLOR=0`, `TERM=dumb`) always stay label-only |
 | `DSH_TUI_RESUME_SESSION` | Resume a session at startup, normally set by a launcher |
 | `DSH_TUI_RESUME_BACKEND` | The backend `DSH_TUI_RESUME_SESSION` was read from; set only when the launcher **derived** the target (a bare `--resume` reading that backend's last session, or the safe-mode retry following the last-run record). When the boot lands on another backend — an uninstalled id falling back to `dsh`, or the remembered kernel when `DSH_TUI_BACKEND` is absent — that target **refuses with a non-zero exit**: never carried across, never a silent cold start, never a new session (the safe-mode retry is the one exception, degrading to a warning plus a cold start). An id the user passed explicitly carries no mark and is handed over as it is |
 | `DSH_TUI_RESUME_RETRY` | One-shot marker: this boot is safe mode's "retry normal startup". A retry derives its target from the last-run record, whose backend may no longer be registered, so a launch carrying this marker degrades a revoked resume target to a warning plus a cold start instead of failing. The boot deletes it from `process.env` as soon as it reads it |
 | `DSH_TUI_HELD_INPUTS` | The queued-message file a `/restart` hands its replacement (`~/.dsh-tui/held-inputs-<pid>-<random>.json`); the replacement removes the variable from `process.env` at boot and deletes the file once the texts and their images are back as held messages (a replacement that exits before that leaves it). It appears in the printed resume command when a restart stalls or fails to start (on Windows in the PowerShell form `$env:DSH_TUI_HELD_INPUTS='…'; …`); a file nobody resumed within 7 days is removed at a later launch |
-| `DSH_TUI_BACKEND` | Session backend (built-in `dsh` / `claude` / `codex`, or an installed plugin backend), normally set by `dsh-tui --backend`; an uninstalled or misspelled id starts on `dsh` with a warning (with a resume request in play it refuses instead, see above) |
+| `DSH_TUI_BACKEND` | Session backend (built-in `dsh` / `claude` / `codex` / `acp-agy` / `acp-opencode` / `acp-gemini` / `acp-qwen` / `acp-pi`, or an installed plugin backend), normally set by `dsh-tui --backend`; an unknown or unregistered id starts on `dsh` with a warning (with a resume request it refuses instead, see above); explicitly selecting a registered ACP backend with a missing external CLI raises a startup error |
 | `DSH_TUI_HOST_ENTRY` | Set to `0` to start both kernels through `dsh --profile` (by default both start from the package's own entry). When the entry cannot use the installed dsh (the `dsh` on `PATH` is not `@deepseek-ai/dsh`, its launcher script cannot be followed, or a module or export it needs is missing), a DSH launch falls back to `dsh --profile` by itself and says why in the terminal and on screen |
-| `DSH_TUI_UPDATE_LAUNCHER` | Set to `0` to skip global-launcher alignment in `/update` and `dsh-tui update` (pinned launchers, or when diagnosing an alignment failure); enabled by default |
+| `DSH_TUI_UPDATE_LAUNCHER` | Set to `0` to skip global-launcher alignment in `/update`, `dsh-tui update` and the same-version repair on a normal launch (pinned launchers, or when diagnosing an alignment failure); enabled by default |
 | `DSH_TUI_UPDATE_ENGINE` | Set to `0` to skip the automatic global dsh engine install/upgrade in `/update` and `dsh-tui update` (pinned engines). A TUI upgrade whose peer range does not support the current engine is still refused: a below-range engine with a proven install gets the upgrade-first command (an unavailable install gets repair guidance instead), while an above-range engine waits for a dsh-tui release that declares it (no downgrade, no install command) |
 | `DSH_TUI_DSH_PM` | `npm` or `pnpm`, overriding how the global dsh install is classified (abnormal prefixes, diagnosis). A layout that is not recognized is still never written to by guesswork. A pnpm layout must also prove that its install group contains only `dsh`; otherwise it gets `pnpm list -g --depth 0` inspection guidance instead of a one-package command that would replace the whole group |
 | `DSH_TUI_CLAUDE_PERMISSION_MODE` | Start permission mode of the Claude backend (`default`/`acceptEdits`/`plan`/`dontAsk`/`bypassPermissions`); wins over the mode `/permission` remembered |
 | `DSH_TUI_WORKSPACE_TARGET` | Workspace path or URI resolved at startup, normally set by `dsh-tui <target>` |
+| `DSH_TUI_EXTRA_WORKSPACES` | JSON array of additional workspace folders for this launch, normally set by `dsh-tui path1 path2 ...`; an explicit list syncs the workspace to exactly those folders, while a single-folder or argument-free launch leaves it unset; legacy hosts and non-DSH backends ignore it with a notice |
 | `DSH_TUI_SESSION_ROOT` | Override the JSONL session root; profile default `$DSH_HOME/sessions`, bare `cordis.yml` default `~/.dsh-tui/sessions` |
 | `DSH_PERMISSION_MODE` | Override the non-Windows sandbox policy, such as `workspace-write` or `danger-full-access`; the initial permission plane of this launch, outranking the remembered `/permission` choice |
 | `DSH_TUI_WORKSPACE` | Working directory used by the Windows `dsh-tui.cmd` launcher |
@@ -496,8 +509,8 @@ The `/provider` add branch signs in to ChatGPT/Codex (`openai-codex`), Claude
 (`anthropic`), or Grok (`xai`) subscriptions. When the installed host's pi-ai
 catalog ships the corresponding flows, it also offers OpenAI direct ChatGPT sign-in
 (`openai`, using the OpenAI API rather than the legacy Codex backend) and Meta
-Muse (`meta`). The primary validated DSH `0.2.2-rc.5` development fixture resolves pi-ai
-`1.2.0`, which includes Meta Muse and OpenAI direct sign-in.
+Muse (`meta`). The primary validated DSH `0.4.0-rc.1` development fixture resolves pi-ai
+`1.11.0`, which includes Meta Muse and OpenAI direct sign-in.
 `/auth status`, `/auth login [provider]`, and `/auth logout <provider>` use
 that credential store for these pi-ai routes. Browser authorization tries to open the page
 automatically and offers the authorization link and manual callback URL/code

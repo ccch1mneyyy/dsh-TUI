@@ -19,6 +19,7 @@
  * do not reject").
  */
 export const BACKEND_CAPABILITY_NAMES: readonly string[] = Object.freeze([
+  'inventory',
   'pendingRetraction',
   'permissions',
   'questions',

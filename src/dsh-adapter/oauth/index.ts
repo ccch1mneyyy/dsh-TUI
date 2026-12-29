@@ -47,10 +47,9 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
-import type { LlmAdapter, LlmModelInfo } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, type GenerateOptions, type LlmModelInfo, type LlmProviderInfo, type LlmResolvedModelInfo, type PreparedAdapterCall, type ResolvedRetryPolicy, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
-import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
-import type { PiAiAdapterOptions } from '@deepseek-ai/dsh-llm-pi-ai'
+import type { PiAiAdapter, PiAiAdapterOptions } from '@deepseek-ai/dsh-llm-pi-ai'
 import { CredentialFile, defaultCredentialsFile } from './credentials.js'
 import { availableOAuthProviderIds, buildOAuthProfile, OAUTH_PROVIDER_IDS, type ModelOverride } from './profiles.js'
 import { createDshAuthApi, DshAuthService } from './service.js'
@@ -150,17 +149,58 @@ function hostAuthContext(): PiAiAuthContext {
  * next request, and a picker that hid a refreshable provider would look
  * signed-out when it is not.
  */
-export class CredentialGatedAdapter extends PiAiAdapter {
+export class CredentialGatedAdapter extends LlmAdapter {
+  private adapterPromise: Promise<PiAiAdapter> | undefined
+
   constructor(
-    options: PiAiAdapterOptions,
+    private readonly options: PiAiAdapterOptions,
     private readonly hasCredential: (provider: string) => Promise<boolean>,
   ) {
-    super(options)
+    super()
+  }
+
+  private loadAdapter(): Promise<PiAiAdapter> {
+    if (this.adapterPromise === undefined) {
+      this.adapterPromise = import('@deepseek-ai/dsh-llm-pi-ai')
+        .then(({ PiAiAdapter }) => new PiAiAdapter(this.options))
+        .catch(error => {
+          this.adapterPromise = undefined
+          throw error
+        })
+    }
+    return this.adapterPromise
+  }
+
+  override providerInfo(provider: string): LlmProviderInfo {
+    return {
+      id: provider,
+      name: this.options.profiles().get(provider)?.displayName ?? provider,
+    }
+  }
+
+  override providerRetryPolicy(provider: string): ResolvedRetryPolicy | undefined {
+    return this.options.profiles().get(provider)?.retryPolicy
   }
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     if (!(await this.hasCredential(provider))) return []
-    return super.listModels(provider)
+    const adapter = await this.loadAdapter()
+    return await adapter.listModels(provider)
+  }
+
+  override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    const adapter = await this.loadAdapter()
+    return await adapter.resolveModel(provider, model, signal)
+  }
+
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
+    const adapter = await this.loadAdapter()
+    return await adapter.prepareCall(provider, model, signal)
+  }
+
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const adapter = await this.loadAdapter()
+    yield* adapter.stream(options)
   }
 }
 

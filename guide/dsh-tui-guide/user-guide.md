@@ -30,7 +30,7 @@ dsh-tui
 - `dsh-tui safe`：安全模式——只读查看环境、列出 profile 插件并给出修复建议，还能创建干净的救援 profile（见 §5.5）。
 - `dsh --profile dsh-tui`：与 `dsh-tui` 等价的手工启动方式（`/update` 仅此方式可用）。
 - `deepseek-official` 路由需要 `DEEPSEEK_API_KEY`；DSH 0.2.0-rc.1+ 可用标准 profile 的 `deepseek-account` 浏览器授权路由。其他支持的订阅模型可用内置 OAuth 登录。环境自检用 `/doctor`。
-- 主验证 dsh 引擎版本 `0.2.2-rc.5`；兼容列表以 `ADAPTER.md` 为准，列表之外的版本在 logo 页提示版本漂移与对齐命令。
+- 主验证 dsh 引擎版本 `0.4.0-rc.1`（npm `next` 标签，`latest` 当前为上一已验证线 `0.3.0-rc.5`，需要 Node.js `^24.22.3 || >=26.13.1`；`0.2.2-rc.5` 仍在支持线内）；兼容列表以 `ADAPTER.md` 为准，列表之外的版本在 logo 页提示版本漂移与对齐命令。
 - 如果 logo 页出现 ⚠ 版本漂移警告，按提示执行 `npm i -g @deepseek-ai/dsh@<版本>` 对齐 dsh 引擎。
 
 ### 1.2 首次启动你会看到
@@ -99,7 +99,7 @@ dsh-tui
 | `Ctrl+Enter`（⌘Enter） | 打断当前回合并立即发送输入 |
 | `Shift+Enter` / `Ctrl+J` | 换行（`Option+Enter` 是 mac Terminal.app 的兜底） |
 | `Alt+Up` | 把最后一条未处理消息取回输入框编辑（不中断回合） |
-| `Esc`（工作 + 有 pending） | 中断回合并立即重投 pending 消息 |
+| `Esc`（工作 + 有 pending） | 中断回合并把排队消息暂存到停机 dock（不自动重发；空输入 ⏎ 发送，↑ 选择编辑，见 §2.4） |
 | 工作中的 `/btw …` | Enter 直接执行（侧问永不打断主回合） |
 
 回合运行中的 `/` 浮窗按「对当前对话的影响」分区：不影响的命令在上（原样式），会被门禁拦下 / 会打断或替换对话 / 会 steer 的沉到下方、整行变灰（`subtle`，不额外插标题行）。灰区不阻止使用：选中执行后该门禁的门禁、该 steer 的 steer。回合运行中只有两种输入会加塞：不构成命令的普通文本，以及**直接调用技能**的手势（`/技能名 …`，浮窗里同样按「会 steer」沉到灰区）。
@@ -122,6 +122,7 @@ dsh-tui
 |---|---|
 | `Ctrl+R`（⌘R） | 历史消息搜索（只搜当前项目）；重复按或 `↓` 到下一匹配；`Enter` 回填输入框 |
 | `/`（转录态） | 会话全文搜索；`n` / `N` 跳转（仅 Ctrl+O 展开态） |
+| 会话管理界面输入 | 当前工作区历史会话全文搜索（DSH 0.4+；标题/提问/回复/思考/工具调用与结果，高亮片段；仅工作区内） |
 
 ### 2.4 输入编辑
 
@@ -193,6 +194,8 @@ dsh-tui
 
 - 布局：左栏工作区、右栏会话；≥84 列两栏并排，更窄收起工作区栏。
 - 换栏 `←/→`；移动 `↑/↓`/`PgUp`/`PgDn`；**直接打字 = 实时筛选**（按标题/目录/分支/模型）。
+- 全文搜索（DSH 0.4+）：选中已登记工作区后，非空输入停顿约 150ms 会在该工作区历史里搜索标题/提问/回复/思考/工具调用与结果（以宿主索引配置为准；只搜当前工作区，不做全局搜索）；命中行显示字段标签与高亮片段，仅正文命中的会话也会补进列表（仍遵守可见性与占用限制）；首次建索引时搜索栏旁显示「搜索中…／索引中…」并按退避节奏自动续查合并新命中（界面最多续查 5 次），完成或落定后清除；达到上限后显示「索引未完成，改词刷新」并保留已合并命中，改词/切工作区/Esc 重新查询并清除；失败时显示受控错误；命中超过上限时提示缩小查询；改词、切工作区或 Esc 会取消在途搜索与重试；旧宿主、非 DSH 后端与未登记分组保持本地筛选。
+- 多目录工作区（DSH 0.4+）：主目录相同的登记在左侧合并为注册表顺序中的首个代表行；会话仍按自身 `cwd` 归类且每条只出现一次（若历史会话自身 `cwd` 恰为某工作区附加目录，它只在对应的「仅历史」行出现一次，不并入或重复到主工作区行）。含附加目录的行显示 `+N`，有缺失目录时显示 `⚠`。工作区菜单选「管理目录」可在弹层中编辑有序目录：`[主目录]` 标首行、`[不可用]` 标缺失目录；`a` 添加目录（`~` 与相对路径按**当前暂存主目录**展开），`d`/`Delete` 移除非主目录，`m` 将选中附加目录设为主目录（**仅影响新建会话，不移动已有会话**），`Enter` 保存、`Esc` 返回；保存失败（路径不存在或重复等）时弹层保留编辑状态并在内显示错误。
 - 进入 `Enter`（第 0 行 = 在该工作区新建会话）；新建 `Ctrl+Enter`/`Ctrl+N`；停止后台会话 `Ctrl+X`。
 - `Ctrl+L` 重读 · 工作区栏 `Enter` 打开操作菜单 · `Esc` 关提示→清空筛选→离开。
 - 来源标签：本机的 Claude Code / Codex / Grok Build / zcode 有会话时，标题栏右侧出现对应标签，`Tab`/`Shift+Tab` 或点击切换；
@@ -202,14 +205,14 @@ dsh-tui
 
 切换会话只是**停放**——正在跑的回合继续跑；被其他终端占用的会话标红写 `占用 pid <pid>`、点不动，对方退出后恢复。
 固定项存到 `~/.dsh-tui/session-pins.json`。
-工作区菜单四项：编辑 / 在此新建 / 重命名 / 从列表移除（**只删登记**，目录与会话日志都保留）。
+工作区菜单四项：编辑 / 在此新建 / 重命名 / 从列表移除（**只删登记**，目录与会话日志都保留）；宿主提供 DSH 0.4+ 工作区环境时额外显示「管理目录」。
 移除后，仍有历史会话的目录会以「仅历史」行留在侧栏；栏头分别统计已登记工作区与历史目录，移除成功也会显示提示。
 「仅历史」行的菜单只有编辑与在此新建；重命名、移除只适用于已登记工作区。
 
 **大图预览**（点输入框里的 `[Image #N]` 或转录缩略图打开）
 
 - `←/→` 上/下一张；底部按钮缩放：`适应`/`100%`/`200%`/`400%`/`800%`；拖动、滚轮平移。
-- `Esc`/`Ctrl+C`/`Enter` 或点卡片外关闭；底部「打开原图」用系统看图程序打开。
+- `Esc`/`Ctrl+C`/`Enter` 或点卡片外关闭；按 `o` 或点底部「打开原图」用系统看图程序打开。无图形协议时浮层改为紧凑卡片，直接提示本地路径与快捷键。
 
 **IDE 选区**（VS Code companion 扩展 `dsh-tui-vscode`，需 ≥ 0.7.0）
 
@@ -263,7 +266,7 @@ dsh-tui
   展开全屏草稿编辑器时自动回退——`/jobs` 等命令仍走整屏面板，`Ctrl+B` 与 `/panel` 则不分栏。
 - **焦点模型**：同一时刻只有一处键盘焦点，焦点在右栏时面板边框与中缝一起提亮。`Ctrl+B` 三态：
   未开 → 打开并聚焦右栏；已开但焦点在聊天 → 聚焦右栏；焦点已在右栏 → 关闭并回聊天。
-- **右栏按键**：`Esc` 一步回到输入框（不关面板）· `←`/`→` 或 `[`/`]` 切换面板 · `1`-`9` 直达第 N 个 ·
+- **右栏按键**：`Esc` 一步回到输入框（不关面板）· `←`/`→` 或 `[`/`]` 切换面板（长按只切一页，继续按住不再切，松开后重新按下再切一页；btw 输入框内长按 `←`/`→` 仍连续移动光标，光标到边后停在边上，松开再按才切页） · `1`-`9` 直达第 N 个 ·
   `z` 或 `Alt+Z` 缩放 · `+`/`-` 调宽（`+` 加宽面板，步长 4 列） · `↑`/`↓`/`PgUp`/`PgDn` 交给活动面板（jobs 用它选择与滚动，todo 用 `↑`/`↓` 逐行滚动长目标）；
   面板没吃下的键不会再落到聊天，但 `Ctrl+C`/`Ctrl+D`/`Ctrl+L` 等 Ctrl 组合照旧作用于聊天。
 - **鼠标**：点聊天栏把焦点给聊天，点右栏把焦点给面板；点标签栏上的标签直接切到那个面板（悬停会高亮），
@@ -278,6 +281,17 @@ dsh-tui
   Token / TPS / 消耗 / 工作目录 / 会话标题与 ID）、`trajectory`（会话轨迹：唤醒带 + 账本 + 检视器，
   ↑/↓ 选择、Enter 展开、Tab 切热点视图；←/→ 恒归侧栏切面板，Tab 才是切视图）、`workspace`
   （工作目录/工作区总览，Enter 打开整屏工作区主页）、`btw`（追问线程，可从 `/btw` 进入）。
+- **任务时间线**（`task-timeline`，仅 DSH）：会话里有实验插件 `@deepseek-ai/dsh-timeline` 的计划时出现
+  （在 `plugins` 面板或 `/plugin` 里启用），计划没了随之消失；`/timeline` 成功后自动打开。头部：计划选择
+  （◆ 为智能体正在用的计划，`t`/`T` 切换）、加权进度条（完成 / 进行中 / 阻塞 / 待开始）与叶任务完成数、
+  `任务树 · 报告 n` 页签（`Tab`）。任务树：`○` 待开始、`●` 进行中、`‖` 已暂停、`⊘` 受阻、`✓` 已完成，带自身
+  优先级与百分比；`Enter` 展开步骤、权重、剩余时间、继承优先级、最新进展、详情、最近一次暂停/继续请求与
+  讨论。动作（交给插件自己的服务，结果以通知呈现）：`p` 后按 `0`–`3`/`x` 设优先级，空格请智能体暂停或继续
+  该任务（在「整个计划」上作用于整个计划），`a` 留言（报告也可以；最多 4000 字，`Ctrl+V` 粘贴，保存成功前
+  输入框不关闭），连按两次 `d` 删除计划（仅智能体空闲时，与 `/timeline @文件` 导入相同）。`PgUp`/`PgDn` 先在
+  较长的焦点任务或报告内翻页，到头再移到下一项。报告按层分组，列出进展、待定事项与你可以做的事。面板不在
+  屏上时（窄终端、inline 模式、正显示别的面板）输入框上方显示一行进度。`sidePanel.panels` 为显式列表时，
+  勾选 `task-timeline` 才会显示。
 - **宠物（companion）细节**：宠物锚在面板**底部**，上方是状态区（心情 · 子代理/会话计数 · 当前动作）。
   互动：点它左半/右半会被戳（poke-left/right）、短窗口连点三次是挠痒（tickle）、**按住拖动它就跟着
   指针在整个面板里走（松手弹回底部）**、鼠标悬停它会看向指针；Enter 也算戳一戳。后台任务完成、已打断
@@ -297,7 +311,7 @@ dsh-tui
 | `/panel toggle` | 真开 / 真关（关闭时焦点回聊天） |
 | `/panel focus` | 打开并聚焦右栏 |
 | `/panel zoom` | 打开并缩放当前面板 |
-| `/panel <id>` | 打开指定面板：`todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion`（补全列出已启用的 id） |
+| `/panel <id>` | 打开指定面板：`todo` / `info` / `trajectory` / `jobs` / `agents` / `workspace` / `btw` / `plugins` / `companion`，有任务时间线时还有 `task-timeline`（补全列出已启用的 id） |
 
 - 原本只能整屏的视图现在也能进侧栏：分屏开着且对应面板已启用时，`Ctrl+T` / `/trace` 打开轨迹面板、
   `/home` 打开工作区面板；面板栏右端的 `⤢` 再把它们放回整屏（`⤢` 是鼠标入口，键盘等价物就是各自的
@@ -326,11 +340,12 @@ dsh-tui
 | `/kernel` | 无 | 内核选择器：在 DSH、Codex 与实验性的 Claude 后端之间切换，记住选择并重启进入新会话（回合运行中会被拒绝）；见 [Claude 后端](claude-backend.md) |
 | `/dsh` / `/codex` / `/claude` | 无 | 直接选择对应内核，检查与重启流程同 `/kernel`；选择当前内核不重启，回合运行中不能切换，未安装 Claude 时进入安装向导 |
 | `/rename` | `<新名称>` | 重命名当前会话（无参时显示当前标题与用法） |
-| `/recap` | 无 | 最近活动摘要（一行）+ 建议标题；面板内 `a` 键或点击一键应用标题。设置 `dsh-tui.recapOnOpen`（默认开）开启时，打开/恢复会话自动在底部显示一条分隔线 + `回顾：` 摘要行，悬停可查看操作、点击展开，发送新消息后自动消失 |
-| `/workspace` | `resume` / `rename <名称>` / `open <路径或URI>` | 管理工作区；`open` 支持绝对路径、file URI、插件 scheme |
+| `/recap` | 无 | 最近活动摘要（一行）+ 建议标题；面板内 `a` 键或点击一键应用标题。设置 `dsh-tui.recapOnOpen`（默认开）开启时，打开/恢复会话自动在底部显示一条分隔线 + `回顾：` 摘要行，悬停可查看操作、点击展开，发送新消息后自动消失。模型与推理强度可在 `/settings → 辅助模型` 单独配置（DSH） |
+| `/workspace` | `resume` / `dirs` / `add-dir <路径>` / `remove-dir <路径>` / `rename <名称>` / `open <路径或URI>` | 管理工作区及其目录；`add-dir` / `remove-dir` 下一轮生效（`remove-dir` 拒绝主目录，请先在「管理目录」中把其他目录设为主目录）；`open` 支持绝对路径、file URI、插件 scheme |
 | `/clear` | 无 | 清空当前会话视图（重置展开/选择状态） |
 | `/compact` | 无 | 压缩会话历史（无可压缩内容时会提示） |
 | `/export` | 无 | 导出会话为 Markdown 到会话启动时的项目目录（不跟随 Agent 的 `working_directory` cd） |
+| `/copy` | `[N]` | 复制最近一条助手回复（原始 Markdown）到剪贴板；`N` = 倒数第 N 条（1 = 最新，默认 1）；回复仍在生成时拒绝，已折叠且无法从会话记录恢复时提示改用 `/export` |
 | `/btw` | `<问题>` | 侧问：单轮、无工具、不打断主回合、不写历史 |
 | `/trace` | 无 | 打开轨迹场景（同 `Ctrl+T`） |
 | `/rewind` | 无 | 回退选择器（同空输入双击 Esc 的时间回溯）；**回合运行中会先取消当前回合**再回溯 |
@@ -349,8 +364,8 @@ dsh-tui
 | `/migrate` | `[agent] [--dry-run]` | 从其他编程代理（claude-code/codex/omp/zcode/grok-build）导入对话历史，子进程运行不卡界面，详见[会话迁移](migrate.md) |
 | `/init` | 无 | 在工作目录创建 `AGENTS.md`（created / exists / failed 三态提示） |
 | `/agents` | 无 | 本会话子代理列表 |
-| `/team` | `status`（默认）\| `on` \| `off [force]` | Agent Teams：`/team`（或 `/team status`）报告会话级选择、服务与本会话子代理；`/team on` / `/team off` 写入本会话（根会话及其整棵子代理树）的团队选择，跨重启保持。关闭不停止子代理也不删任务；仍有子代理在运行时 `off` 会先提示，确认用 `/team off force`。旧宿主（0.2.2-rc.1 及更早）上开关仍是 `/plugin enable\|disable @deepseek-ai/dsh-experimental-agent-team-profile`，`/team` 只报告并给出迁移提示 |
-| `/jobs` | 无 | 后台任务面板：状态/运行时长/退出码实时跟踪，`↑/↓` 选择、`k` 停止；面板打开时 `Esc` **只关面板**不打断回合（想中断先关面板再 `Ctrl+C`） |
+| `/team` | `status`（默认）\| `on` \| `off [force]` | Agent Teams：`/team`（或 `/team status`）报告会话级选择、服务与本会话子代理；`/team on` / `/team off` 写入本会话（根会话及其整棵子代理树）的团队选择，跨重启保持。关闭不停止子代理也不删任务；仍有子代理在运行时 `off` 会先提示，确认用 `/team off force`。DSH 0.4+ 且宿主暴露 `agent-team` 设置命名空间时，`/team on` / `/team off` 还会同步保存 `defaultEnabled`，报告注明「新会话将沿用此状态」；保存失败仅记警告，当前会话已生效的切换不受影响。旧宿主（0.2.2-rc.1 及更早）上开关仍是 `/plugin enable\|disable @deepseek-ai/dsh-experimental-agent-team-profile`，`/team` 只报告并给出迁移提示 |
+| `/jobs` | 无 | 后台任务面板：状态/运行时长/退出码实时跟踪，`↑/↓` 选择、`k` 停止；面板打开时 `Esc` **只关面板**不打断回合（想中断先关面板再 `Ctrl+C`）；任务卡、面板标题、状态栏悬停摘要与完成通知优先显示任务的人类可读 `description`，原始命令退居展开详情或次行（空白或缺失时完全回退 `label`）；DSH 0.4+ 前台 `attached` 任务在转入后台前不进入名册与转录卡 |
 | `/settings` | 无 | 打开插件设置编辑器（命名空间读取/编辑） |
 | `/setup` | 无 | 重跑首次引导向导（账号与模型接入 / 语言主题 / 模型工作区 / 快捷键），与首次启动是同一个界面 |
 | `/help` | 无 | 快捷键 + 命令帮助菜单（`?` 入口） |
@@ -365,7 +380,7 @@ dsh-tui
 | `/thinking` | 无 | 扩展思考显示开关（流式时思考逐条展开） |
 | `/tokens` | 无 | 分三段报数，不再并列两个不同量：**本次请求**上传量（input + 缓存读 + 缓存写，harness 的四个桶互斥）、**会话累计**（未缓存输入 / 输出 / 缓存读 / 缓存写）、**上下文占用** |
 | `/activity` | `frames <名>` / `status` | 工作状态行动画：无参选择器浏览，`frames <名>` 直接设置（含 `random`），默认 `moon8`。持久化 `~/.dsh-tui/working-activity.json` |
-| `/preset` | `<id>` / `status` | Agent 预设切换：`standard` / `ptc`（旧 0.1.1 名 `code`）/ `minimal` / `cordis` / **梁神模式 `liangshen`**；**已开始的会话不可切换**。持久化 `~/.dsh-tui/agent-preset.json` |
+| `/preset` | `<id>` / `status` | Agent 预设切换：`standard` / `chat` (DSH 0.4) / `ptc`（旧 0.1.1 名 `code`）/ `minimal` / `cordis`；**已开始的会话不可切换**。持久化 `~/.dsh-tui/agent-preset.json` |
 | `/theme` | `<名字>` / `status` | 主题：无参选择器；`<名字>` 直接切换；`status` 当前主题（auto 时附 OSC 11 解析结果）。持久化 `~/.dsh-tui/theme.json` |
 | `/color` | 无参 / `<名>` / `status` / `reset` | 会话强调色：无参打开调色板（`↑/↓` 选、`Enter` 应用）；`<名>` 直设；`reset` 恢复默认。颜色 `red/orange/yellow/green/blue/purple/pink/cyan`，按会话保存 |
 | `/lang` | `en` / `zh` / `status` | 界面语言热切换。优先级：`DSH_TUI_LANG` > profile 配置（旧版 settings.yaml 用户层 > cordis.yml）> 持久化 |
@@ -417,7 +432,7 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 | 新建 | `/new` | 无二次确认——旧会话已持久化，随时可 `/resume` 找回；顺带清空 resume 标记 |
 | 恢复 | `/resume`（同 `/home` `/agentview` `/bg` 与输入框行首 `⌸`） | 三合一**会话管理界面**：`←/→` 切栏、打字筛选、`Enter` 进入、`Ctrl+N` 新建、`Ctrl+X` 停后台会话、行内 ★/☆ 固定。切换只是**停放**，回合继续跑；被其他终端占用的会话标红进不去（详见 §2.7） |
 | 重命名 | `/rename <标题>` | 立即改名并持久化（写入 session/title 事件，会话管理界面里能读回） |
-| 压缩 | `/compact` | 手动触发 compaction；**回合运行中拒绝**；minimal preset 下不可用；压缩点以 Divider 摘要行呈现 |
+| 压缩 | `/compact` | 手动触发 compaction；**回合运行中拒绝**，需预设支持压缩；压缩点以 Divider 摘要行呈现 |
 | 导出 | `/export` | 从完整 session log 导出 Markdown（含 thinking 与工具调用分节），文件 `dsh-tui-export-<时间戳>.md` 落在会话启动时的项目 cwd（不跟随 Agent cd） |
 | 清屏 | `/clear` | 只清视图，不动会话日志 |
 | 停止 | 会话管理界面 `Ctrl+X` | 停止光标所在的**后台**会话；当前终端正在用的会话停不了（想退出整个 TUI 用 `/exit` 或双击 `Ctrl+C`） |
@@ -427,6 +442,12 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 `-c` / `--continue` 等价。启动恢复只针对**本次启动所选的后端**：该后端没有上次会话，
 或派生出的目标属于别的后端时，启动器明确报错并以退出码 1 收束，不静默冷启动、不新建
 会话（安全模式的「重试正常启动」降级为告警 + 冷启动，见 [README](../README_ZH.md)）。
+
+DSH 0.4+ 上的永久删除经宿主 `workspaceRegistry.deleteSession` 执行：级联删除子代理/side 会话，
+删除前由 `workspace/session-stop` 让本进程持有的目标会话停止并释放句柄，成功后（以及宿主宣告
+`workspace/session-deleted` 时）同步清理本地列表缓存、MRU、agent-view 账本与 resume 目标；
+占用/来源/释放超时/存储不支持或存储失败会给出明确提示且不误删本地状态。旧宿主（≤0.3.0）
+保持 `deleteSessionLog` 本地日志目录回退。
 
 ### 4.2 时间回溯 rewind（双击 Esc）
 
@@ -446,13 +467,13 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 - `Ctrl+Enter` = **interrupt**（打断并发送）
 - `Alt+Up` 取回最后一条未处理消息
 - `↑` 召回到的消息若仍排在队列里，会一并把那条排队项撤回（同 `Alt+Up`，避免同一条发两遍）；已被本轮取走时只提示、不撤回
-- `Esc`（有 pending）中断并重投
+- `Esc`（有 pending）中断并暂存到停机 dock（不自动重发；空输入 ⏎ 发送，↑ 选择编辑）
 - `/btw …` 侧问永不打断主回合
 
 ### 4.4 侧问 /btw
 
 `/btw <问题>`：复用当前上下文做**无工具、单轮**回答，**不写历史、不计 token**，主回合照常。
-面板 `↑/↓` 滚动 · `c` 复制 · `Esc` 关闭；侧栏面板的追问输入框里 `Ctrl+V`/`Alt+V` 粘贴到光标处。
+面板 `↑/↓` 滚动 · `c` 复制 · `Esc` 关闭；侧栏面板的追问输入框里 `Ctrl+V`/`Alt+V` 粘贴到光标处；输入框内长按 `←`/`→` 仅移动光标，到边后停在边上，松开再按才切一页。
 
 ### 4.5 轨迹场景（Ctrl+T / /trace）
 
@@ -467,8 +488,8 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
   `provider`/`model` 只是首次启动的部署默认值）。
 - DSH 的顶部标签以「最近使用」开头，再列各提供商，`Tab` / `Shift+Tab` 切换提供商；Codex 与 Claude 直接显示模型目录，不显示这些标签。所有后端均用 `↑/↓` 选模型、`←/→` 调推理等级、`Enter` 一并应用、`Esc` 取消草稿，支持点击可用的标签、模型、档位与选择/取消提示，以及滚轮移动模型焦点。点击推理档位会立即应用当前聚焦模型与该强度，并关闭选择器。
 - 回合运行中切换会被拒绝。
-- `/preset` 可选：`standard`（默认全功能）、`ptc`、`minimal`（内核「极简模式」：只暴露一个持久 shell 工具，无 compaction、无计划模式；也因此没有压缩、工具结果不剪枝——长会话可能撞上下文上限，`/compact` 与问卷不可用，Help 与 `/` 补全会标注，进入该预设时提示一次）、
-  `cordis`、`liangshen`（梁神模式）。
+- `/preset` 可选 `standard`（默认）、`ptc`、`chat`（DSH 0.4，支持网页搜索与抓取）、`minimal`（持久 Shell，DSH 0.4 还支持 `read_image` 和压缩）、
+  `cordis`。旧版已移除的内置预设 id 会按迁移表回落到 `standard` 并提示一次。
   **已产生对话的会话不能切换**（blank-only）：选择只保存为下次 `/new` 的默认。
   这里的 preset 是**内核 Agent 预设**，决定模型能用哪些工具；界面上的 `/settings → 极简界面`（Minimal UI）与它无关。
 - 会话模式用 `Shift+Tab` 循环：default（workspace-write + 审批）→ plan（read-only）→
@@ -488,7 +509,7 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 
 ### 4.8 技能 / 注册表 / Goals-Todos
 
-- `/skills` 浏览技能目录，可直调技能以 `/name` 加入命令菜单（dsh-TUI 不自带通用技能）。
+- `/skills` 浏览技能目录，可直调技能以 `/name` 加入命令菜单（dsh-TUI 不自带通用技能）；消息中任意空白分隔的 `/name` 手势在单行输入框内同样会弹出匹配技能的补全，`Tab` 或点击原位替换该 token，`Enter` 仍发送整条消息；行首 `/name` 保持原有补全与提交行为。
 - `/plan` `/goal` `/feedback` `/permission` 来自 DSH 注册表，随组合并入 `/` 菜单。
 - **Goals/Todos 面板自动出现**：模型写入 goal/todo 时在输入框上方实时渲染（🎯 目标 + phase 徽章 + 树形 todo），
   无需操作；分栏开启时它迁到右栏的 `todo` 面板（见 §2.8）。目标栏保留单行摘要：悬停被截断的目标正文看全文（右栏 `todo` 面板则完整换行，靠滚动读全文）；
@@ -497,8 +518,8 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 ### 4.9 MCP / Workspace / 其他
 
 - `/mcp`：按服务器分组列出 `mcp__服务器__工具`；未配置时给出 `cordis.patch.yml` 插入示例。
-- `/workspace`：`resume` / `rename <名>` / `open <路径|file:// URI>`（打开并新建会话）。
-- `dsh-tui <路径>` 同样接受工作区目标。
+- `/workspace`：`resume` / `dirs` / `add-dir <路径>` / `remove-dir <路径>` / `rename <名>` / `open <路径|file:// URI>`（打开并新建会话；目录增删下一轮生效，需要 DSH 0.4+ 工作区环境）。
+- `dsh-tui <路径>` 同样接受工作区目标；`dsh-tui 路径1 路径2 ... [提示词]` 会把 `路径1` 作为主目录，并将工作区目录同步为恰好 `[路径1, 路径2, ...]`（只传一个路径或不传路径则保留已有附加目录）。目录参数必须是已存在目录：绝对路径、以 `~/`、`./`、`../` 开头或包含 `/` 或 `\` 且不含空白的参数按显式路径校验，不存在或不是目录会在启动前报错；其他不是已存在目录的参数（包括含空白的提示词句，如 `"fix src/index.ts"`）开始作为提示词，`--` 之后的全部内容作为字面提示词。
 - `/doctor` 自检：Node/平台、API key、模型路由、cwd、上下文窗口、会话存储、插件宿主。
 - `/provider` 交互向导管理模型提供方：添加 / 编辑 / 删除。在模型列表聚焦一项后按 `Tab`，可编辑其上下文窗口、最大输出 token、推理档位和图片输入能力；`Enter` 保存到本次 provider 草稿，取消外层向导不会写入。
   - 标准 profile 的内置 OAuth 模块提供 **订阅账号登录**（ChatGPT/Codex / Claude / Grok；较新 pi-ai 另有 OpenAI 直连 / Meta Muse，免 API key）；也可用 `/auth login <provider>`，`/auth logout <provider>` 删除保存的 OAuth 凭据。
@@ -582,7 +603,7 @@ dsh-TUI 不预装通用技能；`/skills` 浏览 DSH 发现的技能，可直调
 
 `/settings` 打开插件设置编辑器；**改动自动保存**，`Esc` 直接退出。
 dsh-tui 自身区块在 0.1.7 写入当前 profile 的 `cordis.patch.yml`，旧版写入 settings.yaml 用户层。多数设置实时生效；全屏和图片预览开关需 `/restart`。
-下表为常用项，完整列表见 /settings 屏。多数主题（**外观与布局** / **开屏与吉祥物** / **对话与输入** / **图表与图片**）的字段直接平铺在根页的小标题下，改起来不用进出子页；只有真正成块的域——**公式设置** / **底栏设置** / **侧栏** / **快捷键**——保留子页，根页一行入口点进去：
+下表为常用项，完整列表见 /settings 屏。多数主题（**外观与布局** / **开屏与吉祥物** / **对话与输入** / **图表与图片**）的字段直接平铺在根页的小标题下，改起来不用进出子页；只有真正成块的域——**公式设置** / **底栏设置** / **侧栏** / **快捷键**——保留子页，根页一行入口点进去；DSH 会话还会出现独立的 **辅助模型** 页（Tab 切换直达，见下）：
 
 | 字段 | 说明 |
 |---|---|
@@ -592,6 +613,7 @@ dsh-tui 自身区块在 0.1.7 写入当前 profile 的 `cordis.patch.yml`，旧�
 | minimal | 极简界面 Minimal UI（默认关）：隐藏开屏头部、emoji 状态符与装饰性配色，底栏只留模型与目录；代码高亮与工具配色保留。**这是界面开关**，对模型能力没有任何影响——别和 `/preset` 的内核「极简模式」预设搞混 |
 | terminalImages | 终端图片预览（默认开，需终端支持）；保存后用 `/restart` 生效。关闭后只显示文字信息并跳过预览解码，不影响向模型发送图片 |
 | imageBacking | 图片底色（默认 `transparent`，与上一条同在**图表与图片**主题下）：聊天照片/插图背后垫什么。透明：只画图片自己的像素，抗锯齿边缘和透明圆角透出终端底色或壁纸；终端底色：先合成到终端背景色，柔和边缘更平滑。立即生效 |
+| imageTextFallback | 无图形协议缩略图（默认开，同在**图表与图片**主题下）：终端不支持图形协议时（tmux、内联模式或无 Kitty/Sixel），用彩色半块字符绘制对话流图片缩略图；关闭后只显示 `[Image · name]` 占位符且不解码像素。无色彩终端始终保持文字占位符；`DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。立即生效 |
 | codeFrameStyle | 代码框样式（默认 `light`）：`light` 左侧开放栏杆；`full` 带连续右边框和底边的封闭边框。终端太窄时显示纯代码围栏。立即生效 |
 | whale | 标题图形（默认开）。关闭后，聊天页的文字标题仍可播放开场动画。要隐藏整个标题区，可开启上面的 `minimal`。 |
 | whaleIdle | 鲸鱼娘欢迎期闲置动画（默认开）：定格后摆鱼鳍/拍尾巴/眨眼，空闲 10 秒入睡冒 Z；点击冒爱心。开始第一个任务后定格 |
@@ -630,6 +652,16 @@ dsh-tui 自身区块在 0.1.7 写入当前 profile 的 `cordis.patch.yml`，旧�
 
 **通知跳回（`jumpBack`）**：Windows 上默认关闭，需要原生 toast 通道（`notificationMethod` = `windows`，本地 Windows 的 `auto` 会选它）。开启后窗格标题末尾追加 `[dsh-tui:<16 位十六进制>]` 标记，同一进程内不变；关闭即去掉后缀。开启期间，本进程在启用时与每次发出通知前刷新 `~/.dsh-tui/notify/jumpback/<session>.json`（`schemaVersion: 1`、`marker`、`pid`、`startedAt`），并由第一条能承诺跳回的 toast 注册当前用户的协议处理器（`URL Protocol` 与 `shell\open\command`）到 `HKCU\Software\Classes\dsh-tui`；正常退出删除该文件，并在没有其它存活实例需要时删除该键。只有发送前的探测恰好命中一个目标——一个窗格、一个标签标题，或一个 VS Code 窗口——时，toast 才带 activation URI；点击时按宿主再跑核验：Windows Terminal 是五项（同一个窗格、获得键盘焦点、标题仍含标记、窗口在前台、未最小化），VS Code 窗口是三项（窗口成为前台、未最小化，且仍由点击时解析出的宿主进程拥有）——任一项不成立就拒绝跳转。目标已消失的点击不改变任何东西；无法核验的布局与宿主（目标在未选中标签且非该标签获焦窗格、使用 `suppressApplicationTitle`、VS Code 会话解析不出唯一的宿主窗口、或 Windows Terminal 与 VS Code 之外的宿主；窗格级跳回在 Windows Terminal 1.24 实测）发普通 toast。多个 VS Code 窗口与另一个虚拟桌面上的窗口不在承诺范围内。探测会让每条 toast 晚约半秒，开启后第一条还可能等 helper 编译一次（几秒），本机编译器持续失败时最多每五分钟重试。外部发送方可读取同一个标记文件，把自己的 toast 指向 `dsh-tui:activate?m=<marker>`；URI 与文件格式是只读契约，本版不提供插件侧实现。
 
+#### 辅助模型页（DSH）
+
+DSH 会话的 `/settings` 顶部多一个 **辅助模型** 页，用 `Tab`/`Shift+Tab` 或点击标签切换：
+
+- **共享辅助模型**（DSH 0.4+）：模型可选「自动」或固定路由；「自动」按宿主配置的候选顺序、在与设置页同源的目录里选首个可用模型，命中时显示路由；宿主返回主模型回退或候选 provider 目录读取失败（blocked）时回退当前主模型，分别显示 `自动（主模型）` / `自动（不可用，回退主模型）` 与目录失败提示。也可按 `Enter` 输入自定义 `provider/model`。推理强度选项跟随当前有效模型的档位目录；切换模型会在同一次保存中原子清空推理强度。
+- **宿主任务槽**（DSH 0.4+）：会话标题、时间线报告、翻译、自动审查，以及插件声明的活跃槽。默认项跟随槽声明的 `auxiliary`/`primary` 来源，也可固定 `auxiliary`、`primary` 或 `provider/model`；只有宿主设置中存在对应命名空间的槽才显示；`history` / `fullAccess` / `sessionLog` 槽会显示对应的数据或权限提示。切换模型会原子清空本槽推理强度。
+- **会话回顾（Recap）**：同时作用于手动 `/recap` 与打开会话自动回顾（`recapOnOpen`），偏好保存在 `dsh-tui.recap.*`（`~/.dsh-tui/settings.json`），修改后下一次回顾立即使用新设置。DSH 0.4+ 未配置时默认跟随共享辅助模型、推理强度取目标模型最低档（选项标注共享解析预览）；DSH ≤0.3.0 默认跟随当前主模型，未设置显式推理强度时沿用主会话（默认项标「默认（沿用主会话）」，切固定路由后改为目标模型最低档），只显示本卡片并隐藏 `auxiliary` 与宿主槽。可选 `primary` 或自定义 `provider/model`；显式不支持的推理档位会被拒绝（字段标无效并阻止保存）。使用跨 provider 模型时，最近对话摘录会发往所选模型。
+
+**生效与边界**：模型/档位修改即时保存、无需重启；共享辅助模型与任务槽经宿主 settings 服务写入当前 profile 配置（DSH 0.4 即 `cordis.patch.yml` 用户层），Recap 偏好写入 `~/.dsh-tui/settings.json`，不新增宿主 patch 行；`recapOnOpen` 开关仍在「通用 → 对话」。Recap 解析为 `auxiliary` 或显式 `provider/model` 时与主会话采样参数隔离（不继承主会话的推理强度、temperature、maxTokens、stop），DSH ≤0.3.0 且未显式设置 recap 推理强度时保持原有主模型请求路径。Claude / Codex 等非 DSH 后端不挂载该页，也不消费 `dsh-tui.recap` 中的 DSH 路由。详细规则见[配置参考](configuration.md#辅助模型与会话回顾dsh-04)。
+
 未声明 TUI 区块的命名空间以只读形式列出，需手工编辑 profile 配置（旧版为 `~/.dsh/settings.yaml`）。
 以下设置**不在 /settings 内**，改 `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml`：
 provider / model / cwd / preset / workspace / sessionId / modes，
@@ -643,10 +675,12 @@ provider / model / cwd / preset / workspace / sessionId / modes，
 - Terminal.app 用 Ctrl。
 - VS Code：装 companion 扩展 `dsh-tui-vscode`（拿到 **IDE 选区通道**，需 ≥ 0.7.0）。
 - 或直接在集成终端运行 `dsh-tui`。
-- **图片**：缩略图与大图预览需要 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
+- **图片**：缩略图与大图预览走 Kitty graphics 或 Sixel（自动探测，Kitty 优先）。
   - `DSH_TUI_IMAGE_PROTOCOL=auto|kitty|sixel|none` 覆盖协议。
-- `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭。
-  - tmux/screen、非 TTY、无障碍模式下只显示文字，不影响把图片发给模型。
+  - 在画不出图形的彩色终端下（默认 tmux、GNU screen、内联布局、不支持 Kitty/Sixel 或 `DSH_TUI_IMAGE_PROTOCOL=none`），对话流缩略图改用彩色半块字符（`▀`，一格两像素）绘制，图片名在下一行；无色彩支持（`FORCE_COLOR=0`、`TERM=dumb`）时直接回退到 `[Image · name]`。预览浮层不画半块马赛克，改为紧凑卡片提示本地路径并支持按 `o` 调用系统默认看图器。可在 `/settings` 关闭 `imageTextFallback` 或设 `DSH_TUI_IMAGE_TEXT_FALLBACK=0` 强制关闭。
+  - 如果 tmux 和外层终端都支持 Sixel，可设置 `DSH_TUI_IMAGE_PROTOCOL=sixel` 开启 Sixel 预览。
+  - `DSH_TUI_DISABLE_TERMINAL_IMAGES=1` 强制关闭预览，字符格也不画。
+  - 非 TTY 输出与无障碍模式下只显示文字，不影响把图片发给模型。
 - **粘贴剪贴板图片（Ctrl+V / Alt+V）**：Linux 需要 `wl-paste`（wl-clipboard）、`xclip` 或 `xsel` 之一。
   - WSL：WSLg 把 Windows 位图暴露为 `image/bmp`，dsh-tui 会转成 PNG 再附加。
   - 上面的工具读不到时，回退到 `powershell.exe`（需要 Windows interop）读取 Windows 剪贴板，
@@ -674,7 +708,7 @@ dsh 意外退出时，安全模式给出**只读**的环境诊断、profile 插�
 |---|---|---|
 | 模型 | `/model` | 选择器；**同会话切换模型**（保留 session ID 和历史，仅换后续请求路由）；持久化 `~/.dsh-tui/model.json`，重启与 `/new` 沿用（恢复的会话沿用其最后一次请求的路由）——它**优先于** cordis.yml/profile 里写的 `provider`/`model`（后者只是首次启动的部署默认值）。从没选过的话，用配置值，再没有才用 Harness 默认（当前为 `deepseek-flash`） |
 | 推理强度 | `/effort` | 滑杆（←/→ 实时）或 `/effort <id>`；`/effort status` 看当前；持久化 `~/.dsh-tui/effort.json` 并被下一次启动沿用（优先于 cordis.yml 的 `effort`），新会话默认档在 /settings → 默认推理强度 |
-| Agent 预设 | `/preset` | `standard` / `ptc`（旧 0.1.1 名 `code`）/ `minimal` / `cordis` / **梁神模式 `liangshen`**；**已开始会话不可切换** |
+| Agent 预设 | `/preset` | `standard` / `chat` (DSH 0.4) / `ptc`（旧 0.1.1 名 `code`）/ `minimal` / `cordis`；**已开始会话不可切换** |
 | 主题 | `/theme` | `auto`（OSC 11 跟随终端背景）/ `light` / `dark` / `dark-ansi` / `pink-day` / `pink-night` / `pink-ansi`；`/theme <名>` 直接切；`/theme status` 看解析结果 |
 | 自定义主题 | 手动 | `~/.dsh-tui/themes/<名>.json`，`{base, colors}` 格式，选中即热切换；命名为 `auto` 会被内置遮蔽 |
 | 语言 | `/lang` | `en` / `zh` 热切换；优先级 `DSH_TUI_LANG` > profile 配置（旧版 settings.yaml 用户层 > cordis.yml）> 持久化 |
@@ -690,9 +724,9 @@ dsh 意外退出时，安全模式给出**只读**的环境诊断、profile 插�
 **常用环境变量**：
 
 - `DSH_TUI_LANG`、`DSH_TUI_THEME`、`DSH_TUI_PRESET`、`DSH_TUI_PERSONA`
-- `DSH_TUI_DISABLE_MOUSE`、`DSH_TUI_DISABLE_TERMINAL_IMAGES`、`DSH_TUI_IMAGE_PROTOCOL`、
+- `DSH_TUI_DISABLE_MOUSE`、`DSH_TUI_DISABLE_TERMINAL_IMAGES`、`DSH_TUI_IMAGE_PROTOCOL`、`DSH_TUI_IMAGE_TEXT_FALLBACK`、
   `DSH_TUI_ACCESSIBILITY`（无障碍：关动画/图形预览）
-- `DSH_TUI_RESUME_SESSION`、`DSH_TUI_WORKSPACE_TARGET`、`DSH_TUI_SESSION_ROOT`、`DSH_TUI_DEBUG`、
+- `DSH_TUI_RESUME_SESSION`、`DSH_TUI_WORKSPACE_TARGET`、`DSH_TUI_EXTRA_WORKSPACES`、`DSH_TUI_SESSION_ROOT`、`DSH_TUI_DEBUG`、
   `DSH_TUI_RENDER_LOG`（帧取证）
 - `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`VISUAL`/`EDITOR`（`Ctrl+G` 外部编辑器）、
   `DSH_PERMISSION_MODE`
@@ -717,7 +751,7 @@ dsh 意外退出时，安全模式给出**只读**的环境诊断、profile 插�
 
 **排障**
 
-11. 上下文压力 ≥80% 变琥珀、≥95% 转红——该 `/compact` 了（minimal 预设不可用）。
+11. 上下文压力 ≥80% 变琥珀、≥95% 转红——该 `/compact` 了（需预设支持压缩）。
 12. 会话管理界面（`/resume`、`/home`、`/agentview`、`/bg` 或输入框行首 `⌸`）：
     打字筛选、`★` 固定、`Ctrl+X` 停后台会话；切换只是**停放**。
 13. 回合运行中 `/compact`、`/model` 会被拒绝——先 `Ctrl+C` 或等回合结束。`/restart` 不受此门禁：它会中断当前回合（排队输入连同图片在重启后暂存，不会自动发送）并重启；若 Esc/Ctrl+C 长时间无法终止（工具没有响应中断），进程会在约 5 秒后退出并打印恢复本会话的命令，按提示重新进入即可。

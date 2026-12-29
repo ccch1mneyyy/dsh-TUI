@@ -17,6 +17,7 @@ import { setLang } from '../src/i18n.js'
 import { codexText } from '../src/backends/codex/text.js'
 import { FakeRpcError, NO_REPLY } from './lib/codex-fake-app-server.js'
 import { CWD, openHarness, THREAD, threadAnswer, tick } from './lib/codex-session-harness.js'
+import { settled } from './lib/term-test.mjs'
 
 setLang('en')
 let passed = 0
@@ -48,11 +49,19 @@ const of = <T extends AgentEvent['type']>(events: readonly AgentEvent[], type: T
   await h.session.submit(input('q1', 'first queued'), 'followup')
   await h.session.submit(input('q2', 'second queued'), 'turn')
   check('running: followup / turn wait in the client queue', h.sent('turn/start').length === 1)
-  await h.session.submit(input('s1', 'steer me'), 'steer')
+  h.fake.on('turn/steer', () => NO_REPLY)
+  const steering = h.session.submit(input('s1', 'steer me'), 'steer')
+  const steerRequest = await h.fake.waitForRequest('turn/steer')
   const steer = h.sent('turn/steer')[0]!
   check('running: steer → turn/steer with the expected turn id and client id', steer.expectedTurnId === 'turn-1' && steer.clientUserMessageId === 's1')
   await h.notify('item/started', { turnId: 'turn-1', item: { type: 'userMessage', id: 'item-s1', clientId: 's1', content: [{ type: 'text', text: 'steer me', text_elements: [] }] } })
   check('a steer is claimed when its user message arrives (F10)', of(h.events(), 'pending.changed').some(event => event.claimed?.[0] === 's1') && of(h.events(), 'user.message').some(event => event.id === 's1'))
+  h.fake.replyError(steerRequest.id, -32603, 'steer reply lost after input echo')
+  const steered = await steering
+  check('an echoed steer remains accepted after a late error, without fallback or another settlement', steered.accepted
+    && of(h.events(), 'pending.changed').filter(event => event.claimed?.includes('s1')).length === 1
+    && !of(h.events(), 'pending.changed').some(event => event.discarded?.includes('s1') || event.dropped?.includes('s1'))
+    && !of(h.events(), 'notice').some(event => event.text === codexText('codex-steer-fallback')))
   await h.completeTurn('turn-1')
   await tick()
   const starts = h.sent('turn/start')
@@ -63,7 +72,7 @@ const of = <T extends AgentEvent['type']>(events: readonly AgentEvent[], type: T
   check('FIFO: the next one follows the next completion', h.sent('turn/start').length === 3 && h.sent('turn/start')[2]!.clientUserMessageId === 'q2')
   await h.startTurn('turn-3', 'q2', 'second queued')
   // A refused steer falls back to the queue, said once.
-  h.fake.on('turn/steer', () => { throw new FakeRpcError(-32600, 'cannot steer a compact turn') })
+  h.fake.on('turn/steer', params => { throw new FakeRpcError(params.clientUserMessageId === 's3' ? -32602 : -32600, 'cannot steer a compact turn') })
   await h.session.submit(input('s2', 'late steer'), 'steer')
   await h.session.submit(input('s3', 'another'), 'steer')
   check('a refused steer queues as a follow-up, with one notice', of(h.events(), 'notice').filter(event => event.text === codexText('codex-steer-fallback')).length === 1)
@@ -163,6 +172,38 @@ for (const forced of [false, true]) {
     await h.session.submit(input('after-review', 'next input'), 'followup')
     check(label + ': late review/start answers and enteredReviewMode items cannot strand the next input', h.sent('turn/start').at(-1)?.clientUserMessageId === 'after-review')
   } finally { await h.session.dispose() }
+}
+
+// ── completion before a turn/start answer ─────────────────────────────
+{
+  const h = await openHarness({ configureFake: fake => fake.on('turn/start', () => NO_REPLY) })
+  try {
+    const submitting = h.session.submit(input('early-completion', 'first input'), 'turn')
+    const request = await h.fake.waitForRequest('turn/start')
+    await h.startTurn('early-turn', 'early-completion', 'first input')
+    await h.completeTurn('early-turn')
+    await h.session.submit(input('queued-before-answer', 'next input'), 'followup')
+    const cancelling = h.session.cancel('user')
+    h.fake.reply(request.id, { turn: { id: 'early-turn', status: 'inProgress', items: [] } })
+    const submitted = await submitting
+    const cancelled = await cancelling
+    await tick()
+    check('a completed turn start answer cannot revive its id and releases the retained followup',
+      submitted.accepted && cancelled.outcome === 'confirmed' && h.sent('turn/interrupt').length === 0
+      && JSON.stringify(h.sent('turn/start').map(params => params.clientUserMessageId)) === '["early-completion","queued-before-answer"]'
+      && of(h.events(), 'turn.end').length === 1,
+      { starts: h.sent('turn/start'), interrupts: h.sent('turn/interrupt'), cancelled })
+    // The drained start still owns its pending answer: another input must wait.
+    await h.session.submit(input('queued-during-next-start', 'third input'), 'followup')
+    check('releasing the old start does not clear the next start wait', h.sent('turn/start').length === 2)
+  } finally {
+    for (const request of h.fake.requests.filter(request => request.method === 'turn/start')) {
+      h.fake.reply(request.id, { turn: { id: 'cleanup-turn', status: 'inProgress', items: [] } })
+    }
+    await tick()
+    await h.session.dispose()
+    await h.hub.close()
+  }
 }
 
 // ── `now` beats a pending steer (review fix) ────────────────────────────
@@ -305,6 +346,33 @@ for (const forced of [false, true]) {
   await h.session.dispose()
 }
 {
+  const h = await openHarness({ forceSettleMs: 1000 })
+  try {
+    await h.session.submit(input('c1', 'first'), 'turn')
+    await h.startTurn('turn-1', 'c1', 'first')
+    h.fake.on('turn/interrupt', () => NO_REPLY)
+    const firstCancel = h.session.cancel('user')
+    const oldInterrupt = await h.fake.waitForRequest('turn/interrupt')
+    await h.session.submit(input('c2', 'next'), 'followup')
+    await h.completeTurn('turn-1')
+    await h.startTurn('turn-2', 'c2', 'next')
+    // The old success belongs to turn-1 even after turn-2 has started.
+    h.fake.reply(oldInterrupt.id, {})
+    await firstCancel
+    h.fake.on('turn/interrupt', () => ({}))
+    const receipt = await h.session.cancel('user')
+    h.clock.advance(1001)
+    await tick()
+    check('a late interrupt success cannot occupy the forced-settle timer of the next turn',
+      receipt.outcome === 'confirmed' && h.session.status === 'idle'
+        && JSON.stringify(h.sent('turn/interrupt').map(params => params.turnId)) === '["turn-1","turn-2"]'
+        && JSON.stringify(of(h.events(), 'turn.end').map(event => event.reason.kind)) === '["completed","interrupted"]')
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
+}
+{
   const h = await openHarness()
   await h.session.submit(input('c1', 'never echoed'), 'followup')
   const start = await h.fake.waitForRequest('turn/start')
@@ -427,6 +495,79 @@ for (const forced of [false, true]) {
   check('restore: the thread is resumed on the new child', h.fake.requests.filter(request => request.method === 'thread/resume' && request.generation === 2).length === 1)
   check('restore: a reconnected notice and the queue drains', of(h.events(), 'notice').some(event => event.text === codexText('codex-reconnected')) && h.sent('turn/start').at(-1)?.clientUserMessageId === 'q1')
   await h.session.dispose()
+}
+
+{
+  const h = await openHarness()
+  try {
+    await h.session.submit(input('initial', 'original turn'), 'followup')
+    await h.startTurn('turn-1', 'initial', 'original turn')
+    h.fake.on('turn/steer', () => NO_REPLY)
+    const steering = h.session.submit(input('steer-once', 'single steered request'), 'steer')
+    await h.fake.waitForRequest('turn/steer')
+    // The server consumed the steer, but neither its reply nor user echo
+    // arrived before disconnect. Native recovery establishes consumption.
+    h.fake.on('thread/resume', () => threadAnswer({ initialTurnsPage: { data: [{
+      id: 'turn-1', status: 'completed', itemsView: 'full', error: null,
+      items: [
+        { type: 'userMessage', id: 'item-initial', clientId: 'initial', content: [{ type: 'text', text: 'original turn', text_elements: [] }] },
+        { type: 'userMessage', id: 'item-steer', clientId: 'steer-once', content: [{ type: 'text', text: 'single steered request', text_elements: [] }] },
+      ],
+    }], nextCursor: null } }))
+    h.fake.crash({ code: 9 })
+    const result = await steering
+    h.clock.advance(500)
+    await h.hub.ready
+    check('lost steer reply: recovery shows the consumed input once', await settled(() =>
+      of(h.events(), 'notice').some(event => event.text === codexText('codex-reconnected'))
+      && of(h.events(), 'user.message').filter(event => event.id === 'steer-once').length === 1))
+    // Let the existing fake's refresh RPC microtasks reach the queue drain.
+    await tick()
+    await tick()
+    check('lost steer reply: native recovery does not automatically resend the same input',
+      h.sent('turn/steer').length === 1 && h.sent('turn/start').length === 1,
+      h.fake.requests.filter(request => request.method === 'turn/start' || request.method === 'turn/steer'))
+    check('lost steer reply: the receipt remains uncertain, not a definite rejection',
+      !result.accepted && result.dropped !== true && result.reason !== undefined, result)
+    check('lost steer reply: connection loss settles its pending input once without holding it for retry',
+      of(h.events(), 'pending.changed').flatMap(event => event.discarded ?? []).filter(id => id === 'steer-once').length === 1
+      && !of(h.events(), 'pending.changed').some(event => event.dropped?.includes('steer-once')),
+      of(h.events(), 'pending.changed'))
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
+}
+
+// A steer whose rejection arrives after its turn ended: the turn's end
+// settled it first, and the late rejection must not lose or repeat it.
+for (const ending of ['completed', 'interrupted'] as const) {
+  const h = await openHarness()
+  try {
+    await h.session.submit(input('a', 'first'), 'followup')
+    await h.startTurn('turn-1', 'a', 'first')
+    h.fake.on('turn/steer', () => NO_REPLY)
+    const steering = h.session.submit(input('late', 'late steer'), 'steer')
+    const request = await h.fake.waitForRequest('turn/steer')
+    if (ending === 'interrupted') {
+      await h.session.submit(input('now', 'right now'), 'now')
+      await tick()
+    }
+    await h.completeTurn('turn-1', ending)
+    h.fake.replyError(request.id, -32600, 'no active turn to steer')
+    const result = await steering
+    await tick()
+    if (ending === 'interrupted') {
+      await h.startTurn('turn-2', 'now', 'right now')
+      await h.completeTurn('turn-2')
+      await tick()
+    }
+    check(`steer rejected after the turn ${ending}: accepted and sent once as a follow-up`, result.accepted
+      && h.sent('turn/start').filter(start => start.clientUserMessageId === 'late').length === 1, { result, starts: h.sent('turn/start') })
+  } finally {
+    await h.session.dispose()
+    await h.hub.close()
+  }
 }
 
 // ── resume: the replay seed and continued numbering ────────────────────

@@ -28,6 +28,10 @@ updates:
       # 经 workspace / link: 从子模块引入，不存在 registry 版本。
       - dependency-name: '@dsh-std/*'
       - dependency-name: '@deepseek-harness-tui/*'
+      # Claude Agent SDK 版本由 src/backends/claude/contract.ts 的契约钉死，
+      # 升级须同步 contract、lockfile、workspace 豁免、文档与 guide，走人工
+      # 契约迁移，避免每周分组 PR 反复构建失败。
+      - dependency-name: '@anthropic-ai/claude-agent-sdk'
     groups:
       minor-and-patch:
         update-types:

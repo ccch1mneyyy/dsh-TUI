@@ -379,18 +379,19 @@ function fakeRegistry(): ProjectionRegistryLike & {
 
 // ── 10. the REAL registry + REAL projection re-render on read ───────────────
 {
-  const [{ Context }, SessionProjectionRegistry, { Session }, { createActivityProjection }] = await Promise.all([
+  const [{ Context }, SessionProjectionRegistry, { createSession, sessionLayer }, { createActivityProjection }] = await Promise.all([
     import('@deepseek-ai/cordis'),
     import('@deepseek-ai/dsh-session-projection'),
-    import('@deepseek-ai/dsh-session'),
+    import('./lib/dsh-runtime.mjs'),
     import('dsh-working-activity/src/projection.ts'),
   ])
   const ctx = new Context()
-  await ctx.plugin(SessionProjectionRegistry.default)
+  // 0.2.3+ the registry waits on sessionData, and state folds through it.
+  for (const plugin of [...sessionLayer(), SessionProjectionRegistry.default]) await ctx.plugin(plugin)
   const registry = ctx.get('sessionProjections') as ProjectionRegistryLike & {
-    register(definition: unknown): () => void
+    register(definition: unknown): unknown
   }
-  registry.register(createActivityProjection({
+  await registry.register(createActivityProjection({
     trackerConfig: { phrases: true, detailLimit: 40, showIdle: false },
     // Pinned so the elapsed copy is deterministic (`总2s` → `总3s`).
     lang: () => 'zh',
@@ -399,9 +400,9 @@ function fakeRegistry(): ProjectionRegistryLike & {
   const sleep = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms) })
   // A turn that started ~2s ago: the host renders elapsed time from the stamps
   // when the value is READ, which is why the tick exists.
-  const session = Session.create('22222222-0000-4000-8000-000000000002', [
+  const session = createSession('22222222-0000-4000-8000-000000000002', [
     { type: 'turn/start', seq: 0, time: Date.now() - 2_000, data: { turn: 0 } },
-  ])
+  ], undefined, undefined, (ctx as unknown as { get(name: string): object | undefined }).get('sessionData'))
   const store = new ActivityStore()
   store.attachRegistry(registry)
   store.seed(session)

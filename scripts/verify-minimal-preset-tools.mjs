@@ -1,14 +1,15 @@
-/** Regression checks for the official Minimal preset (one persistent shell tool)
+/** Regression checks for the official Minimal preset
  * and its three host-layer carve-outs — the host-mounted ask_user_question,
  * the experimental session-search bundle's five tools plus its prompt section
  * (which must go together: guidance without tools is worse than neither), and
- * the experimental worktree bundle's create_worktree (also hidden from the
- * bundled liangshen preset, whose POSIX bash is the same persistent shell).
+ * the experimental worktree bundle's create_worktree (hidden from Minimal,
+ * whose persistent shell does not follow a worktree move).
  * Run against compiled output. */
 
 import assert from 'node:assert/strict'
 import { createChannel } from '../lib/types/dsh-adapter/channel.js'
 import {
+  ChatPresetUnavailableError,
   composePreset,
   filterMinimalPresetSections,
   filterMinimalPresetTools,
@@ -19,13 +20,12 @@ import {
 } from '../lib/types/dsh-adapter/presets.js'
 import { settled } from './lib/term-test.mjs'
 import { setLang } from '../lib/types/i18n.js'
+import { PRESET_FALLBACKS } from '../lib/types/preset-migration.js'
 
-// The official Minimal composition
-// (`@deepseek-ai/dsh-web-app/presets/minimal.patch.yml`: `persona` +
-// `persistent-shell`) exposes EXACTLY ONE tool — the persistent shell, which is
-// `bash` on POSIX and `pwsh` on Windows. `str_replace_editor` became opt-in in
-// 0.1.3-alpha.2 and is not part of it; neither is the host-mounted
-// ask_user_question.
+const removedPreset = Object.keys(PRESET_FALLBACKS)[0]
+
+// Older Minimal presets expose a persistent shell. DSH 0.4 also provides
+// read_image, which must survive the host-layer restrictions.
 const shell = process.platform === 'win32' ? 'pwsh' : 'bash'
 const SESSION_SEARCH_TOOLS = ['session_search', 'session_event_search', 'session_trace',
   'session_event_trace', 'session_event_read']
@@ -36,11 +36,11 @@ const WORKTREE_TOOL = 'create_worktree'
 // tool-scope.ts hands the list to tools.restrict() on the agent's own scope.
 // Minimal is also a persistent-shell preset, so it denies the worktree move too.
 assert.deepEqual([...presetToolDeny('minimal')].sort(), ['ask_user_question', WORKTREE_TOOL, ...SESSION_SEARCH_TOOLS].sort())
-assert.deepEqual([...presetToolDeny('liangshen')], [WORKTREE_TOOL])
+if (removedPreset !== undefined) assert.deepEqual([...presetToolDeny(removedPreset)], [], 'a removed preset no longer inherits the Minimal worktree carve-out')
 assert.equal(presetHidesHostAskTool('minimal'), true)
 // A user preset that merely mentions the shell keeps the host tool: only the
 // official id is carved out (see presets.presetHidesHostAskTool).
-for (const preset of ['standard', 'ptc', 'cordis', undefined, 'minimal-copy']) {
+for (const preset of ['standard', 'ptc', 'cordis', undefined, 'minimal-copy', removedPreset]) {
   assert.deepEqual([...presetToolDeny(preset)], [])
   assert.equal(presetHidesHostAskTool(preset), false)
 }
@@ -59,7 +59,7 @@ assert.deepEqual(filteredBundle.sections, [shellSection])
 assert.notEqual(filteredBundle, presentation)
 // The input is never mutated, and every other preset keeps its guidance (same object).
 assert.equal(presentation.sections.length, 2)
-for (const preset of ['standard', 'ptc', 'cordis', 'liangshen', undefined, 'minimal-copy']) {
+for (const preset of ['standard', 'ptc', 'cordis', undefined, 'minimal-copy', removedPreset]) {
   assert.equal(filterMinimalPresetSections(presentation, preset), presentation)
 }
 assert.equal(filterMinimalPresetSections({ sections: [shellSection], contexts: [], variables: {} }, 'minimal').sections.length, 1)
@@ -74,9 +74,11 @@ const legacyMinimal = filterMinimalPresetTools(legacyAssembly, 'minimal')
 assert.deepEqual(legacyMinimal.tools.map(tool => tool.name), [shell])
 assert.deepEqual(legacyMinimal.sections, [shellSection])
 assert.equal(legacyAssembly.tools.length, 8)
+assert.deepEqual(filterMinimalPresetTools({
+  ...legacyAssembly, tools: [...legacyAssembly.tools, { name: 'read_image' }],
+}, 'minimal').tools.map(tool => tool.name), [shell, 'read_image'])
 assert.equal(legacyAssembly.sections.length, 2)
-assert.deepEqual(filterMinimalPresetTools(legacyAssembly, 'liangshen').tools.map(tool => tool.name),
-  legacyAssembly.tools.map(tool => tool.name).filter(name => name !== WORKTREE_TOOL))
+if (removedPreset !== undefined) assert.equal(filterMinimalPresetTools(legacyAssembly, removedPreset), legacyAssembly)
 assert.equal(filterMinimalPresetTools(legacyAssembly, 'standard'), legacyAssembly)
 assert.deepEqual(filterMinimalPresetTools(presentation, 'minimal').sections, [shellSection])
 
@@ -128,6 +130,23 @@ function presetContext(available, broken = new Set()) {
     },
   }
 }
+
+// Resuming or branching a Chat session must never inherit the host's
+// unrestricted catalog. A stale preference must not lock out fresh startup.
+const noChat = presetContext(new Set(['standard']))
+assert.deepEqual(await composePreset(noChat.ctx, 'chat'), {})
+for (const ctx of [
+  noChat.ctx,
+  { get() {} },
+  presetContext(new Set(['chat']), new Set(['chat'])).ctx,
+  { get: () => ({ resolve: async () => ({ id: 'standard' }) }) },
+]) {
+  await assert.rejects(composePreset(ctx, 'chat', 'recorded'),
+    error => error instanceof ChatPresetUnavailableError && error.message.startsWith('Chat'))
+}
+const recordedChat = await composePreset(presetContext(new Set(['chat'])).ctx, 'chat', 'recorded')
+assert.equal(recordedChat.agentPreset, 'chat')
+assert.equal(typeof recordedChat.setup, 'function')
 
 const alphaRoster = presetContext(new Set(['standard', 'ptc']))
 const alphaComposition = await composePreset(alphaRoster.ctx, 'code')
@@ -218,6 +237,9 @@ const displayChannel = createChannel({
       async list() {
         return [
           { id: 'standard', trust: 'system', name: '标准模式', description: '标准描述' },
+          { id: 'chat' },
+          { id: 'cordis', trust: 'user', name: 'Custom', description: 'My custom preset' },
+          { id: 'no-copy' },
           { id: 'ptc', trust: 'system', name: 'PTC 模式', description: 'PTC 描述' },
           { id: 'minimal', trust: 'system', name: '极简模式', description: '极简描述' },
         ]
@@ -248,7 +270,12 @@ assert.equal(ptcOption.name, 'PTC')
 assert.equal(ptcOption.description, 'Everything standard mode offers, with tools exposed through the Code Mode SDK so the model composes multi-step operations in one TypeScript program.')
 assert.equal(displayList.find(preset => preset.id === 'standard').name, 'Standard')
 assert.equal(displayList.find(preset => preset.id === 'minimal').name, 'Minimal')
+assert.equal(displayList.find(preset => preset.id === 'chat').name, 'Chat')
+assert.match(displayList.find(preset => preset.id === 'chat').description, /web search/)
+assert.equal(displayList.find(preset => preset.id === 'cordis').name, 'Custom')
+assert.deepEqual(displayList.find(preset => preset.id === 'no-copy'), { id: 'no-copy', isDefault: false })
 setLang('zh')
+assert.equal((await displayChannel.listPresets()).find(preset => preset.id === 'chat').name, '对话模式')
 
 const bundledSkills = [{
   name: 'audit',

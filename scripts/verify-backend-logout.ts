@@ -1,5 +1,5 @@
 /**
- * Backend OAuth logout through the production channel and UI handle.
+ * Backend-owned and host OAuth logout through the production channel/UI handle.
  * Only the host OAuth API is fake; no real credentials, CLI or network.
  * Run: node --import tsx/esm scripts/verify-backend-logout.ts
  */
@@ -71,6 +71,20 @@ try {
   const absent = createChannel(context(), session(), opts)
   try { check('no auth capability means no logout entry or handle', !absent.commandList.some(command => command.name === 'logout') && absent.backendAuth() === undefined) }
   finally { absent.releaseContributions() }
+
+  let ownedCalls = 0
+  const owned = createChannel(context({
+    providers: async () => [],
+    login: async () => { throw new Error('backend logout must not start host login') },
+    logout: async () => { throw new Error('backend logout must not erase host OAuth') },
+  }), session({ auth: {
+    oauthProvider: 'unrelated-host-provider',
+    status: async () => ({ lines: [] }),
+    reconnect: async () => { throw new Error('backend logout must not reconnect') },
+    logout: async () => { ownedCalls += 1 },
+  } }), opts)
+  try { check('an explicit backend-owned logout takes precedence over host OAuth', await owned.backendAuth()!.logout!() && ownedCalls === 1) }
+  finally { owned.releaseContributions() }
 
   const nativeAuth = { oauthProvider: 'openai-codex', status: async () => ({ lines: [] }), reconnect: async () => { throw new Error('native reconnect must not run') } }
   const noHost = createChannel(context(), session({ auth: nativeAuth }), opts)

@@ -24,8 +24,10 @@ import { isPeakHour } from '../../deepseekPricing.js'
 import { BACKGROUND_START_ACK, isSubagentToolName, parseJobOutputId, todoPanelItems, toolCommandOf } from '../channel/projection-helpers.js'
 import { harnessToolResultView, prepareReplayEvents, toolErrorText } from '../channel/transcript.js'
 import type { ToolCallView, ToolResultView, ToolsRegistryLike } from '../channel/types.js'
+import { WORKING_DIRECTORY_EVENT } from '../compat/liveSession.js'
 import { CompactionPreviews } from '../compat/compaction-previews.js'
 import { isCompactionCheckpointSource, toolResultPayload } from '../compat/messages.js'
+import { refineApplyPatchCallTitle, refineApplyPatchResultTitle } from '../patch-tool.js'
 import { presentToolView } from '../present-tool.js'
 import { transcriptImagesOf } from '../transcript-images.js'
 import { isTeamToolName, TEAM_SPAWN_TOOL, teamMessageOf, teamToolCallView, teamToolResultView } from '../team-tools.js'
@@ -299,9 +301,14 @@ export function createDshTranslator(deps: DshTranslatorDeps) {
       if (tool?.presentCall === undefined) return presentToolView(name, rawArgs) ?? teamToolCallView(name, rawArgs)
       // The session-search calls carry a static sentence the card header would
       // repeat verbatim; put the query back in the header (session-tools.ts),
-      // and the branch in a create_worktree header (worktree-tool.ts).
+      // the branch in a create_worktree header (worktree-tool.ts), and the
+      // patched files in an apply_patch header (patch-tool.ts).
       const view = tool.presentCall(JSON.parse(rawArgs)) as ToolCallView | undefined
-      return refineWorktreeCallTitle(name, refineSessionSearchTitle(name, view, rawArgs), rawArgs)
+      return refineApplyPatchCallTitle(
+        name,
+        refineWorktreeCallTitle(name, refineSessionSearchTitle(name, view, rawArgs), rawArgs),
+        rawArgs,
+      )
     } catch {
       return undefined
     }
@@ -331,10 +338,11 @@ export function createDshTranslator(deps: DshTranslatorDeps) {
         const text = toolResultPayload(data.message).content.map(item => (item.type === 'text' ? item.text : '')).join('').trim()
         return name === WORKTREE_TOOL ? worktreeResultView(name, rawArgs, text) : teamToolResultView(name, rawArgs, text)
       }
-      return tool.presentResult(JSON.parse(rawArgs), {
+      const presented = tool.presentResult(JSON.parse(rawArgs), {
         ...toolResultPayload(data.message),
         ...(data.meta !== undefined ? { meta: data.meta } : {}),
       }) as ToolResultView | undefined
+      return refineApplyPatchResultTitle(name, presented, rawArgs)
     } catch {
       return undefined
     }
@@ -574,9 +582,8 @@ export function createDshTranslator(deps: DshTranslatorDeps) {
         const aliases = PRESET_ALIASES.get(preset)
         return [{ type: 'preset.selected', preset, ...(aliases === undefined ? {} : { aliases }) }]
       }
-      case 'working-directory/change': {
-        // DSH 0.2.1+ (`dsh-working-directory`, not in dsh-session's typed
-        // union — matched by name). The header keeps the original project.
+      case WORKING_DIRECTORY_EVENT: {
+        // The header keeps the original project.
         const cwd = (data as { cwd?: unknown }).cwd
         return typeof cwd === 'string' && cwd !== '' ? [{ type: 'session.cwd', cwd }] : NO_EVENTS
       }

@@ -57,6 +57,12 @@ const REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
  */
 const MAX_REQUEST_IMAGES = 50
 const IMAGE_OFFLOAD_COUNT_QUANTUM = 10
+/**
+ * llm-pi-ai's default `requestImageBudgetCount` (20): 0.2.3+ splits
+ * {@link MAX_REQUEST_IMAGE_BYTES} by it into the per-image byte budget, so a
+ * profile without it divides by undefined. Older adapters never read it.
+ */
+const REQUEST_IMAGE_BUDGET_COUNT = 20
 /** llm-pi-ai `DEFAULT_STREAM_IDLE_TIMEOUT_MS` (5 minutes). */
 const STREAM_IDLE_TIMEOUT_MS = 300_000
 
@@ -157,7 +163,15 @@ export function buildOAuthProfile(
     maxRequestImageBytes: MAX_REQUEST_IMAGE_BYTES,
     maxRequestImages: MAX_REQUEST_IMAGES,
     imageOffloadCountQuantum: IMAGE_OFFLOAD_COUNT_QUANTUM,
+    requestImageBudgetCount: REQUEST_IMAGE_BUDGET_COUNT,
     requestImagePixelBudget: REQUEST_IMAGE_PIXEL_BUDGET,
+    // `requestImageMaxBytes` is the required resolved per-image cap on
+    // ≤0.2.2 profiles; from 0.3.0-alpha.1 onward (the whole 0.3.0 line and
+    // 0.4.0) the resolved profile omits it and carries optional `maxImageBytes`
+    // instead (defaulting to 1 MiB). Keep both so one build satisfies either
+    // host declaration, and do not drop `maxImageBytes`: without it 0.3.0/0.4.0
+    // hosts fall back to their default cap implicitly.
+    maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
     requestImageMaxBytes: REQUEST_IMAGE_MAX_BYTES,
   }
   return profile

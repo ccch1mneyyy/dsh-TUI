@@ -269,6 +269,9 @@ On `Ctrl+V`, files copied from a file manager insert as paths.
 - If staging fails, the token falls back to an `@` reference.
 - Submitting the prompt sends a real image block.
 - The prompt never contains base64.
+- A skill gesture (`/skill …`) is a model message, so a pasted image ships with
+  that message; a local command that takes no attachments (e.g. `/model`) still
+  refuses and keeps the draft.
 
 - A terminal that forwards a drop as pasted text (Ghostty sends a shell-escaped path
   through the PTY) stages it only when it is exactly one existing local image path —
@@ -289,8 +292,8 @@ Click a staged `[Image #N]` token or a transcript thumbnail to open one shared, 
 
 - Esc or a click outside the card dismisses the preview until the caret leaves and returns; a click on the token always shows it.
 - The prompt, status rows and sticky header stay visible.
-- Open original opens the unchanged bytes in the system viewer and preserves colors and animation.
-- Without Kitty/Sixel graphics, the preview falls back to a metadata-only card; narrow terminals get the same.
+- Press `o` (when opened as a modal) or click Open original to open the unchanged bytes in the system viewer and preserve colors and animation.
+- Without Kitty/Sixel graphics, the preview card stays compact with the local path and `o` shortcut (no empty image box or disabled zoom controls); narrow terminals keep a metadata-only card. Transcript thumbnails in color terminals without graphics fall back to colored half-block cells (toggleable via `/settings` `imageTextFallback` or `DSH_TUI_IMAGE_TEXT_FALLBACK=0`), while colorless terminals, disabled previews, accessibility mode, and failed reads stay label-only.
 
 ### Zoom, pan, and switching
 
@@ -338,7 +341,14 @@ While the model is working, three paths have different placement:
   - `Ctrl+Enter` (with a draft) interrupts the turn and sends the held messages together
     with the draft right away.
   - When a turn ends normally, queued messages still flow into the next turn;
-    `Ctrl+C` keeps the queue.
+    `Ctrl+C` keeps the queue. On DSH 0.4+, a plain interrupt preserves the queue
+    through `cancel({ keepInbox: true })`; only when a running turn is being
+    interrupted with a queued message kept does the shape-probed
+    `Agent.wake()` resume it in order once the aborted turn converges. With no
+    queued message, an idle/maintenance cancel, a cancelled pre-step prompt,
+    an external `keepInbox` cancel (a plugin hook or a Web stop in a mixed
+    profile), or the `Esc` stop dock, nothing is replayed automatically (the
+    `Esc` dock withdraws its own queued messages first).
   - On `Esc`, only messages the backend confirmed as withdrawn are held. With an older
     Claude CLI that cannot withdraw them, or when the withdrawal request fails,
     the backend still runs them next turn; dsh-TUI stops holding them, says so,
@@ -388,7 +398,7 @@ brings it back.
 | --- | --- |
 | `←` `→` | Choose the column that owns the keyboard (rail / sessions), preserving the selected session in the same workspace; exactly one `❯` is on screen |
 | `↑` `↓` / `PgUp` `PgDn` / wheel | Move in the rail; move in the session list (row 0 is the new-session card) |
-| Type | Filter the selected workspace's sessions live (title, directory, branch, model) |
+| Type | Filter the selected workspace's sessions live (title, directory, branch, model); DSH 0.4+ hosts also run workspace full-text search (title, prompt, reply, thinking, tool calls/results) and show field tags + highlighted snippets on matching rows |
 | `Enter` | Sessions: enter the row under the cursor (row 0 = start a session in this workspace). Rail: open that workspace's action menu |
 | `Ctrl+Enter` | Start a session in the workspace under the cursor (either column) |
 | `Ctrl+N` | Start a session in the workspace under the cursor |
@@ -400,6 +410,14 @@ brings it back.
 Each workspace starts on its most recent visible session, or the new-session card if it has no matches. Changing columns or moving the mouse into the list preserves the current selection. Changing workspace chooses that workspace's newest session; returning chooses the newest again, without remembering past selections per workspace. Until you choose a list row, partial results, complete reads, and later refreshes keep following the newest visible session. After you select a session or the new-session card, refreshes preserve that choice.
 
 The native cursor follows the last-used region, as in the model picker: workspace navigation parks it on the workspace row, session navigation on the session row or new-session card, and typing or clicking the filter on its text caret. Row carets hide after 0.5 seconds at rest; the search caret stays visible. Animation and trail effects come from your terminal settings. Narrow layouts keep the caret on a visible target when the workspace rail is hidden. Arrow and Enter actions keep the same meaning while filtering.
+
+Workspace full-text search (DSH 0.4+ hosts):
+
+- Runs only while a **registered workspace** is selected and the query is non-empty; it waits for a ~150 ms input pause and scopes every request to that workspace's main directory (the same `cwd` rule `/resume` groups by). It never searches across workspaces or globally and adds no field-filter switch.
+- Requests title, prompt, reply, thinking, tool calls and tool results by default (which fields the host actually indexes is up to its `session-search` configuration). Matching rows swap their secondary line for a localized field tag (`[Reply]`, `[Thinking]`, `[Tool]`, …) and a highlighted, display-width-clipped snippet centred on the first match.
+- The local metadata filter stays instant; body-only matches supplement the workspace history under the same visibility rules (no subagents, fork ancestors, archived or empty sessions) and cross-process occupancy guard (a session held by another terminal stays red and cannot be entered).
+- While the first index builds, a light `Searching…` / `Indexing…` indicator appears beside the filter; when the host reports that indexing is still running, the query repeats automatically with backoff (2 s doubling to a 30 s cap) and merges newly found hits. The UI stops after at most 5 retries (a TUI-side bounded budget) and clears the indicator once indexing completes or settles. When the budget is spent, automatic refresh stops, merged hits stay visible, and the filter shows `Indexing incomplete — refine to refresh` instead of a permanent `Indexing…`; editing the query, switching workspaces, or pressing `Esc` starts a fresh query and clears that state. An index failure shows the controlled error there while the local filter keeps working. When matches exceed the provider result cap, a hint asks to narrow the query.
+- Typing a new query, switching workspace, or clearing the query with `Esc` aborts the in-flight request, and stale results never land in the new query or workspace. Unregistered "History only" groups, Claude/Codex/ACP backends, and legacy DSH hosts without `sessionSearch` keep local metadata filtering and never start a content search.
 
 The right side of the title row is the **source strip**: `DSH │ Claude Code  Codex …`.
 
@@ -504,7 +522,7 @@ Notes:
   and never reaches the main context or token counts (closing the panel discards it).
 - **Never interrupts the running turn**: it can be triggered while the model is streaming; the main task keeps going.
 - Inside the panel: `↑`/`↓` scroll, `Space`/`Enter`/`Esc` dismiss, `c` copies the answer; `Esc` cancels while the answer is still pending.
-- The sidebar panel (when the panel column is open) has two layers: the default **reading layer** — `←`/`→` switch panels, `↑`/`↓` move the **selection** between turns, `PgUp`/`PgDn` page, `n` starts a new topic, `s` sends the **selected** turn's answer to the main composer (press `s` again to take it back), `c` copies the selected turn's answer; `Enter`/`Tab` (or a click on the input) enters the **editing layer** (`Esc` leaves one layer at a time: editing first, draft kept), where `←`/`→` move the caret first and, once the caret sits at the start/end, the same key falls through and switches panels again, while `↑` goes straight back up to the titles. In the editing layer `Ctrl+V`/`Alt+V` pastes clipboard text at the caret (terminal-native paste works too, flattened to one line), and it always lands in the btw composer — with the column focused, paste **never** writes into the main draft below. A clipboard holding an image or files is refused with "not pastable as text".
+- The sidebar panel (when the panel column is open) has two layers: the default **reading layer** — `←`/`→` switch panels (holding a key switches only one panel and stops; `[`/`]` follow the same rule), `↑`/`↓` move the **selection** between turns, `PgUp`/`PgDn` page, `n` starts a new topic, `s` sends the **selected** turn's answer to the main composer (press `s` again to take it back), `c` copies the selected turn's answer; `Enter`/`Tab` (or a click on the input) enters the **editing layer** (`Esc` leaves one layer at a time: editing first, draft kept), where `←`/`→` move the caret first (holding repeats still move it), and once the caret sits at the start/end, held repeats stop there without switching panels; a fresh press after release falls through and switches one panel, while `↑` goes straight back up to the titles. In the editing layer `Ctrl+V`/`Alt+V` pastes clipboard text at the caret (terminal-native paste works too, flattened to one line), and it always lands in the btw composer — with the column focused, paste **never** writes into the main draft below. A clipboard holding an image or files is refused with "not pastable as text". On terminals that report repeat/release events, the Kitty keyboard protocol (`CSI >3u`) distinguishes holds from fresh presses exactly for arrow keys (unmodified `[`/`]` use the fallback detector), while win32-input-mode distinguishes both; under the fallback detector, very fast re-presses may be merged and a short hold released right after the OS's first repeat may trigger a second switch.
 - The sidebar's bottom hint line **follows the layer** (the panel advertises it, the host only stitches it): with the cursor in the **list** it says `↑/↓ select · s to chat · c copy` (or `s unsend` for the attached turn); with the cursor in the **input** it drops s/c (there `s` is just a letter) and says `↑ select` instead. An empty thread advertises nothing there. The input box keeps only an `Enter to ask` placeholder.
 - The selection shows itself in exactly two ways: the title's **text** is inverted (not the whole row) and the terminal cursor parks on that row — so `↑`/`↓` visibly walks the native caret between titles. Both are hidden while the cursor sits in the main input or the side composer: they mean "the list owns the keyboard". **Clicking a title row** moves the selection there too.
 - Scrolling only happens when it must: a target title already inside the viewport scrolls nothing at all; one outside it scrolls just far enough to **exactly reveal** that row (flush to the top edge when walking up, flush to the bottom edge when walking down).
@@ -584,10 +602,10 @@ mappings and connection, in `~/.dsh-tui/backends/claude/channels.json`:
   `ANTHROPIC_MODEL`). Both fields are optional.
 - The `id` is derived from `name` (lowercase, non-alphanumerics folded into `-`);
   importing again updates the channel with the same id.
-- The model name shown is taken in this order: the active channel's `models` > its
-  `tiers` > the legacy `model-names.json` > the tier variables in the Claude
-  settings `env` > the raw id. Without an active channel it is as if the file did
-  not exist.
+- The model name shown is taken in this order: `models` in the profile matching
+  this session's connection > that profile's `tiers` > the legacy
+  `model-names.json` > the tier variables in the Claude settings `env` > the raw id.
+  Without a matching profile, the later sources apply.
 - `baseUrl`, `tokenRef` and a channel-private `env` are the connection; all are
   optional. The active channel decides where the session connects and outranks the
   dsh-auth subscription sign-in. The token is stored in `~/.dsh/.credentials.yaml`
@@ -622,6 +640,13 @@ mappings and connection, in `~/.dsh-tui/backends/claude/channels.json`:
   transcript block. To edit single entries, edit `channels.json`; the display
   follows the order above live.
 
+An existing session keeps the connection it opened with. Switching profiles or
+editing mappings on that same connection still refreshes the labels immediately;
+activating another connection globally does not relabel the old session. If its
+selected profile is deleted or repointed to another connection, the session keeps
+the last compatible mapping it read. These names describe the user's configuration;
+they do not replace the model ID sent to the SDK.
+
 A corrupt file reads as empty, a failed write only reaches the debug log, and
 writes go through a same-directory temporary file and an atomic rename. dsh-tui
 never edits `~/.claude/settings.json`; when its `ANTHROPIC_BASE_URL` or credentials
@@ -632,6 +657,9 @@ sessions.
 ### Workspaces
 
 - `/workspace resume` opens the workspace picker.
+- `/workspace dirs` prints the current workspace's ordered folders and availability.
+- `/workspace add-dir <path>` appends an additional folder (applies from the next turn).
+- `/workspace remove-dir <path>` removes an additional folder; the main folder (and last remaining folder) is refused with a hint to make another folder main first (applies from the next turn).
 - `/workspace rename <name>` renames the current workspace.
 - `/workspace open <target>` opens a workspace and starts a fresh session.
 - `/resume` and `/rename` continue to switch sessions within the current workspace and rename the current session.
@@ -645,6 +673,7 @@ After `/workspace `, the completion menu includes both built-in and plugin-contr
 - Plugin aliases participate in matching as well.
 
 The launcher accepts the same target, for example `dsh-tui .`, `dsh-tui ../project`, or `dsh-tui file:///path/to/project`.
+It also accepts multiple folders: `dsh-tui path1 path2 ... [prompt]` makes `path1` the main folder and syncs the workspace's folders to exactly `[path1, path2, ...]`; a single folder or no folder keeps stored additional folders. Folder arguments must be existing directories: tokens that are absolute, start with `~/`, `./`, or `../`, or contain `/` or `\` without whitespace are treated as explicit paths and explicit missing/non-directory paths are rejected before launch; any other token that is not an existing directory — including a phrase with whitespace such as `"fix src/index.ts"` — starts the prompt, and everything after `--` is literal prompt text. On legacy hosts or non-DSH backends `path1` still opens as the working folder and ignored additional folders are reported without blocking startup.
 
 - Without any workspace plugin installed, local paths, `!command`, and all normal TUI session flows remain available.
 
@@ -826,10 +855,13 @@ The command menu merges local commands with the DSH command registry. Type `/` t
 - `/recap` — session recap: apply the suggested title in one key; `/settings` can enable an
   auto-summary on session open, on by default — a divider + `Recap:` line appears at the
   bottom of the transcript when resuming, and bows out once you send a new message.
-- `/workspace resume|rename|open`.
-- `/clear`, `/compact`, `/export`, `/btw`.
+- `/workspace resume|dirs|add-dir|remove-dir|rename|open`.
+- `/clear`, `/compact`, `/export`, `/copy [N]` (copy the Nth-latest assistant reply), `/btw`.
 - `/trace` — trajectory scene, also `Ctrl+T`.
 - `/rewind` — time travel, same as double-`Esc` on an empty input.
+- `/team` — inspect or toggle Agent Teams for this root session; on DSH 0.4+ hosts
+  exposing the `agent-team` settings namespace it also saves
+  `agent-team.defaultEnabled` so new sessions inherit the state.
 - `/tree` — session family tree: every fork branch stitched together; hover previews a node,
   click opens a rewind / fork-here / adopt-branch menu.
 - `/fork` — copy the current session into a resumable twin; the original is untouched.
@@ -837,7 +869,7 @@ The command menu merges local commands with the DSH command registry. Type `/` t
 **Status**
 
 - `/context`, `/status`, `/cost`, `/balance` — official DeepSeek balance: summary row + hover details, click to refresh.
-- `/config`, `/doctor`, `/init`, `/agents`, `/jobs` — background jobs panel: status/elapsed/exit code, `k` kills; with the split layout on and the terminal wide enough it opens as a right-column panel instead (narrow terminals and inline mode keep the full-screen panel).
+- `/config`, `/doctor`, `/init`, `/agents`, `/jobs` — background jobs panel: status/elapsed/exit code, `k` kills; job cards and panel titles prefer the job's human-readable `description` with the raw command in the expanded detail or secondary line (blank/missing falls back to the label), and foreground `attached` jobs stay out of the roster/cards until promoted; with the split layout on and the terminal wide enough it opens as a right-column panel instead (narrow terminals and inline mode keep the full-screen panel).
 - `/settings`.
 
 **Model and display**
@@ -858,6 +890,7 @@ The command menu merges local commands with the DSH command registry. Type `/` t
 **Skills**
 
 - `/skills` — lists skills DSH discovers from the active profile, user, and project; user-invocable skills join the menu as `/name`.
+- A whitespace-bounded `/name` skill gesture anywhere in a single-line message also opens matching skill completion at that token: `Tab` or clicking replaces just that token in place, while `Enter` still sends the draft as typed. A line-leading `/name` keeps its existing completion and submit behavior.
 
 **Other**
 
@@ -943,11 +976,12 @@ Additional forms:
   remembered pick > Claude settings > `default`. Starting in `bypassPermissions`
   from the remembered pick is announced in the transcript.
 - `/lang` toggles the interface language (see "Interface language").
-- `/compact` compresses the session history; unavailable under the kernel Minimal agent preset (`minimal`, a single persistent-shell tool), which mounts no compaction and does not prune tool results — a long session can hit the context limit and oversized tool output stays in full (Help and `/` completion mark the entry, and entering the preset says so once) — unrelated to the display-side Minimal UI switch.
+- `/compact` compresses session history. DSH 0.4 supports it in Chat and Minimal. Older Minimal presets may lack compaction. Help and slash completion show availability. Minimal UI only affects the display.
 - `/thinking` toggles extended reasoning display; UI state only — **not persisted**.
 - After startup, the TUI checks npm for a newer version in the background and shows a notification when one is available.
 - The check follows the npm registry configuration (`NPM_CONFIG_REGISTRY` or `~/.npmrc`),
   so mirror users see the versions their package manager actually installs.
+- Before an engine upgrade from DSH 0.3 or earlier to 0.4.0-rc.1 or later, `/update` asks for confirmation and defaults to cancel. The non-interactive `dsh-tui update` prints a warning and continues. [Back up shared storage first](getting-started.en.md).
 - `/update` updates the installed `@deepseek-harness-tui/dsh-tui`, then restarts and
   resumes the current session automatically; wait for an active turn to finish first.
 - It is only available under a `dsh --profile <name>` launch (source checkouts get an

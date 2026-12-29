@@ -136,7 +136,7 @@ for (const name of ['setMinimalUi', 'setMinimal']) {
 // 白名单规则（内核 preset 语义的「极简模式」必须继续合法）：
 //   - `src/i18n.ts` 里 key 含 `preset` 的条目是白名单：preset-name-minimal /
 //     preset-desc-minimal 描述的就是内核 agent preset，「极简模式」是它的
-//     正确名字，preset-desc-liangshen 甚至裸用了这个名字；
+//     正确名字；
 //   - `presets/**`（随包分发的内核 preset 组合）、`/preset` 选择器与本门禁
 //     自身不在扫描面内：本节只覆盖「界面侧用户可见文案」——tips 池与 i18n
 //     字典的非 preset 键（设置项自身的 label/description/hint 由第 1 节

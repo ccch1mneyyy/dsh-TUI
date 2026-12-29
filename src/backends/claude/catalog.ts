@@ -1,9 +1,10 @@
 /**
- * The Claude Agent backend's offline session catalog: the SDK's session-store
- * API is the source of truth — the CLI
+ * The Claude Agent backend's session catalog. Listing and mutations use the
+ * SDK's session-store API — the CLI
  * writes `~/.claude/projects/<cwd>/<id>.jsonl`, the SDK lists, reads, renames,
  * deletes and forks — and this module only maps its records onto the session
- * browser's `SessionSummary` rows. Nothing is written to the transcripts here
+ * browser's `SessionSummary` rows. Preview reads a uniquely located local JSONL
+ * directly and declines unsupported or ambiguous chains. Nothing is written here
  * beyond what the SDK's own mutations write (a rename appends a
  * `custom-title` entry), and no second index is kept.
  *
@@ -21,14 +22,15 @@
 import { basename } from 'node:path'
 import type { SDKSessionInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { SessionCatalog, SessionListScope } from '../../agent/backend.js'
-import type { PreviewEntry, SessionSummary } from '../../agent/index.js'
+import type { SessionSummary } from '../../agent/index.js'
+import { previewLimit } from '../../agent/session-preview.js'
 import { CLAUDE_BACKEND_ID } from './contract.js'
-import { previewEntries } from './replay.js'
+import { previewClaudeSession } from './preview.js'
 import type { ClaudeSessionStoreSdk } from './sdk.js'
 
 export interface ClaudeCatalogDeps {
   /** The session-store API (loaded on first use; the SDK is an optional peer). */
-  loadSdk(): Promise<Pick<ClaudeSessionStoreSdk, 'listSessions' | 'getSessionInfo' | 'getSessionMessages' | 'renameSession' | 'deleteSession'>>
+  loadSdk(): Promise<Pick<ClaudeSessionStoreSdk, 'listSessions' | 'getSessionInfo' | 'renameSession' | 'deleteSession'>>
   /** The directory a listing without a scope looks in. */
   cwd(): string
   /** This install's last-used notes (epoch ms by session id). */
@@ -36,8 +38,6 @@ export interface ClaudeCatalogDeps {
   snapshotKey?(): string | undefined
 }
 
-/** Preview depth when the caller names none. */
-const PREVIEW_LIMIT = 6
 const FIRST_PAGE = 32
 
 /** One SDK record as a browser row. */
@@ -105,10 +105,8 @@ export function createClaudeCatalog(deps: ClaudeCatalogDeps): SessionCatalog {
       const info = (cwd === undefined ? undefined : await sdk.getSessionInfo(sessionId, { dir: cwd })) ?? await sdk.getSessionInfo(sessionId)
       return info === undefined ? undefined : claudeSessionSummary(info, lastUsed())
     },
-    async preview(sessionId, options = {}): Promise<readonly PreviewEntry[]> {
-      const sdk = await deps.loadSdk()
-      const messages = await sdk.getSessionMessages(sessionId, { ...dirOption(options.cwd) })
-      return previewEntries(messages, options.limit ?? PREVIEW_LIMIT)
+    async preview(sessionId, options = {}) {
+      return previewClaudeSession(sessionId, options.cwd ?? deps.cwd(), previewLimit(options.limit))
     },
     async rename(sessionId: string, title: string, cwd?: string): Promise<void> {
       const sdk = await deps.loadSdk()

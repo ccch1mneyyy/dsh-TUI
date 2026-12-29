@@ -12,7 +12,7 @@
  * Types only, no I/O: this module imports nothing but host-plane view types
  * (the UI's own vocabulary), never a vendor package.
  */
-import type { AgentMessageView, ChannelGoal, TodoPanelItem, TranscriptImage } from '../adapter/ports/channel-view.js'
+import type { AgentMessageView, ChannelGoal, TodoPanelItem, ToolFileDiff, TranscriptImage } from '../adapter/ports/channel-view.js'
 import type { ToolCallPresentation, ToolResultPresentation } from './presentation.js'
 
 /**
@@ -85,6 +85,12 @@ export interface PermissionOptionView {
   readonly label?: string
 }
 
+/** One file location associated with a permission prompt. */
+export interface PermissionLocationView {
+  readonly path: string
+  readonly line?: number
+}
+
 /**
  * One parked permission prompt. Everything but `requestId`,
  * `toolName` and `options` is optional presentation the backend may know;
@@ -107,6 +113,10 @@ export interface PermissionRequestView {
   readonly reason?: string
   /** One-line rendering of the gated action (command, file, URL). */
   readonly command?: string
+  /** Structured file diffs gated by this prompt, when supplied. */
+  readonly diffs?: readonly ToolFileDiff[]
+  /** File locations associated with this prompt, when supplied. */
+  readonly locations?: readonly PermissionLocationView[]
   /** The path outside the allowed directories that triggered the ask. */
   readonly blockedPath?: string
   /** The asking subagent, when the call runs inside one. */

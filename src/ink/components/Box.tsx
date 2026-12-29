@@ -1,5 +1,4 @@
 import React, { type PropsWithChildren, type Ref } from 'react';
-import type { Except } from 'type-fest';
 import type { DOMElement } from '../dom.js';
 import type { ClickEvent } from '../events/click-event.js';
 import type { ContextMenuEvent } from '../events/context-menu-event.js';
@@ -10,7 +9,7 @@ import type { PointerEvent } from '../events/pointer-event.js';
 import type { WheelEvent } from '../events/wheel-event.js';
 import type { Styles } from '../styles.js';
 import * as warn from '../warn.js';
-export type Props = Except<Styles, 'textWrap'> & {
+export type Props = Omit<Styles, 'textWrap'> & {
   ref?: Ref<DOMElement>;
   /**
    * Tab order index. Nodes with `tabIndex >= 0` participate in

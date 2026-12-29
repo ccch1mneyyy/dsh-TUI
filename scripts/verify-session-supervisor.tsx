@@ -345,6 +345,8 @@ interface StubChannelConfig {
   readonly cache?: CacheCell
   /** Foreign sources the channel's facade answers with; absent = no facade. */
   readonly foreign?: ForeignStubConfig
+  /** Stored-session deletion behaviour; receives the channel's callback options. */
+  readonly deleteSession?: (id: string, options?: { onError?: (message: string) => void }) => Promise<boolean>
 }
 
 /** What the stub's foreign-session facade answers with. */
@@ -452,6 +454,12 @@ function makeChannel(config: StubChannelConfig): StubChannel {
       return { ok: true }
     },
     ...(config.foreign === undefined ? {} : foreignFacade(config.foreign, calls)),
+    ...(config.deleteSession === undefined ? {} : {
+      deleteSession: async (id: string, options?: { onError?: (message: string) => void }) => {
+        calls.push(`delete:${id}`)
+        return config.deleteSession!(id, options)
+      },
+    }),
     switchWorkspace: async () => true,
     resolveWorkspace: async (reference: string) => {
       calls.push(`resolveWorkspace:${reference}`)
@@ -2613,6 +2621,55 @@ console.log('backend browser:')
   app.write('\r')
   check('the session this terminal is in is never deleted', await settled(() => text().includes('cannot be deleted')) && !calls.includes('delete:claude-current'), text())
   app.close()
+}
+
+console.log('supervisor delete failures surface the specific backend reason')
+{
+  const reason = 'The session did not release in time'
+  const target = makeChannel({
+    registry,
+    cwd: alphaDir,
+    backendId: 'claude',
+    sessions: [session({ id: 'delete-specific', backendId: 'claude', title: { text: 'delete specific', source: 'prompt' }, updatedAt: now - 1_000, agentPreset: undefined, model: undefined })],
+    deleteSession: async (_id, options) => {
+      options?.onError?.(reason)
+      return false
+    },
+  })
+  const app = await mountSupervisor(target)
+  const text = (): string => app.lines().join('\n')
+  try {
+    check('the fixture paints the specific-failure session', await settled(() => text().includes('delete specific'), { timeoutMs: 4_000 }), text())
+    app.write('\u0004')
+    check('Ctrl+D asks before deleting the specific-failure session', await settled(() => text().includes('Delete session delete specific?')), text())
+    app.write('\r')
+    check('a mapped delete failure shows the backend reason instead of only the generic failure',
+      await settled(() => target.calls.includes('delete:delete-specific')
+        && text().includes(reason) && !text().includes('Could not delete delete specific')), text())
+  } finally {
+    app.close()
+  }
+}
+{
+  const target = makeChannel({
+    registry,
+    cwd: alphaDir,
+    backendId: 'claude',
+    sessions: [session({ id: 'delete-generic', backendId: 'claude', title: { text: 'delete generic', source: 'prompt' }, updatedAt: now - 1_000, agentPreset: undefined, model: undefined })],
+    deleteSession: async () => false,
+  })
+  const app = await mountSupervisor(target)
+  const text = (): string => app.lines().join('\n')
+  try {
+    check('the fixture paints the generic-failure session', await settled(() => text().includes('delete generic'), { timeoutMs: 4_000 }), text())
+    app.write('\u0004')
+    check('Ctrl+D asks before deleting the generic-failure session', await settled(() => text().includes('Delete session delete generic?')), text())
+    app.write('\r')
+    check('a false delete without a specific reason keeps the generic failure notice',
+      await settled(() => target.calls.includes('delete:delete-generic') && text().includes('Could not delete delete generic')), text())
+  } finally {
+    app.close()
+  }
 }
 
 console.log('backend browser: a SECOND cwd is selectable on the rail')

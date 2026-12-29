@@ -20,4 +20,14 @@ detail?: McpServerStatusDetail | null, threadId?: string | null,
 /**
  * Limit discovery to one server. With a thread ID, reuse that thread's MCP connection.
  */
-serverName?: string | null, };
+serverName?: string | null,
+/**
+ * Return only tools whose `_meta.connector_id` or `_meta.connectorId` equals this ID.
+ * Selected servers with no matching tools still appear on the page.
+ */
+connectorId?: string | null,
+/**
+ * Select this environment's registration. Requires `serverName` and `threadId`.
+ * When omitted, a named request uses the same server as older clients.
+ */
+environmentId?: string | null, };

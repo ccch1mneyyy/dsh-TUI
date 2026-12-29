@@ -164,6 +164,9 @@ export function createSessionAuth(context: {
   /** `/login` lines: where the credential comes from, never the token. */
   const authStatus = async (): Promise<SessionAuthView> => {
     const lines = [claudeText('claude-auth-source', { source: authSourceLabel(context.authPlan) })]
+    if (context.authPlan.channel === true) {
+      return { lines: [...lines, claudeText('claude-auth-channel-active')] }
+    }
     const route = routeLabel(context.authPlan)
     if (route !== undefined) lines.push(claudeText('claude-auth-route', { route }))
     if (context.authPlan.source === 'claude-login' && await detectClaudeAuth(process.env, undefined) === 'missing' && context.account?.subscriptionType === undefined) {
@@ -186,6 +189,7 @@ export function createSessionAuth(context: {
 
 /** The `/login` and `/doctor` name of a credential source. */
 export function authSourceLabel(plan: ClaudeAuthPlan): string {
+  if (plan.channel === true) return claudeText('claude-auth-source-channel')
   switch (plan.source) {
     case 'dsh-auth':
       return plan.expiresAt === undefined ? claudeText('claude-auth-source-dsh-auth') : claudeText('claude-auth-source-dsh-auth-expires', { time: new Date(plan.expiresAt).toISOString() })

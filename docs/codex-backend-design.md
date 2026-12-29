@@ -11,8 +11,8 @@
 > 三者的权威顺序：施工日志（实测）＞ 本文（设计）＞ 交接文档（操作指引）。
 > 标注 **C0 已验证** 的段落已按实测就地修订；**C1 实施修订**/**评审修订**标注实现阶段确认的规则。
 
-- 验证基线：`codex-cli 0.160.1`（2026-10-06 npm `latest`），协议源码 tag `rust-v0.160.1`；
-  最低支持 `0.144.0`（V16）。
+- 验证基线：`codex-cli 0.177.4`（2026-12-14 npm `latest`，协议类型据此重新生成）；最初设计与
+  下文 F/V 编号的实测基于 `codex-cli 0.160.1`（协议源码 tag `rust-v0.160.1`）；最低支持 `0.144.0`（V16）。
 - 调研材料：原始调研机器上的生成类型、源码检出、探针与录制原件**不随仓库**；实现所需部分已入库
   （`src/backends/codex/protocol/generated/`、`scripts/fixtures/codex/`、`scripts/probes/codex-*.mjs`）。
   需要对照 Codex 源码时按交接文档 §3 检出 `rust-v0.160.1`。
@@ -432,9 +432,16 @@ interface CodexSessionState {
 | placement | 空闲 | 回合进行中 |
 | --- | --- | --- |
 | `turn` | `turn/start` | 当作 `followup` |
-| `steer` | `turn/start` | `turn/steer{expectedTurnId: activeTurnId}`；失败码为 `activeTurnNotSteerable`（`codexErrorInfo`）或 turn 已变 → 降级为 `followup` 并 `notice` 一次 |
+| `steer` | `turn/start` | `turn/steer{expectedTurnId: activeTurnId}`；收到 JSON-RPC `-32600` / `-32602` 明确拒绝（输入仍在跟踪，或已被回合结束记为认领）→ 降级为 `followup` 并 `notice` 一次 |
 | `followup` | `turn/start` | 入客户端队列，`pending.changed` 显示；`turn/completed` 后按 FIFO 逐个 `turn/start`（一次只发一个，等它的 `turn/started` 再发下一个前不再发） |
 | `now` | `turn/start` | `turn/interrupt`，等 `turn/completed` 后 `turn/start`（等待上限见下方"强制收尾"） |
+
+`turn/steer` 的拒绝分类依据固定公开 Codex 0.177.4 路径：`-32600` / `-32602` 在接纳前拒绝；
+不从 `codexErrorInfo` 或错误文字猜测。超时、断线、internal 与其它错误均保留结果不确定，
+不自动排队或标为 `dropped`。仍跟踪的 pending 只移除一次；断线已移除的项不重复结算。
+若同一 client ID 的用户回显已认领输入，或中断已把它重新排队，迟到的错误不撤销该事实，回执仍为接受；
+回合正常结束时的认领只是推定，迟到的明确拒绝仍按上表降级。此规则不改普通
+`turn/start` 或用户主动取消后的既有队列语义。
 
 **队列顺序**（**评审修订**）：`now` 项 → 被这次中断丢弃、按 `user` 取消语义重新排队的 steer →
 其余 followup。`now` 永远是中断后发出的第一个回合。
@@ -494,7 +501,7 @@ interface CodexSessionState {
 | `mcpServer/elicitation/request` | 经中立的 `src/backends/shared/elicitation.ts`（N2 从 Claude 迁来，**B-3 从 `src/channel/` 移到后端中立接缝并去掉自带文案**：调用方交一份 `ElicitationText`）转 `question.request` | 应答 `{action:'accept'\|'decline'\|'cancel', content, _meta:null}`；URL 模式 → 链接问题（与 Claude 一致） |
 | `account/chatgptAuthTokens/refresh` | 不进界面，hub 的 auth 处理（§5.10） | — |
 | `applyPatchApproval` / `execCommandApproval`（v1 遗留） | 不应出现（v2 客户端）；出现则 `respondError(-32601)` 并调试日志 | — |
-| `item/tool/call`、`attestation/generate`、`currentTime/read` | 不声明 dynamic tools / attestation：`respondError(-32601)`；`currentTime/read` 应答当前时间 | — |
+| `item/tool/call`、`attestation/generate`、`currentTime/read` | 不声明 dynamic tools / attestation：`respondError(-32601)`；`currentTime/read` 应答当前时间（0.177 起已从协议移除，旧版二进制仍会发，名字留在 `REMOVED_SERVER_REQUEST`） | — |
 
 - `permissions.respond(requestId, decision)`：映射见上表；发出后**不**立即发
   `permission.settled`，等 `serverRequest/resolved`（F12）或 item 完成再发，防止乐观状态。
@@ -528,11 +535,13 @@ interface CodexSessionState {
 
 ### 5.9 `session/controls.ts`：控制面能力
 
+宿主明确传 `sandboxAvailable:false` 时，权限选项为 `auto`「审批（无沙箱）」和 `full-access`；Plan 继续独立切换。默认仍为 `full-access`。显式 `auto` 在打开、设置、下一回合与重连/清上下文/rewind 统一发送 `untrusted` + `danger-full-access`，回告也按同一宿主语义识别。固定 0.177.4 的 [exec policy](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/core/src/exec_policy.rs) 与 [patch safety](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/core/src/safety.rs) 支持命令/文件改动审批；显式允许规则、会话授权和原生 hook 仍适用，不能保证每步弹窗或系统隔离。保留既有只读偏好、显式原生配置与命名方案，不静默升级；退出 Plan 也不重选不可用沙箱。普通 fork 继承与 side-query 自有只读约束不变。
+
 | 能力 | 实现 |
 | --- | --- |
 | `models` | `list()`：`model/list{includeHidden:false}` 缓存（hub 级，`model/verification`/`account/updated` 时失效）→ `ModelOption{id, label:displayName, description}`；`current()`：设置快照；`set(ref)`：存 prefs，下一次 `turn/start` 携带 `model`；若空闲则立即 `thread/settings/update`（**C0 已验证**，V11：空闲 thread 上改 model/effort/approval/sandbox 生效且持久化，发 `thread/settings/updated`）；发 `model.changed{source:'user'}` |
 | `effort` | `levels()`：当前模型的 `supportedReasoningEfforts`（id=`reasoningEffort`，label 本地化 `effort-<id>`，未知 id 用原文）；`set` 同上经 `turn/start.effort`；`null` = 用模型默认 |
-| `modes` | Codex 有**两个正交维度**：权限档（官方 `/permissions`）与协作模式（Default/Plan）。映射到单维的 `modes` 能力（**评审修订**，对齐官方手感）：`list()` = 权限三档 `auto`「Default」（`on-request` + `workspace-write`）、`read-only`「Read Only」（`on-request` + `read-only`）、`full-access`「Full Access」（`never` + `danger-full-access`）+ `plan`「Plan」——`/permission` 选择器显示全部四项。`current()`：协作模式为 plan 时返回 `plan`，否则返回当前权限档。`cycle()` = `[当前权限档, 'plan']`：**Shift+Tab 只切换 Plan 开关**（官方 `cycle_collaboration_mode` 的语义），进入 Plan 时保留权限档，退出时回到它；`full-access` 只能显式选（同 Claude bypass）。**C0 已验证**（V8，`utils/approval-presets`）：三档的组合、名称与 profile（`:workspace`/`:read-only`/`:danger-full-access`）同官方，label/description 照抄官方文案并本地化。`set(id)`：`plan` ↔ 其他改 `collaborationMode`；权限档改 approval/sandbox（协作模式回到 default）；空闲时 `thread/settings/update`（V11），否则经下一次 `turn/start` 覆盖；prefs 持久化；发 `mode.changed`。官方只在空闲时响应 Shift+Tab；dsh-TUI 沿用自己的按键规则（运行中切换在下一回合生效） |
+| `modes` | Codex 有**两个正交维度**：权限档（官方 `/permissions`）与协作模式（Default/Plan）。映射到单维的 `modes` 能力（**评审修订**，对齐官方手感）：常规宿主的 `list()` = 权限三档 `auto`「Default」（`on-request` + `workspace-write`）、`read-only`「Read Only」（`on-request` + `read-only`）、`full-access`「Full Access」（`never` + `danger-full-access`）+ `plan`「Plan」——`/permission` 选择器显示全部四项。`current()`：协作模式为 plan 时返回 `plan`，否则返回当前权限档。`cycle()` = `[当前权限档, 'plan']`：**Shift+Tab 只切换 Plan 开关**（官方 `cycle_collaboration_mode` 的语义），进入 Plan 时保留权限档，退出时回到它；常规宿主的 `full-access` 只能显式选（同 Claude bypass）；宿主已知没有系统沙箱时的两档权限与默认值见下文。**C0 已验证**（V8，`utils/approval-presets`）：三档的组合、名称与 profile（`:workspace`/`:read-only`/`:danger-full-access`）同官方，label/description 照抄官方文案并本地化。`set(id)`：`plan` ↔ 其他改 `collaborationMode`；权限档改 approval/sandbox（协作模式回到 default）；空闲时 `thread/settings/update`（V11），否则经下一次 `turn/start` 覆盖；prefs 持久化；发 `mode.changed`。官方只在空闲时响应 Shift+Tab；dsh-TUI 沿用自己的按键规则（运行中切换在下一回合生效） |
 | `compact` | `thread/compact/start`；进度来自 contextCompaction item |
 | `context` | **按官方公式**（**评审修订**，`codex-rs/tui/src/token_usage.rs`）：占用 = 最近一次 `thread/tokenUsage/updated` 的 `last.totalTokens`；官方"剩余百分比"先扣 12000 的基线：`effective = window − 12000`、`used = max(0, last.totalTokens − 12000)`。为让上下文条的百分比与官方一致，Codex 发 `context.usage{used: max(0,last.totalTokens−12000), max: window−12000}`，由 N8b 让核心的占用读数优先采用它（现状：投影器忽略 `context.usage`，上下文条用"最近请求的计费样本 / 窗口"，三个后端都不发该事件，所以 N8b 对 DSH/Claude 零影响）；`/context` 明细行另列原始值（`last.totalTokens / window`）。`full` 同 summary（Codex 不提供分类明细，categories 为空） |
 | `account` | `account/read` → `{provider: 'openai'\|'relay:<id>'\|providerId, subscription: planType, tokenSource: 'dsh-auth'\|'codex-login'\|'api-key'\|'channel'}`（不含邮箱） |
@@ -659,17 +668,22 @@ Codex 渠道 = 一个 OpenAI 兼容的 Responses API 端点（中转站）。存
 - 预取失败：调试日志，游标保留，下次 `older()` 时重试一次；连续失败 3 次后 `hasOlder()` 返回
   false 并 notice。
 
-**目录 `SessionCatalog`**（`catalog.ts`，复用同一 hub）：
+**目录 `SessionCatalog`**（`catalog.ts`，除离线 preview 外复用同一 hub）：
 
 | 方法 | 实现 |
 | --- | --- |
 | `list({cwd, allProjects})` | `thread/list{cwd: allProjects ? undefined : cwd, limit:200, sortKey:'recency'?, archived:false}` 翻页至多 500 条 → `SessionSummary{backendId:'codex', sessionId:id, title: name ?? preview, cwd, updatedAt, model, …}`（字段按 `SessionSummary` 定义填，**实现前读** `channel-session.ts`） |
 | `info(id)` | `thread/read{threadId, includeTurns:false}` |
-| `preview(id, {limit})` | `thread/turns/list{threadId, sortDirection:'desc', limit, itemsView:'summary'}` → `PreviewEntry`（用户/助手文本） |
+| `preview(id, {cwd?, limit?})` | 只读本地 rollout，恢复受支持的原生 items 后经 `replayTurns` 返回 `{events, hasEarlier}`；不借用或启动 app-server；无法可靠恢复来源时为 `undefined` |
 | `rename(id, title)` | `thread/name/set` |
 | `delete(id)` | `thread/archive`（D13）；界面文案"归档"。`-32600`（活动的内部 worker）→ 本地化拒绝 |
 
-目录在浏览器打开时需要 hub：首次 ≈0.5 s（显示"加载中"）。
+冷目录仍需 app-server；已有活 hub 时复用。离线 preview 与目录分别读取，不保证本地
+rollout 可以替代原生完整列表。预览默认目标 200 事件，可为回合与工具配对向前扩展；
+保留 id/anchor，正式恢复后整体替换，不追加、不进入计费或回合状态链。合同和错误语义见
+[离线预览](agent-backend-design.md#会话目录的离线预览)。
+尚无终止依据的隐式 EOF，或归并迟到结果与回滚后仍在运行的非末位回合、仍含未结算工具的已结束回合，
+均不可预览；运行中的尾部保持未结算，不能用回合终止记录代替工具结果。
 
 **fork / rewind**：
 - anchor = 用户消息 item id（`userMessage.id`）。翻译器维护 `anchor → turnId` 映射（回放与
@@ -861,7 +875,7 @@ catalog 的 `snapshotKey` 走 codex 自己的家目录（`codexHomeDir()` + `COD
 - 每题一个面板，`questionId` 用 Codex 稳定问题标识（F32）；有建议答案时首项
   `defaultSelected`，自由输入始终可用（上游工具规约：建议答案按展示顺序、首个默认预选，
   自由输入由 UI 自带）。
-- 应答经 `input.submit(..., 'steer')` 送回（§5.7）：`turn/steer` 被拒时输入队列自行降级为
+- 应答经 `input.submit(..., 'steer')` 送回（§5.7）：`turn/steer` 明确拒绝时输入队列自行降级为
   下一回合的排队 follow-up；`turn/start` 失败时报 notice、结算旧 requestId 并以新 id 重开
   该题，面板可重试。
 - 撤回时机与阻塞问卷不同：回合结束、连接断开、清空上下文/换 thread、`cancel` 的
@@ -1107,7 +1121,7 @@ catalog 的 `snapshotKey` 走 codex 自己的家目录（`codexHomeDir()` + `COD
 | `usageLimitExceeded` / `rateLimitExceeded` | warning notice，含最近 `rateLimits` 的重置时间 |
 | `contextWindowExceeded` | error notice 建议 `/compact` |
 | `serverOverloaded` / `httpConnectionFailed` / `responseStream*` | `willRetry` 期间 retry notice（同 key 覆盖）；最终失败 → turn.end error |
-| `activeTurnNotSteerable` | steer 降级 followup（§5.7） |
+| `activeTurnNotSteerable` | 仅随明确的 steer 协议拒绝降级 followup（§5.7），不单凭该文本/字段重发 |
 | `sandboxError` | error notice；Linux 且无 bubblewrap 时附安装提示 |
 | `cyberPolicy` / `misalignmentPolicyViolation` | error notice 原文 |
 | JSON-RPC `-32601`（方法不存在） | 对应能力关闭 + 一次 notice「当前 Codex 版本不支持 X，请升级」 |

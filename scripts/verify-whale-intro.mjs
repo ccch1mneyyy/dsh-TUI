@@ -187,10 +187,11 @@ async function renderLogo(intro) {
     React.createElement(
       ThemeProvider,
       { theme: 'dark' },
-      // pin 住字面：这条回归测开场动画（爱心/睡觉帧的 SGR），而字体按天轮换——
-      // 碰上 100 列放不下的那款（wide 需要 113 列）鲸鱼会被阶梯撤掉，爱心就永远
+      // pin 住字面并关掉节日换词：这条回归测开场动画（爱心/睡觉帧的 SGR），
+      // 而字体按天轮换——碰上 100 列放不下的那款（wide 需要 113 列），或
+      // 12/25 等彩蛋日（`MERRY` 等词更宽），鲸鱼会被阶梯撤掉，爱心就永远
       // 画不出来。基准款 bold 只要 97 列，与夹具的 100 列相容。
-      React.createElement(LogoV2, { model: 'whale-intro-probe', cwd: '/whale/cwd', intro, fontId: 'bold', companionSkin: 'whale' }),
+      React.createElement(LogoV2, { model: 'whale-intro-probe', cwd: '/whale/cwd', intro, fontId: 'bold', egg: null, companionSkin: 'whale' }),
     ),
     {
       stdout,

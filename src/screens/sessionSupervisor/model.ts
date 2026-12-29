@@ -8,6 +8,7 @@
  */
 
 import type { SessionSummary } from '../../dsh-adapter/sessions/index.js'
+import type { SessionContentSearchMatch, SessionContentSearchResult } from '../../adapter/ports/channel-session.js'
 import type { TuiWorkspaceEntry } from '../../workspaces.js'
 import wrapAnsi from 'wrap-ansi'
 import { normalizeWorkspaceCwd } from '../../sessions/view.js'
@@ -31,6 +32,22 @@ export const RAIL_WIDTH_MIN = 24
 export const RAIL_WIDTH_MAX = 38
 /** Two lines per session row (title + facts), plus the filter and notice rows. */
 export const SESSION_ROW_LINES = 2
+/**
+ * Debounce before a typed query reaches the host session-content index: local
+ * metadata filtering already repaints on the keystroke, so waiting briefly
+ * coalesces a burst without making the list feel lagged.
+ */
+export const CONTENT_SEARCH_DEBOUNCE_MS = 150
+/**
+ * Incomplete-index retry cadence, mirroring the official Web client defaults
+ * (`searchRetryMs: 2_000`, doubling up to `searchRetryMaxMs: 30_000`). The
+ * five-attempt cap is a TUI-side bounded budget (the Web client keeps
+ * repeating while the host reports `indexing`); once spent, the UI shows an
+ * incomplete state instead of polling forever.
+ */
+export const CONTENT_SEARCH_RETRY_INITIAL_MS = 2_000
+export const CONTENT_SEARCH_RETRY_MAX_MS = 30_000
+export const CONTENT_SEARCH_MAX_RETRIES = 5
 /** Chrome the right pane spends on banner, filter, new-session card, notice and hints. */
 export const SESSION_PANE_CHROME_ROWS = 8
 /**
@@ -56,17 +73,21 @@ export function noticeLines(text: string | undefined, width: number): string[] {
   return kept
 }
 
-export type MenuAction = 'edit' | 'new' | 'rename' | 'remove'
-export const MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new', 'rename', 'remove']
+export type MenuAction = 'edit' | 'new' | 'directories' | 'rename' | 'remove'
+/** Registered-workspace actions when the host supports multi-folder editing. */
+export const MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new', 'directories', 'rename', 'remove']
+const REGISTERED_MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new', 'rename', 'remove']
 const HISTORY_MENU_ACTIONS: readonly MenuAction[] = ['edit', 'new']
-export function menuActionsFor(entry: RailEntry): readonly MenuAction[] {
-  return entry.from === 'unregistered' ? HISTORY_MENU_ACTIONS : MENU_ACTIONS
+export function menuActionsFor(entry: RailEntry, directoriesSupported = false): readonly MenuAction[] {
+  if (entry.from === 'unregistered') return HISTORY_MENU_ACTIONS
+  return directoriesSupported ? MENU_ACTIONS : REGISTERED_MENU_ACTIONS
 }
 export const MENU_WIDTH = 30
 
 export const MENU_LABEL_KEYS = {
   edit: 'home-menu-edit',
   new: 'home-menu-new',
+  directories: 'home-menu-directories',
   rename: 'home-menu-rename',
   remove: 'home-menu-remove',
 } as const
@@ -97,6 +118,68 @@ export interface SupervisorLiveState {
  */
 export type RailEntry = TuiWorkspaceEntry & { readonly from: 'registry' | 'unregistered' }
 
+/**
+ * Merge registry rows that share one main directory, keeping the first
+ * registry entry as the representative row (the same first-match workspace
+ * `resolveByPath(path)` selects). Write actions on the merged row therefore
+ * address that first workspace; sessions are still grouped by their own cwd.
+ */
+export function mergeWorkspaceEntries(entries: readonly TuiWorkspaceEntry[]): readonly TuiWorkspaceEntry[] {
+  const seen = new Set<string>()
+  const merged: TuiWorkspaceEntry[] = []
+  for (const entry of entries) {
+    const key = normalizeWorkspaceCwd(entry.path)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(entry)
+  }
+  return merged
+}
+
+/**
+ * Group visible sessions into rail rows by their OWN recorded cwd.
+ *
+ * A session appears in exactly one bucket (its `session.cwd`) and is
+ * defensively de-duplicated by `session.id`; an additional folder of a
+ * workspace never creates a second home for a session that ran in the main
+ * folder. Sessions in a directory the registry does not know keep their cwd
+ * bucket (unregistered fallback row); a session without a cwd lands in the
+ * synthetic unknown bucket.
+ */
+export function groupWorkspaceSessions(
+  sessions: readonly SessionSummary[],
+  railEntries: readonly RailEntry[],
+): Map<string, SessionSummary[]> {
+  const registryPaths = new Map<string, string>()
+  for (const entry of railEntries) {
+    if (entry.from !== 'registry') continue
+    const key = normalizeWorkspaceCwd(entry.path)
+    if (!registryPaths.has(key)) registryPaths.set(key, entry.path)
+  }
+  const groups = new Map<string, SessionSummary[]>()
+  const seen = new Set<string>()
+  for (const session of sessions) {
+    if (seen.has(session.id)) continue
+    seen.add(session.id)
+    const path = session.cwd === ''
+      ? UNREGISTERED_RAIL_ID
+      : registryPaths.get(normalizeWorkspaceCwd(session.cwd)) ?? session.cwd
+    const bucket = groups.get(path)
+    if (bucket === undefined) groups.set(path, [session])
+    else bucket.push(session)
+  }
+  return groups
+}
+
+/**
+ * One session row in the supervisor list: the listing summary plus the
+ * workspace content-search match attached when the active query found this
+ * session in stored content. The row keeps the same two-line height either way.
+ */
+export type SupervisorSessionRow = SessionSummary & {
+  readonly match?: SessionContentSearchMatch
+}
+
 /** Synthetic id/path for the fallback group; never persisted. */
 export const UNREGISTERED_RAIL_ID = 'rail:unregistered'
 
@@ -107,6 +190,123 @@ export function message(error: unknown): string {
 /** Case-insensitive path equality, matching the workspace ledger's own rule. */
 export function samePath(left: string, right: string): boolean {
   return normalizeWorkspaceCwd(left) === normalizeWorkspaceCwd(right)
+}
+
+/**
+ * Retry delay for the nth follow-up request, or undefined once the bounded
+ * retry budget is spent.
+ * @param retryIndex - 0-based index of the retry about to be scheduled.
+ * @returns Delay in milliseconds, or undefined when no further retry is allowed.
+ */
+export function contentSearchRetryDelay(retryIndex: number): number | undefined {
+  if (!Number.isInteger(retryIndex) || retryIndex < 0 || retryIndex >= CONTENT_SEARCH_MAX_RETRIES) return undefined
+  return Math.min(CONTENT_SEARCH_RETRY_INITIAL_MS * 2 ** retryIndex, CONTENT_SEARCH_RETRY_MAX_MS)
+}
+
+/**
+ * Whether a completed search attempt should be repeated automatically.
+ * Only a provider-reported `indexing` state is retryable: `settled`, a missing
+ * `progress` (older/other providers), `complete`, and errors all stop.
+ * @param result - Controlled adapter result of one attempt.
+ * @returns True only while the provider still reports indexing.
+ */
+export function contentSearchShouldRetry(result: SessionContentSearchResult): boolean {
+  return result.error === undefined && result.complete !== true && result.progress?.state === 'indexing'
+}
+
+function normalizePosixWorkspacePath(path: string): string {
+  return /^\/+$/u.test(path) ? '/' : path.replace(/\/+$/u, '')
+}
+
+function normalizeWindowsWorkspacePath(path: string): string {
+  const slashed = path.replace(/\\/g, '/')
+  const normalized = /^\/+$/u.test(slashed) ? '/' : slashed.replace(/\/+$/u, '')
+  return normalized.toLowerCase()
+}
+
+/**
+ * Platform-aware workspace path equivalence for the content-search scope
+ * bridge.
+ *
+ * The ledger's historical `samePath`/`normalizeWorkspaceCwd` maps `\` to `/`
+ * on every platform. Search scope must not do that on POSIX, where a
+ * backslash is an ordinary filename character: there only trailing slashes
+ * are normalized. Windows keeps case- and separator-insensitive identity
+ * (`/` and `\`) plus trailing-slash normalization.
+ * @param left - One path spelling (usually the canonical workspace path).
+ * @param right - Other spelling (usually a session header cwd).
+ * @param platform - Host platform; injectable for deterministic tests.
+ * @returns True when both spellings name the same directory on that platform.
+ */
+export function sameContentSearchWorkspacePath(
+  left: string,
+  right: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'win32'
+    ? normalizeWindowsWorkspacePath(left) === normalizeWindowsWorkspacePath(right)
+    : normalizePosixWorkspacePath(left) === normalizePosixWorkspacePath(right)
+}
+
+/**
+ * Workspace paths sent to the provider for one selected workspace.
+ *
+ * The provider matches `session.cwd` by exact string equality, while upstream
+ * canonicalizes workspace directories through `fs.realpath` and accepts any
+ * absolute session cwd. Include the exact raw cwds of local sessions that name
+ * the same directory under the platform-aware bridge (Windows case/separator/
+ * trailing slash; POSIX trailing slash only) so those rows are searchable
+ * without expanding the scope to another workspace.
+ * @param entry - Selected registered workspace row.
+ * @param sessions - Current session listing.
+ * @param platform - Host platform; injectable for deterministic tests.
+ * @returns Canonical workspace path first, then distinct grouped session spellings.
+ */
+export function contentSearchWorkspacePaths(
+  entry: RailEntry,
+  sessions: readonly SessionSummary[],
+  platform: NodeJS.Platform = process.platform,
+): readonly string[] {
+  const paths = [entry.path]
+  for (const session of sessions) {
+    if (session.cwd === '' || paths.includes(session.cwd) || !sameContentSearchWorkspacePath(session.cwd, entry.path, platform)) continue
+    paths.push(session.cwd)
+  }
+  return paths
+}
+
+/**
+ * Locally hidden sessions excluded before provider ranking so they cannot
+ * consume the visible result quota. Mirrors `visibleWorkspaceSessions`:
+ * archived, empty, subagent runs in this workspace and the current session's
+ * fork ancestors. Subagents are also excluded through the provider `origins`
+ * filter; archived ids are merged from the registry in the adapter.
+ * @param sessions - Current session listing.
+ * @param currentId - Attached session id whose fork ancestors stay hidden.
+ * @param workspacePath - Selected workspace path.
+ * @param platform - Host platform; injectable for deterministic tests.
+ * @returns Distinct hidden session ids.
+ */
+export function hiddenContentSearchSessionIds(
+  sessions: readonly SessionSummary[],
+  currentId: string,
+  workspacePath: string,
+  platform: NodeJS.Platform = process.platform,
+): readonly string[] {
+  const byId = new Map(sessions.map(session => [session.id, session]))
+  const hidden = new Set<string>()
+  let cursor = byId.get(currentId)
+  while (cursor?.kind.kind === 'fork') {
+    const parent = cursor.kind.parent
+    if (parent === undefined || hidden.has(parent)) break
+    hidden.add(parent)
+    cursor = byId.get(parent)
+  }
+  for (const session of sessions) {
+    if (!sameContentSearchWorkspacePath(session.cwd, workspacePath, platform)) continue
+    if (session.archived === true || !session.hasPrompt || session.kind.kind === 'subagent') hidden.add(session.id)
+  }
+  return [...hidden]
 }
 
 /**

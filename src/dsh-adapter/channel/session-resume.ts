@@ -19,7 +19,7 @@ import {
 } from '../../sessionMounts.js'
 import { ensureLegacySessionEventTypes } from '../compat/index.js'
 import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
-import { composePreset, resolvePersistedPreset, resolvePersistedRoute } from '../presets.js'
+import { type PresetComposition, composePreset, resolvePersistedSessionMetadata } from '../presets.js'
 import { createFreshAgent } from '../fresh-agent.js'
 import { attachSessionToWorkspace } from '../workspace.js'
 import { createDshSession, dshHandleOf } from '../backend/session.js'
@@ -181,11 +181,12 @@ export function createSessionResumeActions(
         return { ok: false, reason: 'unavailable' }
       }
       ensureLegacySessionEventTypes()
-      const composed = await composePreset(ctx, await resolvePersistedPreset(ctx, SessionId(sessionId)))
+      let composed: PresetComposition
       const explicitRoute = explicitModelRoute({ provider: options.configuredProvider, model: options.configuredModel })
-      const persistedRoute = await resolvePersistedRoute(ctx, SessionId(sessionId))
       let candidate: AgentSession
       try {
+        const { preset, route: persistedRoute } = await resolvePersistedSessionMetadata(ctx, SessionId(sessionId))
+        composed = await composePreset(ctx, preset, 'recorded')
         candidate = await deps.binding.prepare(adoption, async () => createDshSession(ctx, await agents.resume({
           resumeSessionId: SessionId(sessionId),
           // The session's own recorded route is what it actually ran, so it

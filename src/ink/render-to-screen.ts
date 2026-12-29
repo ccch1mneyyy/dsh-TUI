@@ -1,5 +1,6 @@
-import noop from 'lodash-es/noop.js'
 import type { ReactElement } from 'react'
+
+const noop = (): void => {}
 import { LegacyRoot } from 'react-reconciler/constants.js'
 import { logForDebugging } from '../utils/debug.js'
 import { createNode, type DOMElement } from './dom.js'
@@ -17,6 +18,7 @@ import {
   HyperlinkPool,
   type Screen,
   StylePool,
+  STYLE_POOL_COMPACT_THRESHOLD,
   setCellStyleId,
 } from './screen.js'
 
@@ -99,6 +101,9 @@ export function renderToScreen(
   const height = Math.ceil(root.yogaNode?.getComputedHeight() ?? 0)
   const t2 = performance.now()
 
+  if (stylePool!.size >= STYLE_POOL_COMPACT_THRESHOLD) {
+    stylePool!.compact([])
+  }
   // Paint to a fresh Screen. Width = given, height = yoga's natural.
   // No alt-screen, no prevScreen (every call is fresh).
   const screen = createScreen(

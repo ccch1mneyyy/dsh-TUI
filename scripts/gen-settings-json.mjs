@@ -19,7 +19,13 @@ const check = process.argv.includes('--check')
 const output = new URL('../lib/settings.json', import.meta.url)
 
 // URLs, not paths: a Windows path (C:\...) is not a valid import specifier.
-const { SETTING_DEFINITIONS, SETTING_GROUPS, SHORTCUT_FIELD_META } = await import(new URL('../lib/types/settings/definitions.js', import.meta.url).href)
+const {
+  SETTING_DEFINITIONS,
+  SETTING_GROUPS,
+  SHORTCUT_FIELD_META,
+  RECAP_MODEL_FIELD_META,
+  RECAP_MODEL_SETTING_GROUP,
+} = await import(new URL('../lib/types/settings/definitions.js', import.meta.url).href)
 const { SHORTCUT_ACTIONS } = await import(new URL('../lib/types/utils/keymap.js', import.meta.url).href)
 const { Config } = await import(new URL('../lib/types/dsh-adapter/index.js', import.meta.url).href)
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
@@ -83,8 +89,25 @@ for (const action of SHORTCUT_ACTIONS) {
     default: null,
   })
 }
+// Session recap preferences live on the "Auxiliary models" tab; they are
+// declared in src/settings/definitions.ts alongside the other settings meta so
+// this reference stays in step with the /settings card.
+for (const field of ['model', 'reasoningEffort']) {
+  const meta = RECAP_MODEL_FIELD_META[field]
+  settings.push({
+    ...entry(`recap.${field}`, {
+      label: meta.label,
+      descriptions: { zh: meta.zh },
+      hint: meta.hintEn,
+      hintDescriptions: { zh: meta.hintZh },
+      kind: field === 'model' ? 'text' : 'select',
+      group: RECAP_MODEL_SETTING_GROUP.id,
+    }),
+    default: null,
+  })
+}
 settings.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-const groupIds = new Set(['general', ...SETTING_GROUPS.map(group => group.id)])
+const groupIds = new Set(['general', ...SETTING_GROUPS.map(group => group.id), RECAP_MODEL_SETTING_GROUP.id])
 for (const setting of settings) if (!groupIds.has(setting.group)) problems.push(`${setting.key}: unknown group ${setting.group}`)
 
 if (problems.length > 0) {
@@ -103,6 +126,11 @@ const document = {
   groups: [
     { id: 'general', mode: 'inline', label: { en: 'General', zh: '通用' } },
     ...SETTING_GROUPS.map(group => ({ id: group.id, mode: group.mode ?? 'page', label: { en: group.title, zh: group.descriptions.zh } })),
+    {
+      id: RECAP_MODEL_SETTING_GROUP.id,
+      mode: 'page',
+      label: { en: RECAP_MODEL_SETTING_GROUP.label, zh: RECAP_MODEL_SETTING_GROUP.zh },
+    },
   ],
   settings,
 }

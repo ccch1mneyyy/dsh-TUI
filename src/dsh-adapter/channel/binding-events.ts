@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import type { ChannelProjection } from '../../channel/projection.js'
 import { t } from '../../i18n.js'
+import { WORKING_DIRECTORY_EVENT } from '../compat/liveSession.js'
 import { runningPresetOf } from '../presets.js'
 import { agentCapabilityEvidence, resolveAgentCapabilities } from './capabilities.js'
 import { createSessionBatchRouter, createSessionBinder, type BindingFeedHooks, type BindingScope } from './core/binding-feed.js'
@@ -39,6 +40,8 @@ export function createBindingEvents(ctx: Context, deps: {
    *  request reports usage. */
   seedContextOccupancy?(session: unknown): void
   seedTeam?(session: unknown): void
+  /** The same baseline read for the timeline and execution-host projections. */
+  seedProjections?(session: unknown): void
   /** Re-apply per-agent registry state (the preset's tool carve-out). */
   onBind?(agent: Agent): void
   inputConvergence: InputConvergence
@@ -74,7 +77,7 @@ export function createBindingEvents(ctx: Context, deps: {
    *  Optional for direct/embed constructors that never emit inbox discards;
    *  channel.ts always wires it. */
   retireAttachment?(messageId: string): void
-  /** The session's current directory moved (DSH `working-directory/change`),
+  /** The session's current directory moved,
    *  called once the projector has folded the move. Directory-scoped views
    *  (skill commands, loaded context) re-read against it. */
   onWorkingDirectoryChange?(): void
@@ -157,6 +160,7 @@ export function createBindingEvents(ctx: Context, deps: {
       deps.seedActivity?.(deps.binding.agent.session)
       deps.seedContextOccupancy?.(deps.binding.agent.session)
       deps.seedTeam?.(deps.binding.agent.session)
+      deps.seedProjections?.(deps.binding.agent.session)
       const durableSelection = deps.modelSelection.bind(deps.binding.agent, { provider: deps.state.provider, model: deps.state.model })
       const selected = deps.modelSelection.selection.current
       // A parked turn may not have logged its first selected request yet.
@@ -231,7 +235,7 @@ export function createBindingEvents(ctx: Context, deps: {
             }
           })
         }
-        if ((event as { type: string }).type === 'working-directory/change') {
+        if ((event as { type: string }).type === WORKING_DIRECTORY_EVENT) {
           // The projector folds this event later in the same dispatch; only a
           // move to a different directory refreshes.
           const before = sessionWorkingDirectory(deps.state)

@@ -1,5 +1,5 @@
 /** Real pinned app-server, isolated homes, no turn/start and no provider charge.
- * Run: CODEX_EXECUTABLE=<0.160.1> node --import tsx/esm scripts/verify-codex-offline.ts */
+ * Run: CODEX_EXECUTABLE=<codex at PROTOCOL_VERSION> node --import tsx/esm scripts/verify-codex-offline.ts */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -23,6 +23,7 @@ const { memoryCodexPrefs } = await import('../src/backends/codex/prefs.js')
 const { getLang } = await import('../src/i18n.js')
 const { CLIENT } = await import('../src/backends/codex/protocol/index.js')
 const { rec, str } = await import('../src/backends/codex/narrow.js')
+const { PROTOCOL_VERSION } = await import('../src/backends/codex/contract.js')
 let checks = 0
 const check = (label: string, ok: unknown): void => { assert.ok(ok, label); checks += 1; console.log('PASS ' + label) }
 let session: Awaited<ReturnType<typeof openCodexSession>> | undefined
@@ -34,7 +35,7 @@ let alternate: ReturnType<typeof liveCodexHome> | undefined
 try {
   const runtime = await prepareCodexRuntime({ kind: 'create', cwd: sandbox.cwd }, { cwd: sandbox.cwd, debug: () => undefined, warn: () => undefined, locale: () => 'en' })
   release = runtime.release
-  check('real pinned executable version', runtime.executable.version === '0.160.1')
+  check('real pinned executable version', runtime.executable.version === PROTOCOL_VERSION)
   check('handshake isolates the Codex home', runtime.hub.info?.codexHome === sandbox.home)
   const call = runtime.hub.call.bind(runtime.hub)
   runtime.hub.call = async (method, params, options) => {

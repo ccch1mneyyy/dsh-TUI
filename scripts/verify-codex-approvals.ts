@@ -284,6 +284,31 @@ const respond = h.session.capabilities.permissions!.respond
   check('dispose: an open question is answered empty and settled', JSON.stringify((await question).result) === '{"answers":{}}' && of(h.events(), 'question.settled').length >= 2)
 }
 
+// ── synchronous cancellation during request delivery ───────────────────
+{
+  const c = await openHarness()
+  try {
+    const orders: string[][] = [[], []]
+    for (const [index, order] of orders.entries()) {
+      c.session.subscribe(events => {
+        for (const event of events) {
+          if (event.type === 'permission.request') {
+            order.push('request')
+            if (index === 0) void c.session.cancel('switch')
+          } else if (event.type === 'permission.settled') order.push('settled')
+        }
+      })
+    }
+    const answer = await c.fake.request('item/commandExecution/requestApproval', { ...COMMAND, itemId: 'exec-switch-order' })
+    check('synchronous switch cancel: every subscriber sees the request before its settlement',
+      orders.every(order => order.join(',') === 'request,settled') && (answer.result as Rec).decision === 'cancel',
+      { orders, answer })
+  } finally {
+    await c.session.dispose()
+    await c.hub.close()
+  }
+}
+
 // ── zh labels ───────────────────────────────────────────────────────────
 setLang('zh')
 check('zh: session / prefix / files labels', codexText('codex-approve-session-command') === '是，本会话内此命令不再询问' && codexText('codex-approve-prefix', { prefix: 'ls' }) === '是，以后以 `ls` 开头的命令不再询问' && codexText('codex-approve-session-files') === '是，本会话内这些文件不再询问')

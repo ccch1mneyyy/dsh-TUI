@@ -26,7 +26,7 @@
  */
 import { createHash } from 'node:crypto'
 import { codexText } from '../text.js'
-import { CLIENT, NOTIFY, OPT_OUT_NOTIFICATIONS, SERVER_REQUEST } from '../protocol/index.js'
+import { CLIENT, NOTIFY, OPT_OUT_NOTIFICATIONS, REMOVED_SERVER_REQUEST } from '../protocol/index.js'
 import type { InitializeParams } from '../protocol/index.js'
 import { errorText, rec, str, type Rec } from '../narrow.js'
 import { createRpcClient, CodexRpcError, REAL_CLOCK, RPC_ERROR, type CallOptions, type RequestId, type RpcClient, type RpcClock } from './client.js'
@@ -340,7 +340,7 @@ export function createCodexHub(settings: HubSettings, deps: CodexHubDeps = {}): 
     }
     if (!redelivered) pendingServer.set(id, request)
     const threadId = threadOf(params)
-    if (threadId !== undefined && method !== SERVER_REQUEST.currentTime) {
+    if (threadId !== undefined && method !== REMOVED_SERVER_REQUEST.currentTime) {
       routeMessage(threadId, { kind: 'request', request })
       return undefined
     }
@@ -349,7 +349,7 @@ export function createCodexHub(settings: HubSettings, deps: CodexHubDeps = {}): 
       global(request)
       return undefined
     }
-    if (method === SERVER_REQUEST.currentTime) {
+    if (method === REMOVED_SERVER_REQUEST.currentTime) {
       request.respond({ currentTimeAt: Math.floor(Date.now() / 1000) })
       return undefined
     }

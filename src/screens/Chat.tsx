@@ -1,6 +1,5 @@
 import React from 'react'
 import { t, getLang, setLang, isLang, writeLangPref, readLangPref, subscribeLang, LANGS, type Lang } from '../i18n.js'
-import { checkForTuiUpdate, installedTuiVersion } from '../update.js'
 import { installedKernelVersion } from '../dsh-adapter/contract.js'
 import { readThemePref } from '../themePrefs.js'
 import { presetOverrideFromEnv, readPresetPref } from '../presetPrefs.js'
@@ -26,9 +25,11 @@ import { displayWorkingDirectory } from '../sessions/format.js'
 import { sessionWorkingDirectory } from '../channel/working-directory.js'
 import { execFileNoThrow } from '../utils/execFileNoThrow.js'
 import type { LlmModelInfo, LlmProviderInfo, SubagentTokenRequestScope } from '../adapter/ports/channel-view.js'
+import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { cleanBlockLines, cleanCommandReport, cleanRenderText, cleanScalarText } from '../dsh-adapter/sanitize.js'
 import { readModelRecents, recordModelUse, type ModelRecentsRef } from '../modelRecents.js'
-import { WORKING_GATE_NOTICES } from '../commands.js'
+import { isAcpKernelEntry, normalizeAcpBackendTarget, resolveBackendCommandLine, slashTokenAtCaret, WORKING_GATE_NOTICES } from '../commands.js'
+import { presetRemovedMessage, takePresetFallbackNotices } from '../preset-migration.js'
 import type { ChannelUi as Channel } from '../adapter/channel/ui-policy.js'
 import { sessionCwdMatches, type ChatRow, type ComposerImageRef, type EffortOption, type ExternalCommandOutcome, type PermissionPresetSnapshot, type PresetOption, type SkillInfo } from '../dsh-adapter/channel.js'
 import type { QuestionStore } from '../channel/questions.js'
@@ -36,8 +37,8 @@ import { TuiDialogStore } from '../dsh-adapter/dialogs.js'
 import { TuiStatusStore, type TuiStatusViewUi } from '../dsh-adapter/status.js'
 import { ActivityStore, useActivity } from '../dsh-adapter/activity-store.js'
 import type { TranscriptImage } from '../dsh-adapter/transcript-images.js'
-import { rasterToPng, setMathPreviewOpener, type MathPreviewRequest } from '../components/mathPreview.js'
-import { renderMathRaster, type MathRenderRequest } from '../math/renderer.js'
+import type { MathPreviewRequest } from '../components/mathPreview.js'
+import type { MathRenderRequest } from '../math/renderer.js'
 
 /** Formula preview rasters are re-typeset at this cell scale (2× the
  *  transcript's) so the card's 100–800% zoom stays sharp instead of upscaling
@@ -49,15 +50,17 @@ import type { TuiShortcutHost } from '../dsh-adapter/shortcuts.js'
 import type { TuiMentionHost } from '../dsh-adapter/mention-providers.js'
 import type { TuiThemeHost } from '../dsh-adapter/themes.js'
 import type { TuiRewindMode } from '../dsh-adapter/extension-events.js'
-import { runOAuthLogin, runProviderWizard, type ProviderWizardOutcome } from '../dsh-adapter/providerWizard.js'
+import type { runOAuthLogin as RunOAuthLoginFn, runProviderWizard as RunProviderWizardFn, ProviderWizardOutcome } from '../dsh-adapter/providerWizard.js'
 import { useKernelPicker } from './chat/useKernelPicker.js'
 import { useModelPicker } from './chat/useModelPicker.js'
 import { useBackendChannels } from './chat/useBackendChannels.js'
 import { backendModeStatus as modeStatus, backendPermissionCommand, parseMcpCommand } from './chat/backendCommands.js'
 import { PermissionStore, type PermissionPanelSource } from '../channel/permissions.js'
+import { runAcpBackendWizard } from '../channel/acp-backend-wizard.js'
 import { goalStatusLines, parseGoalCommand } from '../channel/goal-command.js'
 import { AskUserQuestionPanel } from '../components/questions/AskUserQuestionPanel.js'
 import { ApprovalPanel } from '../components/approvals/ApprovalPanel.js'
+import { ChannelPicker } from '../components/ChannelPicker.js'
 import { ExtensionDialog } from '../components/ExtensionDialog.js'
 import { consumeBoundaryRecoveryRemount } from '../ink/update-overflow-guard.js'
 import { InputEvent } from '../ink/events/input-event.js'
@@ -72,7 +75,7 @@ import { useSelection } from '../ink/hooks/use-selection.js'
 import { NoSelect } from '../ink/components/NoSelect.js'
 import { LogoHeader, MessageList } from '../components/MessageList.js'
 import { splashFontIdOf } from '../components/splashFonts.js'
-import { StarPrompt, WhaleCouponPrompt, type StarAttempt } from '../components/StarPrompt.js'
+import type { StarAttempt } from '../components/StarPrompt.js'
 import type { WhaleCouponStore } from '../dsh-adapter/oauth/bonus.js'
 import { dueStarModal, markStarAsked, pendingStarMilestone, readUsage, STAR_MILESTONES } from '../usageStats.js'
 import { TimelineRail } from '../components/TimelineRail.js'
@@ -83,103 +86,67 @@ import { OverlayAbove } from '../components/OverlayAbove.js'
 import { TooltipLayer } from '../components/Tooltip.js'
 import { PromptInput, composerImageRefsForText, type PromptController } from '../components/PromptInput.js'
 import { turnUsageParts } from '../components/TurnUsageRow.js'
-import { AgentTranscriptScene } from './AgentTranscriptScene.js'
 import { agentViewStore } from '../components/sidePanel/agentViewStore.js'
 import { subagentFailureRead, subagentFailureScope } from '../components/sidePanel/subagentFailureRead.js'
 import { agentComposeTargetOf, type AgentComposeTarget, type AgentMessageView, type AgentViewSource } from '../components/messages/agentTeam.js'
 import { resolveBindingGeneration, type PromptDraftCache } from '../components/promptDraftCache.js'
 import type { InjectController } from '../dsh-adapter/inject-channel.js'
 import { PromptEditorLayer, usePromptEditorOpen } from '../components/PromptEditor.js'
-import { GoalTodoPanel } from '../components/GoalTodoPanel.js'
 import { useSidePanel } from '../components/sidePanel/useSidePanel.js'
 import { jobsFocusStore } from '../components/sidePanel/jobsFocusStore.js'
 import { SidePanelLayout } from '../components/sidePanel/SidePanelLayout.js'
 import { SidePanelColumn } from '../components/sidePanel/SidePanelColumn.js'
+import { panelStore } from '../components/sidePanel/PanelStore.js'
+import { requestTaskTimelinePanelOpen, TASK_TIMELINE_PANEL_ID, TaskTimelineStrip, useTaskTimelinePanel } from '../components/sidePanel/timeline/registration.js'
+import { timelineHasContent } from '../channel/timeline.js'
+import { parseCopyCount, resolveCopyReply, type CopyReplyResult } from '../channel/copy-reply.js'
 import { pluginPanelServiceAvailable } from '../components/sidePanel/plugins/pluginPanelService.js'
-import { PanelPicker, usePanelPickerRows } from '../components/sidePanel/PanelPicker.js'
-import { AutoRecapRow } from '../components/AutoRecapRow.js'
-import { CompactionStatusRow } from '../components/CompactionStatusRow.js'
-import { BalanceReportRow } from '../components/BalanceReportRow.js'
+import type { PanelPickerRow } from '../components/sidePanel/PanelPicker.js'
 import type { BalanceResult } from '../deepseekBalance.js'
 import { estimateSessionCostSnapshotCny } from '../deepseekPricing.js'
-import { LoadedContextPanel } from '../components/LoadedContextPanel.js'
 import { formatCostReport, StatusLine } from './StatusLine.js'
 import { channelContextOccupancy } from './StatusMetrics.js'
 import { WorkingSpinner, useThinkingStatus } from '../components/WorkingSpinner.js'
 import { ActivityLine, contextPressurePct } from '../components/ActivityLine.js'
-import { ModelPicker } from '../components/ModelPicker.js'
-import { HelpMenu } from '../components/HelpMenu.js'
-import { PluginSceneBoundary } from '../components/PluginSceneBoundary.js'
-import { PluginStatusViewBoundary } from '../components/PluginStatusViewBoundary.js'
-import { ImagePreviewOverlay } from '../components/ImagePreviewOverlay.js'
 import { presentedImageFacade } from '../components/messages/presentedImage.js'
-import { SkillsPicker, SkillsPickerLoading } from '../components/SkillsPicker.js'
-import { MigrateConfirm, MigratePicker } from '../components/MigratePicker.js'
-import { collectMigratePickerRows, MIGRATE_SCAN_SPECS, parseImportSummary, resolveMigrateCommand, type MigratePickerRow } from '../dsh-adapter/migrate/picker.js'
-import { collectActivitySamples, recentAgentsFrom, type ActivitySample } from '../dsh-adapter/migrate/recent-agents.js'
-import { MIGRATION_ADAPTERS } from '../dsh-adapter/migrate/index.js'
-import { SessionSupervisor } from './SessionSupervisor.js'
-import { SessionTree } from './SessionTree.js'
-import { Settings } from './Settings.js'
-import { WorkspacePicker } from '../components/WorkspacePicker.js'
-import { WorkspaceMenuPicker } from '../components/WorkspaceMenuPicker.js'
-import { WorkspaceFlowPicker } from '../components/WorkspaceFlowPicker.js'
+import type { MigratePickerRow } from '../dsh-adapter/migrate/picker.js'
+import { collectNewestMtime, recentAgentsFrom, type ActivitySample } from '../dsh-adapter/migrate/recent-agents.js'
 import type { TuiWorkspaceCommandResult, TuiWorkspaceTarget } from '../workspaces.js'
-import { ActivityPicker } from '../components/ActivityPicker.js'
-import { ColorPicker } from '../components/ColorPicker.js'
-import { EffortSlider } from '../components/EffortSlider.js'
-import { PresetPicker } from '../components/PresetPicker.js'
-import { PermissionsPicker } from '../components/PermissionsPicker.js'
-import { ModePicker } from '../components/ModePicker.js'
-import { KernelPicker } from '../components/KernelPicker.js'
-import { SdkInstallWizard, type SdkInstallPhase } from '../components/SdkInstallWizard.js'
-import { PluginInstallPane } from '../components/PluginInstallPane.js'
-import { PluginManagePane } from '../components/PluginManagePane.js'
+import type { SdkInstallPhase } from '../components/SdkInstallWizard.js'
 import type { SdkInstaller, SdkInstallSurface } from '../agent/backend.js'
 import type { PluginInstallFlow, PluginInstallSink, PluginInstallStep } from '../dsh-adapter/plugin-install.js'
 import type { PluginManageFlow, PluginManageSink, PluginManageStep } from '../dsh-adapter/plugin-manage.js'
 import type { TeamCommandSink } from '../dsh-adapter/team-mode.js'
 import { teamMemberCounts } from '../components/teamRoster.js'
 import { usePluginWriteFlow } from './chat/usePluginWriteFlow.js'
-import { ChannelPicker } from '../components/ChannelPicker.js'
 import type { KernelEntry, KernelStatus } from '../components/kernelCatalog.js'
 import type { KernelBackendId } from '../kernelPrefs.js'
 import { modeDisplayName } from '../sessionModes.js'
 import { PERMISSION_PRESET_AUTO, permissionPresetLabel } from '../permissionPresetLabels.js'
-import { PlanPicker } from '../components/PlanPicker.js'
-import { LangPicker } from '../components/LangPicker.js'
-import { ThemePicker, getThemeOptions } from '../components/ThemePicker.js'
+import { listThemeCatalog } from '../themeCatalog.js'
 import { AUTO_THEME_NAME, getAutoThemeBase } from '../theme.js'
 import { FRAME_PRESETS, PRESET_NAMES } from '../components/activityFrames.js'
-import { ThinkingToggle } from '../components/ThinkingToggle.js'
-import { HistorySearchDialog } from '../components/HistorySearchDialog.js'
-import { RewindPicker } from '../components/RewindPicker.js'
-import { BtwPanelFallback } from '../components/BtwPanel.js'
 import { btwThreads } from '../components/sidePanel/btw/threads.js'
 import { getBtwContextBudget, getBtwContextTurns } from '../tuiDisplayPrefs.js'
-import { BtwThreadScene } from '../components/sidePanel/btw/BtwThreadScene.js'
-import { RecapPanel } from '../components/RecapPanel.js'
 import { isValidSessionColor, SESSION_COLOR_NAMES } from '../terminal-utils/sessionColors.js'
-import { TipsPanel } from '../components/TipsPanel.js'
-import { SubagentDashboard } from '../components/SubagentDashboard.js'
-import { JobsPanel } from '../components/JobsPanel.js'
-import { SubagentDetailScene } from '../components/SubagentDetailScene.js'
-import { FileActionsPanel, FILE_ACTION_COUNT } from '../components/FileActionsPanel.js'
 import { openExternal, openFile, revealInFileManager } from '../utils/openExternal.js'
 import { resolveTargetPath } from '../utils/fileTarget.js'
+import { addWorkspaceDirectory, removeWorkspaceDirectory, showWorkspaceDirectories } from './chat/workspaceFolderCommands.js'
 import { classifyOpenTarget } from '../utils/urlGuard.js'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setClipboard } from '../ink/termio/osc.js'
 import { TerminalWriteContext } from '../ink/useTerminalNotification.js'
 import instances from '../ink/instances.js'
 import { useExternalVersion } from '../hooks/useExternalVersion.js'
-import { TrajectoryScene } from './TrajectoryScene.js'
+import { createLazyView } from '../hooks/useLazyComponent.js'
 import { markHomeSeen } from '../homePrefs.js'
 import { clearOnboardingDraft } from '../onboardingDraft.js'
 import { markOnboardingDone } from '../onboardingPrefs.js'
 import { Launchpad, launchpadVisible, type LaunchpadAction } from './Launchpad.js'
 import { resolveLaunchpadActions } from '../components/launchpadActions.js'
-import { Onboarding } from './Onboarding.js'
 import { appendHistory } from '../history.js'
 import { isBootSafeCommand, isHiddenCommandName, isLocalCommandName, isUnavailableLocalCommand, parseCommandName } from '../commands.js'
 import { extendTrajectory, projectWave, type TrajBuild } from '../dsh-adapter/trajectory/index.js'
@@ -235,6 +202,167 @@ const STATUS_VIEW_UI = Object.freeze({
 
 /** Shared empty snapshot for hosts whose channel has no event log. */
 const NO_EVENTS: readonly SessionEvent[] = []
+/** Shared empty snapshot for hosts whose channel has no agent-view seam. */
+const EMPTY_AGENT_VIEW_ROWS: readonly never[] = []
+/** Shared no-op unsubscribe for optional external stores. */
+const NOOP_UNSUBSCRIBE = (): void => {}
+
+/**
+ * Cached package version read by upward manifest probe (works identically from
+ * `src/screens/`, `lib/types/screens/`, and bundled `lib/bundle/chunks/` without
+ * statically pulling in `src/update.ts` and `semver`).
+ */
+const TUI_PACKAGE_NAME = '@deepseek-harness-tui/dsh-tui'
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u
+let cachedInstalledTuiVersion: string | undefined | null = null
+function readInstalledTuiVersion(): string | undefined {
+  if (cachedInstalledTuiVersion !== null) return cachedInstalledTuiVersion
+  let dir = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 6; depth++) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>
+        const version = record.version
+        if (record.name === TUI_PACKAGE_NAME && typeof version === 'string' && SEMVER_PATTERN.test(version)) {
+          cachedInstalledTuiVersion = version
+          return version
+        }
+      }
+    } catch {
+      // Keep walking upward until the package root is found.
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  cachedInstalledTuiVersion = undefined
+  return undefined
+}
+
+/** Matches `FileActionsPanel`'s 3 actions (open, reveal, copy) without eager import. */
+const FILE_ACTION_COUNT = 3
+
+/** Lazy dynamic wrappers for `/auth` and `/provider` flows. */
+const lazyRunOAuthLogin: typeof RunOAuthLoginFn = (...args) =>
+  import('../dsh-adapter/providerWizard.js').then(m => m.runOAuthLogin(...args))
+const lazyRunProviderWizard: typeof RunProviderWizardFn = (...args) =>
+  import('../dsh-adapter/providerWizard.js').then(m => m.runProviderWizard(...args))
+
+/**
+ * On-demand lazy views for non-initial scenes, overlays, pickers, and
+ * conditional footer panels. Each stays completely out of the initial module
+ * graph (and splits cleanly under `esbuild --splitting`), loads once on first
+ * mount without `<Suspense>`, and renders synchronously on subsequent opens.
+ *
+ * Sync-asserted initial/interrupt surfaces (`AskUserQuestionPanel`,
+ * `ApprovalPanel`, `ExtensionDialog`, `SidePanelLayout`, `SidePanelColumn`,
+ * `PromptEditorLayer`) remain statically imported to preserve zero-flicker
+ * and immediate key-replay contracts.
+ */
+const Settings = createLazyView(() => import('./Settings.js').then(m => m.Settings))
+const SessionSupervisor = createLazyView(() => import('./SessionSupervisor.js').then(m => m.SessionSupervisor))
+const SessionTree = createLazyView(() => import('./SessionTree.js').then(m => m.SessionTree))
+const TrajectoryScene = createLazyView(() => import('./TrajectoryScene.js').then(m => m.TrajectoryScene))
+const Onboarding = createLazyView(() => import('./Onboarding.js').then(m => m.Onboarding))
+const AgentTranscriptScene = createLazyView(() => import('./AgentTranscriptScene.js').then(m => m.AgentTranscriptScene))
+const SubagentDashboard = createLazyView(() => import('../components/SubagentDashboard.js').then(m => m.SubagentDashboard))
+const JobsPanel = createLazyView(() => import('../components/JobsPanel.js').then(m => m.JobsPanel))
+const SubagentDetailScene = createLazyView(() => import('../components/SubagentDetailScene.js').then(m => m.SubagentDetailScene))
+const BtwThreadScene = createLazyView(() => import('../components/sidePanel/btw/BtwThreadScene.js').then(m => m.BtwThreadScene))
+const PluginSceneBoundary = createLazyView(() => import('../components/PluginSceneBoundary.js').then(m => m.PluginSceneBoundary))
+const PluginStatusViewBoundary = createLazyView(() => import('../components/PluginStatusViewBoundary.js').then(m => m.PluginStatusViewBoundary))
+const HelpMenu = createLazyView(() => import('../components/HelpMenu.js').then(m => m.HelpMenu))
+const ModelPicker = createLazyView(() => import('../components/ModelPicker.js').then(m => m.ModelPicker))
+const SkillsPicker = createLazyView(() => import('../components/SkillsPicker.js').then(m => m.SkillsPicker))
+const SkillsPickerLoading = createLazyView(() => import('../components/SkillsPicker.js').then(m => m.SkillsPickerLoading))
+const MigratePicker = createLazyView(() => import('../components/MigratePicker.js').then(m => m.MigratePicker))
+const MigrateConfirm = createLazyView(() => import('../components/MigratePicker.js').then(m => m.MigrateConfirm))
+const WorkspacePicker = createLazyView(() => import('../components/WorkspacePicker.js').then(m => m.WorkspacePicker))
+const WorkspaceMenuPicker = createLazyView(() => import('../components/WorkspaceMenuPicker.js').then(m => m.WorkspaceMenuPicker))
+const WorkspaceFlowPicker = createLazyView(() => import('../components/WorkspaceFlowPicker.js').then(m => m.WorkspaceFlowPicker))
+const ThemePicker = createLazyView(() => import('../components/ThemePicker.js').then(m => m.ThemePicker))
+const HistorySearchDialog = createLazyView(() => import('../components/HistorySearchDialog.js').then(m => m.HistorySearchDialog))
+const RewindPicker = createLazyView(() => import('../components/RewindPicker.js').then(m => m.RewindPicker))
+const ImagePreviewOverlay = createLazyView(() => import('../components/ImagePreviewOverlay.js').then(m => m.ImagePreviewOverlay))
+const PluginInstallPane = createLazyView(() => import('../components/PluginInstallPane.js').then(m => m.PluginInstallPane))
+const PluginManagePane = createLazyView(() => import('../components/PluginManagePane.js').then(m => m.PluginManagePane))
+const SdkInstallWizard = createLazyView(() => import('../components/SdkInstallWizard.js').then(m => m.SdkInstallWizard))
+const RecapPanel = createLazyView(() => import('../components/RecapPanel.js').then(m => m.RecapPanel))
+const TipsPanel = createLazyView(() => import('../components/TipsPanel.js').then(m => m.TipsPanel))
+const FileActionsPanel = createLazyView(() => import('../components/FileActionsPanel.js').then(m => m.FileActionsPanel))
+const BtwPanelFallback = createLazyView(() => import('../components/BtwPanel.js').then(m => m.BtwPanelFallback))
+const GoalTodoPanel = createLazyView(() => import('../components/GoalTodoPanel.js').then(m => m.GoalTodoPanel))
+const LoadedContextPanel = createLazyView(() => import('../components/LoadedContextPanel.js').then(m => m.LoadedContextPanel))
+const PanelPicker = createLazyView(() => import('../components/sidePanel/PanelPicker.js').then(m => m.PanelPicker))
+const ActivityPicker = createLazyView(() => import('../components/ActivityPicker.js').then(m => m.ActivityPicker))
+const ColorPicker = createLazyView(() => import('../components/ColorPicker.js').then(m => m.ColorPicker))
+const EffortSlider = createLazyView(() => import('../components/EffortSlider.js').then(m => m.EffortSlider))
+const PresetPicker = createLazyView(() => import('../components/PresetPicker.js').then(m => m.PresetPicker))
+const PermissionsPicker = createLazyView(() => import('../components/PermissionsPicker.js').then(m => m.PermissionsPicker))
+const ModePicker = createLazyView(() => import('../components/ModePicker.js').then(m => m.ModePicker))
+const KernelPicker = createLazyView(() => import('../components/KernelPicker.js').then(m => m.KernelPicker))
+const PlanPicker = createLazyView(() => import('../components/PlanPicker.js').then(m => m.PlanPicker))
+const LangPicker = createLazyView(() => import('../components/LangPicker.js').then(m => m.LangPicker))
+const ThinkingToggle = createLazyView(() => import('../components/ThinkingToggle.js').then(m => m.ThinkingToggle))
+const StarPrompt = createLazyView(() => import('../components/StarPrompt.js').then(m => m.StarPrompt))
+const WhaleCouponPrompt = createLazyView(() => import('../components/StarPrompt.js').then(m => m.WhaleCouponPrompt))
+const AutoRecapRow = createLazyView(() => import('../components/AutoRecapRow.js').then(m => m.AutoRecapRow))
+const CompactionStatusRow = createLazyView(() => import('../components/CompactionStatusRow.js').then(m => m.CompactionStatusRow))
+const BalanceReportRow = createLazyView(() => import('../components/BalanceReportRow.js').then(m => m.BalanceReportRow))
+
+/**
+ * Name-only root descriptors for the 12s recent-activity hint (mirrors the 5
+ * adapters in `src/dsh-adapter/migrate/adapters/*` and `MIGRATE_SCAN_SPECS` in
+ * `picker.ts`) so the background mtime check never pulls the 22-module
+ * migration/parser graph into Chat's initial load.
+ */
+const MIGRATE_HINT_SOURCES: ReadonlyArray<{
+  readonly id: string
+  readonly label: string
+  readonly roots: () => readonly string[]
+  readonly maxDepth: number
+  readonly fileMatch: (name: string) => boolean
+}> = [
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    roots: () => [join(homedir(), '.claude', 'projects')],
+    maxDepth: 3,
+    fileMatch: name => name.endsWith('.jsonl'),
+  },
+  {
+    id: 'codex',
+    label: 'Codex',
+    roots: () => [join(homedir(), '.codex', 'sessions')],
+    maxDepth: 5,
+    fileMatch: name => name.startsWith('rollout-') && name.endsWith('.jsonl'),
+  },
+  {
+    id: 'omp',
+    label: 'OMP',
+    roots: () => [join(homedir(), '.omp', 'agent', 'sessions')],
+    maxDepth: 3,
+    fileMatch: name => name.endsWith('.jsonl'),
+  },
+  {
+    id: 'zcode',
+    label: 'zcode',
+    roots: () => [join(homedir(), '.zcode', 'v2', 'sessions')],
+    maxDepth: 3,
+    fileMatch: name => name.endsWith('.json'),
+  },
+  {
+    id: 'grok-build',
+    label: 'Grok Build',
+    roots: () => {
+      const grokHome = process.env.GROK_HOME?.trim()
+      return [join(grokHome !== undefined && grokHome !== '' ? grokHome : join(homedir(), '.grok'), 'sessions')]
+    },
+    maxDepth: 2,
+    fileMatch: name => name === 'chat_history.jsonl',
+  },
+]
 
 const COMMAND_RESULT_CELLS = 200
 
@@ -434,6 +562,7 @@ export function Chat({
   onRestartFreshSession,
   onProbeKernels,
   kernelEntries = EMPTY_KERNEL_ENTRIES,
+  customAcp,
   onResolveSdkInstall,
   onPluginInstall,
   onPluginManage,
@@ -510,6 +639,8 @@ export function Chat({
    * launchpad's action row. Absent (bare embeds, older hosts): no kernel rows.
    */
   kernelEntries?: readonly KernelEntry[]
+  /** Optional custom ACP backend manager seam (`~/.dsh-tui/acp-backends.json`). */
+  customAcp?: CustomAcpManagerHost<KernelEntry>
   /**
    * SDK 安装向导（组合根注入，同上不 import 具体后端）：**按后端 id 现查安装面**——
    * 清单声明"装什么、用哪个执行器"，宿主查表给出动作（resolveTarget 同步、只读
@@ -641,8 +772,12 @@ export function Chat({
   const promptEditorOpen = usePromptEditorOpen()
   // The pending ask-user-question (DSH user-interaction seam): the model's
   // `ask_user_question` tool parks here until the panel is answered.
+  const subscribeQuestions = React.useCallback(
+    (listener: () => void) => questionStore.subscribe(listener),
+    [questionStore],
+  )
   const questionSnapshot = React.useSyncExternalStore(
-    listener => questionStore.subscribe(listener),
+    subscribeQuestions,
     () => questionStore.getSnapshot(),
   )
   // The pending tool-approval ask (DSH approval seam): the permission layer
@@ -650,8 +785,12 @@ export function Chat({
   // questionnaire since it gates a tool about to run. Hosts that pass no
   // approvalStore share one inert instance that never holds an ask.
   const approvals: PermissionPanelSource = approvalStore ?? (fallbackApprovalStore ??= new PermissionStore())
+  const subscribeApprovals = React.useCallback(
+    (listener: () => void) => approvals.subscribe(listener),
+    [approvals],
+  )
   const approvalSnapshot = React.useSyncExternalStore(
-    listener => approvals.subscribe(listener),
+    subscribeApprovals,
     () => approvals.getSnapshot(),
   )
   // The pending managed plugin dialog (tuiDialogs seam): a plugin's
@@ -660,8 +799,12 @@ export function Chat({
   // plugin's question) and above the questionnaire. Hosts without the
   // extensions row share one inert store that never holds a dialog.
   const dialogs = extensionDialogs ?? (fallbackDialogStore ??= new TuiDialogStore())
+  const subscribeDialogs = React.useCallback(
+    (listener: () => void) => dialogs.subscribe(listener),
+    [dialogs],
+  )
   const dialogSnapshot = React.useSyncExternalStore(
-    listener => dialogs.subscribe(listener),
+    subscribeDialogs,
     () => dialogs.getSnapshot(),
   )
   const coupon = React.useSyncExternalStore(
@@ -891,7 +1034,7 @@ export function Chat({
       channel.notify(t('provider-oauth-unmounted', { provider }), { color: 'warning', timeoutMs: 8000 })
       return Promise.resolve('failed')
     }
-    return runOAuthLogin({
+    return lazyRunOAuthLogin({
       ask: (request, options) => questionStore.ask(request, options),
       notify: (text, options) => channel.notify(text, options),
       pushLocal: (title, lines) => channel.pushLocal(title, lines),
@@ -909,7 +1052,7 @@ export function Chat({
       channel.notify(t('provider-unavailable'), { color: 'warning', timeoutMs: 8000 })
       return Promise.resolve('failed')
     }
-    return runProviderWizard({
+    return lazyRunProviderWizard({
       host,
       ask: (request, options) => questionStore.ask(request, options),
       notify: (text, options) => channel.notify(text, options),
@@ -1046,10 +1189,10 @@ export function Chat({
    * 键盘守卫、渲染分支与"有没有整屏界面"的判定都认这一个值，三者不会分叉。
    */
   /**
-   * 右下角铭牌的版本号：`installedTuiVersion()` 每次都要读一遍 package.json，
-   * 而它在一个进程里不会变——mount 时读一次就够。
+   * 右下角铭牌的版本号：`readInstalledTuiVersion()` 进程级缓存一次 package.json，
+   * 且不把 4,800+ 行的 `update.ts` + `semver` 拉进首屏静态图。
    */
-  const tuiVersion = React.useMemo(() => installedTuiVersion(), [])
+  const tuiVersion = React.useMemo(() => readInstalledTuiVersion(), [])
   /**
    * 内核（dsh）版本（第七版：落地页右下角双版本铭牌）。真实来源见
    * `contract.installedKernelVersion`（宿主 CLI 的 manifest，回落内核线包）；
@@ -1073,7 +1216,7 @@ export function Chat({
    * "点了没反应"，状态还滞留着、等界面关掉才突然弹出来。默认收，白名单只留给覆盖层。
    */
   const overlayCommandNames = React.useMemo(
-    () => new Set(['model', 'effort', 'plan', 'preset', 'permission', 'kernel', 'dsh', 'codex', 'claude']),
+    () => new Set(['model', 'effort', 'plan', 'preset', 'permission', 'kernel', 'dsh', 'codex', 'claude', 'acp', 'agy', 'pi']),
     [],
   )
   /**
@@ -1095,16 +1238,42 @@ export function Chat({
   const [launchpadUpdateAvailable, setLaunchpadUpdateAvailable] = React.useState(false)
   const launchpadUpdateProbedRef = React.useRef(false)
   React.useEffect(() => {
-    if (!launchpadShown || launchpadUpdateProbedRef.current) return
+    if (!launchpadShown || channel.ready === false || launchpadUpdateProbedRef.current) return
     launchpadUpdateProbedRef.current = true
-    void checkForTuiUpdate().then(update => {
-      setLaunchpadUpdateAvailable(update !== undefined)
-    }).catch(() => undefined)
-  }, [launchpadShown])
+    let cancelled = false
+    void import('../update.js')
+      .then(({ checkForTuiUpdate }) => checkForTuiUpdate())
+      .then(update => {
+        if (!cancelled) setLaunchpadUpdateAvailable(update !== undefined)
+      })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [launchpadShown, channel.ready])
   const canInstallSdk = onResolveSdkInstall !== undefined
-  const { currentId: kernelCurrentId, options: kernelOptions, open: openKernelPicker, pick: pickKernel, pickById: pickKernelById, reprobe: reprobeKernels } = useKernelPicker({
-    channel, kernelVersion, kernelEntries, launchpadShown, onProbeKernels, onSwitchBackend, canInstallSdk, dispatchOverlay,
+  const { currentId: kernelCurrentId, options: kernelOptions, open: openKernelPicker, pick: pickKernel, pickById: pickKernelById, reprobe: reprobeKernels, refresh: refreshKernels } = useKernelPicker({
+    channel, kernelVersion, kernelEntries, customAcp, launchpadShown, onProbeKernels, onSwitchBackend, canInstallSdk, dispatchOverlay,
   })
+  /** 自定义 ACP 后端管理向导：经 QuestionStore 无头交互增删改，完成后热刷新 /kernel 目录并重探。 */
+  const openCustomAcpWizard = (): void => {
+    if (customAcp === undefined) return
+    if (channel.working) {
+      channel.notify(t(WORKING_GATE_NOTICES.acp), { color: 'warning' })
+      return
+    }
+    dispatchOverlay({ type: 'close' })
+    void runAcpBackendWizard({
+      host: customAcp,
+      ask: (request, options) => questionStore.ask(request, options),
+      notify: (text, options) => channel.notify(text, options),
+      pushLocal: (title, lines) => channel.pushLocal(title, lines),
+    }).then(outcome => {
+      if (outcome.kind === 'saved' || outcome.kind === 'deleted') {
+        refreshKernels()
+      }
+    }).catch((error: unknown) => {
+      channel.notify(t('acp-wiz-save-failed', { err: cleanCommandError(error) }), { color: 'error', timeoutMs: 8000 })
+    })
+  }
   /** 当前内核那一行：短名给落地页入口、PromptInput 的不可用提示等消费（同源，
    *  不按 id 查表；目录里没有（宿主未接线/未知后端）就没有名字）。 */
   const kernelCurrentOption = kernelOptions.find(option => option.current)
@@ -1317,7 +1486,7 @@ export function Chat({
   }, [])
   const host = channel.backendChannels?.()
   const { rows: channelRows, open: openChannelPicker, pick: pickChannel, setMode: runBackendModeCommand, login: runBackendLogin } = useBackendChannels({
-    channel, host, questionStore, dispatchOverlay, onRestartFreshSession, runOAuthLogin,
+    channel, host, questionStore, dispatchOverlay, onRestartFreshSession, runOAuthLogin: lazyRunOAuthLogin,
   })
   /**
    * 落地页条件位③（投喂一颗 Star）：与开屏求 star 弹窗**同一口径**——
@@ -1361,14 +1530,19 @@ export function Chat({
    *  needs-input count from here (cached snapshot in the channel). The
    *  `?.()` fallbacks keep pre-agent-view test stubs (channel facades in
    *  scripts/*) rendering — the real channel always provides the seams. */
-  const EMPTY_AGENT_VIEW_ROWS: readonly never[] = []
+  const subscribeAgentView = React.useCallback(
+    (listener: () => void) => channel.subscribeAgentView?.(listener) ?? NOOP_UNSUBSCRIBE,
+    [channel],
+  )
   const agentViewRows = React.useSyncExternalStore(
-    listener => channel.subscribeAgentView?.(listener) ?? (() => {}),
+    subscribeAgentView,
     () => channel.agentViewRows?.() ?? EMPTY_AGENT_VIEW_ROWS,
   )
-  const backgroundAgentsNeedingInput = agentViewRows.filter(
-    row => row.status === 'needs-input' && !row.current,
-  ).length
+  let backgroundAgentsNeedingInput = 0
+  for (let i = 0; i < agentViewRows.length; i++) {
+    const row = agentViewRows[i]!
+    if (row.status === 'needs-input' && !row.current) backgroundAgentsNeedingInput++
+  }
   /** Open the supervisor from `/bg`, `/background`, or an empty-prompt ←.
    *  DSH backgrounds the attached session first and uses it as the Esc
    *  return target; other backends keep the current session attached. */
@@ -1762,7 +1936,18 @@ export function Chat({
   // The user starts a new message → the auto recap has served its purpose
   // (catching them up) and bows out. A newer user row is the signal; the
   // assistant's own streamed rows (and a teammate's message) don't count.
-  const lastUserRowId = channel.rows.filter(row => row.kind === 'user' && row.label !== 'team-message').at(-1)?.id ?? -1
+  // Skip the scan entirely when no auto recap is active (99.9% of 60fps frames).
+  let lastUserRowId = -1
+  if (recap !== null && recap.auto && recap.rowsAtTrigger !== undefined) {
+    const rows = channel.rows
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i]!
+      if (row.kind === 'user' && row.label !== 'team-message') {
+        lastUserRowId = row.id
+        break
+      }
+    }
+  }
   React.useEffect(() => {
     if (
       recap !== null &&
@@ -2003,6 +2188,28 @@ export function Chat({
   React.useEffect(() => {
     if (!launchpadCoverScreenUp) launchpadCoverRef.current = false
   }, [launchpadCoverScreenUp])
+  // Removed presets announce their fallback once per process. `composePreset`
+  // records the hit once `presets.mount` succeeds (startup, resume, /new,
+  // fork, rewind, /bg and detached background dispatch all funnel through it);
+  // draining here keeps the message out of stderr (invisible once the TUI owns
+  // the screen) and waits until a surface that renders `channel.notifications`
+  // (main chat or Launchpad) is visible, so Onboarding and full-screen views
+  // cannot swallow the one-time notice unseen.
+  const heldBootScreenPending =
+    heldBootScreensRef.current !== undefined
+    && (heldBootScreensRef.current.onboarding || heldBootScreensRef.current.home)
+  const migrationToastVisible =
+    !onboardingOpen
+    && !heldBootScreenPending
+    && channel.pluginScene === undefined
+    && !(launchpadCoverScreenUp && launchpadGate())
+  React.useEffect(() => {
+    if (!migrationToastVisible) return
+    for (const hit of takePresetFallbackNotices()) {
+      const message = presetRemovedMessage(hit.id, hit.resolved)
+      if (message !== undefined) channel.notify(message, { color: 'warning', timeoutMs: 10000 })
+    }
+  }, [channel, channel.agentPreset, channel.sessionId, agentViewRows.length, migrationToastVisible])
   /**
    * 从落地页出发的交互要开整屏前先授权（配合 `launchpadGate`）：调用点只在
    * 落地页自己的回调里（onAction / onSubmit / onCommandPick / onEscape）。
@@ -2233,6 +2440,10 @@ export function Chat({
       name: preview.tex,
       mediaType: 'image/png',
       read: async () => {
+        const [{ renderMathRaster }, { rasterToPng }] = await Promise.all([
+          import('../math/renderer.js'),
+          import('../components/mathPreview.js'),
+        ])
         const rendered = await renderMathRaster(scaled)
         return rasterToPng(rendered.ok ? rendered.raster.source : preview.source)
       },
@@ -2242,9 +2453,19 @@ export function Chat({
 
   // The math components live deep inside the transcript, so the opener is
   // published rather than threaded through every message row's props.
+  // Imported lazily in the effect so neither mathPreview nor sharp blocks boot.
   React.useEffect(() => {
-    setMathPreviewOpener(openMathPreview)
-    return () => setMathPreviewOpener(undefined)
+    let disposed = false
+    let clearOpener: ((next: undefined) => void) | undefined
+    void import('../components/mathPreview.js').then(({ setMathPreviewOpener }) => {
+      if (disposed) return
+      clearOpener = setMathPreviewOpener
+      setMathPreviewOpener(openMathPreview)
+    }).catch(() => undefined)
+    return () => {
+      disposed = true
+      clearOpener?.(undefined)
+    }
   }, [openMathPreview])
   // Agent-binding generation is monotonic across every agent replacement
   // and bumps before the replacement emit, closing the ABA hole where a
@@ -2254,6 +2475,9 @@ export function Chat({
     ?? channel.stagedImageGeneration?.()
     ?? 0
   const previewGenerationRef = React.useRef(previewBindingGeneration)
+  // Modal preview registers its deduplicated open-original action here so
+  // Chat's `o` shortcut shares loading/error state with the link click.
+  const imagePreviewOpenRef = React.useRef<(() => void) | null>(null)
   // Monotonic click token for `openPresentedImage`: only the newest pending
   // probe may open, so a slow image A cannot land on top of a later image B.
   const presentedImageRequestRef = React.useRef(0)
@@ -2369,8 +2593,12 @@ export function Chat({
   // interaction-rate source (not streaming-rate), the streaming-side
   // #185 sources are all Default-lane now, and the overflow guard
   // backstops the residue.
+  const subscribeScrollHandle = React.useCallback(
+    (cb: () => void) => (handle ? handle.subscribe(cb) : NOOP_UNSUBSCRIBE),
+    [handle],
+  )
   const isSticky = React.useSyncExternalStore(
-    cb => (handle ? handle.subscribe(cb) : () => {}),
+    subscribeScrollHandle,
     () => (handle ? handle.isSticky() : true),
   )
   // Whale idle gate: the settled header scrolls away with the transcript,
@@ -2382,7 +2610,7 @@ export function Chat({
   // subscribers, only the every-render snapshot check picks it up.
   const WHALE_ART_CUTOFF_ROWS = 16 // marginTop + the 13-row whale art
   const whaleArtVisible = React.useSyncExternalStore(
-    cb => (handle ? handle.subscribe(cb) : () => {}),
+    subscribeScrollHandle,
     () => {
       if (!handle) return true
       // A transcript that fits the viewport always shows the header.
@@ -2653,10 +2881,17 @@ export function Chat({
       migrateHintShownRef.current = true
       void (async () => {
         const newest = await new Promise<readonly ActivitySample[]>(resolve => {
-          setImmediate(() => resolve(collectActivitySamples(
-            MIGRATION_ADAPTERS,
-            adapter => MIGRATE_SCAN_SPECS[adapter.id],
-          )))
+          setImmediate(() => {
+            if (disposed) {
+              resolve([])
+              return
+            }
+            resolve(MIGRATE_HINT_SOURCES.map(source => ({
+              agentId: source.id,
+              label: source.label,
+              newestMtimeMs: collectNewestMtime(source.roots(), source.fileMatch, source.maxDepth),
+            })))
+          })
         })
         if (disposed) return
         const top = recentAgentsFrom(newest, Date.now())[0]
@@ -2775,13 +3010,16 @@ export function Chat({
    *  live. */
   const workspaceMenuOptions: ReadonlyArray<{ id: string; label: string; description: string }> = [
     { id: 'resume', label: 'resume', description: t('workspace-menu-resume-desc') },
+    { id: 'dirs', label: 'dirs', description: t('workspace-menu-dirs-desc') },
+    { id: 'add-dir', label: 'add-dir', description: t('workspace-menu-add-dir-desc') },
+    { id: 'remove-dir', label: 'remove-dir', description: t('workspace-menu-remove-dir-desc') },
     { id: 'rename', label: 'rename', description: t('workspace-menu-rename-desc') },
     { id: 'open', label: 'open', description: t('workspace-menu-open-desc') },
     // Optional call: verify/repro scripts and embedders stub the channel
     // without the workspace-commands API — render must not throw for them
     // (a thrown render unmounts the whole Ink root).
     ...(channel.workspaceCommands?.() ?? [])
-      .filter(command => !['resume', 'rename', 'open'].includes(command.name.toLowerCase()))
+      .filter(command => !['resume', 'dirs', 'add-dir', 'remove-dir', 'rename', 'open'].includes(command.name.toLowerCase()))
       .map(command => ({ id: command.name, label: command.name, description: command.description })),
   ]
 
@@ -2833,6 +3071,12 @@ export function Chat({
     if (option === undefined) return
     if (option.id === 'resume') {
       openWorkspaceResume()
+    } else if (option.id === 'dirs') {
+      void showWorkspaceDirectories(channel)
+    } else if (option.id === 'add-dir') {
+      channel.notify(t('workspace-dirs-add-usage'))
+    } else if (option.id === 'remove-dir') {
+      channel.notify(t('workspace-dirs-remove-usage'))
     } else if (option.id === 'rename') {
       channel.notify(t('workspace-rename-usage'))
     } else if (option.id === 'open') {
@@ -2867,7 +3111,7 @@ export function Chat({
     name: string,
     rawInput: string,
     images: readonly ComposerImageRef[] = [],
-    render?: { readonly block?: boolean; readonly report?: boolean },
+    render?: { readonly block?: boolean; readonly report?: boolean; readonly onSuccess?: () => void },
   ): Promise<boolean> => {
     const originAgentBinding = channel.agentBindingGeneration
     return channel.runExternalCommandOutcome(name, rawInput, images).then((outcome) => {
@@ -2876,6 +3120,7 @@ export function Chat({
         channel.notify(t('command-not-found', { name }), { color: 'error' })
         return false
       }
+      if (outcome.kind !== 'error') render?.onSuccess?.()
       if (render?.report === true) {
         const { lines, truncated } = cleanCommandReport(outcome.text)
         if (truncated) lines.push(t('command-output-truncated'))
@@ -2978,9 +3223,12 @@ export function Chat({
   /** Collect picker rows off the current turn: the scan is synchronous FS
    *  work (name-only walk + per-file stat), so it is deferred by one macrotask
    *  to let the overlay paint its loading state first. */
-  const collectMigrateRows = (): Promise<MigratePickerRow[]> => new Promise(resolve => {
-    setImmediate(() => resolve(collectMigratePickerRows(Date.now())))
-  })
+  const collectMigrateRows = (): Promise<MigratePickerRow[]> =>
+    import('../dsh-adapter/migrate/picker.js').then(({ collectMigratePickerRows }) =>
+      new Promise(resolve => {
+        setImmediate(() => resolve(collectMigratePickerRows(Date.now())))
+      }),
+    )
 
   /** Run `dsh-tui migrate <args>` in a child process through the package
    *  bin; resolves with the exit code and the combined output. Uses the
@@ -3027,6 +3275,7 @@ export function Chat({
     const allOut: string[] = []
     let failures = 0
     void (async () => {
+      const { parseImportSummary } = await import('../dsh-adapter/migrate/picker.js')
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i]!
         channel.notify(
@@ -3175,7 +3424,7 @@ export function Chat({
     // 没有草稿要交，一句"已放进输入框"的 toast 反而是假的。
     pauseInput()
     setLaunchpadOpen(false)
-    channel.submit(text, images)
+    channel.submit(resolveBackendCommandLine(text, channel.commandList), images)
   }
 
   /**
@@ -3418,7 +3667,7 @@ export function Chat({
           type: 'open',
           overlay: {
             kind: 'theme',
-            index: Math.max(0, getThemeOptions(themeHost).findIndex(option => option.value === themeName)),
+            index: Math.max(0, listThemeCatalog(themeHost).findIndex(item => item.name === themeName)),
           },
         })
         return true
@@ -3750,6 +3999,12 @@ export function Chat({
           dispatchOverlay({ type: 'open', overlay: { kind: 'workspace-menu', index: 0 } })
         } else if (subcommand === 'resume') {
           openWorkspaceResume()
+        } else if (subcommand === 'dirs') {
+          void showWorkspaceDirectories(channel)
+        } else if (subcommand === 'add-dir') {
+          void addWorkspaceDirectory(channel, input)
+        } else if (subcommand === 'remove-dir') {
+          void removeWorkspaceDirectory(channel, input)
         } else if (subcommand === 'rename') {
           if (input.length === 0) channel.notify(t('workspace-rename-usage'))
           else void channel.renameWorkspace(input)
@@ -3988,21 +4243,25 @@ export function Chat({
         // and deriving the answer from it made every `/migrate <agent>` report
         // an unknown source until the picker had been opened once.
         setHelpOpen(false)
-        const command = resolveMigrateCommand(rawInput, MIGRATION_ADAPTERS.map(adapter => adapter.id))
-        if (command.kind === 'unknown') {
-          channel.notify(t('migrate-unknown-agent', { agent: command.agentId }), { color: 'error', timeoutMs: 8000 })
-          return true
-        }
-        if (command.kind === 'usage') {
-          channel.notify(t('migrate-usage'), { color: 'error', timeoutMs: 8000 })
-          return true
-        }
-        if (command.kind === 'dry-run-needs-source') {
-          channel.notify(t('migrate-dry-run-needs-source'), { color: 'error', timeoutMs: 8000 })
-          return true
-        }
-        if (command.kind === 'import') {
-          void (async () => {
+        void (async () => {
+          const [{ resolveMigrateCommand }, { MIGRATION_ADAPTERS }] = await Promise.all([
+            import('../dsh-adapter/migrate/picker.js'),
+            import('../dsh-adapter/migrate/index.js'),
+          ])
+          const command = resolveMigrateCommand(rawInput, MIGRATION_ADAPTERS.map(adapter => adapter.id))
+          if (command.kind === 'unknown') {
+            channel.notify(t('migrate-unknown-agent', { agent: command.agentId }), { color: 'error', timeoutMs: 8000 })
+            return
+          }
+          if (command.kind === 'usage') {
+            channel.notify(t('migrate-usage'), { color: 'error', timeoutMs: 8000 })
+            return
+          }
+          if (command.kind === 'dry-run-needs-source') {
+            channel.notify(t('migrate-dry-run-needs-source'), { color: 'error', timeoutMs: 8000 })
+            return
+          }
+          if (command.kind === 'import') {
             // Rows carry the scannable count the confirmation line shows; a
             // warm cache from an earlier picker visit is reused as is.
             const rows = migrateRows ?? await collectMigrateRows()
@@ -4021,16 +4280,16 @@ export function Chat({
             // would there contradict what the confirmation just showed.
             setMigrateChecked(new Set([row.agentId]))
             dispatchOverlay({ type: 'open', overlay: { kind: 'migrate-confirm' } })
-          })()
-          return true
-        }
-        // Bare `/migrate` starts a NEW flow: drop the previous run's checks
-        // (only Esc-out-of-confirm keeps them) and let the picker show its
-        // scanning state until the rows land.
-        setMigrateRows(null)
-        setMigrateChecked(new Set())
-        dispatchOverlay({ type: 'open', overlay: { kind: 'migrate', index: 0 } })
-        void collectMigrateRows().then(setMigrateRows)
+            return
+          }
+          // Bare `/migrate` starts a NEW flow: drop the previous run's checks
+          // (only Esc-out-of-confirm keeps them) and let the picker show its
+          // scanning state until the rows land.
+          setMigrateRows(null)
+          setMigrateChecked(new Set())
+          dispatchOverlay({ type: 'open', overlay: { kind: 'migrate', index: 0 } })
+          void collectMigrateRows().then(setMigrateRows)
+        })()
         return true
       }
       case 'plugin': {
@@ -4091,6 +4350,60 @@ export function Chat({
             : t('export-saved', { target }),
           target === null ? { color: 'error', timeoutMs: 8000 } : { timeoutMs: 8000 },
         )
+        return true
+      }
+      case 'copy': {
+        const index = parseCopyCount(rawInput)
+        if (index === undefined) {
+          channel.notify(t('copy-usage'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        let result: CopyReplyResult
+        try {
+          // The restore callback is the channel's existing "load earlier"
+          // path: DSH pulls the durable session log back into the folded rows,
+          // other backends replay their transcript record. `channel.rows` is a
+          // detached frozen snapshot on ChannelUi, so the callback returns a
+          // fresh read after `loadOlder()`. It only runs when the target reply
+          // is folded, so a normal copy never touches the view.
+          result = resolveCopyReply(
+            channel.rows,
+            index,
+            () => {
+              channel.loadOlder()
+              return channel.rows
+            },
+            { working: channel.working },
+          )
+        } catch (error) {
+          channel.notify(t('copy-restore-failed', { err: cleanCommandError(error) }), { color: 'error', timeoutMs: 8000 })
+          return true
+        }
+        if (result.kind === 'empty') {
+          channel.notify(t('copy-no-reply'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'out-of-range') {
+          channel.notify(t('copy-out-of-range', { count: result.count }), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'streaming') {
+          channel.notify(t('copy-streaming'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'folded') {
+          channel.notify(t('copy-folded'), { color: 'warning', timeoutMs: 6000 })
+          return true
+        }
+        const text = result.text
+        // Native clipboard tools plus OSC 52; the returned sequence must
+        // reach stdout or terminals without a native helper copy nothing
+        // (issue #2080). Absorb a late ChannelUi lifetime-ended throw if the
+        // TUI exits while Windows PowerShell or tmux load-buffer is in flight.
+        void setClipboard(text).then(raw => {
+          if (raw) writeRaw?.(raw)
+          channel.notify(t('copied-chars', { n: text.length }), { timeoutMs: 1500 })
+        }).catch(() => undefined)
         return true
       }
       case 'init': {
@@ -4484,17 +4797,42 @@ export function Chat({
         else openChannelPicker()
         return true
       }
-      case 'kernel':
-        // 内核选择器，每个内核下都可用。
-        // 确认后由组合根的 onSwitchBackend 记住选择并以新内核重启。与 /help、
-        // 参数行一致：选择器已开着就收起，没开才打开。
+      case 'kernel': {
+        // 内核选择器，每个内核下都可用。支持 `/kernel <id>` 直切；无参打开或收起选择器。
         setHelpOpen(false)
+        const target = rawInput.trim().toLowerCase()
+        if (target !== '') {
+          return pickKernelById(target, onTransition).then(() => true)
+        }
         if (overlay.kind === 'kernel') dispatchOverlay({ type: 'close' })
         else {
           onTransition?.()
           openKernelPicker()
         }
         return true
+      }
+      case 'acp': {
+        // `/acp` 无参打开 `/kernel` 并聚焦首个 ACP 项；带参支持简写归一化
+        // (`agy|opencode|gemini|qwen|pi` → `acp-<key>`) 与完整 id 直切。
+        setHelpOpen(false)
+        const target = normalizeAcpBackendTarget(rawInput)
+        if (target !== '') {
+          return pickKernelById(target, onTransition).then(() => true)
+        }
+        if (overlay.kind === 'kernel') dispatchOverlay({ type: 'close' })
+        else {
+          onTransition?.()
+          const firstAcp = kernelOptions.findIndex(isAcpKernelEntry)
+          openKernelPicker(firstAcp >= 0 ? firstAcp : undefined)
+        }
+        return true
+      }
+      case 'agy':
+        setHelpOpen(false)
+        return pickKernelById('acp-agy', onTransition).then(() => true)
+      case 'pi':
+        setHelpOpen(false)
+        return pickKernelById('acp-pi', onTransition).then(() => true)
       case 'dsh':
       case 'codex':
       case 'claude':
@@ -4611,6 +4949,20 @@ export function Chat({
           handle?.scrollTo(0)
         }, 0)
         return true
+      }
+      case 'timeline': {
+        // The timeline bundle's registry row owns /timeline (open, or import a
+        // checkpoint). Same dispatch as the default branch; a success also
+        // opens the task-timeline panel once its projection registers it.
+        if (!channel.commandList.some(command => command.external && command.name === 'timeline')) return false
+        setHelpOpen(false)
+        // Importing a plan needs an idle session (the plugin refuses it too,
+        // in English only); a bare /timeline only prints its usage.
+        if (rawInput.trim() !== '' && channel.working) {
+          channel.notify(t(WORKING_GATE_NOTICES.timeline), { color: 'warning' })
+          return true
+        }
+        return runExternalCommand(name, rawInput, images, { report: true, onSuccess: requestTaskTimelinePanelOpen })
       }
       case 'tips':
         setHelpOpen(false)
@@ -4753,6 +5105,9 @@ export function Chat({
     fullscreen: fullscreen && !launchpadShown,
     editorOpen: promptEditorOpen,
   })
+  // The task-timeline panel exists only while the session publishes a timeline.
+  const taskTimeline = channel.timeline
+  useTaskTimelinePanel(taskTimeline, sidePanel.enabledPanelIds)
   /**
    * 「面板上屏」不等于「分栏在渲染」：分栏画出的是 activePanelId 那一块，
    * 而活动面板默认是启用列表第一项。浮层只在侧栏真的显示 btw 线程时让位；
@@ -4824,7 +5179,19 @@ export function Chat({
   // 子树则经 SidePanelLayout 的 TerminalSizeContext 覆盖自动拿到。
   const chatColumns = sidePanel.chatColumns
   const wakeWidth = miniWakeWidth(chatColumns)
-  const panelPickerRows = usePanelPickerRows(sidePanel)
+  const panelStoreEntries = React.useSyncExternalStore(panelStore.subscribe, () => panelStore.list())
+  const panelPickerRows = React.useMemo<readonly PanelPickerRow[]>(() =>
+    sidePanel.enabledPanelIds
+      .map(id => panelStoreEntries.find(entry => entry.definition.id === id))
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined)
+      .map(entry => ({
+        id: entry.definition.id,
+        title: entry.definition.titleKey !== undefined ? t(entry.definition.titleKey) : entry.definition.title ?? entry.definition.id,
+        icon: entry.definition.icon,
+        badge: entry.badge,
+      })),
+    [panelStoreEntries, sidePanel.enabledPanelIds, lang],
+  )
   const wakeBand = React.useMemo(
         () =>
       wakeWidth === 0
@@ -4907,21 +5274,53 @@ export function Chat({
   })
 
   // `/` transcript search: rows whose searchable text contains the query.
-  // Computed per render — `channel.rows` is a live in-place array (see
-  // selectableRows); a useMemo would freeze the match list at mount.
-  const searchMatches = (() => {
+  // Computed lazily ONLY while search is active (cached by rows/version/query)
+  // so closing `/` never leaves a 60fps full-history scan running during
+  // streaming frames while `searchQuery` persists for n/N.
+  const searchMatchesCacheRef = React.useRef<{
+    rows: readonly ChatRow[]
+    length: number
+    version: number
+    query: string
+    matches: ReadonlyArray<{ row: ChatRow; index: number }>
+  } | null>(null)
+  const getSearchMatches = (): ReadonlyArray<{ row: ChatRow; index: number }> => {
     const q = searchQuery.toLowerCase()
     if (!q) return []
-    return channel.rows
-      .map((row, index) => ({ row, index, text: searchableText(row).toLowerCase() }))
-      .filter(m => m.text.includes(q))
-  })()
+    const rows = channel.rows
+    const cached = searchMatchesCacheRef.current
+    if (
+      cached !== null &&
+      cached.rows === rows &&
+      cached.length === rows.length &&
+      cached.version === channel.version &&
+      cached.query === q
+    ) {
+      return cached.matches
+    }
+    const matches: Array<{ row: ChatRow; index: number }> = []
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!
+      if (searchableText(row).toLowerCase().includes(q)) {
+        matches.push({ row, index })
+      }
+    }
+    searchMatchesCacheRef.current = {
+      rows,
+      length: rows.length,
+      version: channel.version,
+      query: q,
+      matches,
+    }
+    return matches
+  }
 
   // Incsearch: highlight all matches (screen-space overlay) and keep the
   // current match row in view as the query changes.
   React.useEffect(() => {
     if (!searchActive) return
     setHighlight(searchQuery)
+    const searchMatches = getSearchMatches()
     const count = searchMatches.length
     setSearchCount(count)
     const current = Math.min(searchCurrent, Math.max(0, count - 1))
@@ -4936,6 +5335,7 @@ export function Chat({
   // n/N navigation: move the current match into view.
   React.useEffect(() => {
     if (!searchActive) return
+    const searchMatches = getSearchMatches()
     const target = searchMatches[searchCurrent]
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- runtime guard: out-of-range index on an empty/filtered list
     if (target) {
@@ -5226,18 +5626,28 @@ export function Chat({
     // 回退键（←/→ 切面板、z、+/-、Esc 回聊天）兜底。
     // 插件确认浮层（plugin-manage / plugin-install）可从侧栏触发并保持
     // sidePanel.focus === 'panel'，模态期间先让位给浮层自己的 Enter/Esc。
-    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install' && sidePanel.handleKey(input, key, event)) return
+    // 图片预览同样是顶层模态：侧栏已聚焦时它仍覆盖在画面上，o / ← / → /
+    // Esc 必须先归预览卡，否则会被侧栏当成面板键吞掉或切换焦点。侧栏的
+    // 全局快捷键（Ctrl+B / Alt+Z）仍先由侧栏处理，否则模态打开时无法开栏。
+    const previewOwnsKeys = overlay.kind === 'image-preview'
+      && !actionMatches('sidePanel', input, key)
+      && !actionMatches('sidePanelZoom', input, key)
+    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install'
+      && !previewOwnsKeys && sidePanel.handleKey(input, key, event)) return
     const returnCandidate = isPlainReturnInput(input, key)
     const returnNow = Date.now()
     const plainReturn = returnCandidate && returnNow - lastModalEnterAtRef.current >= 80
     if (plainReturn) lastModalEnterAtRef.current = returnNow
     if (overlay.kind === 'image-preview') {
-      // Modal gallery owns plain left/right. Caret peeks below still leave
-      // navigation with PromptInput. Esc/Ctrl+C/Enter keep their close semantics.
+      // Modal gallery owns plain left/right and `o` (open original in system
+      // viewer). Caret peeks below still leave navigation and typing with
+      // PromptInput. Esc/Ctrl+C/Enter keep their close semantics.
       if (key.escape || (key.ctrl && input === 'c') || plainReturn) {
         dispatchOverlay({ type: 'close' })
       } else if (!key.ctrl && !key.meta && !key.shift && (key.leftArrow || key.rightArrow)) {
         dispatchOverlay({ type: 'image-step', delta: key.leftArrow ? -1 : 1 })
+      } else if (!key.ctrl && !key.meta && (input === 'o' || input === 'O')) {
+        imagePreviewOpenRef.current?.()
       }
       event.stopImmediatePropagation()
       return
@@ -5636,10 +6046,15 @@ export function Chat({
     if (overlay.kind === 'kernel') {
       // 名册不冻在 overlay 里（kernelOptions 是渲染期派生值）：探测落地后
       // 选择器自己就刷新成完整目录，不需要重开。
+      const manageIndex = customAcp === undefined ? -1 : kernelOptions.length
+      const totalRows = kernelOptions.length + (customAcp === undefined ? 0 : 1)
       if (key.upArrow || key.downArrow) {
-        dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: kernelOptions.length })
+        dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: totalRows })
+      } else if (customAcp !== undefined && input === 'm' && !key.ctrl && !key.meta) {
+        openCustomAcpWizard()
       } else if (plainReturn) {
-        pickKernel(overlay.index)
+        if (manageIndex >= 0 && overlay.index === manageIndex) openCustomAcpWizard()
+        else pickKernel(overlay.index)
       } else if (key.escape) {
         dispatchOverlay({ type: 'close' })
       }
@@ -5789,12 +6204,12 @@ export function Chat({
       return
     }
     if (overlay.kind === 'theme') {
-      const options = getThemeOptions(themeHost)
+      const options = listThemeCatalog(themeHost)
       if (key.upArrow || key.downArrow) {
         dispatchOverlay({ type: 'move', delta: key.upArrow ? -1 : 1, count: options.length })
       } else if (plainReturn) {
         dispatchOverlay({ type: 'close' })
-        const name = options[overlay.index]?.value
+        const name = options[overlay.index]?.name
         if (name !== undefined) {
           const ok = setTheme(name)
           channel.notify(
@@ -6528,6 +6943,10 @@ export function Chat({
                   if (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null) return
                   pickKernel(index)
                 }}
+                onManageCustomAcp={customAcp === undefined ? undefined : () => {
+                  if (approvalSnapshot !== null || questionSnapshot !== null || dialogSnapshot !== null) return
+                  openCustomAcpWizard()
+                }}
               />
             </Box>
           )}
@@ -6593,7 +7012,7 @@ export function Chat({
                 themeHost={themeHost}
                 onPick={(index) => {
                   dispatchOverlay({ type: 'close' })
-                  const name = getThemeOptions(themeHost)[index]?.value
+                  const name = listThemeCatalog(themeHost)[index]?.name
                   if (name !== undefined) {
                     const ok = setTheme(name)
                     channel.notify(
@@ -7088,6 +7507,7 @@ export function Chat({
         ? { text: t('status-starting', { backend: channel.backendCapabilities?.backendLabel ?? 'DSH' }), color: 'warning' as const }
         : undefined
       : { text: lastNotification.text, ...(lastNotification.color === undefined ? {} : { color: lastNotification.color }) }
+    const launchpadSlashToken = slashTokenAtCaret(launchpadDraft, launchpadCaret)
     const launchpad = (
       <Launchpad
         query={launchpadDraft}
@@ -7190,8 +7610,10 @@ export function Chat({
             : presetOptions.find(option => option.id === channel.agentPreset)?.name ?? channel.agentPreset
         }
         permission={launchpadPermission}
-        commands={launchpadOverlayUp || !launchpadDraft.startsWith('/') ? undefined : channel.commandCompletions(launchpadDraft)}
-        commandCompletions={text => channel.commandCompletions(text)}
+        commands={launchpadOverlayUp || (!launchpadDraft.startsWith('/') && launchpadSlashToken?.midMessage !== true)
+          ? undefined
+          : channel.commandCompletions(launchpadDraft, launchpadCaret)}
+        commandCompletions={(text, cursor) => channel.commandCompletions(text, cursor)}
         onCommandPick={submitLaunchpad}
         cwd={channel.displayCwd}
         branch={channel.gitBranch}
@@ -7268,6 +7690,7 @@ export function Chat({
           index: previewIndex, total: previewGallery.length,
           onPrevious: () => stepPreview(-1), onNext: () => stepPreview(1),
         } : undefined}
+        openOriginalRef={activePreview.peek ? undefined : imagePreviewOpenRef}
         onClose={activePreview.peek
           ? () => setPeekSuppressed(peekKey(activePreview.image, activePreview.title))
           : () => dispatchOverlay({ type: 'close-if', kind: 'image-preview' })}
@@ -7500,13 +7923,20 @@ export function Chat({
         {/* 分栏且 todo Panel 已启用时，Goal/Todo 由右栏 Panel 承载，
             底部 chrome 不再挂载（窄屏 / inline / 未启用时保留现状）。 */}
         {!(sidePanel.split && sidePanel.enabledPanelIds.includes('todo'))
-          && !todoFooterHidden && (
+          && !todoFooterHidden
+          && (channel.goal !== undefined || (channel.todos?.length ?? 0) > 0) && (
           <GoalTodoPanel
             channel={channel}
             collapsed={todoCollapsed}
             onToggle={toggleTodoFooter}
             idleDismissal
           />
+        )}
+        {/* 任务时间线：分栏正显示它（活动面板）时由右栏承载；否则底部一行进度——
+            非活动面板是 display:none，启用了也看不见。 */}
+        {!(sidePanel.split && sidePanel.activePanelId === TASK_TIMELINE_PANEL_ID)
+          && timelineHasContent(taskTimeline) && taskTimeline.trees.length > 0 && (
+          <TaskTimelineStrip timeline={taskTimeline} />
         )}
         {recap !== null && recap.auto && !recap.expanded && (
           <AutoRecapRow

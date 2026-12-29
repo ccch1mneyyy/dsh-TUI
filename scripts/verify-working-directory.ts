@@ -1,6 +1,6 @@
 /**
- * Session working-directory moves (issue #1724): DSH 0.2.1's durable
- * `working-directory/change` must move the channel's current directory live
+ * Session working-directory moves (issue #1724): a durable host move
+ * must move the channel's current directory live
  * and after a cold resume, while project identity (`cwd`, fork headers) stays
  * the directory the session opened in. A `/resume` into a session that never
  * moved forgets the previous session's directory, and `@` completion follows
@@ -44,7 +44,7 @@ const [
   { default: AgentRegistry },
   { default: AgentLoop },
   { default: LlmRuntime },
-  { default: SessionStore, SessionId },
+  { sessionLayer, NativeTools, AGENT_LOOP_CONFIG, SessionId },
   { default: SessionProjectionRegistry },
   JsonlSessionPersistenceModule,
   { default: SystemPrompt },
@@ -60,7 +60,7 @@ const [
   import('@deepseek-ai/dsh-agent'),
   import('@deepseek-ai/dsh-agent-loop'),
   import('@deepseek-ai/dsh-llm'),
-  import('@deepseek-ai/dsh-session'),
+  import('./lib/dsh-runtime.mjs'),
   import('@deepseek-ai/dsh-session-projection'),
   import('@deepseek-ai/dsh-session-persistence-jsonl'),
   import('@deepseek-ai/dsh-system-prompt'),
@@ -82,18 +82,20 @@ const channels: ChannelState[] = []
 async function runtime(): Promise<ContextType> {
   const ctx = new Context()
   contexts.push(ctx)
-  for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime, AgentRegistry, SkillRegistry, CommandRegistry]) {
+  for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, SystemPrompt, ToolRuntime, NativeTools, AgentRegistry, SkillRegistry, CommandRegistry]) {
     await ctx.plugin(plugin)
   }
   await ctx.plugin(SkillFileSystem, { dshHome: join(root, 'home'), agentsHome: join(root, 'agents'), watch: false })
   await ctx.plugin(JsonlSessionPersistence, { root: sessionsRoot })
   await ctx.plugin(LocalFileSystem, { cwd: project })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
   return ctx
 }
 
+const { KNOWN_SESSION_EVENT_TYPES } = await import('@deepseek-ai/dsh-session')
+const hostMoves = KNOWN_SESSION_EVENT_TYPES.has('workspace-root/change')
 const move = (session: SessionType, cwd: string): void => {
-  session.append('working-directory/change' as never, { cwd } as never)
+  session.append((hostMoves ? 'workspace-root/change' : 'working-directory/change') as never, { cwd } as never)
 }
 /** Skill commands refresh asynchronously after the move; poll briefly. */
 const listsSkill = async (channel: ChannelState, expected: boolean): Promise<boolean> => {
@@ -117,6 +119,11 @@ try {
   assert.equal(compactWorkingDirectory(channel, root), undefined, 'an unmoved session shows the bare project name')
   assert.ok(await completes(channel, 'project-only.txt'), '@ completion starts in the project')
   assert.ok(await listsSkill(channel, false), 'the project lists no worktree skill')
+
+  if (hostMoves) {
+    session.append('working-directory/change' as never, { cwd: worktree } as never)
+    assert.equal(channel.workingDirectory, undefined, 'pre-upgrade model moves cannot redirect a host-owned workspace')
+  }
 
   // A change to the directory the session is already in moves nothing.
   move(session, project)

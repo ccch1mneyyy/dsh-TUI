@@ -307,11 +307,12 @@ export function SubagentDetailScene({
   // 内部按 agent+scope 去重，miss 是终态。
   const requestedTokens = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
+    if (!visible || onRequestTokens === undefined) return
     if (subagent.cumulativeTokens !== undefined && subagent.tokens !== undefined) return
     if (requestedTokens.current === subagent.agentId) return
     requestedTokens.current = subagent.agentId
-    onRequestTokens?.(subagent.agentId, 'all')
-  }, [subagent.agentId, subagent.cumulativeTokens, subagent.tokens, onRequestTokens])
+    onRequestTokens(subagent.agentId, 'all')
+  }, [visible, subagent.agentId, subagent.cumulativeTokens, subagent.tokens, onRequestTokens])
   const cumulativeReading = formatCumulativeTokens(subagent)
   // The backend's own counts win over the locally kept records (a missed
   // lane frame must not undercount); no report → the local records.

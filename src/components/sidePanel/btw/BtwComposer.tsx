@@ -52,7 +52,8 @@ type BtwKeyFlags = SidePanelKeyFlags & {
 /**
  * 单行 composer 的键语义。返回 null = 未消费（面板形态交宿主回退键，
  * 全屏形态交场景其余分支）；返回对象按 exitFocus > submit > 编辑 写回。
- * ←/→ 先移光标，贴到行首/行尾后返回未消费——面板形态据此切面板。
+ * ←/→ 先移光标，贴到行首/行尾后返回未消费——面板形态交宿主；宿主只让
+ * 新按下切一页，长按的重复事件停在边上、不切面板（松开后重新按下才切）。
  * ↑ 让位给列表（选中轮，见 BtwPanelAdapter 的选中态）；↓ 在单行框里没有
  * 语义，吃掉即可，免得漏给主聊天去滚 transcript。
  */
@@ -119,8 +120,8 @@ export function btwComposerKey(state: BtwComposerState, input: string, key: BtwK
   // leftArrow 判定不看 shift）——编辑中途也能一键换面板，不必先 Esc 收起。
   if ((key.leftArrow === true || key.rightArrow === true) && key.shift === true) return null
   // 光标先走、到头让位：还能移就移一格，已经贴着行首/行尾则返回未消费——
-  // 面板形态下落宿主切面板，底栏「←/→ 切换」因此在编辑层同样成立；场景
-  // 形态下无人接管，等于空操作。
+  // 面板形态下落宿主；宿主忽略自动连发，所以长按停在边上，松开后新按下
+  // 才切一页。底栏「←/→ 切换」因此在编辑层同样成立；场景形态下无人接管。
   if (key.leftArrow === true) {
     const previous = previousCodePoint(state.text, caret)
     return previous === caret ? null : { state: { ...state, caret: previous } }

@@ -133,6 +133,7 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   grep: 'tool-name-grep',
   write: 'tool-name-write',
   edit: 'tool-name-edit',
+  apply_patch: 'tool-name-apply_patch',
   todo_write: 'tool-name-todo_write',
   present: 'tool-name-present',
   subagent: 'tool-name-subagent',
@@ -239,6 +240,7 @@ function sendMessageResumedOf(tool: ToolRow): string | undefined {
 }
 
 function filePathFromTool(tool: ToolRow, view: ToolCallView | ToolResultView | undefined): string | undefined {
+  if (view !== undefined && typeof view.filePath === 'string') return view.filePath
   if (view !== undefined && 'path' in view && typeof view.path === 'string') return view.path
   const parsed = parseJsonArgs(tool.argsFull ?? tool.argsText)
   if (parsed !== null && typeof parsed === 'object') {
@@ -313,7 +315,7 @@ const plain = (text: string): BodyLine => ({ text, tone: 'plain' })
  *  the brand blue, file-mutating tools get the warm gold accent, exec /
  *  terminal tools get mist cyan. Exported for the subagent card, which
  *  mirrors the transcript tool-card name styling. */
-const TOOL_NAME_MUTATE = new Set(['edit', 'write', 'multiedit', 'notebookedit'])
+const TOOL_NAME_MUTATE = new Set(['edit', 'write', 'apply_patch', 'multiedit', 'notebookedit'])
 const TOOL_NAME_EXEC = new Set(['bash', 'bashpersistent', 'sh', 'shell', 'terminal', 'pwsh'])
 export function toolNameColor(raw: string, category?: 'mutate' | 'exec' | 'other'): keyof Theme {
   // A backend-declared colour family wins over the id heuristics below.
@@ -876,6 +878,29 @@ function toolCardMetaTooltip(tool: ToolRow, isRunning: boolean, isError: boolean
   return parts.join(' · ')
 }
 
+/** Boundary character immediately before a file path segment in a card header tail. */
+const isHeaderPathBoundary = (ch: string | undefined): boolean => ch === undefined || ch === ' ' || ch === '('
+
+/** Locate `filePath` inside a header's `tail` (everything after the leading
+ *  tool word) without colliding with leading words or earlier path segments. */
+function filePathOffset(tail: string, filePath: string): number {
+  // `Edit /path` / `Read /path (1 - 100)`: path sits right after the leading space.
+  if (tail.startsWith(` ${filePath}`) && (tail.length === filePath.length + 1 || tail[filePath.length + 1] === ' ')) {
+    return 1
+  }
+  // `Patch(stopped) · path`: path sits at the end of the tail.
+  const atEnd = tail.length - filePath.length
+  if (atEnd >= 0 && tail.endsWith(filePath) && isHeaderPathBoundary(tail[atEnd - 1])) {
+    return atEnd
+  }
+  // `Patch(path)` / `Patch(old → new)`: path sits right before the closing `)`.
+  const beforeClose = tail.length - filePath.length - 1
+  if (beforeClose >= 0 && tail.endsWith(`${filePath})`) && isHeaderPathBoundary(tail[beforeClose - 1])) {
+    return beforeClose
+  }
+  return tail.indexOf(filePath)
+}
+
 function HeaderTitle({ name, title, isTerminal, folded, displayArgs, argsLanguage, nameColor, filePath, onOpenFile, metaTooltip, headerTextBudget }: {
   name: string
   title: string | undefined
@@ -973,40 +998,67 @@ function HeaderTitle({ name, title, isTerminal, folded, displayArgs, argsLanguag
       </Box>
     )
   }
-  // Clickable path: when the caller resolved a file path that appears in
-  // the title (`Edit /path (1 - 100)`), render that segment underlined and
-  // clickable. The click stops propagation so the row's fold toggle does
-  // not fire. indexOf keeps the split exact even for paths with regex
-  // metacharacters.
-  if (onOpenFile !== undefined && filePath !== undefined && filePath !== '' && trimmed.includes(filePath)) {
-    const at = trimmed.indexOf(filePath)
-    const before = trimmed.slice(0, at)
-    const after = trimmed.slice(at + filePath.length)
-    return (
-      <Box flexWrap="nowrap" {...headerTooltip}>
-        <Text bold color={nameColor} wrap="truncate-end">{before}</Text>
-        <Box
-          onClick={(event: ClickEvent) => {
-            event.stopImmediatePropagation()
-            onOpenFile(filePath)
-          }}
-        >
-          <Text underline wrap="truncate-end">{filePath}</Text>
-        </Box>
-        {after !== '' && (
-          <Text bold={false} color="text" wrap="truncate-end">{after}</Text>
-        )}
-      </Box>
-    )
-  }
   // The accent covers the leading word only. A title written as `Name(args)`
-  // (the session-search cards, or any presenter that echoes its input the way
-  // the terminal card does) has no space to split on, so the opening paren is
-  // a delimiter too — otherwise the whole header would carry the tool tone.
+  // (the session-search cards, `Patch(...)`, or any presenter that echoes its
+  // input the way the terminal card does) has no space to split on, so the
+  // opening paren is a delimiter too — otherwise the whole header would carry
+  // the tool tone. Split BEFORE locating the clickable path so `(` / `(stopped)
+  // · ` / `old → ` never inherit the tool accent and short paths (`a`, `stop`)
+  // cannot match inside the leading word.
   const cuts = [trimmed.indexOf(' '), trimmed.indexOf('(')].filter(at => at > 0)
   const cut = cuts.length === 0 ? -1 : Math.min(...cuts)
   const head = cut === -1 ? trimmed : trimmed.slice(0, cut)
   const tail = cut === -1 ? '' : trimmed.slice(cut)
+  // Clickable path: when the caller resolved a file path that appears in
+  // the title (`Edit /path (1 - 100)`, `Patch(path)`, `Patch(old → new)`),
+  // render that segment underlined and clickable. The click stops propagation
+  // so the row's fold toggle does not fire.
+  if (onOpenFile !== undefined && filePath !== undefined && filePath !== '') {
+    const matchInTail = cut !== -1 ? filePathOffset(tail, filePath) : -1
+    if (matchInTail >= 0) {
+      const beforePath = tail.slice(0, matchInTail)
+      const afterPath = tail.slice(matchInTail + filePath.length)
+      return (
+        <Box flexWrap="nowrap" {...headerTooltip}>
+          <Box flexShrink={0}>
+            <Text bold color={nameColor} wrap="truncate-end">{head}</Text>
+          </Box>
+          {beforePath !== '' && (
+            <Box flexShrink={stringWidth(beforePath) <= 14 ? 0 : 1}>
+              <Text bold={false} color="text" wrap="truncate-end">{beforePath}</Text>
+            </Box>
+          )}
+          <Box
+            onClick={(event: ClickEvent) => {
+              event.stopImmediatePropagation()
+              onOpenFile(filePath)
+            }}
+          >
+            <Text underline wrap="truncate-end">{filePath}</Text>
+          </Box>
+          {afterPath !== '' && (
+            <Box flexShrink={stringWidth(afterPath) <= 2 ? 0 : 1}>
+              <Text bold={false} color="text" wrap="truncate-end">{afterPath}</Text>
+            </Box>
+          )}
+        </Box>
+      )
+    }
+    if (cut === -1 && trimmed === filePath) {
+      return (
+        <Box flexWrap="nowrap" {...headerTooltip}>
+          <Box
+            onClick={(event: ClickEvent) => {
+              event.stopImmediatePropagation()
+              onOpenFile(filePath)
+            }}
+          >
+            <Text underline wrap="truncate-end">{filePath}</Text>
+          </Box>
+        </Box>
+      )
+    }
+  }
   return (
     <Box flexWrap="nowrap" {...headerTooltip}>
       <Text bold color={nameColor} wrap="truncate-end">

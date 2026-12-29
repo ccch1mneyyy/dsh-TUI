@@ -30,7 +30,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentEvent, AgentEventOf } from '../src/agent/events.js'
-import { previewEntries, replayClaudeTranscript, rewindCutPoint, type ClaudeReplay, type ClaudeSubagentTranscript } from '../src/backends/claude/replay.js'
+import { replayClaudeTranscript, rewindCutPoint, type ClaudeReplay, type ClaudeSubagentTranscript } from '../src/backends/claude/replay.js'
 import { createClaudeTranslator } from '../src/backends/claude/translate.js'
 import { getLang, setLang, t } from '../src/i18n.js'
 import { claudeText, installClaudeLocale } from '../src/backends/claude/text.js'
@@ -359,7 +359,7 @@ for (const name of ['tool-read', 'parallel-tool', 'fold-in-next', 'subagent', 'i
   check('a catalog title replays as the session title', titled.harness.state.sessionTitle === 'A titled session')
 }
 
-// ── rewind cut point and preview ────────────────────────────────────────
+// ── rewind cut point ────────────────────────────────────────────────────
 {
   const { main } = readTranscript('fold-in-next')
   const first = main[0]!
@@ -367,10 +367,6 @@ for (const name of ['tool-read', 'parallel-tool', 'fold-in-next', 'subagent', 'i
   check('no cut before the first message (nothing to rewind to)', rewindCutPoint(main, String(first.uuid)) === undefined)
   check('the cut is the chain entry right before the picked message', rewindCutPoint(main, String(queued.uuid)) === main[main.indexOf(queued) - 1]!.uuid)
   check('an unknown anchor has no cut', rewindCutPoint(main, 'not-in-chain') === undefined)
-  const preview = previewEntries(main, 2)
-  check('the preview is the chain\'s tail exchanges (prompts and replies, newest last)', preview.length === 2 && preview[0]!.role === 'user' && preview[1]!.role === 'assistant' && preview[1]!.text.includes('NEXT-OK'), preview)
-  const compactPreview = previewEntries(readTranscript('compaction').main, 6)
-  check('… without local-command echoes or the summary', compactPreview.every(entry => !entry.text.includes('<command-name>') && !entry.text.includes('continued from a previous conversation')), compactPreview)
 }
 
 console.log(`\nverify-claude-replay OK (${passed} checks)`)

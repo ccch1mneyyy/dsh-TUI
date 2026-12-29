@@ -21,12 +21,16 @@
 ## 快速开始
 
 - **Windows 一键安装（x64）**：从 [Releases](https://github.com/ccch1mneyyy/dsh-TUI/releases) 下载 `dsh-tui-setup-win-x64.exe` 双击运行——免管理员、全离线，内置 Node 与 DSH。
-- **命令行安装**（Node `^22.19 || >=24`、pnpm ≥10）：
+- **命令行安装**（当前 DSH 需 Node `^24.22.3 || >=26.13.1`，pnpm ≥10）：
 
 ```sh
 npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui
 dsh-tui   # 或短别名 dst
 ```
+
+> **升级 DSH `0.4.0-rc.1` 前**，请备份 `<DSH_HOME>/storages/` 下的 `workspace.json` 和 `schedule.json`，共享该目录的进程请一起升级。首次启动会把这两个文件单向升级到 v3，DSH 0.3 无法读取升级后的文件。从 TUI 0.22 起，`/update` 跨过这一版本时会先询问。旧版更新器没有这一步。
+
+DSH 0.4 下，`/preset chat` 支持日常对话、搜索和读取网页，`/preset minimal` 提供持久 Shell 和 `read_image`。两者都支持 `/compact`。恢复或分支 Chat 会话要求当前宿主提供可用的 Chat 预设。
 
 启动后通过 `/auth`、`/provider` 登录账号（或配置 `DEEPSEEK_API_KEY`），有更新时输入 `/update` 一键对齐整套版本。详见 [安装与快速开始](docs/getting-started.md)。
 
@@ -36,7 +40,7 @@ dsh-tui   # 或短别名 dst
 
 <h3 align="center">分屏工作台、分栏 Diff 与 Agent Teams</h3>
 
-<p align="center">流式思考、双栏代码对比、<code>Ctrl+B</code> 可调宽侧栏（9 个内置面板）、时间轴跳转、分段上下文条与实时 TPS 仪表，全部原生渲染在终端里。</p>
+<p align="center">流式思考、双栏代码对比、<code>Ctrl+B</code> 可调宽侧栏（9 个内置面板，开启 DSH timeline 插件后另有任务时间线）、时间轴跳转、分段上下文条与实时 TPS 仪表，全部原生渲染在终端里。</p>
 
 <p align="center">
   <picture>
@@ -47,7 +51,7 @@ dsh-tui   # 或短别名 dst
 
 <br>
 
-<h3 align="center">一套终端界面，驱动三大编程内核</h3>
+<h3 align="center">一套终端界面，连接多种编程内核</h3>
 
 <p align="center"><code>/kernel</code> 随时切换 <strong>DSH</strong>、<strong>Claude</strong> 与 <strong>Codex</strong>，自带专属品牌主题与像素陪伴；<code>dsh-tui migrate</code> 只读无损导入多代理历史会话。</p>
 
@@ -55,6 +59,23 @@ dsh-tui   # 或短别名 dst
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/f-kernels-zh-dark.webp">
     <img src="docs/assets/readme/f-kernels-zh-light.webp" alt="dsh-TUI 三大内核实机渲染：DeepSeek 雾蓝、Claude 陶土橙、Codex 薰衣草紫与启动落地页" width="100%">
+  </picture>
+</p>
+
+ACP agent 也共用这套界面：`acp-agy`、`acp-opencode`、`acp-gemini`、`acp-qwen`、`acp-pi`。先安装对应 CLI，再通过 `/kernel` 或 `dsh-tui --backend <id>` 选择；具体功能取决于 agent 声明的能力，Pi 使用社区 `pi-acp` 桥接。见 [ACP 架构与限制](docs/agent-backend-design.md#acp)。
+
+agy 已打开会话中的 `/login` 可列出声明的登录方法，并通过主机凭据库保存 Gemini Key。无界面主机可用 `openAgyAuthentication` 在打开聊天会话前认证。首次 TUI 启动登录、Google 登录链接传往远程设备仍有边界，见 [Antigravity 登录](docs/agent-backend-design.md#antigravity-登录与主机入口)。
+
+<br>
+
+<h3 align="center">两族六套主题：雾蓝与樱</h3>
+
+<p align="center"><code>/theme</code> 打开带实时预览的选择器。两族各有浅色、深色和 16 色 ANSI 回退，<code>auto</code> 跟随终端背景；在 <code>~/.dsh-tui/themes/</code> 放 JSON 文件即可自定义。</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/f-themes-zh-dark.webp">
+    <img src="docs/assets/readme/f-themes-zh-light.webp" alt="dsh-TUI 樱族主题示意：后面是 pink-day，前面是 pink-night" width="100%">
   </picture>
 </p>
 
@@ -69,12 +90,21 @@ dsh-tui   # 或短别名 dst
 | 入口 | 作用 |
 | --- | --- |
 | `dsh-tui` / `dst` · `dst -p "任务"` | 启动 TUI · 无界面自动化 CLI（[自动化 CLI](docs/cli.md)） |
+| `dsh-tui 路径1 路径2 ...` | 以多个目录打开工作区（DSH 0.4+；同步该工作区的目录列表） |
 | `dsh-tui update` · `doctor` · `safe` | 一键对齐版本 · 环境体检 · 只读诊断与救援 profile |
 | `dsh-tui migrate [agent]` | 只读导入 Claude Code / Codex / OMP / zcode / Grok Build 对话 |
-| `/model` `/kernel` `/resume` `/team` `/settings` | 模型与推理强度 · 切内核 · 统一会话管理 · Agent Teams · 设置 |
+| `/model` `/kernel` `/resume` `/team` `/settings` | 模型与推理强度 · 切内核 · 统一会话管理（DSH 0.4+ 工作区内全文搜索）· Agent Teams · 设置 |
 | `Ctrl+B` · `Ctrl+O` · `Ctrl+R` · `Esc×2` · `?` | 侧栏面板 · 展开详情 · 项目历史搜索 · 时间回溯 · 全部快捷键 |
 
-完整命令、Mermaid / LaTeX / Kitty 图像渲染、通知与鼠标交互见 [交互与命令](docs/interaction.md) · [使用说明](docs/user-guide.md)。
+在 DSH 0.4+ 宿主上，会话管理界面的输入框还会搜索当前已选工作区里的历史会话正文（标题、提问、回复、思考、工具调用与结果），并在行内高亮命中片段，首次建索引时会自动退避续查刷新；搜索严格限定在该工作区内，旧宿主与其他后端保持本地元数据筛选。
+
+在 DSH 0.4+ 上，`/settings` 还提供独立的**辅助模型**页：统一管理宿主共享辅助模型、活跃任务槽（会话标题、时间线报告、翻译、自动审查及插件槽）与 TUI 会话回顾（Recap）的独立模型和推理强度。切换模型会在同一次保存中原子清空不兼容的推理强度，Recap 独立路由不会继承主会话的采样参数。DSH ≤0.3.0 仍可为 Recap 指定模型（隐藏 `auxiliary` 与宿主槽）；Claude / Codex 等非 DSH 后端不挂载该页、忽略其中的 DSH 路由。详见[配置参考](docs/configuration.md#辅助模型与会话回顾dsh-04)。
+
+在 DSH 0.4+ 上，工作区持有一组有序目录（首项是主目录）。`dsh-tui 路径1 路径2 ...` 会把 `路径1` 作为主目录，并将工作区目录同步为恰好该列表（只传一个目录或不传目录则保留已有附加目录）；附加目录从会话首轮起即可用。目录参数必须是已存在目录：绝对路径、以 `~/`、`./`、`../` 开头或包含 `/` 或 `\` 且不含空白的参数按显式路径校验，不存在或不是目录会在启动前报错；其他不是已存在目录的参数（包括含空白的提示词句，如 `"fix src/index.ts"`）开始作为提示词，`--` 之后的全部内容作为字面提示词。可在会话管理界面的「管理目录」弹层或 `/workspace dirs` / `add-dir` / `remove-dir` 中管理；`/resume` 会把主目录相同的登记合并为一行，同时仍按会话自身的 `cwd` 保证每个会话只出现一次（若历史会话自身 `cwd` 恰为附加目录，它只在对应「仅历史」行出现一次，不会并入或重复到主工作区行）。旧宿主与非 DSH 后端仍让 `路径1` 作为工作目录生效，仅对忽略的附加目录给出提示，不阻塞启动。
+
+在 DSH 0.4+ 上，`/team on` / `/team off` 还会在宿主提供 `agent-team` 设置命名空间时同步保存 `agent-team.defaultEnabled`，新根会话会沿用该选择；报告会注明「新会话将沿用此状态」，保存失败只记警告且不影响当前会话已生效的切换，旧宿主保持原有会话级文案。后台任务卡、`/jobs` 面板、状态栏悬停摘要与 `jobs-toast-*` 通知优先显示任务的人类可读 `description`，原始命令退到展开详情或次行（描述缺失或空白时回退 `label`）；前台 `attached` 任务在转入后台前不出现在名册与转录卡中。永久会话删除在 0.4+ 接入 `workspaceRegistry.deleteSession`（级联删除子代理/side 会话，经 `workspace/session-stop` 停止并释放运行中的句柄，同时清理每个被删会话的本地缓存、MRU 与 resume 目标），0.3 及更旧宿主继续回退本地日志删除。0.4+ 上普通取消仅在正在中断运行中回合且确有排队消息时经形状探测的 `Agent.wake()` 保持排队消息继续进入下一回合，`Esc` 仍会把队列停靠到停机 dock，外部 `keepInbox` 取消保持停放直到显式唤醒。
+
+完整命令、Mermaid / LaTeX / Kitty 与 Sixel 图像渲染（无图形协议时对话缩略图自动回退为彩色半块字符）、通知与鼠标交互见 [交互与命令](docs/interaction.md) · [使用说明](docs/user-guide.md)。
 
 ## 插件生态
 

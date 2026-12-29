@@ -136,19 +136,38 @@ export function estimateTokens(text: string): number {
  * @returns the fractional token estimate (0 for empty input).
  */
 export function estimateTokensFraction(text: string): number {
-  if (text === '') return 0
+  const len = text.length
+  if (len === 0) return 0
   // Fast path: ASCII-only text is exactly the legacy rate, and the regex scan
   // keeps the overwhelmingly common English case cheaper than a code-point walk.
-  if (!NON_ASCII_RE.test(text)) return text.length / CHARS_PER_TOKEN_ASCII
+  if (!NON_ASCII_RE.test(text)) return len / CHARS_PER_TOKEN_ASCII
   let ascii = 0
   let dense = 0
   let other = 0
-  for (const character of text) {
-    // `for…of` walks code points, so a surrogate pair (emoji, CJK extension B+)
-    // counts once instead of twice.
-    const codePoint = character.codePointAt(0) ?? 0
-    if (codePoint < 0x80) ascii += 1
-    else if (isDenseScript(codePoint)) dense += 1
+  for (let i = 0; i < len; ) {
+    const cu = text.charCodeAt(i)
+    if (cu < 0x80) {
+      ascii += 1
+      i += 1
+      continue
+    }
+    // Decode surrogate pairs as one code point so emoji and CJK extension B+
+    // count once instead of twice, without allocating per-character strings.
+    let codePoint: number
+    if (cu >= 0xd800 && cu <= 0xdbff && i + 1 < len) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        codePoint = ((cu - 0xd800) << 10) + (next - 0xdc00) + 0x10000
+        i += 2
+      } else {
+        codePoint = cu
+        i += 1
+      }
+    } else {
+      codePoint = cu
+      i += 1
+    }
+    if (isDenseScript(codePoint)) dense += 1
     else other += 1
   }
   return (

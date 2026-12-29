@@ -1,15 +1,15 @@
-import type { AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
 import type { AgentSession } from '../../agent/session.js'
 import { t } from '../../i18n.js'
 import { createDshSession, dshHandleOf } from '../backend/session.js'
-import { appendInterruptedTurnEnd, liveSessionCreateOptions, liveSessionOffset, snapshotLiveSessionEvents } from '../compat/index.js'
+import { appendInterruptedTurnEnd, createSeededAgent, liveSessionOffset, snapshotLiveSessionEvents, type SeededAgentRegistry } from '../compat/index.js'
 import { readPersistedSession, type SessionReader } from '../compat/persistence.js'
 import { closeLiveForkTurn } from '../compat/liveSession.js'
 import { createFreshAgent, isUnstoredFreshSession } from '../fresh-agent.js'
-import { composePreset, resolvePersistedPreset, runningPresetOf } from '../presets.js'
+import { type PresetComposition, composePreset, runningPresetOf } from '../presets.js'
 import { holdsNoConversation, latestPolicyFacts, replayPolicyFacts } from '../session-seed.js'
 import { attachForkToWorkspace } from '../workspace.js'
 import { reserveNewSession } from '../../sessionMounts.js'
@@ -47,7 +47,7 @@ export function createTreeRewindAction(
 ) {
   return async (sessionId: string, seq: number, mode: 'rewind' | 'fork' = 'rewind'): Promise<string | null> => {
     const adoption = deps.binding.capture()
-    const agents = ctx.get('agents') as { create(options: CreateAgentOptions): Promise<AgentHandle> } | undefined
+    const agents = ctx.get('agents') as SeededAgentRegistry | undefined
     if (!agents) {
       deps.notify(t('rewind-unavailable'), { color: 'error' })
       return null
@@ -58,6 +58,7 @@ export function createTreeRewindAction(
     const childId = SessionId(randomUUID())
     let sourceEvents: readonly SessionEvent[]
     let sourceCwd = state.cwd
+    let sourcePreset = runningPresetOf(entrySession)
     let forkFromLive = true
     if (sessionId === currentId) {
       sourceEvents = snapshotLiveSessionEvents(entrySession)
@@ -72,6 +73,7 @@ export function createTreeRewindAction(
         const loaded = await readPersistedSession(persistence, SessionId(sessionId))
         sourceEvents = loaded.events
         sourceCwd = loaded.meta.cwd ?? state.cwd
+        sourcePreset = runningPresetOf({ header: loaded.meta, events: loaded.events }) ?? sourcePreset
       } catch (error) {
         deps.notify(t('rewind-load-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
         return null
@@ -89,10 +91,13 @@ export function createTreeRewindAction(
       return null
     }
     const restoredText = mode === 'fork' ? '' : turnUserText(sourceEvents, seq)
-    const sourcePreset = forkFromLive
-      ? runningPresetOf(entrySession)
-      : ((await resolvePersistedPreset(ctx, SessionId(sessionId))) ?? runningPresetOf(entrySession))
-    const composed = await composePreset(ctx, sourcePreset)
+    let composed: PresetComposition
+    try {
+      composed = await composePreset(ctx, sourcePreset, 'recorded')
+    } catch (error) {
+      deps.notify(t('rewind-fork-failed', { err: error instanceof Error ? error.message : String(error) }), { color: 'error' })
+      return null
+    }
     if (!deps.owner.current() || deps.binding.agent.session !== entrySession) {
       deps.notify(t('rewind-session-changed'), { color: 'error' })
       return null
@@ -131,7 +136,7 @@ export function createTreeRewindAction(
           agentOptions: route,
           setup: composed.setup,
         })
-        : agents.create(liveSessionCreateOptions({
+        : createSeededAgent(ctx, agents, {
           sessionId: childId,
           seed,
           runtimeSession: entrySession,
@@ -146,7 +151,7 @@ export function createTreeRewindAction(
             if (mode === 'rewind') agent.inbox.clear()
             return composed.setup?.(agentCtx, agent)
           },
-        }))
+        })
       candidate = await deps.binding.prepare(adoption, async () => {
         const handle = await create()
         if (cutHoldsNoConversation) replayPolicyFacts(handle.agent.session, policyFacts)

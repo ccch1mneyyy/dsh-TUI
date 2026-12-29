@@ -19,6 +19,8 @@ export function HomeWorkspaceRow({
   sessionCount,
   historyOnly = false,
   present,
+  directories,
+  unavailableDirectories,
   selected,
   focused,
   declareCursor = false,
@@ -32,6 +34,10 @@ export function HomeWorkspaceRow({
   historyOnly?: boolean
   /** False when the recorded directory no longer exists. */
   present: boolean
+  /** Complete ordered workspace folder list; first item is the main directory. */
+  directories?: readonly string[]
+  /** Folders from {@link directories} that are currently unavailable. */
+  unavailableDirectories?: readonly string[]
   /** Whether this workspace's sessions are the ones on the right. */
   selected: boolean
   /** Keyboard cursor. */
@@ -57,11 +63,21 @@ export function HomeWorkspaceRow({
   const shortHistory = t('supervisor-history-only-short')
   const missingBadge = `${t('home-workspace-missing')} · ${count}`
   const compactMissingBadge = `${t('home-workspace-missing')} ${count}`
+  // Multi-folder marker and missing-folder warning stay compact at rail widths:
+  // `+N` counts additional folders; a missing folder other than the main one
+  // (already covered by the `gone` marker) adds a warning glyph.
+  const extraFolders = directories !== undefined && directories.length > 1 ? directories.length - 1 : 0
+  const missingExtraFolder = present && (unavailableDirectories?.length ?? 0) > 0
+  const folderBadges = [
+    extraFolders > 0 ? `+${extraFolders}` : '',
+    missingExtraFolder ? '⚠' : '',
+  ].filter(Boolean).join(' ')
   // Reserve room for the ring, an identifiable name and (where needed) the
   // history marker. Fall back to a warning glyph if the text cannot fit.
   const minimumName = stringWidth(`${ring} ${historyOnly ? `${shortHistory} ` : ''}界…`)
   const fits = (value: string): boolean => stringWidth(value) + 1 + minimumName <= body
-  const badge = present ? count : fits(missingBadge) ? missingBadge : fits(compactMissingBadge) ? compactMissingBadge : `! ${count}`
+  const baseBadge = present ? count : fits(missingBadge) ? missingBadge : fits(compactMissingBadge) ? compactMissingBadge : `! ${count}`
+  const badge = folderBadges === '' ? baseBadge : `${folderBadges} ${baseBadge}`
   const nameWidth = Math.max(0, body - stringWidth(badge) - 1)
   const fullName = `${ring} ${historyOnly ? `${history} · ${title}` : title}`
   // Shorten the history prefix when needed, preserving both the label and

@@ -47,10 +47,12 @@ export function createCodexGoals(deps: {
     signature = next
     deps.emit([event])
   }
+  // Every mutation here is a user command: 0.177 servers treat a missing
+  // `origin` as no user authorization; older servers ignore the field.
   const update = async (params: Rec, operation: string): Promise<void> => {
     const root = deps.threadId()
     const epoch = generation
-    const response = rec(await deps.hub.call(CLIENT.threadGoalSet, { threadId: root, ...params }))
+    const response = rec(await deps.hub.call(CLIENT.threadGoalSet, { threadId: root, origin: 'user', ...params }))
     if (!closed && epoch === generation && root === deps.threadId()) publish(response?.goal, operation)
   }
   const capability: NonNullable<SessionCapabilities['goals']> = {
@@ -60,7 +62,7 @@ export function createCodexGoals(deps: {
     async clear() {
       const root = deps.threadId()
       const epoch = generation
-      await deps.hub.call(CLIENT.threadGoalClear, { threadId: root })
+      await deps.hub.call(CLIENT.threadGoalClear, { threadId: root, origin: 'user' })
       if (!closed && epoch === generation && root === deps.threadId()) publish(null)
     },
   }

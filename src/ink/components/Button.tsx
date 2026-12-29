@@ -1,5 +1,4 @@
 import React, { type Ref, useCallback, useEffect, useRef, useState } from 'react';
-import type { Except } from 'type-fest';
 import type { DOMElement } from '../dom.js';
 import type { ClickEvent } from '../events/click-event.js';
 import type { FocusEvent } from '../events/focus-event.js';
@@ -11,7 +10,7 @@ type ButtonState = {
   hovered: boolean;
   active: boolean;
 };
-export type Props = Except<Styles, 'textWrap'> & {
+export type Props = Omit<Styles, 'textWrap'> & {
   ref?: Ref<DOMElement>;
   /**
    * Called when the button is activated via Enter, Space, or click.

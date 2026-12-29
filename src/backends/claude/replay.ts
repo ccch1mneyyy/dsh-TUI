@@ -557,34 +557,3 @@ export function rewindCutPoint(messages: readonly unknown[], anchor: string): st
   if (index <= 0) return undefined
   return str(rec(messages[index - 1])?.uuid)
 }
-
-/** The trailing exchanges of a chain, for the browser's preview (newest last). */
-export function previewEntries(messages: readonly unknown[], limit: number): { role: 'user' | 'assistant'; text: string; at: number | undefined }[] {
-  const entries: { role: 'user' | 'assistant'; text: string; at: number | undefined }[] = []
-  /** The API message the last assistant entry came from (one entry per
-   *  block on disk: their text joins into one exchange). */
-  let lastAssistantId: string | undefined
-  for (const raw of messages) {
-    const message = rec(raw)
-    if (message === undefined || (message.parent_tool_use_id !== undefined && message.parent_tool_use_id !== null)) continue
-    const at = Date.parse(str(message.timestamp) ?? '')
-    const time = Number.isFinite(at) ? at : undefined
-    if (message.type === 'user') {
-      const kind = classifyUser(message)
-      if (kind.kind !== 'prompt') continue
-      entries.push({ role: 'user', text: kind.text.trim(), at: time })
-      lastAssistantId = undefined
-      continue
-    }
-    if (message.type !== 'assistant') continue
-    const body = rec(message.message)
-    const text = arr(body?.content).flatMap(block => rec(block)?.type === 'text' ? [str(rec(block)?.text) ?? ''] : []).join('').trim()
-    if (text === '') continue
-    const id = str(body?.id)
-    const last = entries.at(-1)
-    if (last !== undefined && last.role === 'assistant' && id !== undefined && id === lastAssistantId) last.text = `${last.text}\n${text}`
-    else entries.push({ role: 'assistant', text, at: time })
-    lastAssistantId = id
-  }
-  return entries.slice(-limit)
-}

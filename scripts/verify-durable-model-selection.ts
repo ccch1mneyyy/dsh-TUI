@@ -22,14 +22,14 @@ process.env.DSH_TUI_LANG = 'en'
 const [
   { Context }, { default: AgentRegistry }, { default: AgentLoop },
   { default: LlmRuntime, LlmAdapter, createUserMessage, createAssistantMessage, ReasoningEffortId },
-  { default: SessionStore, SessionId }, { default: SessionProjectionRegistry },
-  JsonlModule, { default: SystemPrompt }, { default: ToolRuntime }, NativeExecutor,
+  { sessionLayer, NativeTools, AGENT_LOOP_CONFIG, SessionId }, { default: SessionProjectionRegistry },
+  JsonlModule, { default: SystemPrompt }, { default: ToolRuntime },
   { createChannel }, { readEffortPref, writeEffortPref }, { settled },
 ] = await Promise.all([
   import('@deepseek-ai/cordis'), import('@deepseek-ai/dsh-agent'), import('@deepseek-ai/dsh-agent-loop'),
-  import('@deepseek-ai/dsh-llm'), import('@deepseek-ai/dsh-session'), import('@deepseek-ai/dsh-session-projection'),
+  import('@deepseek-ai/dsh-llm'), import('./lib/dsh-runtime.mjs'), import('@deepseek-ai/dsh-session-projection'),
   import('@deepseek-ai/dsh-session-persistence-jsonl'), import('@deepseek-ai/dsh-system-prompt'),
-  import('@deepseek-ai/dsh-tools'), import('@deepseek-ai/dsh-tool-executor-native'),
+  import('@deepseek-ai/dsh-tools'),
   import('../src/dsh-adapter/channel.js'), import('../src/effortPrefs.js'), import('./lib/term-test.mjs'),
 ])
 const JsonlPersistence = 'default' in JsonlModule ? JsonlModule.default : JsonlModule
@@ -67,10 +67,10 @@ async function runtime(label: string, inputTokens?: number) {
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }
-  for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, ToolRuntime, NativeExecutor, AgentRegistry]) await ctx.plugin(plugin)
+  for (const plugin of [LlmRuntime, ...sessionLayer(), SessionProjectionRegistry, ToolRuntime, NativeTools, AgentRegistry]) await ctx.plugin(plugin)
   await ctx.plugin(SystemPrompt, { personaPrefix: 'route={{provider}}/{{model}}' })
   await ctx.plugin(JsonlPersistence, { root: join(root, label, 'sessions') })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, AGENT_LOOP_CONFIG)
   ctx.llm.registerAdapter(['fixture', 'fixture-next'], new OfflineAdapter())
   const create = (id: string, route: ModelSelection = a, setup?: AgentSetup) => ctx.agents.create({
     sessionId: SessionId(id), meta: { cwd: root }, agentOptions: route, ...(setup === undefined ? {} : { setup }),
@@ -147,6 +147,8 @@ try {
     const handle = await test.create(label, a, upstreamNotice ? agentCtx => { installModelSelection(agentCtx) } : undefined)
     const channel = test.channel(handle)
     await test.turn(handle.agent, 'before external choice', a)
+    // Force the next step to admit a snapshot alongside the selection notice.
+    test.ctx.systemPrompt.context({ name: 'route-test', order: 0, text: () => 'a changed context' })
     const beforeVersion = channel.version
     handle.agent.model.select(b)
     assert.equal(channel.provider, b.provider, 'external durable choice updates the UI immediately')
@@ -155,6 +157,11 @@ try {
     await test.turn(handle.agent, 'after external choice', b)
     const notices = handle.agent.session.snapshotEvents().filter(event => event.type === 'user/message' && event.data.source?.kind === 'model-selection')
     assert.equal(notices.length, 1, 'the upstream owns model-change provenance; no duplicate TUI notice')
+    // An installed upstream hook owns its own ordering (different in 0.2.2).
+    if (!upstreamNotice) {
+      const snapshot = handle.agent.session.snapshotEvents().find(event => event.type === 'user/message' && event.data.source?.kind === 'runtime-context')
+      assert.ok(snapshot && notices[0]!.seq < snapshot.seq, 'the model switch precedes the runtime-context snapshot')
+    }
     assert.equal(await channel.setEffort('high'), true)
     assert.deepEqual(handle.agent.model.current(), { ...b, reasoningEffort: 'high' }, 'effort-only preserves the externally selected route')
     await test.turn(handle.agent, 'effort only', { ...b, reasoningEffort: ReasoningEffortId('high') })

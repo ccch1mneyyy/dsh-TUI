@@ -1,10 +1,11 @@
 import React from 'react'
+import chalk from 'chalk'
 import type { Tokens } from 'marked'
 import { Box, NoSelect, Text } from '../ui.js'
 import { useTerminalSize } from '../ink/hooks/use-terminal-size.js'
 import { colorize } from '../ink/colorize.js'
 import type { Color, TextDecoration } from '../ink/styles.js'
-import { getTheme } from '../theme.js'
+import { getActiveTheme, getTheme } from '../theme.js'
 import { useTheme } from './design-system/ThemeProvider.js'
 import { codeLanguageTag, formatCodeBody, formatToken } from '../terminal-utils/markdown.js'
 import { getCodeFrameStyle, subscribeCodeFrameStyle } from '../tuiDisplayPrefs.js'
@@ -74,13 +75,21 @@ export function CodeBlockFrame({ token, highlight, dimColor = false, forceWidth 
   const frameStyle = React.useSyncExternalStore(subscribeCodeFrameStyle, getCodeFrameStyle)
   const [themeName] = useTheme()
   const theme = getTheme(themeName)
+  const activeTheme = getActiveTheme()
+  const chalkLevel = chalk.level
   // Theme values are raw color strings; the ink-level border props take the
   // Color type directly (NoSelect is not theme-aware like ThemedBox).
   const subtle = theme.subtle as Color
   const width = Math.max(0, forceWidth ?? columns)
   const contentWidth = width - SAFETY_MARGIN
+  const wideHeader = contentWidth >= WIDE_HEADER_MIN_COLUMNS
   const label = codeLanguageTag(token) || 'code'
-  const body = formatCodeBody(token, highlight)
+  // Memoize syntax highlighting across terminal resizes and frameStyle toggles;
+  // theme + activeTheme + chalkLevel keep hot-swap and color-level changes live.
+  const body = React.useMemo(
+    () => formatCodeBody(token, highlight),
+    [token.text, token.lang, highlight, theme, activeTheme, chalkLevel],
+  )
 
   // The narrow fallback and the hybrid engine return early, so these
   // memos run before every branch.
@@ -88,13 +97,12 @@ export function CodeBlockFrame({ token, highlight, dimColor = false, forceWidth 
     // The wide frame keeps one space before the divider run; the narrow
     // label stays tight (`┌─ ts`), matching the hybrid header's noSelect
     // columns.
-    const wide = contentWidth >= WIDE_HEADER_MIN_COLUMNS
-    return colorize('┌─ ' + label + (wide ? ' ' : ''), theme.subtle, 'foreground')
-  }, [label, theme.subtle, contentWidth])
+    return colorize('┌─ ' + label + (wideHeader ? ' ' : ''), theme.subtle, 'foreground')
+  }, [label, theme.subtle, wideHeader])
   const headerFill = React.useMemo(() => {
-    if (contentWidth < WIDE_HEADER_MIN_COLUMNS) return undefined
+    if (!wideHeader) return undefined
     return colorize('─', theme.subtle, 'foreground')
-  }, [theme.subtle, contentWidth])
+  }, [theme.subtle, wideHeader])
   // Keyed on emptiness, not the body: a streaming fence keeps one
   // decoration object while its text grows.
   const emptyBody = body === ''

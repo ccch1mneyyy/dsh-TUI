@@ -119,6 +119,7 @@ const GROUPS = {
     ['verify-text-wrap-geometry', ['node', '--import', 'tsx/esm', 'scripts/verify-text-wrap-geometry.tsx']],
     ['verify-wrap-exact-fill', ['node', '--import', 'tsx/esm', 'scripts/verify-wrap-exact-fill.tsx']],
     ['verify-component-wrap-exact-fill', ['node', '--import', 'tsx/esm', 'scripts/verify-component-wrap-exact-fill.tsx']],
+    ['verify-wrap-cjk', ['node', '--import', 'tsx/esm', 'scripts/verify-wrap-cjk.tsx']],
     ['verify-streaming-markdown-blocks', ['node', '--import', 'tsx/esm', 'scripts/verify-streaming-markdown-blocks.tsx']],
 // Markdown token 覆盖：真实 lexer 产出的 token 类型必须与白名单完全一致
 // （marked 升级带来新类型即失败）；任务列表 [x]/[ ] 在各种列表形态下的位置。
@@ -680,6 +681,17 @@ const GROUPS = {
     ["verify-activity-ownership", ['node', '--import', 'tsx/esm', 'scripts/verify-activity-ownership.ts']],
 // TUI 创建及恢复的会话必须持久关联到 Workspace。
     ["verify-workspace-attachment", ['node', 'scripts/verify-workspace-attachment.mjs']],
+// 工作区多目录环境（PR 4 / #2313）：`dsh-tui path1 path2 ...` 启动器参数与覆盖语义、
+// 真实 0.4.0 WorkspaceRegistry 的环境同步/校验/失效目录标注、旧宿主与旧内核降级、
+// ChannelUi 可选写入口与策略守卫、`/workspace dirs|add-dir|remove-dir`、`/resume`
+// 同 cwd 合并与代表写归属、会话严格单次出现、HomeWorkspaceRow `+N`/告警、目录编辑
+// 弹层（添加/移除/设主目录/保存失败保留编辑/60 列窄屏）与 `/context` 上下文块。
+    ["verify-workspace-environments", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-environments.tsx']],
+// 永久会话删除与宿主生命周期（PR 5 / #2314）：真实 0.4.0 WorkspaceRegistry +
+// 真实 JSONL 持久化上的 deleteSession 级联与本地清理、workspace/session-deleted
+// 事件清理、同进程停放句柄删除、删除拒绝错误提示、workspace/session-stop 新旧载荷
+// 释放本进程前后台句柄、旧宿主 deleteSessionLog 回退与跨进程占用边界。
+    ["verify-workspace-session-delete", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-session-delete.ts']],
 // tuiWorkspaces 服务可选化回归（issue #183）：代码层 inject 不含
 // tuiWorkspaces、消费处带本地兜底、patch 保留服务行与行级顺序保证。
     ["verify-workspaces-degrade", ['node', 'scripts/verify-workspaces-degrade.mjs']],
@@ -753,6 +765,10 @@ const GROUPS = {
 // 会话可见但不可进入（点击绝不落到 channel.resumeTo，否则两个进程会交错写
 // 同一份 append-only 会话日志）。
     ["verify-session-supervisor", ['node', '--import', 'tsx/esm', 'scripts/verify-session-supervisor.tsx']],
+// 工作区内会话全文搜索（PR 2 / #2311）：sanitize 与宽字符/emoji 高亮裁剪、
+// 适配器固定 workspace scope（绝不 global）与错误/取消、真实 SessionSupervisor
+// 的防抖/批次合并/仅正文命中的补充行（可见性与占用过滤）/竞态取消/降级/60 列渲染。
+    ["verify-session-search", ['node', '--import', 'tsx/esm', 'scripts/verify-session-search.tsx']],
 // 输入历史草稿回归（issue #287）：首次 ↑ 保存未提交草稿，遍历历史后
 // ↓ 回到末尾必须恢复原文，重复越界不能把草稿清空。
     ["verify-prompt-history-draft", ['node', 'scripts/verify-prompt-history-draft.mjs']],
@@ -963,12 +979,28 @@ const GROUPS = {
 // channel 层分别用 DSH 会话夹具和 Claude 形会话夹具覆盖撤回、取消回执（确认/失败/
 // 未知）与回执在途时的门控。UI 键位在 verify-queue.mjs。
     ["verify-docked-queue", ['node', 'scripts/verify-docked-queue.mjs']],
+// Agent.wake() 与停机 dock（PR 5 / #2314）：真实 0.4.0 AgentLoop 下验证
+// 外部 keepInbox 取消保持停放、普通用户取消有排队时经上游锁存有序续跑、
+// preStep/LLM 错误负例与停机 dock（真实 PromptInput+Channel 的 Esc 停机
+// 停靠不自动重放且空输入 ⏎ 交付恰好一次），以及旧宿主无 wake() 时形状探测
+// 保持惰性。
+    ["verify-agent-wake", ['node', '--import', 'tsx/esm', 'scripts/verify-agent-wake.ts']],
 // 回合运行中的命令影响度真源表（issue #1072）：门禁提示与 `/` 浮窗灰区分区
 // 读同一张表——表里的命令名必须是真命令、提示 key 必须在字典里、会打断
 // 对话的名单与门禁名单不相交，且 src/ 里不得再有 `t('<门禁 key>')` 字面量
 // （门禁必须全部走表，提示与标注才不会漂移；新增门禁不得自带字面量 key）。
 // 浏览型命令（`/resume`）保留 key 但走 GRAY_ZONE_EXEMPT_COMMANDS 留在正常区。
     ["verify-command-hold", ['node', '--import', 'tsx/esm', 'scripts/verify-command-hold.ts']],
+// `/copy [N]` 回归：参数只收正整数；一条回复 = 一个回合的最后一段非空
+// assistant 文本（剥除屏幕不可见的 ⏵ 首行，工具调用分隔不另算一条）；运行中
+// 多步回合（思考/工具/空白流式 delta）拒绝 `/copy 1` 而 `/copy 2+` 仍命中
+// 历史回复；折叠回复经真实 ChannelUi 冻结快照恢复一次后重读新快照并剥除 ⏵，
+// 仍折叠则拒绝而不是复制 200 字预览；历史前插不改变「倒数第 N 条」。
+    ["verify-copy-command", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command.ts']],
+// `/copy` 端到端：真实 Chat + 冻结快照假 channel，输入 `/copy` 与 `/copy 2`
+// 不触发 submit、OSC 52 携带剥除 ⏵ 后的原始 Markdown、单次恢复折叠回复、
+// toast 报告字符数、租约释放后迟到 notify 不产生未捕获拒绝。
+    ["verify-copy-command-chat", ['node', '--import', 'tsx/esm', 'scripts/verify-copy-command-chat.tsx']],
     ['verify-shell-compat', ['node', 'scripts/verify-shell-compat.mjs']],
 // 底栏 git 分支跟随工作区 HEAD（真实 channel + 假 shell + 自造 .git）：HEAD 改写后
 // 不重建 channel 即跟随、detached 清空而非留旧值、HEAD 未变不重探不重绘、
@@ -1006,6 +1038,11 @@ const GROUPS = {
 // 尾部占位行、至少保留一个、高级原始编辑（改序/手填 id、非法草稿拒绝）。
     ["verify-panel-settings-picker", ['node', '--import', 'tsx/esm', 'scripts/verify-panel-settings-picker.tsx']],
     ["verify-settings-effort-catalog", ['node', '--import', 'tsx/esm', 'scripts/verify-settings-effort-catalog.tsx']],
+// 辅助模型设置页（DSH 0.4+ / ≤0.3.0 形状探测）：共享 automatic 预览与固定路由、
+// 任务槽 auxiliary/primary/默认/固定路由写入、切换模型原子清空 reasoningEffort、
+// 动态槽与目录刷新、Recap 卡片（两代宿主）与同命名空间 dsh-tui 多卡片、无效 effort
+// 拦截、Tab 切换与 60 列 inline/fullscreen 屏幕。
+    ["verify-auxiliary-model-settings", ['node', '--import', 'tsx/esm', 'scripts/verify-auxiliary-model-settings.tsx']],
     ["verify-compact", ['node', '--import', 'tsx/esm', 'scripts/verify-compact.mjs']],
     ["verify-compaction-progress", ['node', '--import', 'tsx/esm', 'scripts/verify-compaction-progress.tsx']],
 // #1030：隔离 locale、持久化 /lang 与环境变量，不能靠 CI 的 zh 默认掩盖脚本依赖。
@@ -1067,6 +1104,9 @@ const GROUPS = {
 // DSH 翻译器：同一批 fixture 的 live/replay 两路，每类 DSH 事件产出对应的
 // AgentEvent 与身份字段。
     ["verify-dsh-translate", ['node', '--import', 'tsx/esm', 'scripts/verify-dsh-translate.ts']],
+// `apply_patch` 卡头改写：上游标题是固定串、单文件 diff 正文不印路径——锁住
+// `Patch(<单文件>)` / 移动 / 多文件计数 / 删除不可点 / stopped 保留 / 上游漂移不误改。
+    ["verify-apply-patch-title", ['node', '--import', 'tsx/esm', 'scripts/verify-apply-patch-title.ts']],
 // 非 DSH 会话上的 channel：能力快照、只提供后端支持的命令、DSH 专属动作明确不可用、
 // /new 经后端 open、换会话后的代际栅栏；DSH channel 的命令表不变。
     ["verify-backend-channel", ['node', '--import', 'tsx/esm', 'scripts/verify-backend-channel.ts']],
@@ -1111,6 +1151,7 @@ const GROUPS = {
 // 真实 CLI 的 verify-claude-live / verify-claude-headless 只在 DSH_TUI_CLAUDE_LIVE=1
 // 时跑，不进 CI（花真实用量、需要凭证）。
     ["verify-claude-session-lifecycle", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-session-lifecycle.ts']],
+    ["verify-claude-inventory", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-inventory.ts']],
 // Claude 会话恢复回放：fixtures/claude/transcripts/ 的脱敏转录经 replay + 共享投影器与
 // golden 比较；turn 切分、行锚点、排队提问、中断/通知/压缩摘要、工具结果配对、子代理
 // 不进主转录、回放与 live 一致、resume 后编号接续。
@@ -1119,6 +1160,7 @@ const GROUPS = {
 // /fork 与 rewind 三种模式、/resume 历史先于 live 绘制、claude:<id> 挂载账本（真实对端
 // 进程占用即拒绝）、当前或被占用的会话不可删。
     ["verify-claude-catalog", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-catalog.ts']],
+    ["verify-session-preview", ['node', '--import', 'tsx/esm', 'scripts/verify-session-preview.ts']],
 // Claude 子代理（假 SDK + 录制 fixture）：Agent 调用建卡并按任务 id 补全、子代理文本/
 // 工具进卡片与面板而不进主转录、进度与终态、stopTask、后台子代理、resume 回放，
 // 以及 /agents、仪表盘与详情的无头渲染。
@@ -1169,6 +1211,7 @@ const GROUPS = {
 // 刷新（文件锁内落盘）、认证失败刷新后同会话 resume 一次、再失败引导 /login；事件、
 // 提示和日志里都不出现令牌。
     ["verify-claude-auth", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-auth.ts']],
+    ['verify-claude-channel-auth', ['node', '--import', 'tsx/esm', 'scripts/verify-claude-channel-auth.ts']],
 // Claude 内核检测：未装凭证也返回 loginInSession（选择器不拦切换，行带「启动后用
 // /login 登录」注记）；环境变量凭据照常判 ok，检测本身不变。
     ["verify-claude-detect", ['node', '--import', 'tsx/esm', 'scripts/verify-claude-detect.ts']],
@@ -1213,6 +1256,7 @@ const GROUPS = {
 // Codex 录制 fixture 的脱敏检查：凭据形状（sk-/Bearer/JWT）、白名单外的 URL 主机
 // （中转站主机名必须已换成 relay.invalid）、临时目录与 home 路径、机器标识。
     ["verify-codex-fixtures", ['node', 'scripts/lib/codex-fixture-sanitize.mjs', '--check']],
+    ['verify-codex-fixture-cli', ['node', 'scripts/verify-codex-fixture-cli.mjs']],
 // 假 Codex app-server 自测（不起进程、不走网络）：脚本化应答/错误/延后应答、服务端
 // 请求等待客户端作答、崩溃、录制回放的 id 映射与 thread 改写、两路回放交错各自保序。
     ["verify-codex-fake-app-server", ['node', '--import', 'tsx/esm', 'scripts/verify-codex-fake-app-server.ts']],
@@ -1350,6 +1394,11 @@ const GROUPS = {
 // 信息栏回归：分组键值渲染（模型/思考深度/模式/权限/上下文/缓存/TPS/消耗/工作目录/
 // 会话标题与 ID）、无数据回落 ——、长值截断不溢出、窄列可读、visible=false 不订阅。
     ["verify-info-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-info-panel.tsx']],
+// 任务时间线（DSH 可选 timeline bundle）：真实 0.3.0-alpha.1 wire 收窄、加权进度与继承优先级、
+// 投影 store 隔离与插件开关重读、编辑接口（priority/control+delivery/annotate/remove）的
+// payload 与回落、timeline_tasks 回执卡、面板 46/30 列渲染与动作键、按投影注册/撤下、
+// `/timeline` 成功后的延迟打开、底栏一行进度、信息栏执行主机行。
+    ["verify-timeline-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-timeline-panel.tsx']],
 // 工作目录（工作区）面板回归：账本渲染与当前项高亮、缺失目录标记、长路径不溢出、
 // 失败分支、↑/↓ 选择、滚轮、鼠标点行与 hover、visible=false 不重复拉取。
     ["verify-workspace-panel", ['node', '--import', 'tsx/esm', 'scripts/verify-workspace-panel.tsx']],
@@ -1460,7 +1509,7 @@ const GROUPS = {
     ["verify-agent-view-ui", ['node', '--import', 'tsx/esm', 'scripts/verify-agent-view-ui.tsx']],
 // 子代理 token 口径回归：卡片/内嵌卡/Agent View 只读宿主 sessionProjections
 // 的累计（多步 10.8m 而非 last 240），详情两行（累计四桶 + 最近一次）；历史走
-// sessionProjectionCache + 有界日志尾部、缺失 —；跨 run 保留累计只清 last、失败/重试
+// sessionProjections.getProjectionsFromCache + 有界日志尾部、缺失 —；跨 run 保留累计只清 last、失败/重试
 // 与同 seq 重投、zh/en、<44/≥44 列；100 条历史恢复零读取、按需单行去重。侧栏真实
 // SidePanelColumn + 假 channel 钉住卡片按累计、详情按 all 的请求转发。
     ["verify-subagent-token-scope", ['node', '--import', 'tsx/esm', 'scripts/verify-subagent-token-scope.tsx']],
@@ -1622,6 +1671,10 @@ const GROUPS = {
 // hover 提示与关闭 chip、点击展开完整面板、a 应用标题、Esc 收起、
 // × 关闭、会话切换重新触发、失败静默、设置关闭不再触发。
     ["verify-auto-recap", ['node', '--import', 'tsx/esm', 'scripts/verify-auto-recap.tsx']],
+// Recap 独立模型：真实 LlmRuntime + TUI 设置服务下的 primary/auxiliary（固定、
+// automatic 探测与回退）/显式 provider-model 路由、采样参数隔离、prepareCall 与
+// 旧宿主回退、显式无效档位拦截、dsh-tui.recap 热更新、autoRecapOnOpen 与手动 /recap。
+    ["verify-recap-model", ['node', '--import', 'tsx/esm', 'scripts/verify-recap-model.ts']],
 // @ 引用行区间回归（issue #359）：`#L12-14` 后缀按 1-based 闭区间切片
 // 附加、endLine 越界 clamp 到文件尾、startLine 越界回退整文件并在块内
 // 注明、剥后路径未命中时回退字面路径（真叫 `…#L…` 的文件按整文件附加

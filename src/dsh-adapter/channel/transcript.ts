@@ -3,6 +3,8 @@ import { toolResultPayload } from '../compat/messages.js'
 import { t } from '../../i18n.js'
 import type { ChatRow, ToolResultView, ToolViewPresenter } from './types.js'
 import { markChannelReadDirty } from '../../adapter/channel/read-view.js'
+import { timelineReceiptLines } from '../../channel/timeline.js'
+import { asTimelineReceipt, TIMELINE_TASKS_TOOL } from '../timeline.js'
 import { ARGS_PREVIEW_LIMIT, LOCAL_OUTPUT_LIMIT, MAX_ROWS, preview, previewIndented, RESULT_PREVIEW_LIMIT, trimLocalRows } from '../../channel/transcript.js'
 
 // Limits and the preview helper are backend-neutral (src/channel/transcript.ts);
@@ -52,7 +54,8 @@ export function foldRows(
   }
   if (excess <= from) return 0
   let folded = 0
-  for (const row of rows.slice(from, excess)) {
+  for (let i = from; i < excess; i++) {
+    const row = rows[i]!
     if (row.folded || row.restored) continue
     if (row.kind !== 'user' && row.kind !== 'assistant' && row.kind !== 'reasoning' && row.kind !== 'tool') continue
     if (restorable !== undefined && !restorable(row)) continue
@@ -93,14 +96,42 @@ export function foldBack(rows: ChatRow[], events: readonly SessionEvent[], views
   const folded = rows.filter(row => row.folded)
   if (folded.length === 0) return 0
   const firstFoldedSeq = folded[0]?.seq ?? 0
-  const restoreEvents = events.filter(event => event.seq >= firstFoldedSeq)
-  // tool results are matched by callId, not seq, because the result event
-  // seq differs from the call event seq that anchored the row.
+  // Single pass over events >= firstFoldedSeq: index tool results by callId,
+  // first matching tool/call by seq, and assistant/message events in order
+  // (binary-searched below when monotonic) so restoration is O(events + folded log M)
+  // instead of O(folded * events).
   const resultsByCall = new Map<string, SessionEvent<'tool/result'>>()
-  for (const event of restoreEvents) {
+  const toolCallsBySeq = new Map<number, SessionEvent<'tool/call'>>()
+  const assistantMessages: SessionEvent<'assistant/message'>[] = []
+  let assistantMessagesSorted = true
+  let prevAssistantSeq = -Infinity
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i]!
+    if (event.seq < firstFoldedSeq) continue
     if (event.type === 'tool/result') {
       resultsByCall.set(event.data.message.source.callId, event)
+    } else if (event.type === 'tool/call') {
+      if (!toolCallsBySeq.has(event.seq)) toolCallsBySeq.set(event.seq, event)
+    } else if (event.type === 'assistant/message') {
+      if (event.seq < prevAssistantSeq) assistantMessagesSorted = false
+      prevAssistantSeq = event.seq
+      assistantMessages.push(event)
     }
+  }
+  const findAssistantMessage = (rowSeq: number): SessionEvent<'assistant/message'> | undefined => {
+    const count = assistantMessages.length
+    if (count === 0) return undefined
+    if (!assistantMessagesSorted) {
+      return assistantMessages.find(event => event.seq >= rowSeq)
+    }
+    let lo = 0
+    let hi = count
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (assistantMessages[mid]!.seq < rowSeq) lo = mid + 1
+      else hi = mid
+    }
+    return lo < count ? assistantMessages[lo] : undefined
   }
   let restored = 0
   for (const row of folded) {
@@ -109,8 +140,8 @@ export function foldBack(rows: ChatRow[], events: readonly SessionEvent[], views
     if (row.kind === 'tool' && row.tool !== undefined) {
       // The tool row is anchored on its tool/call seq; its result text comes
       // from the matching tool/result event.
-      const call = restoreEvents.find(event => event.seq === rowSeq && event.type === 'tool/call')
-      if (call === undefined || call.type !== 'tool/call') continue
+      const call = toolCallsBySeq.get(rowSeq)
+      if (call === undefined) continue
       restoreRowFromEvent(row, call)
       const result = resultsByCall.get(row.tool.callId)
       if (result !== undefined) restoreToolResult(row, result)
@@ -126,7 +157,7 @@ export function foldBack(rows: ChatRow[], events: readonly SessionEvent[], views
     }
     // Text rows are anchored on their first delta chunk; the settled
     // assistant/message at or after that seq carries the full text.
-    const message = restoreEvents.find(event => event.seq >= rowSeq && event.type === 'assistant/message')
+    const message = findAssistantMessage(rowSeq)
     if (message === undefined) continue
     restoreRowFromEvent(row, message)
     row.folded = false
@@ -195,6 +226,17 @@ export function harnessToolResultView(
   name: string,
   data: SessionEvent<'tool/result'>['data'],
 ): ToolResultView | undefined {
+  // The task timeline's `timeline_tasks` returns its machine JSON to the
+  // model and a progress receipt in `meta.timeline` for clients: the card
+  // shows the receipt (tree progress before → after and the changed tasks).
+  // A no-op update has no receipt and keeps the generic card. One text
+  // block, one line each: the generic card joins blocks without a separator.
+  if (name === TIMELINE_TASKS_TOOL) {
+    const receipt = asTimelineReceipt(data.meta)
+    return receipt === undefined
+      ? undefined
+      : { card: 'generic', content: [{ type: 'text', text: timelineReceiptLines(receipt).join('\n') }] }
+  }
   const lower = name.toLowerCase()
   const isGoalTool = lower.includes('goal')
   const isTodoTool = lower.includes('todo')

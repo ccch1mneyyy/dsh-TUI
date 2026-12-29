@@ -4,6 +4,31 @@ import stripAnsi from 'strip-ansi'
 import { getGraphemeSegmenter } from '../utils/intl.js'
 
 const EMOJI_REGEX = emojiRegex()
+const EAW_OPTS = { ambiguousAsWide: false } as const
+
+/**
+ * Whether a code point can start or join a multi-codepoint grapheme cluster
+ * (emoji, regional indicator, variation selector, ZWJ) that requires
+ * Intl.Segmenter. Exported for sibling text helpers (e.g. truncateToWidth).
+ */
+export function isSegmentationTrigger(cp: number): boolean {
+  if (cp >= 0x1f300 && cp <= 0x1faff) return true
+  if (cp >= 0x2600 && cp <= 0x27bf) return true
+  if (cp >= 0x1f1e6 && cp <= 0x1f1ff) return true
+  if (cp >= 0xfe00 && cp <= 0xfe0f) return true
+  if (cp === 0x200d) return true
+  return false
+}
+
+/**
+ * Display width of a single non-segmentation-triggering code point.
+ * Equivalent to `stringWidth(String.fromCodePoint(cp))` when `!isSegmentationTrigger(cp)`.
+ */
+export function codePointSimpleWidth(cp: number): number {
+  if (cp >= 0x20 && cp < 0x7f) return 1
+  if (cp >= 0x4e00 && cp <= 0x9fff) return 2
+  return isZeroWidth(cp) ? 0 : eastAsianWidth(cp, EAW_OPTS)
+}
 
 /**
  * Measure visible terminal cells using Unicode and ANSI rules.
@@ -18,53 +43,94 @@ const EMOJI_REGEX = emojiRegex()
  * recommended by the Unicode standard for Western contexts.
  */
 function stringWidthJavaScript(str: string): number {
-  if (typeof str !== 'string' || str.length === 0) {
+  if (typeof str !== 'string') {
+    return 0
+  }
+  const len = str.length
+  if (len === 0) {
     return 0
   }
 
-  // Fast path: pure ASCII string (no ANSI codes, no wide chars)
-  let isPureAscii = true
-  for (let i = 0; i < str.length; i++) {
+  // Single-pass fast path: pure ASCII string (no ANSI codes, no wide chars)
+  let asciiWidth = 0
+  let nonAsciiAt = -1
+  let hasEsc = false
+  for (let i = 0; i < len; i++) {
     const code = str.charCodeAt(i)
-    // Check for non-ASCII or ANSI escape (0x1b)
-    if (code >= 127 || code === 0x1b) {
-      isPureAscii = false
+    if (code >= 0x20 && code < 0x7f) {
+      asciiWidth++
+    } else if (code === 0x1b) {
+      hasEsc = true
+      nonAsciiAt = i
+      break
+    } else if (code >= 0x7f) {
+      nonAsciiAt = i
       break
     }
+    // Control chars 0x00..0x1f (excluding 0x1b) contribute 0 width.
   }
-  if (isPureAscii) {
-    // Count printable characters (exclude control chars)
-    let width = 0
-    for (let i = 0; i < str.length; i++) {
-      const code = str.charCodeAt(i)
-      if (code > 0x1f) {
-        width++
-      }
-    }
-    return width
+  if (nonAsciiAt === -1) {
+    return asciiWidth
   }
 
   // Strip ANSI if escape character is present
-  if (str.includes('\x1b')) {
+  let startIndex = nonAsciiAt
+  let width = asciiWidth
+  if (hasEsc || str.indexOf('\x1b', nonAsciiAt + 1) !== -1) {
     str = stripAnsi(str)
     if (str.length === 0) {
       return 0
     }
+    startIndex = 0
+    width = 0
   }
 
-  // Fast path: simple Unicode (no emoji, variation selectors, or joiners)
-  if (!needsSegmentation(str)) {
-    let width = 0
-    for (const char of str) {
-      const codePoint = char.codePointAt(0)!
-      if (!isZeroWidth(codePoint)) {
-        width += eastAsianWidth(codePoint, { ambiguousAsWide: false })
-      }
+  // Single-pass fast path: simple Unicode (no emoji, variation selectors, or joiners).
+  // Walks UTF-16 code units without per-character string allocations; falls back to
+  // Intl.Segmenter only if a segmentation-triggering code point is encountered.
+  const cleanLen = str.length
+  let needsSeg = false
+  for (let i = startIndex; i < cleanLen; ) {
+    const cu = str.charCodeAt(i)
+    if (cu >= 0x20 && cu < 0x7f) {
+      width += 1
+      i += 1
+      continue
     }
+    if (cu >= 0x4e00 && cu <= 0x9fff) {
+      width += 2
+      i += 1
+      continue
+    }
+    let cp: number
+    let step: number
+    if (cu >= 0xd800 && cu <= 0xdbff && i + 1 < cleanLen) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = ((cu - 0xd800) << 10) + (next - 0xdc00) + 0x10000
+        step = 2
+      } else {
+        cp = cu
+        step = 1
+      }
+    } else {
+      cp = cu
+      step = 1
+    }
+    if (isSegmentationTrigger(cp)) {
+      needsSeg = true
+      break
+    }
+    if (!isZeroWidth(cp)) {
+      width += eastAsianWidth(cp, EAW_OPTS)
+    }
+    i += step
+  }
+  if (!needsSeg) {
     return width
   }
 
-  let width = 0
+  width = 0
 
   for (const { segment: grapheme } of getGraphemeSegmenter().segment(str)) {
     // Check for emoji first (most emoji sequences are width 2)
@@ -77,39 +143,26 @@ function stringWidthJavaScript(str: string): number {
     // Calculate width for non-emoji graphemes
     // For grapheme clusters (like Devanagari conjuncts with virama+ZWJ), only count
     // the first non-zero-width character's width since the cluster renders as one glyph
-    for (const char of grapheme) {
-      const codePoint = char.codePointAt(0)!
-      if (!isZeroWidth(codePoint)) {
-        width += eastAsianWidth(codePoint, { ambiguousAsWide: false })
+    const gLen = grapheme.length
+    for (let i = 0; i < gLen; ) {
+      const cp = grapheme.codePointAt(i)!
+      if (!isZeroWidth(cp)) {
+        width += eastAsianWidth(cp, EAW_OPTS)
         break
       }
+      i += cp > 0xffff ? 2 : 1
     }
   }
 
   return width
 }
 
-function needsSegmentation(str: string): boolean {
-  for (const char of str) {
-    const cp = char.codePointAt(0)!
-    // Emoji ranges
-    if (cp >= 0x1f300 && cp <= 0x1faff) return true
-    if (cp >= 0x2600 && cp <= 0x27bf) return true
-    if (cp >= 0x1f1e6 && cp <= 0x1f1ff) return true
-    // Variation selectors, ZWJ
-    if (cp >= 0xfe00 && cp <= 0xfe0f) return true
-    if (cp === 0x200d) return true
-  }
-  return false
-}
-
 function getEmojiWidth(grapheme: string): number {
-  // Regional indicators: single = 1, pair = 2
   const first = grapheme.codePointAt(0)!
+  const isSingleCodePoint = grapheme.length === (first > 0xffff ? 2 : 1)
+  // Regional indicators: single = 1, pair = 2
   if (first >= 0x1f1e6 && first <= 0x1f1ff) {
-    let count = 0
-    for (const _ of grapheme) count++
-    return count === 1 ? 1 : 2
+    return isSingleCodePoint ? 1 : 2
   }
 
   // Incomplete keycap: digit/symbol + VS16 without U+20E3
@@ -132,12 +185,8 @@ function getEmojiWidth(grapheme: string): number {
   // measured 2 but painted 1, shifting the whole spinner row 1 column every
   // time the animation cycle hit it — leaving stray cells ("tthinking",
   // orphan "t" residue). VS16 sequences fall through to width 2 below.
-  if (!grapheme.includes('\ufe0f')) {
-    let codepoints = 0
-    for (const _ of grapheme) codepoints++
-    if (codepoints === 1 && !hasEmojiPresentation(first)) {
-      return 1
-    }
+  if (isSingleCodePoint && first !== 0xfe0f && !hasEmojiPresentation(first)) {
+    return 1
   }
 
   return 2

@@ -53,13 +53,13 @@ export function createSessionControls(context: {
       context.authPlan.env,
       injectedEnvKeys(),
     ),
-    // Channel model truth, lazily (the list reads it on demand): the active
-    // channel profile first (channels.json — the user's own data), then the
+    // Channel model truth, lazily (the list reads it on demand): the
+    // connection's compatible profile first (the user's own data), then the
     // settings env of the same config dir the transcripts use, plus the
     // live auth env on top. A cosmetic tier name a relay channel wrote
     // must not hide the model that actually serves the request.
     modelTruth: () => {
-      const active = activeProfileOf(channels.read())
+      const source = deps.modelSource === undefined ? activeProfileOf(channels.read()) : deps.modelSource()
       // `model-names.json` is this backend's own cache, under the directory
       // the host handed over: a host that hands over none has none to read
       // (D2 — never a path this backend picked for itself).
@@ -68,7 +68,7 @@ export function createSessionControls(context: {
         configDir(),
         context.authPlan.env,
         dataDir === undefined ? {} : readLocalModelNames(dataDir),
-        active === undefined ? undefined : { models: active.models, tiers: active.tiers },
+        source,
         injectedEnvKeys(),
       )
     },

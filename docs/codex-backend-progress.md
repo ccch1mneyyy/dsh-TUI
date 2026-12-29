@@ -474,3 +474,19 @@ events.ts 丢 `tool.output` case 与账本重排，逐字恢复）。GPT-6 Astra
   （commentary/final_answer 仍渲染为助手正文，官方 TUI 亦然）。
 - 回归：verify-codex-side-query 的活动行场景改为锁定"settle 后的 commentary 绝不出现在
   工作行"；设计文档 §7.3 第 7 条同步修订。
+
+## 协议升级到 codex-cli 0.177.4（2026-12-14）
+
+- `scripts/codex-protocol-sync.mjs --bin <0.177.4>` 重新生成（998 文件）；`VALIDATED_CODEX_VERSIONS`
+  改为 `0.177.4`，`MIN_CODEX_VERSION` 仍为 0.144.0（新协议对后端只有增量，旧二进制照常可用）。
+- 对后端有影响的差异：`currentTime/read` 退出协议（旧二进制仍会发，名字移到
+  `REMOVED_SERVER_REQUEST` 继续应答，契约门禁确认它确实不在生成类型里）；`thread/goal/set|clear`
+  新增 `origin`，缺省不算用户授权，后端的四个用户动作都带 `origin:'user'`（旧服务端忽略该字段）；
+  其余为可选新字段与新通知（`thread/readState|section/changed` 等，本后端不读）。
+- 未处理、只记录：`MessagePhase` 多了 `partial_answer`（当作普通助手正文，与现状一致）；
+  `imageGeneration` 可只给 `fileId` 不给 `result`（这种项不显示图片）；`agentMessage.moderation`
+  的 hide/block 显示提示未接；0.177 的 `approvalsReviewer` 对符合条件的 OpenAI 会话默认 `auto_review`
+  （后端不传该字段，跟随官方默认）。
+- 实测：隔离 home 的 `verify-codex-offline`（真实 0.177.4，14 项，无模型回合）；已有 ChatGPT 登录经
+  `src/agent-backends.ts` 跑一次 `gpt-6-luna` 回合（「只回复 OK」→ `OK`，`turn.end completed`，
+  恢复后历史一致）。wire fixture 仍是 0.160.1 录制，未重录；`verify-codex-daemon-offline` 只在 Unix 跑，未跑。

@@ -57,7 +57,7 @@ if (process.argv[2] === '--fixture') {
     assert.ok(await settled(() => mounted), JSON.stringify({ wire:output.wire,stderr:errors.wire }))
     assert.ok(await settled(() => viewportLines(output.terminal).some(line=>line.includes('keyboard fixture'))), 'actual painted fixture, not a raw-byte substring')
     const modern = process.argv[3] === '1.145.2'
-    assert.equal(output.wire.includes('\x1b[>1u'), modern, 'Kitty push follows the capability gate')
+    assert.equal(output.wire.includes('\x1b[>3u'), modern, 'Kitty push follows the capability gate')
     assert.equal(output.wire.includes('\x1b[>4;2m'), modern, 'retain the existing negotiation pair')
     if (modern) {
       for (const [sequence, expected] of [
@@ -76,6 +76,11 @@ if (process.argv[2] === '--fixture') {
         assert.ok(await settled(() => viewportLines(output.terminal).some(line=>line.includes(marker))))
         screens.push(viewportLines(output.terminal).filter(line=>line.trim()!=='').join('\n'))
       }
+      const beforeRepeat = events.length
+      input.write('\x1b[1;1:1C\x1b[1;1:2C\x1b[1;1:3C')
+      assert.ok(await settled(() => events.length === beforeRepeat + 2), 'press + repeat dispatched, release dropped')
+      assert.equal(events[beforeRepeat]!.key.isRepeat, false, 'explicit Kitty press is not a repeat')
+      assert.equal(events[beforeRepeat + 1]!.key.isRepeat, true, 'Kitty repeat carries the repeat marker')
     } else {
       input.write('\r')
       assert.ok(await settled(() => events.length === 1))

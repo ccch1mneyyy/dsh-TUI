@@ -39,7 +39,7 @@ try {
   for (const file of ['AGENTS.md', 'src/app.ts', 'scripts/compiler.mjs', 'pnpm-lock.yaml', 'cordis.patch.yml', 'presets/base.yml', 'assets/icon.txt', 'bin/dsh-tui.js']) put(join(repo, file))
   symlinkSync('AGENTS.md', join(repo, 'CLAUDE.md'))
   for (const file of ['.modules.yaml', '.pnpm/lock.yaml']) put(join(repo, 'node_modules', file))
-  const toolRoots = Object.fromEntries(['typescript@6.0.3', 'tsx@4.23.15', 'esbuild@0.28.2'].map(spec => {
+  const toolRoots = Object.fromEntries(['typescript@7.1.2', 'tsx@4.23.15', 'esbuild@0.28.2'].map(spec => {
     const name = spec.split('@')[0]
     return [name, join(repo, 'node_modules/.pnpm', spec, 'node_modules', name)]
   }))

@@ -10,6 +10,7 @@ import { useTerminalFocus } from '../../ink/hooks/use-terminal-focus.js'
 import { stringWidth } from '../../ink/stringWidth.js'
 import { useDeclaredCursor, useNativeCursor } from '../../ink/hooks/use-declared-cursor.js'
 import {
+  clipHighlightedSnippet,
   formatAbsolute,
   formatBytes,
   formatWhen,
@@ -19,6 +20,17 @@ import {
 } from '../../sessions/format.js'
 import type { SessionSummary } from '../../dsh-adapter/sessions/index.js'
 import type { AgentViewStatus } from '../../adapter/ports/channel-view.js'
+import type { SessionContentField, SessionContentSearchMatch } from '../../adapter/ports/channel-session.js'
+
+/** i18n keys for the matched content field's bracketed tag. */
+const SEARCH_FIELD_LABEL_KEYS = {
+  title: 'session-search-field-title',
+  prompt: 'session-search-field-prompt',
+  response: 'session-search-field-response',
+  thinking: 'session-search-field-thinking',
+  'tool-call': 'session-search-field-tool-call',
+  'tool-result': 'session-search-field-tool-result',
+} as const satisfies Record<SessionContentField, string>
 
 /**
  * State presentation for a session this terminal is running: one glyph and one
@@ -82,6 +94,7 @@ export function SessionListRow({
   liveStatus,
   current,
   occupiedPid,
+  match,
 }: {
   session: SessionSummary
   /** Columns available to the row, indentation included. */
@@ -117,6 +130,13 @@ export function SessionListRow({
    * not break. Undefined means free, or already ours.
    */
   occupiedPid?: number
+  /**
+   * Workspace content-search hit attached to this session. When present the
+   * secondary line swaps the metadata facts for a localized field label and a
+   * highlight-aware, display-width-clipped snippet; the row stays two lines so
+   * the list's window arithmetic is unchanged.
+   */
+  match?: SessionContentSearchMatch
 }): React.ReactNode {
   const indent = depth * 2
   const nativeCursor = useNativeCursor()
@@ -167,6 +187,14 @@ export function SessionListRow({
   if (session.childCount > 0 && depth === 0) {
     facts.push(t('session-children', { n: session.childCount }))
   }
+  const matchLine = match === undefined ? undefined : (() => {
+    const rawLabel = t(SEARCH_FIELD_LABEL_KEYS[match.field])
+    // Keep at least four cells for the snippet whenever the row allows it; a
+    // narrower pane trims the label rather than pushing the match off-screen.
+    const label = truncateWidth(rawLabel, Math.max(0, Math.min(stringWidth(rawLabel), body - 5)))
+    const snippetBudget = Math.max(0, body - stringWidth(label) - 1)
+    return { label, snippet: clipHighlightedSnippet(match.snippet, match.highlights, snippetBudget) }
+  })()
 
   return (
     <Box
@@ -233,9 +261,20 @@ export function SessionListRow({
             line carries the same colour as the title so a selected row reads as
             one green row, and `dimColor` stays off it or the green would wash
             out to grey. */}
-        <Text color={focused ? 'success' : undefined} dimColor={!focused}>
-          {`${' '.repeat(indent + 2)}${truncateWidth(facts.join(' · '), body)}`}
-        </Text>
+        {matchLine === undefined ? (
+          <Text color={focused ? 'success' : undefined} dimColor={!focused}>
+            {`${' '.repeat(indent + 2)}${truncateWidth(facts.join(' · '), body)}`}
+          </Text>
+        ) : (
+          <Text color={focused ? 'success' : undefined} dimColor={!focused}>
+            {`${' '.repeat(indent + 2)}`}
+            <Text color="remember" bold>{matchLine.label}</Text>
+            {' '}
+            {matchLine.snippet.segments.map((segment, index) => segment.highlighted
+              ? <Text key={index} color="remember" bold>{segment.text}</Text>
+              : segment.text)}
+          </Text>
+        )}
       </Box>
     </Box>
   )

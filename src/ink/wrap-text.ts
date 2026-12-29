@@ -42,18 +42,97 @@ export function wrapTextLines(
 //  - render-node-to-output.ts wraps every VISIBLE text node on every full
 //    paint pass (no per-node cache at all there).
 //
-// A content-addressed LRU here makes both paths O(1) for immutable settled
-// text (Markdown memo keeps content identity stable for the whole session).
-// The key embeds the raw text, so V8's content-hash Map lookup matches even
-// a rebuilt string. Budget mirrors line-width-cache: whole-cache clear on
-// overflow (repopulates within a frame or two).
+// A two-level content-addressed LRU here makes both paths O(1) for immutable
+// settled text (Markdown memo keeps content identity stable for the whole
+// session). The outer map keys on `${maxWidth}\0${wrapType}` (with a 1-slot
+// hot cache for the active width/wrapType) and the inner map keys directly on
+// `text`, avoiding an 8KB+ `${maxWidth}\0${wrapType}\0${text}` key allocation
+// on every cache probe. Keys are detached via UTF-16LE round-trip on insert so
+// SlicedString slices never pin large streaming buffers, while preserving lone
+// surrogates bit-for-bit. Eviction drops the least-recently-used entries
+// instead of clearing the whole cache on overflow.
 const WRAP_CACHE_MAX_ENTRIES = 2048
 const WRAP_CACHE_MAX_CHARS = 2_000_000
-const wrapCache = new Map<string, string>()
+
+type WrapCacheEntry = {
+  readonly key: string
+  readonly value: string
+}
+
+const wrapCacheBuckets = new Map<string, Map<string, WrapCacheEntry>>()
+let wrapCacheEntries = 0
 let wrapCacheChars = 0
-/** Values below this are not worth a cache entry (key building costs about
+
+// 1-slot hot bucket cache: almost every probe in a frame shares (maxWidth, wrapType).
+let lastBucketWidth = NaN
+let lastBucketType: Styles['textWrap'] | undefined
+let lastBucketKey = ''
+let lastBucket: Map<string, WrapCacheEntry> | undefined
+
+/** Values below this are not worth a cache entry (key lookup costs about
  *  as much as the wrap itself for trivial single-word strings). */
 const WRAP_CACHE_MIN_LENGTH = 24
+
+function detachString(s: string): string {
+  return Buffer.from(s, 'utf16le').toString('utf16le')
+}
+
+function getBucket(
+  maxWidth: number,
+  wrapType: Styles['textWrap'],
+  create: boolean,
+): { key: string; bucket: Map<string, WrapCacheEntry> } | undefined {
+  if (lastBucket !== undefined && maxWidth === lastBucketWidth && wrapType === lastBucketType) {
+    return { key: lastBucketKey, bucket: lastBucket }
+  }
+  const key = `${maxWidth}\u0000${wrapType}`
+  let bucket = wrapCacheBuckets.get(key)
+  if (bucket === undefined) {
+    if (!create) return undefined
+    bucket = new Map<string, WrapCacheEntry>()
+    wrapCacheBuckets.set(key, bucket)
+  }
+  lastBucketWidth = maxWidth
+  lastBucketType = wrapType
+  lastBucketKey = key
+  lastBucket = bucket
+  return { key, bucket }
+}
+
+function promoteBucket(key: string, bucket: Map<string, WrapCacheEntry>): void {
+  if (wrapCacheBuckets.size > 1) {
+    wrapCacheBuckets.delete(key)
+    wrapCacheBuckets.set(key, bucket)
+  }
+}
+
+function evictWrapCacheFor(incomingChars: number): void {
+  while (
+    wrapCacheEntries >= WRAP_CACHE_MAX_ENTRIES ||
+    wrapCacheChars + incomingChars > WRAP_CACHE_MAX_CHARS
+  ) {
+    const oldestBucketPair = wrapCacheBuckets.entries().next().value
+    if (oldestBucketPair === undefined) {
+      wrapCacheEntries = 0
+      wrapCacheChars = 0
+      break
+    }
+    const [oldestBucketKey, oldestBucket] = oldestBucketPair
+    const oldestEntryKey = oldestBucket.keys().next().value
+    if (oldestEntryKey === undefined) {
+      wrapCacheBuckets.delete(oldestBucketKey)
+      if (lastBucket === oldestBucket) lastBucket = undefined
+      continue
+    }
+    oldestBucket.delete(oldestEntryKey)
+    wrapCacheEntries -= 1
+    wrapCacheChars -= oldestEntryKey.length
+    if (oldestBucket.size === 0) {
+      wrapCacheBuckets.delete(oldestBucketKey)
+      if (lastBucket === oldestBucket) lastBucket = undefined
+    }
+  }
+}
 
 function cachedWrap(
   text: string,
@@ -65,17 +144,30 @@ function cachedWrap(
     noteWrapCompute()
     return compute()
   }
-  const key = `${maxWidth}\u0000${wrapType}\u0000${text}`
-  const hit = wrapCache.get(key)
-  if (hit !== undefined) return hit
+  const found = getBucket(maxWidth, wrapType, false)
+  if (found !== undefined) {
+    const hit = found.bucket.get(text)
+    if (hit !== undefined) {
+      if (found.bucket.size > 1) {
+        found.bucket.delete(hit.key)
+        found.bucket.set(hit.key, hit)
+      }
+      promoteBucket(found.key, found.bucket)
+      return hit.value
+    }
+  }
   noteWrapCompute()
   const result = compute()
-  if (wrapCache.size >= WRAP_CACHE_MAX_ENTRIES || wrapCacheChars + text.length > WRAP_CACHE_MAX_CHARS) {
-    wrapCache.clear()
-    wrapCacheChars = 0
+  if (text.length > WRAP_CACHE_MAX_CHARS) {
+    return result
   }
-  wrapCache.set(key, result)
-  wrapCacheChars += text.length
+  evictWrapCacheFor(text.length)
+  const target = getBucket(maxWidth, wrapType, true)!
+  const detachedKey = detachString(text)
+  target.bucket.set(detachedKey, { key: detachedKey, value: result })
+  promoteBucket(target.key, target.bucket)
+  wrapCacheEntries += 1
+  wrapCacheChars += detachedKey.length
   return result
 }
 

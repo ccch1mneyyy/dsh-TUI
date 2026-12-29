@@ -214,6 +214,11 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
   /** Backend occupancy is independent of the last request's billed usage. */
   let contextUsage: AgentEventOf<'context.usage'> | undefined
   const assistantRowsByStep = new Map<string, ChatRow>()
+  /** Hot-path cache for the active streaming text (turn, step) → row so repeat
+   *  deltas skip `${turn}:${step}` string allocation, map lookups, and double
+   *  `touchRow` dirty writes. Cleared on any row removal, discard, settle,
+   *  replay, or reset. */
+  let activeStreamStep: { turn: number; step: number; row: ChatRow } | undefined
   /**
    * Assistant rows by the seq they carry: a reconnect can replay a delta or
    * settlement of a row already on screen, which must reuse that row. Live
@@ -237,6 +242,7 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
       markChannelReadDirty(state.rows)
     }
     if (streaming === row) streaming = undefined
+    if (activeStreamStep?.row === row) activeStreamStep = undefined
     if (reasoning === row) reasoning = undefined
     if (lastReasoningRow?.row === row) lastReasoningRow = undefined
     const sealedIndex = sealedReasoning.indexOf(row)
@@ -252,6 +258,9 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
       state.responseChars = Math.max(0, state.responseChars - row.text.length)
       removeRow(row)
       assistantRowsByStep.delete(key)
+    }
+    if (activeStreamStep !== undefined && activeStreamStep.turn === turn && activeStreamStep.step === step) {
+      activeStreamStep = undefined
     }
     if (lastReasoningRow !== undefined && lastReasoningRow.turn === turn && lastReasoningRow.step === step && lastReasoningRow.row.seq === undefined) {
       removeRow(lastReasoningRow.row)
@@ -387,6 +396,7 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
   const settleStreaming = (): void => {
     if (streaming !== undefined) { streaming.streaming = false; touchRow(streaming) }
     streaming = undefined
+    activeStreamStep = undefined
     const folded = sealedReasoning.length + (reasoning !== undefined ? 1 : 0)
     for (const row of sealedReasoning) { row.streaming = false; row.thinkingOpen = false; touchRow(row) }
     sealedReasoning.length = 0
@@ -503,14 +513,37 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
         // (see settleLiveReasoning) — before this text grows the transcript
         // and pushes the block into scrollback.
         settleLiveReasoning('first text token')
-        const key = stepKey(turn, step)
-        const row = assistantRowsByStep.get(key) ?? ensureStreaming(seq)
-        assistantRowsByStep.set(key, row)
-        streaming = row
-        row.streaming = true
-        touchRow(row)
+        let row: ChatRow
+        if (
+          activeStreamStep !== undefined &&
+          activeStreamStep.turn === turn &&
+          activeStreamStep.step === step &&
+          streaming === activeStreamStep.row
+        ) {
+          row = activeStreamStep.row
+        } else {
+          const key = stepKey(turn, step)
+          const existing = assistantRowsByStep.get(key)
+          if (existing !== undefined) {
+            row = existing
+          } else {
+            row = ensureStreaming(seq)
+            assistantRowsByStep.set(key, row)
+          }
+          streaming = row
+          activeStreamStep = { turn, step, row }
+        }
+        let dirtyMarked = false
+        if (!row.streaming) {
+          row.streaming = true
+          touchRow(row)
+          dirtyMarked = true
+        }
         const before = row.text.length
         appendTextDelta(row, delta.text, seq !== undefined)
+        if (!dirtyMarked && seq !== undefined && row.text.length === before) {
+          touchRow(row)
+        }
         state.responseChars += Math.max(0, row.text.length - before)
       }
     } else if (delta.kind === 'reasoning') {
@@ -675,6 +708,7 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
       touchRow(row)
     }
     streaming = undefined
+    activeStreamStep = undefined
     if (reasoning !== undefined) {
       // Backstop fold: reasoning whose step ended with no text token and no
       // tool call (settleLiveReasoning handles those earlier, while the block
@@ -1610,6 +1644,7 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
     activeAttempt = undefined
     eventModel = undefined
     assistantRowsByStep.clear()
+    activeStreamStep = undefined
     lastTextDelta.clear()
     // Rows still on screen when a replay starts keep matching by seq, so a
     // replay over painted history reuses them instead of duplicating them.
@@ -1645,6 +1680,7 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
   function reset(): void {
     keyedNoticeRow = undefined
     streaming = undefined
+    activeStreamStep = undefined
     reasoning = undefined
     sealedReasoning.length = 0
     lastReasoningRow = undefined

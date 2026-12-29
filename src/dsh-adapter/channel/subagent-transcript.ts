@@ -36,7 +36,7 @@ import type { DshTranslator } from '../backend/translate.js'
 import type { SubagentTokenTotals, SubagentTokenUsage } from '../../adapter/ports/channel-view.js'
 import { SubagentActivityStore } from '../subagents.js'
 import { toolErrorText } from './transcript.js'
-import { listDirectChildren, subagentTokenTotalsOf, TOKEN_USAGE_PROJECTION_KEY, type SubagentsServiceView } from './subagent-projection.js'
+import { listDirectChildren, STALE_CHILD_READ_ERROR, subagentTokenTotalsOf, TOKEN_USAGE_PROJECTION_KEY, type SubagentsServiceView } from './subagent-projection.js'
 
 /**
  * One page window in source events. Claude pages by 400 SDK messages
@@ -76,8 +76,16 @@ export interface ChildPersistenceSource {
 
 /** Structural slice of `ctx.sessionProjectionCache` (zero-I/O cached rows). */
 export interface ChildProjectionCacheSource {
-  /** The stored record's viewed rows, optionally narrowed to `keys`. */
+  /** Legacy (≤0.2.2) stored record's viewed rows. 0.3.0+ removed this in
+   *  favor of `SessionProjectionRegistry.getProjectionsFromCache`. */
   cachedSnapshot?(meta: unknown, keys?: readonly string[]): { readonly values?: Record<string, unknown> } | undefined
+}
+
+/** Structural slice of `ctx.sessionProjections` used for zero-I/O cache reads. */
+export interface ChildProjectionRegistrySource {
+  /** 0.3.0+ zero-I/O read of selected registered units from the persisted
+   *  projection cache, viewed through the unit's wire schema. */
+  getProjectionsFromCache?(header: unknown, keys?: readonly string[]): { readonly values?: Record<string, unknown> } | undefined
 }
 
 /** The public read-only `SessionHandle` as this module reads it. */
@@ -110,6 +118,9 @@ export interface ChildTokenHistoryDeps {
   isCurrent(capture: ChildTranscriptCapture): boolean
   subagents(): SubagentsServiceView | undefined
   persistence(): ChildPersistenceSource | undefined
+  /** The host projection registry (0.3.0+ cache-vs view reader). */
+  projectionRegistry?(): ChildProjectionRegistrySource | undefined
+  /** Legacy cache service (≤0.2.2 shape probe). */
   projectionCache?(): ChildProjectionCacheSource | undefined
   /** The live sessions store for the pre-read flush barrier; optional. */
   sessionsStore?(): ChildSessionsStore | undefined
@@ -139,7 +150,13 @@ export interface ChildTranscriptDeps {
   readonly ownerSignal?: AbortSignal
 }
 
-const staleError = (): Error => new Error('dsh-tui: the channel binding changed before the child transcript was read')
+const staleError = (): Error => {
+  const error = new Error('dsh-tui: the channel binding changed before the child transcript was read')
+  error.name = STALE_CHILD_READ_ERROR
+  return error
+}
+const isStaleError = (error: unknown): boolean =>
+  error instanceof Error && error.name === STALE_CHILD_READ_ERROR
 
 const optionalCount = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
@@ -399,8 +416,14 @@ export async function readChildTokenTotals(
   agentId: string,
 ): Promise<SubagentTokenTotals | undefined> {
   const persistence = deps.persistence()
+  const registry = deps.projectionRegistry?.()
   const cache = deps.projectionCache?.()
-  if (persistence === undefined || cache?.cachedSnapshot === undefined) return undefined
+  const readCached = typeof registry?.getProjectionsFromCache === 'function'
+    ? (header: unknown) => registry.getProjectionsFromCache!(header, [TOKEN_USAGE_PROJECTION_KEY])
+    : typeof cache?.cachedSnapshot === 'function'
+      ? (header: unknown) => cache.cachedSnapshot!(header, [TOKEN_USAGE_PROJECTION_KEY])
+      : undefined
+  if (persistence === undefined || readCached === undefined) return undefined
   const signal = deps.ownerSignal
   try {
     signal?.throwIfAborted()
@@ -417,10 +440,13 @@ export async function readChildTokenTotals(
     // rather than displayed (the same rule the transcript reader applies).
     const statedParent = (header as { parentSession?: unknown }).parentSession
     if (statedParent !== undefined && statedParent !== null && String(statedParent) !== capture.sessionId) return undefined
-    const snapshot = cache.cachedSnapshot(header, [TOKEN_USAGE_PROJECTION_KEY])
+    const snapshot = readCached(header)
     guard()
     return subagentTokenTotalsOf(snapshot?.values?.[TOKEN_USAGE_PROJECTION_KEY])
-  } catch { return undefined }
+  } catch (error) {
+    if (isStaleError(error)) throw error
+    return undefined
+  }
 }
 
 /**
@@ -458,7 +484,10 @@ export async function readChildLastUsage(
     } finally {
       await opened.handle.close().catch(() => undefined)
     }
-  } catch { return undefined }
+  } catch (error) {
+    if (isStaleError(error)) throw error
+    return undefined
+  }
 }
 
 /** A result whose call was not on the page, with the body a paired card shows. */

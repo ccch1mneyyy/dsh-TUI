@@ -24,6 +24,7 @@ import { contextPressureStep, speedColor } from '../../screens/StatusMetrics.js'
 import { displayWorkingDirectory, formatProject } from '../../sessions/format.js'
 import { homeDir } from '../../utils/paths.js'
 import { Divider } from '../design-system/Divider.js'
+import { cleanRenderText } from '../../channel/sanitize.js'
 import { useSidePanelChannel } from './SidePanelRuntimeContext.js'
 import { usePanelInput } from './usePanelInput.js'
 import type { PanelProps } from './types.js'
@@ -71,6 +72,7 @@ export function InfoPanel({ width, height, focused, visible }: PanelProps): Reac
 
   const usage = channel.lastUsage
   const used = contextUsedOf(channel)
+  const executionHost = channel.executionHost
   const currentCwd = displayWorkingDirectory(channel)
   const displayCwd = channel.displayCwd === channel.cwd
     ? formatProject(currentCwd, homeDir())
@@ -125,7 +127,7 @@ export function InfoPanel({ width, height, focused, visible }: PanelProps): Reac
     const labelWidth = Math.min(
       Math.max(...[
         t('info-row-title'), t('info-row-session-id'), t('info-row-agent-id'), t('info-row-cwd'),
-        t('info-row-branch'), t('info-row-model'), t('info-row-effort'), t('info-row-mode'),
+        t('info-row-branch'), t('info-row-exec-host'), t('info-row-model'), t('info-row-effort'), t('info-row-mode'),
         t('info-row-approval'), t('info-row-context'), t('info-row-window'), t('info-row-tokens'),
         t('info-row-cache'), t('info-row-cost'), t('info-row-tps'), t('info-row-status'),
         t('info-row-activity'), t('info-row-jobs'), t('info-row-subagents'),
@@ -171,6 +173,10 @@ export function InfoPanel({ width, height, focused, visible }: PanelProps): Reac
           <Row label={t('info-row-agent-id')} value={channel.agentId !== '' ? '#' + channel.agentId.slice(0, 8) : none} />
           <Row label={t('info-row-cwd')} value={displayCwd !== '' ? displayCwd : none} />
           <Row label={t('info-row-branch')} value={channel.gitBranch !== undefined && channel.gitBranch !== '' ? channel.gitBranch : none} />
+          {/* 只在工具调用转到非本地执行主机时出现（DSH exec-host bundle 的 workingDirectoryHost）。 */}
+          {executionHost !== undefined && (
+            <Row label={t('info-row-exec-host')} value={cleanRenderText(executionHost.id + ':' + executionHost.cwd, 200)} valueColor="warning" />
+          )}
         </Section>
         <Section title={t('info-section-model')}>
           <Row label={t('info-row-model')} value={channel.model !== '' ? channel.model : none} />

@@ -113,9 +113,18 @@ await mount({
   intent: { kind: 'approval', approve: '允许一次', reject: '拒绝', always: '始终允许' },
 }, () => screen().includes('申请读取测试目录'))
 check('approval: 不提供自由文本入口', await settled(() => !screen().includes('自定义回答')))
-stdin.write('\x1b[B\tignored\x1b[200~pasted feedback\x1b[201~\r')
-check('approval: Tab、打字和粘贴不能取代固定动作',
+stdin.write('\tignored\x1b[200~pasted feedback\x1b[201~\r')
+check('approval: 默认聚焦单次拒绝，Tab、打字和粘贴不能取代固定动作',
   await settled(() => eq(answer, { selected: ['拒绝'] })), JSON.stringify(answer))
+
+await mount({
+  question: '申请访问测试应用',
+  options: [{ label: '始终允许' }, { label: '允许一次' }, { label: '拒绝' }],
+  intent: { kind: 'approval', approve: '允许一次', reject: '拒绝', always: '始终允许' },
+}, () => screen().includes('申请访问测试应用'))
+stdin.write('\x1b[A\r')
+check('approval: 从拒绝向上移动仍可显式选择允许一次',
+  await settled(() => eq(answer, { selected: ['允许一次'] })), JSON.stringify(answer))
 
 // ── 2. 无选项纯文本题 + hideCustomInput（hide 必须被忽略）─────────────
 await mount({

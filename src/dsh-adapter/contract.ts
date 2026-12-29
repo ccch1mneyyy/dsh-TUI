@@ -2,9 +2,9 @@
  * Upstream compatibility contract.
  *
  * The TUI is validated against a set of upstream prerelease lines — the
- * current primary (0.2.2-rc.5) plus older lines kept in backward
- * compatibility across the 0.2.0, 0.1.7, 0.1.5, 0.1.3, 0.1.2, 0.1.1 and 0.1.0
- * release families.
+ * current primary (0.4.0-rc.1) plus older lines kept in backward
+ * compatibility across the 0.3.0 prereleases, 0.2.2, 0.2.1, 0.2.0, 0.1.7, 0.1.5, 0.1.3, 0.1.2,
+ * 0.1.1 and 0.1.0 release families.
  * Every official package this adapter touches is blessed here; anything
  * else must go through upstream channels or the adapter, never the UI.
  *
@@ -19,7 +19,39 @@ import { fileURLToPath } from 'node:url'
 import { ADAPTER_TYPE_PACKAGES, HOST_MODULES, HOST_PACKAGE, HOST_TYPE_PACKAGES } from './host-contract.js'
 
 /** Primary validated upstream line (newest). */
-export const UPSTREAM_VALIDATED_VERSION = '0.2.2-rc.5'
+export const UPSTREAM_VALIDATED_VERSION = '0.4.0-rc.1'
+
+/**
+ * Node range the primary line's host CLI requires: mirrors `engines.node` of
+ * `@deepseek-ai/dsh@0.4.0-rc.1`, which refuses to start outside it. Move
+ * it with {@link UPSTREAM_VALIDATED_VERSION}.
+ */
+export const UPSTREAM_VALIDATED_NODE_RANGE = '^24.22.3 || >=26.13.1'
+
+/**
+ * The host CLI's `engines.node` by the first release that declared it, newest
+ * first, mirrored from the published `@deepseek-ai/dsh` manifests (0.2.3-alpha.2
+ * onward carries the primary's range, the 0.2.2 line `>=24.9.0`, earlier
+ * releases none).
+ */
+const UPSTREAM_HOST_NODE_RANGES: readonly (readonly [since: string, node: string])[] = [
+  ['0.2.3-alpha.2', UPSTREAM_VALIDATED_NODE_RANGE],
+  ['0.2.2-alpha.2', '>=24.9.0'],
+]
+
+/**
+ * The `engines.node` range the host CLI at `version` declares; undefined when
+ * it declares none (or the version is not an upstream prerelease). Boot and an
+ * offline `/update` cannot ask the registry, so they read this to keep a
+ * repair command on an engine that starts. The caller tests it with semver
+ * `satisfies` (`includePrerelease`): this module stays semver-free because the
+ * standalone entry's first stage imports it.
+ */
+export function upstreamHostNodeRange(version: string): string | undefined {
+  const parsed = parseUpstreamVersion(version)
+  if (parsed === undefined) return undefined
+  return UPSTREAM_HOST_NODE_RANGES.find(([since]) => compareVersions(parsed, parseUpstreamVersion(since)!) >= 0)?.[1]
+}
 
 /**
  * The host CLI package whose installation `/update` aligns with the TUI.
@@ -46,7 +78,55 @@ export const UPSTREAM_HOST_PEER_PACKAGE = APP_BOOT_MODULE.specifier
 /**
  * Explicitly supported upstream prerelease lines, oldest first.
  *
- * 0.2.2-rc.5 = primary continuous-CI line (dsh-base stops pinning
+ * 0.4.0-rc.1 = primary continuous-CI line (the first 0.4.0 release
+ * candidate: `agents.create` starts only empty Sessions and seeded forks
+ * move to `sessionData.create` + `agents.createFromData`; workspace storage
+ * v3 removes `Workspace.path`/`status()` in favour of the default
+ * environment's main directory; `MessageSourceMap` declarations move to
+ * `@deepseek-ai/dsh-llm/types`; profiles gain `runtimeVersion`/
+ * `telemetryModeEnv` and `readProfilePatches` a warning sink;
+ * framework packages move to cordis 4.3.0, schemastery 3.21.0, loader 1.3.0,
+ * timer 1.4.0 and cosmokit 1.11.0, with pi-ai 1.11.0; the retired
+ * `tool-ralph`, `tool-workflow` and `workflow-ptc` packages leave the host
+ * tree; every adapter seam degrades on older hosts by shape detection);
+ * 0.3.0-rc.5 = previous 0.3.0 line (the fifth 0.3.0 release
+ * candidate: pwsh accepts an omitted `description` for execution and replay
+ * while the model schema still requires it, and the Web terminal card keeps
+ * a shell result moved to a background job generic instead of reporting it
+ * as done; no adapter-facing seam moves);
+ * 0.3.0-rc.4 = previous 0.3.0 prerelease (the fourth release candidate:
+ * bash accepts an omitted `description` for execution and replay while the
+ * model schema still requires it, and the Web terminal card renders the
+ * omission; no adapter-facing seam moves);
+ * 0.3.0-rc.3 = previous 0.3.0 prerelease (the third release candidate:
+ * the blocking-question deadline protocol, CUA first-use/approval timeout
+ * and pointer overlays, optional working-directory context and native
+ * tool-root `allow` filtering land, the shipped chat presets add those two
+ * rows, and the framework packages move to their 4.2.1/3.20.1/1.2.1/1.3.1
+ * /1.10.1 patch releases; no adapter-facing seam moves);
+ * 0.3.0-rc.2 = earlier 0.3.0 release candidate (the second 0.3.0 release
+ * candidate: Computer use moves from the retired `dsh-cua-bundle` into the
+ * built-in `ui-cua` profile setting and `app-boot` migrates selected profiles
+ * at load; `agent-loop` ignores the deprecated `agents` config, warning only
+ * on non-empty values; `dsh-base` and the TUI's dependency source changes are
+ * comments/logging only except the app-boot profile migration, whose `boot`
+ * source is unchanged — its snapshot moves because `yaml` is now imported
+ * instead of bundled; none of the surfaces this adapter reads move);
+ * 0.3.0-rc.1 = previous 0.3.0 prerelease (the first 0.3.0 release
+ * candidate: the framework packages leave their alpha builds — cordis 4.2.0,
+ * schemastery 3.20.0 — and the experimental `client-ui-rewind` bundle with its
+ * `rewind` Remote is removed; none of the surfaces this adapter reads move);
+ * 0.3.0-alpha.1 = previous 0.3.0 prerelease (the renumbered 0.2.3 train:
+ * `dsh-session` splits into the `dsh-session` library and the
+ * `dsh-session-store` plugin, Sessions are built from `ctx.sessionData`
+ * (`dsh-session-data`) whose State Map now owns projection state, agent-loop
+ * drops its factory methods and the declarative `agents` config in favour of
+ * `ctx.agents`, the tool executors become root tool registries, and the host
+ * CLI requires Node ^24.22.3 || >=26.13.1; resolved pi-ai provider profiles
+ * (`ResolvedPiAiProviderProfile`) omit the former required
+ * `requestImageMaxBytes` field in favour of optional `maxImageBytes`, which
+ * the TUI profile carries alongside the legacy spelling for ≤0.2.2 hosts);
+ * 0.2.2-rc.5 = previous 0.2.2 prerelease (dsh-base stops pinning
  * `web.searchProvider`, so dsh-web selects per model provider route — legacy
  * Messages search on a DeepSeek model route, the Search API elsewhere — and
  * `WebSearchRequest` gains an optional `llmProvider`; the host lib files this
@@ -108,6 +188,13 @@ export const UPSTREAM_VALIDATED_VERSIONS = [
   '0.2.2-rc.3',
   '0.2.2-rc.4',
   '0.2.2-rc.5',
+  '0.3.0-alpha.1',
+  '0.3.0-rc.1',
+  '0.3.0-rc.2',
+  '0.3.0-rc.3',
+  '0.3.0-rc.4',
+  '0.3.0-rc.5',
+  '0.4.0-rc.1',
 ] as const
 
 /**
@@ -138,6 +225,8 @@ export const UPSTREAM_BLESSED_PACKAGES = [
   '@deepseek-ai/dsh-scope',
   '@deepseek-ai/dsh-session',
   '@deepseek-ai/dsh-session-persistence-jsonl',
+  '@deepseek-ai/dsh-session-data',
+  '@deepseek-ai/dsh-session-store',
   '@deepseek-ai/dsh-settings',
   '@deepseek-ai/dsh-skill',
   '@deepseek-ai/dsh-storage',
@@ -177,6 +266,11 @@ const OPTIONAL_RUNTIME_PACKAGES = new Set<string>([
   '@deepseek-ai/dsh-host-webserver',
   '@deepseek-ai/dsh-web-app',
   '@deepseek-ai/dsh-session-persistence-jsonl',
+  // The Session class and Session data moved out of dsh-session at
+  // 0.2.3-alpha.3; older lines have neither package, and the migration
+  // sessionizer only imports them when dsh-session lacks Session.create.
+  '@deepseek-ai/dsh-session-data',
+  '@deepseek-ai/dsh-session-store',
   // Never resolved from this package at run time: the standalone entry loads
   // them from the installed dsh by realpath (./host-dsh.ts), and a profile
   // has no copy of them (peers are not auto-installed there).

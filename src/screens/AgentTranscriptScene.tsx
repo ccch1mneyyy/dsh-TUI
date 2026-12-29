@@ -118,10 +118,11 @@ export function AgentTranscriptScene({ subagent, onFailureRead, source, onExit, 
   // agent+scope 去重，miss 是终态，所以一个 agent 只问一次。
   const tokenRequestedFor = React.useRef<string | undefined>(undefined)
   React.useEffect(() => {
+    if (onRequestTokens === undefined) return
     if (subagent.cumulativeTokens !== undefined) return
     if (tokenRequestedFor.current === subagent.agentId) return
     tokenRequestedFor.current = subagent.agentId
-    onRequestTokens?.(subagent.agentId)
+    onRequestTokens(subagent.agentId)
   }, [subagent.agentId, subagent.cumulativeTokens, onRequestTokens])
   const scrollRef = React.useRef<ScrollBoxHandle | null>(null)
   const followRef = React.useRef(true)

@@ -4,9 +4,9 @@
  *
  * - Idle: every placement starts a turn (`turn/start`).
  * - A turn running (or starting): `steer` joins it (`turn/steer` with the
- *   expected turn id; a turn that cannot take it falls back to the queue,
- *   said once); `turn` / `followup` wait in the client queue and start one
- *   at a time after `turn/completed`; `now` goes to the queue front and
+ *   expected turn id; an explicit protocol rejection falls back to the
+ *   queue, said once); `turn` / `followup` wait in the client queue and start
+ *   one at a time after `turn/completed`; `now` goes to the queue front and
  *   interrupts the running turn.
  * - Nothing is shown optimistically: an input becomes a user row when its
  *   `userMessage` item carries its client id back (then `pending.changed`
@@ -38,6 +38,9 @@ interface Entry {
   /** Sent with `now`: it runs before anything else waiting, steers the
    *  interrupt dropped included. */
   readonly urgent?: true
+  /** How a steer left `steered` before its `turn/steer` answer arrived:
+   *  its user echo, the turn's end recording it, or an interrupt queuing it. */
+  settled?: 'echoed' | 'recorded' | 'requeued'
 }
 
 export interface InputQueueDeps {
@@ -50,6 +53,8 @@ export interface InputQueueDeps {
   /** Retire a rejected experimental setting; never retry the user's input. */
   startFailed?(error: unknown, overrides: Rec): void
   closed(): boolean
+  /** A turn already settled by its completion or a forced close. */
+  ended(turnId: string): boolean
   /** The open turn could not be settled by the server: close it here. */
   forceClose(turnId: string, reviewTurnId?: string): void
   readonly clock: RpcClock
@@ -131,6 +136,7 @@ export function createInputQueue(deps: InputQueueDeps) {
     let resolveStart!: (id: string | undefined) => void
     starting = new Promise(resolve => { resolveStart = resolve })
     const overrides = deps.overrides()
+    let endedBeforeAnswer = false
     try {
       const answer = rec(await deps.call(CLIENT.turnStart, {
         threadId: deps.threadId,
@@ -139,8 +145,9 @@ export function createInputQueue(deps: InputQueueDeps) {
         ...overrides,
       }))
       const turnId = str(rec(answer?.turn)?.id)
-      if (turnId !== undefined && activeTurnId === undefined) activeTurnId = turnId
-      resolveStart(turnId ?? activeTurnId)
+      endedBeforeAnswer = turnId !== undefined && deps.ended(turnId)
+      if (turnId !== undefined && !endedBeforeAnswer && activeTurnId === undefined) activeTurnId = turnId
+      resolveStart(endedBeforeAnswer ? undefined : turnId ?? activeTurnId)
       return { accepted: true }
     } catch (error) {
       deps.startFailed?.(error, overrides)
@@ -162,6 +169,8 @@ export function createInputQueue(deps: InputQueueDeps) {
       return { accepted: false, reason, ...(refused ? { dropped: true } : {}) }
     } finally {
       starting = undefined
+      // Completion could not drain while this start still awaited its answer.
+      if (endedBeforeAnswer) drain()
     }
   }
 
@@ -176,7 +185,7 @@ export function createInputQueue(deps: InputQueueDeps) {
     })
   }
 
-  /** Join the running turn, or fall back to the queue. */
+  /** Join the running turn; only a definite rejection may fall back. */
   const steer = async (entry: Entry): Promise<{ readonly accepted: boolean; readonly reason?: string }> => {
     const turnId = activeTurnId ?? await starting
     if (turnId === undefined) {
@@ -189,16 +198,25 @@ export function createInputQueue(deps: InputQueueDeps) {
       await deps.call(CLIENT.turnSteer, { threadId: deps.threadId, expectedTurnId: turnId, clientUserMessageId: entry.id, input: entry.input })
       return { accepted: true }
     } catch (error) {
-      steered.delete(entry.id)
-      deps.debug(`codex: turn/steer refused (${errorText(error)}); queued as a follow-up`)
+      const tracked = steered.delete(entry.id)
+      if (entry.settled === 'echoed' || entry.settled === 'requeued') return { accepted: true }
       if (deps.closed()) throw error
-      queue.push(entry)
-      if (!steerFallbackSaid) {
-        steerFallbackSaid = true
-        deps.emit([{ type: 'notice', level: 'info', text: codexText('codex-steer-fallback') }])
+      // A lost reply is not a rejection: resending could run the same input
+      // twice. A definite rejection also overrides the turn end recording it.
+      const code = rpcCode(error)
+      if ((tracked || entry.settled === 'recorded') && (code === RPC_ERROR.invalidRequest || code === RPC_ERROR.invalidParams)) {
+        deps.debug(`codex: turn/steer refused (${errorText(error)}); queued as a follow-up`)
+        queue.push(entry)
+        if (!steerFallbackSaid) {
+          steerFallbackSaid = true
+          deps.emit([{ type: 'notice', level: 'info', text: codexText('codex-steer-fallback') }])
+        }
+        drain()
+        return { accepted: true }
       }
-      drain()
-      return { accepted: true }
+      deps.debug(`codex: turn/steer outcome unconfirmed (${errorText(error)}); not resent`)
+      if (tracked) deps.emit([pendingEvent({ discarded: [entry.id] })])
+      return { accepted: false, reason: codexText('codex-steer-unconfirmed', { err: errorText(error) }) }
     }
   }
 
@@ -221,7 +239,7 @@ export function createInputQueue(deps: InputQueueDeps) {
     } finally {
       interruptInFlight -= 1
     }
-    if (forceTimer === undefined) {
+    if (forceTimer === undefined && activeTurnId === turnId) {
       forceTimer = deps.clock.setTimeout(() => {
         forceTimer = undefined
         if (activeTurnId !== turnId) return
@@ -261,6 +279,7 @@ export function createInputQueue(deps: InputQueueDeps) {
       steered.clear()
       if (!interrupted) {
         // A completed turn records the input it had not taken yet.
+        for (const entry of leftover) entry.settled = 'recorded'
         events.push(pendingEvent({ claimed: leftover.map(entry => entry.id) }))
       } else if (cause === 'interrupt' || cause === 'switch' || cause === 'dispose') {
         events.push(pendingEvent({ discarded: leftover.map(entry => entry.id) }))
@@ -270,6 +289,7 @@ export function createInputQueue(deps: InputQueueDeps) {
         const urgent = queue.filter(entry => entry.urgent === true)
         const rest = queue.filter(entry => entry.urgent !== true)
         queue = [...urgent, ...leftover.map(entry => ({ ...entry, placement: 'followup' as const })), ...rest]
+        for (const entry of leftover) entry.settled = 'requeued'
       }
     }
     if (events.length > 0) deps.emit(events)
@@ -347,6 +367,8 @@ export function createInputQueue(deps: InputQueueDeps) {
     claim(clientId: string | undefined): AgentEvent | undefined {
       userMessageSeen = true
       if (clientId === undefined) return undefined
+      const entry = steered.get(clientId)
+      if (entry !== undefined) entry.settled = 'echoed'
       if (!started.delete(clientId) && !steered.delete(clientId)) return undefined
       return pendingEvent({ claimed: [clientId] })
     },

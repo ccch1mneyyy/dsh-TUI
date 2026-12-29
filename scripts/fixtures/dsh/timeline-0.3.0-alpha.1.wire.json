@@ -1,0 +1,408 @@
+{
+  "capturedFrom": "@deepseek-ai/dsh-timeline@0.3.0-alpha.1 projection definition (records folded by its own apply, then wire.view + viewSchema.parse)",
+  "wire": {
+    "trees": [
+      {
+        "id": "tree-0123456789abcdef",
+        "title": "Ship the timeline panel",
+        "description": "Front-end for the DSH timeline plugin",
+        "tasks": [
+          {
+            "id": "store",
+            "parent": null,
+            "title": "Projection store",
+            "description": "",
+            "status": "done",
+            "done": [
+              1,
+              1
+            ],
+            "timeShare": 2,
+            "remaining": null,
+            "mode": "serial",
+            "note": "Narrowed the wire value",
+            "details": "",
+            "priority": null,
+            "createdAt": 1797055260000,
+            "updatedAt": 1797055320000,
+            "history": [
+              {
+                "parent": null,
+                "title": "Projection store",
+                "description": "",
+                "status": "done",
+                "done": [
+                  1,
+                  1
+                ],
+                "note": "Narrowed the wire value",
+                "details": "",
+                "priority": null,
+                "at": 1797055400000,
+                "progress": 1,
+                "previousProgress": null,
+                "weight": 2
+              }
+            ]
+          },
+          {
+            "id": "panel",
+            "parent": null,
+            "title": "Side panel",
+            "description": "",
+            "status": "pending",
+            "done": [
+              0,
+              1
+            ],
+            "timeShare": 3,
+            "remaining": null,
+            "mode": "parallel",
+            "note": "",
+            "details": "",
+            "priority": "P1",
+            "createdAt": 1797055260000,
+            "updatedAt": 1797055420000,
+            "history": [
+              {
+                "parent": null,
+                "title": "Side panel",
+                "description": "",
+                "status": "active",
+                "done": [
+                  0,
+                  1
+                ],
+                "note": "",
+                "details": "",
+                "priority": null,
+                "at": 1797055400000,
+                "progress": 0.16666666666666666,
+                "previousProgress": null,
+                "weight": 3
+              },
+              {
+                "parent": null,
+                "title": "Side panel",
+                "description": "",
+                "status": "active",
+                "done": [
+                  0,
+                  1
+                ],
+                "note": "",
+                "details": "",
+                "priority": "P1",
+                "at": 1797055420000,
+                "progress": 0.16666666666666666,
+                "previousProgress": 0.16666666666666666,
+                "weight": 3
+              }
+            ]
+          },
+          {
+            "id": "panel-tree",
+            "parent": "panel",
+            "title": "Task tree view",
+            "description": "",
+            "status": "active",
+            "done": [
+              1,
+              3
+            ],
+            "timeShare": 1,
+            "remaining": 20,
+            "mode": "serial",
+            "note": "Rows render; details next",
+            "details": "Rows, glyphs and the weighted bar are in.",
+            "priority": null,
+            "createdAt": 1797055260000,
+            "updatedAt": 1797055380000,
+            "history": [
+              {
+                "parent": "panel",
+                "title": "Task tree view",
+                "description": "",
+                "status": "active",
+                "done": [
+                  1,
+                  3
+                ],
+                "note": "Rows render; details next",
+                "details": "Rows, glyphs and the weighted bar are in.",
+                "priority": null,
+                "at": 1797055400000,
+                "progress": 0.3333333333333333,
+                "previousProgress": null,
+                "weight": 1
+              }
+            ]
+          },
+          {
+            "id": "panel-reports",
+            "parent": "panel",
+            "title": "Reports view",
+            "description": "",
+            "status": "blocked",
+            "done": [
+              0,
+              1
+            ],
+            "timeShare": 1,
+            "remaining": null,
+            "mode": "serial",
+            "note": "Needs a report sample",
+            "details": "",
+            "priority": null,
+            "createdAt": 1797055260000,
+            "updatedAt": 1797055260000,
+            "history": [
+              {
+                "parent": "panel",
+                "title": "Reports view",
+                "description": "",
+                "status": "blocked",
+                "done": [
+                  0,
+                  1
+                ],
+                "note": "Needs a report sample",
+                "details": "",
+                "priority": null,
+                "at": 1797055400000,
+                "progress": 0,
+                "previousProgress": null,
+                "weight": 1
+              }
+            ]
+          },
+          {
+            "id": "actions",
+            "parent": null,
+            "title": "Edit actions",
+            "description": "",
+            "status": "paused",
+            "done": [
+              0,
+              1
+            ],
+            "timeShare": 1,
+            "remaining": null,
+            "mode": "serial",
+            "note": "Waiting on review",
+            "details": "",
+            "priority": null,
+            "createdAt": 1797055260000,
+            "updatedAt": 1797055400000,
+            "history": [
+              {
+                "parent": null,
+                "title": "Edit actions",
+                "description": "",
+                "status": "paused",
+                "done": [
+                  0,
+                  1
+                ],
+                "note": "Waiting on review",
+                "details": "",
+                "priority": null,
+                "at": 1797055400000,
+                "progress": 0,
+                "previousProgress": null,
+                "weight": 1
+              }
+            ]
+          },
+          {
+            "id": "old",
+            "parent": null,
+            "title": "Dropped idea",
+            "description": "",
+            "status": "retired",
+            "done": [
+              0,
+              1
+            ],
+            "timeShare": 1,
+            "remaining": null,
+            "mode": "serial",
+            "note": "Out of scope",
+            "details": "",
+            "priority": null,
+            "createdAt": 1797055260000,
+            "updatedAt": 1797055260000,
+            "history": [
+              {
+                "parent": null,
+                "title": "Dropped idea",
+                "description": "",
+                "status": "retired",
+                "done": [
+                  0,
+                  1
+                ],
+                "note": "Out of scope",
+                "details": "",
+                "priority": null,
+                "at": 1797055400000,
+                "progress": 0,
+                "previousProgress": null,
+                "weight": 1
+              }
+            ]
+          }
+        ],
+        "createdAt": 1797055230000,
+        "lastTaskUpdate": 1797055400000
+      },
+      {
+        "id": "tree-fedcba9876543210",
+        "title": "Docs",
+        "description": "",
+        "tasks": [
+          {
+            "id": "readme",
+            "parent": null,
+            "title": "README rows",
+            "description": "",
+            "status": "pending",
+            "done": [
+              0,
+              1
+            ],
+            "timeShare": 1,
+            "remaining": null,
+            "mode": "serial",
+            "note": "",
+            "details": "",
+            "priority": null,
+            "createdAt": 1797055260000,
+            "updatedAt": 1797055260000,
+            "history": [
+              {
+                "parent": null,
+                "title": "README rows",
+                "description": "",
+                "status": "pending",
+                "done": [
+                  0,
+                  1
+                ],
+                "note": "",
+                "details": "",
+                "priority": null,
+                "at": 1797055410000,
+                "progress": 0,
+                "previousProgress": null,
+                "weight": 1
+              }
+            ]
+          }
+        ],
+        "createdAt": 1797055410000
+      }
+    ],
+    "annotations": [
+      {
+        "id": "note-00112233445566aa",
+        "target": {
+          "kind": "task",
+          "tree": "tree-0123456789abcdef",
+          "task": "panel-tree"
+        },
+        "text": "Keep it keyboard-first",
+        "createdAt": 1797055430000,
+        "reply": {
+          "text": "Done: arrows, Enter, Tab",
+          "createdAt": 1797055440000
+        }
+      },
+      {
+        "id": "note-00112233445566bb",
+        "target": {
+          "kind": "task",
+          "tree": "tree-0123456789abcdef",
+          "task": "actions"
+        },
+        "text": "Pause please",
+        "createdAt": 1797055450000,
+        "reply": null,
+        "control": {
+          "action": "pause",
+          "delivery": "accepted",
+          "outcome": {
+            "status": "applied",
+            "at": 1797055450000
+          }
+        }
+      }
+    ],
+    "activeTreeId": "tree-0123456789abcdef",
+    "reports": [
+      {
+        "id": "report-0011223344556677",
+        "level": 0,
+        "start": 1797055200000,
+        "end": 1797056100000,
+        "createdAt": 1797056105000,
+        "policy": "p",
+        "children": [],
+        "source": "model",
+        "toolCount": 4,
+        "covered": 4,
+        "contextSeq": 5,
+        "workMs": 399000,
+        "ranges": [
+          [
+            1797055201000,
+            1797055600000
+          ]
+        ],
+        "summary": {
+          "progress": [
+            "Store and panel rows landed."
+          ],
+          "uncertainties": [
+            "Report grouping order?"
+          ],
+          "userActions": [
+            "Try /panel task-timeline."
+          ]
+        }
+      }
+    ],
+    "error": null
+  },
+  "meta": {
+    "timeline": {
+      "version": 1,
+      "tree": "tree-0123456789abcdef",
+      "title": "Ship the timeline panel",
+      "branch": null,
+      "at": 1797055400000,
+      "previousAt": null,
+      "before": 0,
+      "after": 0.35,
+      "total": 2,
+      "tasks": [
+        {
+          "id": "store",
+          "title": "Projection store",
+          "note": "Narrowed the wire value",
+          "status": "done",
+          "before": 0,
+          "after": 1
+        },
+        {
+          "id": "panel-tree",
+          "title": "Task tree view",
+          "note": "Rows render; details next",
+          "status": "active",
+          "before": 0,
+          "after": 0.3333
+        }
+      ]
+    }
+  }
+}

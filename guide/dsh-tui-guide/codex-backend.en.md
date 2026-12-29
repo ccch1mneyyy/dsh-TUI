@@ -9,7 +9,7 @@ official CLI, with no history migration required. `dsh-tui migrate codex` is dif
 imports history into **DSH**, rather than opening a native Codex thread.
 
 > This guide describes the development branch, not a released version. The protocol
-> validation baseline is **codex-cli 0.160.1**; the minimum is **0.144.0**. Other versions
+> validation baseline is **codex-cli 0.177.4**; the minimum is **0.144.0**. Other versions
 > may show a drift warning; the minimum does not guarantee every advanced API. Controls,
 > lifecycle and advanced features follow the capabilities actually declared by the backend.
 > Protocol/fake-app-server regressions and credential-free offline checks do not prove real
@@ -22,7 +22,7 @@ imports history into **DSH**, rather than opening a native Codex thread.
 Install dsh-TUI using the [installation guide](getting-started.en.md), then install your own Codex:
 
 ```sh
-npm install -g @openai/codex@0.160.1
+npm install -g @openai/codex@0.177.4
 codex --version
 dsh-tui --backend codex
 ```
@@ -37,6 +37,9 @@ dsh-tui --backend codex
 - Your `$CODEX_HOME` (default `~/.codex`) and official configuration still apply. dsh-TUI
   **does not write `~/.codex/config.toml`**. Its model, effort and permission choices live
   in `~/.dsh-tui/backends/codex/prefs.json` and apply through per-thread requests.
+- Each thread also gets the host's MCP server `dsh` as per-thread overrides. If you have a
+  server named `dsh`, its `command`, `args` and same-named `env` keys yield to the host's;
+  your other servers are untouched.
 - Backend identification/title displays Codex. With the brand setting on `auto` (the
   default) the whole look goes lavender: the CODEX title, the "Build anything with Codex"
   tagline and the `codex-lavender`/`codex-paper` theme pair (monochrome base with lavender
@@ -187,16 +190,21 @@ changes during a turn apply to the next one, not to reasoning already in progres
 - Codex's `request_user_input_async` opens the questionnaire while the agent continues
   working. The first suggestion is selected by default; free text is also available.
   Answers use the native question-reply envelope to steer, falling back to a queued
-  follow-up when steering is unavailable. Dismissal closes that question without
+  follow-up when steering is explicitly rejected. Dismissal closes that question without
   interrupting. Turn completion, connection loss and exit withdraw unanswered questions;
   historical resume never reopens old questionnaires. Codex's persisted echo renders
   as a quoted question and answer, including when rebuilding history.
 
 ## Daily commands and input
 
+A steer falls back to the queue only after an explicit protocol rejection. A timeout,
+connection loss or internal error cannot prove the input was not accepted. The result
+is reported as unconfirmed, without automatic resending or marking the input as unsent.
+Check the echo or recovered history before sending manually. An echoed input stays accepted.
+
 | Entry | Behavior |
 | --- | --- |
-| `Enter` / `Tab` / `Ctrl+Enter` while working | Steer / queue a follow-up / interrupt and send now; non-steerable turns fall back to follow-up |
+| `Enter` / `Tab` / `Ctrl+Enter` while working | Steer / queue a follow-up / interrupt and send now; explicitly rejected steers fall back to follow-up |
 | `Esc` / `Ctrl+C` | Dismiss the focused panel or interrupt. Cancelling a blocking question interrupts its turn; dismissing an async question only closes that question |
 | `/review` | Review uncommitted changes inline; requires idle state and consumes model usage |
 | `/review base <branch>` / `/review commit <sha>` | Review against a branch or commit; other arguments are custom review instructions |
@@ -228,6 +236,23 @@ Display handles unknown/invalid windows; `/context` keeps the raw `T / W` readin
 ledger totals, subscription quota and context occupancy are different quantities. Codex
 transcripts do not normally retain full billed usage, so resuming history does not invent
 past tokens/cost. Fresh usage notifications update the readings.
+
+## Agent settings inventory
+
+Hosts can read the session's MCP servers, skills, subagent definitions and instruction files.
+MCP discovery uses the current thread and maps status to connected, failed, pending,
+needs-auth or disabled; an unknown source scope is null. Tool counts are supplied only
+when a catalog was returned, and omitted when discovery failed or no catalog is available.
+Skills keep the server's names, descriptions and scopes, including disabled entries and
+names that collide with commands. Older servers without skill discovery return an empty
+skill array. No subagent definition catalog is available, so that array is empty.
+
+The project instruction file is `AGENTS.md` in the session's actual directory, including
+the recorded directory of a resumed thread. The user instruction file is under that
+app-server's Codex home: the handshake's directory takes precedence, followed by the
+launch-time `CODEX_HOME`, defaulting to `~/.codex`. Paths are bound when the session opens;
+each inventory read refreshes their existence. The shared read/save entry points accept
+only complete paths listed in that session's inventory.
 
 ## Session lifecycle
 
@@ -329,6 +354,7 @@ tested in this round.
 
 ## Verification in this round
 
-- The real official 0.160.1 app-server passed nine offline checks under an isolated home: handshake/home isolation, thread creation, model listing, zero-context reading, orthogonal permission/Plan settings, persistent rename, ephemeral fork, full-page resume and archive. There was no model turn or charge and no write to user ~/.codex/config.toml.
+- The real official 0.177.4 app-server passed 14 offline checks under an isolated home (`scripts/verify-codex-offline.ts`: handshake/home isolation, thread creation, model listing, zero-context reading, orthogonal permission/Plan settings, persistent rename, catalog hub sharing, ephemeral fork, first-message rewind and full-page resume). There was no model turn or charge and no write to user ~/.codex/config.toml. The same kind of nine checks ran on 0.160.1.
+- One real model turn ran on 0.177.4 with an existing ChatGPT login through the headless entry (`src/agent-backends.ts`): detection reported no drift, the turn completed, and the resumed history matched the live one.
 - Protocol/mapping, controls, lifecycle and advanced interfaces use fake-app-server and redacted-fixture regressions. Focused tests also drive the real headless browser for archive/default-delete semantics and the production channel for host OAuth-only logout. They prove wiring, state and boundaries, not acceptance of every real account/model request.
-- Not run in this round: real ChatGPT OAuth/device-code/API-key login, credentialed model turns, real vision/subagent/background-terminal/goal/side-query turns, or real-TTY inline/fullscreen/narrow-terminal interaction. Missing credentials or an interactive terminal are recorded as unverified, not passed; see the progress log for exact results.
+- Not run in this round: the real ChatGPT OAuth/device-code/API-key login flows, credentialed model turns inside the TUI, real vision/subagent/background-terminal/goal/side-query turns, or real-TTY inline/fullscreen/narrow-terminal interaction. Missing credentials or an interactive terminal are recorded as unverified, not passed; see the progress log for exact results.

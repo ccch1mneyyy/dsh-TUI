@@ -1,5 +1,5 @@
 import React from 'react'
-import { Box, Image, Text, useTerminalImages, useTerminalSize, useTerminalImageCellSize } from '../ui.js'
+import { Box, Image, Text, useTerminalImages, useTerminalImageStatus, useTerminalSize, useTerminalImageCellSize } from '../ui.js'
 import measureElement from '../ink/measure-element.js'
 import useApp from '../ink/hooks/use-app.js'
 import { stringWidth } from '../ink/stringWidth.js'
@@ -34,6 +34,8 @@ const CARD_CHROME_ROWS = 5
 const CARD_CHROME_COLS = 6
 /** Metadata-only card (no image box): title row + one body row + bottom border. */
 const CAPTION_ONLY_ROWS = 3
+/** Compact unsupported-graphics card: title row + padded body + bottom border. */
+const COMPACT_UNSUPPORTED_ROWS = 5
 /** Narrowest card: room for a readable title. */
 const MIN_CARD_COLUMNS = 40
 /** A file name shortened below this many cells reads as noise; the title
@@ -58,11 +60,13 @@ const MIN_TITLE_NAME_COLUMNS = 8
  * dropped from the title last. Images staged from a file or the clipboard
  * in this process show their source path on the card's bottom row, head
  * and tail kept and the middle elided. Controls sit below the image;
- * Esc and a click outside close (Chat's key chain and the catcher).
+ * Esc and a click outside close (Chat's key chain and the catcher), and
+ * `o` (when modal) opens the original image in the system viewer.
+ * When terminal graphics are `unsupported`, the card stays compact with
+ * a short notice and direct open-in-viewer prompt instead of reserving a
+ * blank image box or disabled zoom controls.
  * Catcher and card are sibling absolute nodes — see the comment at the
- * card for why the card is not the catcher's child. The layer only paints
- * themed cells — terminal graphics stay inside the host `Image` primitive,
- * which keeps its own capability fallback.
+ * card for why the card is not the catcher's child.
  */
 export function ImagePreviewOverlay({
   image,
@@ -70,6 +74,7 @@ export function ImagePreviewOverlay({
   region,
   title,
   navigation,
+  openOriginalRef,
 }: {
   readonly image: TranscriptImage
   readonly onClose: () => void
@@ -90,6 +95,9 @@ export function ImagePreviewOverlay({
     readonly onPrevious: () => void
     readonly onNext: () => void
   }
+  /** Populated with the deduplicated open-original action when the card is
+   *  mounted as a modal overlay so Chat's `o` shortcut shares its state. */
+  readonly openOriginalRef?: React.MutableRefObject<(() => void) | null>
 }): React.ReactNode {
   // The card must exist on the layer's FIRST frame. A frame with an empty
   // catcher followed by a frame with the card marks the catcher dirty, and
@@ -136,6 +144,9 @@ export function ImagePreviewOverlay({
   const rows = bounds.rows
   const graphicsFit = columns >= MIN_GRAPHICS_COLUMNS && rows >= MIN_GRAPHICS_ROWS
   const graphicsAvailable = useTerminalImages(graphicsFit)
+  const imageStatus = useTerminalImageStatus()
+  const unsupported = imageStatus === 'unsupported'
+  const showGraphicsBox = graphicsFit && !unsupported
   const cell = useTerminalImageCellSize()
   // Zoom belongs to the attachment (`image.id`), not to the facade object:
   // a caller may hand a fresh facade for the same attachment on every
@@ -150,10 +161,10 @@ export function ImagePreviewOverlay({
   const maxImageColumns = Math.max(1, Math.min(columns - 2, Math.floor(columns * PREVIEW_MAX_WIDTH_RATIO)) - CARD_CHROME_COLS)
   const navigationRows = navigation && navigation.total > 1 && rows >= 6 ? 1 : 0
   const maxImageRows = Math.max(1, Math.min(rows - 2, Math.floor(rows * PREVIEW_MAX_HEIGHT_RATIO)) - CARD_CHROME_ROWS - 1 - navigationRows)
-  const [imageWidth, imageHeight] = !graphicsFit ? [0, 0] : zoom === 0
+  const [imageWidth, imageHeight] = !showGraphicsBox ? [0, 0] : zoom === 0
     ? fitPreviewCells(image, maxImageColumns, maxImageRows, cell ?? DEFAULT_TERMINAL_CELL_SIZE)
     : inspectionCells(maxImageColumns, maxImageRows, cell!)
-  const inspection = useImageInspection(image, graphicsAvailable, imageWidth, imageHeight, cell, zoom)
+  const inspection = useImageInspection(image, graphicsAvailable && showGraphicsBox, imageWidth, imageHeight, cell, zoom)
 
   // Title: `Image #N — PNG · 361×379 · 19.0 KB · name.png`, fitted to the
   // widest card the region allows. The attachment id is a content hash from
@@ -189,6 +200,15 @@ export function ImagePreviewOverlay({
       : t('transcript-image-loading', { name: label })
 
   const pathRows = 1 + navigationRows
+  // The compact notice needs the graphics box's five rows to stay readable.
+  // Below the fit thresholds the card is metadata-only, so the body must keep
+  // the file label instead of truncating the long notice (and hiding the name).
+  const unsupportedNotice = unsupported && graphicsFit
+    ? t(openOriginalRef !== undefined ? 'image-preview-unsupported' : 'image-preview-unsupported-peek')
+    : undefined
+  const pathLabel = t('image-preview-open-original')
+  const openShortcutSuffix = openOriginalRef !== undefined && columns >= MIN_CARD_COLUMNS ? ' [o]' : ''
+  const naturalPathWidth = stringWidth(pathLabel) + 2 + stringWidth(shownPath || label) + stringWidth(openShortcutSuffix)
 
   // The card is positioned by hand, as an absolute SIBLING of the catcher
   // rather than its child. Any update inside the card (image decoded, size
@@ -196,20 +216,26 @@ export function ImagePreviewOverlay({
   // absolute node's whole rect before repainting it: a transparent parent
   // spanning the transcript row would wipe the conversation underneath.
   // The catcher has no children, so image decoding does not dirty it.
-  // Width: the image plus chrome, never narrower than the title needs.
+  // Width: the image (or compact unsupported notice/path) plus chrome, never
+  // narrower than the title needs.
   const cardColumns = Math.max(1, Math.min(maxCardColumns, Math.max(
-    graphicsFit ? imageWidth + CARD_CHROME_COLS : 0,
+    showGraphicsBox ? imageWidth + CARD_CHROME_COLS : 0,
+    unsupportedNotice !== undefined ? stringWidth(unsupportedNotice) + CARD_CHROME_COLS : 0,
+    unsupported ? Math.min(naturalPathWidth + CARD_CHROME_COLS, Math.floor(columns * PREVIEW_MAX_WIDTH_RATIO)) : 0,
     stringWidth(fullTitle) + CARD_CHROME_COLS,
     MIN_CARD_COLUMNS,
   )))
-  const pathLabel = t('image-preview-open-original')
-  const pathRow = `${pathLabel}: ${truncateMiddle(
-    shownPath || label,
-    Math.max(1, cardColumns - CARD_CHROME_COLS - stringWidth(pathLabel) - 2),
-  )}`
-  const cardRows = Math.max(1, Math.min(rows, (graphicsFit
+  const pathBudget = Math.max(
+    1,
+    cardColumns - CARD_CHROME_COLS - stringWidth(pathLabel) - 2 - stringWidth(openShortcutSuffix),
+  )
+  const pathRow = `${pathLabel}: ${truncateMiddle(shownPath || label, pathBudget)}${openShortcutSuffix}`
+  const baseCardRows = showGraphicsBox
     ? imageHeight + CARD_CHROME_ROWS
-    : CAPTION_ONLY_ROWS) + pathRows))
+    : unsupported && graphicsFit
+      ? COMPACT_UNSUPPORTED_ROWS
+      : CAPTION_ONLY_ROWS
+  const cardRows = Math.max(1, Math.min(rows, baseCardRows + pathRows))
   const cardLeft = Math.max(0, Math.floor((columns - cardColumns) / 2))
   const cardBottom = Math.max(0, Math.ceil((rows - cardRows) / 2))
   const titleRow = borderTitleRow(fullTitle, cardColumns)
@@ -268,7 +294,7 @@ export function ImagePreviewOverlay({
           <Box flexGrow={1} alignItems="center" justifyContent="center"
             onDragStart={inspection.drag} onDragMove={inspection.drag} onDragEnd={inspection.drag}
             onWheel={event => { event.stopImmediatePropagation(); if (zoom > 0) inspection.pan(event.deltaX, event.deltaY) }}>
-            {graphicsFit ? (
+            {showGraphicsBox ? (
               <Image
                 presentation="preview"
                 source={inspection.source}
@@ -285,11 +311,13 @@ export function ImagePreviewOverlay({
                   <Text dimColor wrap="truncate">[{stateLine}]</Text>
                 </Box>
               </Image>
+            ) : unsupportedNotice !== undefined ? (
+              <Text dimColor wrap="truncate">{unsupportedNotice}</Text>
             ) : (
               <Text dimColor wrap="truncate">{label}</Text>
             )}
           </Box>
-          {graphicsFit ? <Box height={1} flexShrink={0}>
+          {showGraphicsBox ? <Box height={1} flexShrink={0}>
             <PreviewControl label={t('image-preview-fit')} title={t('image-preview-fit')} active={zoom === 0} onClick={() => setZoom(0)} />
             <PreviewControl label="100%" title={cell ? t('image-preview-actual') : t('image-preview-no-metrics')}
               active={zoom === 1} disabled={!cell || !graphicsAvailable} onClick={() => setZoom(1)} />
@@ -307,7 +335,7 @@ export function ImagePreviewOverlay({
             <Text>{navigation.index + 1}/{navigation.total}</Text>
             <PreviewControl label="›" title={t('image-preview-next')} disabled={navigation.index >= navigation.total - 1} onClick={navigation.onNext} />
           </Box> : null}
-          <OriginalImageLink key={image.id} image={image} label={pathRow} />
+          <OriginalImageLink key={image.id} image={image} label={pathRow} openOriginalRef={openOriginalRef} />
         </Box>
       </Box>
     </>
@@ -392,27 +420,47 @@ function stopControlDrag(event: { stopImmediatePropagation(): void }): void {
   event.stopImmediatePropagation()
 }
 
-function OriginalImageLink({ image, label }: { image: TranscriptImage; label: string }): React.ReactNode {
+function OriginalImageLink({
+  image,
+  label,
+  openOriginalRef,
+}: {
+  image: TranscriptImage
+  label: string
+  openOriginalRef?: React.MutableRefObject<(() => void) | null>
+}): React.ReactNode {
   const [status, setStatus] = React.useState<'idle' | 'loading' | 'failed'>('idle')
   const pending = React.useRef<AbortController | null>(null)
+  const latestImage = React.useRef(image)
+  React.useLayoutEffect(() => { latestImage.current = image }, [image])
   React.useEffect(() => {
     setStatus('idle')
     return () => { pending.current?.abort(); pending.current = null }
   }, [image.id])
-  const tooltip = useTooltip(image.path ?? image.name ?? t('image-preview-open-original'))
-  return <Box height={1} flexShrink={0} {...tooltip} onDragStart={stopControlDrag} onClick={event => {
-    event.stopImmediatePropagation()
+  const openOriginal = React.useCallback((): void => {
     if (pending.current && !pending.current.signal.aborted) return
     const controller = new AbortController()
     pending.current = controller
     setStatus('loading')
-    void exportOriginalImage(image, controller.signal).then(path => {
+    void exportOriginalImage(latestImage.current, controller.signal).then(path => {
       if (controller.signal.aborted) return
       openFile(path)
       setStatus('idle')
     }, () => { if (!controller.signal.aborted) setStatus('failed') }).finally(() => {
       if (pending.current === controller) pending.current = null
     })
+  }, [])
+  React.useLayoutEffect(() => {
+    if (openOriginalRef === undefined) return
+    openOriginalRef.current = openOriginal
+    return () => {
+      if (openOriginalRef.current === openOriginal) openOriginalRef.current = null
+    }
+  }, [openOriginalRef, openOriginal])
+  const tooltip = useTooltip(image.path ?? image.name ?? t('image-preview-open-original'))
+  return <Box height={1} flexShrink={0} {...tooltip} onDragStart={stopControlDrag} onClick={event => {
+    event.stopImmediatePropagation()
+    openOriginal()
   }}>
     <Text underline wrap="truncate">{status === 'loading' ? t('image-preview-opening') :
       status === 'failed' ? t('image-preview-open-failed') : label}</Text>

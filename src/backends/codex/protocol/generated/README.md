@@ -1,6 +1,6 @@
 # Codex app-server protocol types (generated)
 
-Generated from `codex-cli 0.160.1` with:
+Generated from `codex-cli 0.177.4` with:
 
 ```sh
 node scripts/codex-protocol-sync.mjs --bin <path to codex>

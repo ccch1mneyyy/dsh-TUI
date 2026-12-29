@@ -17,7 +17,7 @@ type ImagesExecute = (agent: Agent, line: string, images: readonly RegistryImage
  *  never resolve rc.8-only types. */
 type RegistryCommandImageBatch =
   | { readonly kind: 'legacy' }
-  | { readonly kind: 'ready'; readonly images: readonly RegistryImage[] }
+  | { readonly kind: 'ready'; readonly images: readonly RegistryImage[]; readonly tokens: readonly string[] }
   | { readonly kind: 'error'; readonly reason: 'runtime' | 'missing' | 'limits'; readonly tokens: readonly string[] }
 
 /** Plugin-command invocation has one owner: this module owns gates, image
@@ -81,13 +81,16 @@ export function createExternalCommandInvoker(
     imageRefs: readonly ComposerImageRef[],
     staged: ReadonlyMap<string, ChannelImageBlock['attachment']>,
     signal: AbortSignal,
+    warnStale: boolean,
   ): Promise<RegistryCommandImageBatch> => {
     const ordered = orderedComposerImages(line, imageRefs, staged)
     // A `[Image #N]` with no live staging is plain text here, exactly as on
     // the submit path: warn once, keep the line unchanged. Only referenced,
     // staged images take part in the batch below.
     const stale = firstStaleComposerToken(line, ordered)
-    if (stale !== undefined) {
+    // An attachment-declaring handler owns these tokens and warns during
+    // delivery; warning again here would duplicate the same toast.
+    if (stale !== undefined && warnStale) {
       deps.notify(t('input-image-token-stale', { token: stale }), { color: 'warning', timeoutMs: 5000 })
     }
     if (!supportsImages(service)) {
@@ -95,7 +98,7 @@ export function createExternalCommandInvoker(
         ? { kind: 'error', reason: 'runtime', tokens: [...ordered.keys()] }
         : { kind: 'legacy' }
     }
-    if (ordered.size === 0) return { kind: 'ready', images: [] }
+    if (ordered.size === 0) return { kind: 'ready', images: [], tokens: [] }
     const store = deps.attachments() as
       | (MentionAttachments & { readImage?(ref: unknown, signal?: AbortSignal): Promise<{ data: Uint8Array }> })
       | undefined
@@ -155,6 +158,7 @@ export function createExternalCommandInvoker(
         data: Buffer.from(data).toString('base64'),
         name: attachment.name,
       })),
+      tokens: loaded.map(({ token }) => token),
     }
   }
 
@@ -190,6 +194,7 @@ export function createExternalCommandInvoker(
         deps.composer.includeLegacyImageRefs(line, imageRefs),
         stagedSnapshot,
         signal,
+        definition?.input?.attachments !== true,
       )
       if (batch.kind === 'error') {
         const text = batch.reason === 'runtime'
@@ -216,9 +221,14 @@ export function createExternalCommandInvoker(
       if (denied !== undefined) return { kind: 'error', text: denied, consumeDraft: false }
       // rc.8 moved the signal to the 4th parameter and added composer
       // images; older lines (rc.7/rc.6) take (agent, line, signal).
+      const releaseTokens = batch.kind === 'ready' && batch.tokens.length > 0
+        ? deps.composer.noteAdmittedImageTokens(line, batch.tokens)
+        : undefined
+      // The handler runs inside this execute, before the release runs.
+      const release = releaseTokens ?? ((): void => undefined)
       const execution = batch.kind === 'legacy'
-        ? await (service.execute as unknown as LegacyExecute)(commandAgent, line, signal)
-        : await (service.execute as unknown as ImagesExecute)(commandAgent, line, batch.images, signal)
+        ? await (service.execute as unknown as LegacyExecute)(commandAgent, line, signal).finally(release)
+        : await (service.execute as unknown as ImagesExecute)(commandAgent, line, batch.images, signal).finally(release)
       // The handler itself may park. Its durable lifecycle belongs to the
       // old agent, but its toast/consume acknowledgment must never land on a
       // replacement session after /new, resume, rewind, or model switch.

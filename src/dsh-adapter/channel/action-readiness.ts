@@ -90,7 +90,7 @@ export function createChannelActionMethods(
   getReadyActions: () => ChannelActionDelegates,
 ): ChannelActionMethods {
   return {
-    commandCompletions: input => getReadyActions().commandCompletions(input),
+    commandCompletions: (input, cursor) => getReadyActions().commandCompletions(input, cursor),
     loadOlder: () => getReadyActions().loadOlder(),
     rewindTo: (row, mode = null) => getReadyActions().rewindTo(row, mode),
     rewindToNode: (sessionId, seq, mode = 'rewind') => getReadyActions().rewindToNode(sessionId, seq, mode),
@@ -148,7 +148,7 @@ export function createChannelActionMethods(
     renameSession: title => getReadyActions().renameSession(title),
     setSessionColor: color => getReadyActions().setSessionColor(color),
     recapRecent: options => getReadyActions().recapRecent(options),
-    deleteSession: sessionId => getReadyActions().deleteSession(sessionId),
+    deleteSession: (sessionId, options) => getReadyActions().deleteSession(sessionId, options),
     renameSessionTo: (sessionId, title) => getReadyActions().renameSessionTo(sessionId, title),
     compact: () => getReadyActions().compact(),
     cancelCompact: () => getReadyActions().cancelCompact(),

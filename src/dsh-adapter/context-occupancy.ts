@@ -48,7 +48,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ContextBreakdown, ContextOccupancy } from '../adapter/ports/channel-view.js'
 // The registry duck type is declared beside the activity feed, which reads the
 // same host service; one structural declaration serves both readers.
-import type { ProjectionRegistryLike } from './activity-store.js'
+import { readProjections, type ProjectionRegistryLike } from './activity-store.js'
 
 /** The projection key the host token meter publishes. */
 export const CONTEXT_PRESSURE_PROJECTION_KEY = 'contextPressure'
@@ -316,7 +316,7 @@ export class ContextOccupancyStore implements ContextPressureSource {
       // Both keys in ONE snapshot: one materialization, one consistent cut.
       // A harness whose meter predates `contextBreakdown` simply omits it.
       const keys = [CONTEXT_PRESSURE_PROJECTION_KEY, CONTEXT_BREAKDOWN_PROJECTION_KEY] as const
-      const values = registry.snapshot(session, keys).values
+      const values = readProjections(registry, session, keys)
       this.remember(this.currentId, CONTEXT_PRESSURE_PROJECTION_KEY, values[CONTEXT_PRESSURE_PROJECTION_KEY])
       this.remember(this.currentId, CONTEXT_BREAKDOWN_PROJECTION_KEY, values[CONTEXT_BREAKDOWN_PROJECTION_KEY])
     } catch (error) {
