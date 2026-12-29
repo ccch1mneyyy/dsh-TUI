@@ -260,6 +260,17 @@
         "tool-plugin-manager"
       ],
       "insertsSharedWithWebApp": []
+    },
+    "0.4.0-rc.2": {
+      "disablesBeyondWebApp": [
+        "tool-ralph",
+        "tool-subagent-list-agents",
+        "tool-workflow"
+      ],
+      "webAppDisablesBeyondTui": [
+        "tool-plugin-manager"
+      ],
+      "insertsSharedWithWebApp": []
     }
   }
 }

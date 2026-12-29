@@ -115,10 +115,10 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
 
 ## 上游契约
 
-- 校验版本线:主 `0.4.0-rc.1`,兼容 `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.3` / `0.3.0-rc.2` / `0.3.0-rc.1` / `0.3.0-alpha.1` / `0.2.2-rc.5` / `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
+- 校验版本线:主 `0.4.0-rc.2`,兼容 `0.4.0-rc.1` / `0.3.0-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.3` / `0.3.0-rc.2` / `0.3.0-rc.1` / `0.3.0-alpha.1` / `0.2.2-rc.5` / `0.2.2-rc.4` / `0.2.2-rc.3` / `0.2.2-rc.2` / `0.2.2-rc.1` / `0.2.1-rc.5` / `0.2.1-rc.4` / `0.2.1-rc.3` / `0.2.1-rc.2` / `0.2.0-rc.2` / `0.2.0-rc.1` / `0.1.7-rc.2` / `0.1.7-rc.1` / `0.1.5-rc.1` / `0.1.5-alpha.2` / `0.1.5-alpha.1` / `0.1.3-alpha.2` / `0.1.2-rc.1` / `0.1.2-alpha.5` / `0.1.2-alpha.4` / `0.1.2-alpha.3` / `0.1.1-rc.2` / `0.1.1-rc.1` / `0.1.0-rc.8` / `0.1.0-rc.7` / `0.1.0-rc.6`
   (`src/dsh-adapter/contract.ts` 的 `UPSTREAM_VALIDATED_VERSIONS`;特性门控用
   `installedMeetsVersion(pkg, 'x.y.z-<alpha|beta|rc>.n')` 跨家族、跨预发布通道比较,老安装上优雅降级)
-- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
+- peer 范围:`^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.3-alpha.2 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2`(新命名的 registry/PTC 包仅声明 `0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2`;契约外版本启动时打 drift 警告;新增预发布一律用精确 OR,不用 caret)
 - 白名单包:blessed list(harness 包按完整版本号校验,框架包 cordis/schemastery 按 major 校验)
 - 启动时:检测到 drift 打 warning;CI 上 `pnpm run verify:contract` 直接失败
 
@@ -133,7 +133,7 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
   进 blessed 清单。宿主 CLI `@deepseek-ai/dsh` **不是**依赖(它的依赖树是整个 CLI):
   `host-dsh.ts` 本地声明入口读取的 `profile-boot` 三个导出。运行期**不**从本包解析
   它们:入口按宿主 realpath 加载宿主自己的副本(profile 由宿主 dsh 安装、cordis 必须单实例),
-  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1`
+  所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2`
   (`dsh-home-paths` 沿用家族宽范围)。`cordis-plugin-loader` 只当 `unknown` 用,不声明 peer。
 - **能力探测**:`HOST_MODULES` 列出 8 个宿主模块与入口读取的每个导出。`loadHostDsh` 逐项检查,
   缺模块 / 缺导出即抛出点名原因,入口回退(DSH 内核交给 `dsh --profile`,Claude 内核无宿主解析)
@@ -188,7 +188,7 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
 
 ## 升级流程
 
-- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.4.0-rc.1`,
+- dev 树由 `pnpm-workspace.yaml` 的 overrides 钉在 `0.4.0-rc.2`,
   CI `alpha-compat` lane 还对同版上游 tag 的固定 SHA 做源码类型与 patch 合成校验。
   三个源码校验脚本的期望版本从 `contract.ts` 读;上游 tag 晚于 npm 发布时,可在该 job 临时设
   `DSH_HARNESS_EXPECTED_VERSION` 指向上一个已推送的 tag,新 tag 推送后改钉其 SHA 并删掉覆盖。
@@ -626,6 +626,43 @@ web-app patch 按 include 语义合成一遍,直接拦截 loader entry id 复用
   PR 3 接入，见上）；
   `dsh-session-persistence-sqlite` 仅进入宿主依赖闭包，与
   `vendor/sqlite-island` 的 `0.1.1-rc.2` 选择器互不冲突。
+
+## 0.4.0-rc.2
+
+0.4.0 的第二个候选版本（`dsh-v0.4.0-rc.2`，npm `next` 标签；npm `latest` 当前为
+同线已验证的 `0.4.0-rc.1`）。主验证线前移到该线并保留 `0.4.0-rc.1` 与全部旧线。
+rc.2 是一次版本线重发：没有新增或删除包，框架版本（cordis 4.3.0 / schemastery 3.21.0 /
+loader·include·group 1.3.0 / timer 1.4.0 / cosmokit 1.11.0）、宿主 `engines.node`
+（`^24.22.3 || >=26.13.1`）与 pi-ai（`^1.11.0`，解析到 1.11.0）均与 rc.1 相同。
+相对 rc.1 的适配面：
+
+- **新建文本文件默认权限（上游 `v0.4.0-rc.2/new-text-file-permissions`）**：
+  POSIX 上 `write`、`apply_patch`（`Add File`）与 `ctx.fs.writeText` 新建文本文件请求
+  `0644`（受宿主 umask 限制），`writeBytes` 仍为 `0600`；替换文件保留目标原有 rwx 位。
+  TUI 不调用上游 `ctx.fs.writeText`，自身凭据、历史与插件存储文件继续显式使用
+  `0600`/`0700`，无需行为改动；经 DSH 工具新建的工作区文件遵循宿主新默认值。
+- **Web 客户端与上游工具链**：其余源码改动为 `ui-chat` 的回合尾部 fork 门控、消息图标
+  动作、`ui-layout`/`ui-sidebar`/`ui-conversation` 布局样式，以及上游 CI/测试脚本；
+  TUI 不加载这些客户端包。`native/system` 的改动只在 `package.json` 脚本。
+- **宿主复刻面与 patch surface**：`dsh`、`dsh-app-boot` 与 `HOST_TYPE_PACKAGES`
+  的发布 lib 与 rc.1 逐字节相同，8 个复刻符号的整文件指纹全部不变，只把
+  `host-replica.snapshot.json` 的 `hostVersion` 更新为 `0.4.0-rc.2`；已在真实
+  rc.2 宿主上复核。`dsh-base` 与 `dsh-web-app` 的 `cordis.patch.yml` 未变，
+  `patch-surface.snapshot.json` 追加 `0.4.0-rc.2` 键（`disablesBeyondWebApp` 仍为
+  `tool-ralph` / `tool-subagent-list-agents` / `tool-workflow`，`webAppDisablesBeyondTui`
+  为 `tool-plugin-manager`，`insertsSharedWithWebApp` 为空），`verify:web-coexistence`
+  在 rc.2 源码基线上通过。
+- **契约、依赖与 CI**：`UPSTREAM_VALIDATED_VERSION` / `HOST_REPLICA_VERSION` 前移，
+  `package.json` 的 peer/dev 枚举范围追加 `0.4.0-rc.2`（保留 `0.4.0-rc.1`），仅 dev
+  的精确 pin 与 `pnpm-workspace.yaml` overrides 同步到 `0.4.0-rc.2`，lockfile 与 release-age
+  豁免重生成；`alpha-compat` 上游 checkout 改为 tag `dsh-v0.4.0-rc.2` 的 SHA
+  `29eacede0b60be1d4943f53ab40854d55a207ffd`。
+- **迁移边界与 `/update`**：存储 v3 迁移的 cutover 仍是 `0.4.0-rc.1`（从 ≤0.3.0
+  跨入 0.4.0 时才提示，`0.4.0-rc.1 → 0.4.0-rc.2` 不提示）；`/update` 按目标 TUI 的
+  peer 枚举选最高已发布版本，因此发布包含 rc.2 的新 TUI 后会自动选到 rc.2。
+  `dsh-working-activity@0.7.1` 仍是 npm 最新，其可选 peer 范围仍停在
+  `^0.3.0-alpha.1`，保持不升级与既有 dev 树 peer 告警，真实 0.4.0-rc.2 profile 安装
+  与启动组合不受影响。
 
 ## 0.3.0-rc.5
 
