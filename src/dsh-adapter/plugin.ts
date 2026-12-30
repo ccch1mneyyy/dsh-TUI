@@ -23,16 +23,17 @@ import { EDITABLE_CONFIG_KEYS } from '../settings/definitions.js'
 import { kernelEntriesOf, type KernelEntry } from '../components/kernelCatalog.js'
 import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { readCustomAcpBackends, removeCustomAcpBackend, saveCustomAcpBackend, validateCustomAcpBackend } from '../acpBackendsStore.js'
-import { openBackendStartup, prepareBackendStartup, probeKernels, installSurfaceFor } from './backends.js'
+import { createBackendHost, probeKernels, installSurfaceFor } from './backends.js'
+import { openBackendStartup } from '../runtime/backendStartup.js'
+import { createSessionStartup } from '../runtime/sessionStartup.js'
 import { backendLabel, getBackend, isBackendIdSyntax, isRegisteredBackend, listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends, unregisterCustomAcpBackend, upsertCustomAcpBackend } from './backend-registry.js'
 import { installedKernelVersion } from './contract.js'
 import type { PluginInstallFlow, PluginInstallSink, PluginInstallStep } from './plugin-install.js'
 import type { PluginManageFlow, PluginManageSink, PluginManageStep } from './plugin-manage.js'
 import { formatSessionRef } from '../agent/refs.js'
 import type { DshNative } from '../agent/capabilities.js'
-import type { AgentEvent, PermissionRequestView } from '../agent/events.js'
+import type { PermissionRequestView } from '../agent/events.js'
 import type { AgentSession } from '../agent/session.js'
-import { createStartingSession } from '../agent/starting-session.js'
 import { mountFailureText } from '../sessions/resumeFailure.js'
 import { createChannelSceneOutlet } from './channel-scene-outlet.js'
 import { mountChannelUi } from './channel-ui.js'
@@ -142,7 +143,7 @@ import { CHANNEL_UI_LIFETIME_ENDED } from '../adapter/channel/ui.js'
 import { markBoot } from '../utils/bootTrace.js'
 import type { EntrySlot } from './entry-slot.js'
 import { TERMINATION_SIGNALS, dieBySignal, type ExitRequest, type ExitRequestAnswer, type ProcessExitSeam, type TerminationSignal } from './process-exit.js'
-import { StartupOpenError, type ChannelStartup } from './channel/state.js'
+import { StartupOpenError } from './channel/state.js'
 
 /**
  * Interactive TUI front door for DeepSeek Harness agents.
@@ -1709,58 +1710,27 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // Explicit choices (flag/Config/handoff) and explicit resume targets keep
   // the hard failure: silently swapping what the user named would be worse.
   let backendStart: Awaited<ReturnType<typeof openBackendStartup>> | undefined
-  /** The startup session still opening (`deferBackendOpen`); the channel adopts it. */
-  let backendStartup: Promise<{ readonly session: AgentSession; readonly history: readonly AgentEvent[] }> | undefined
-  /** Once set, the channel's binding owns the session. */
-  let backendStartupAdopted = false
   let backendFallbackNotice: string | undefined
   const deferBackendOpen = runtimeOptions.deferBackendOpen === true
   if (deferBackendOpen && backendChoice === 'dsh' && !dshInEntry) {
     throw new Error('dsh-tui: the standalone entry cannot host the DSH kernel; start it through the profile launcher')
   }
-  /** The in-process DSH kernel's startup session: settled by `attachDsh`
-   *  (the profile's dsh-tui row) or by a failed composition. */
-  let settleDshStartup: { resolve(startup: ChannelStartup): void; reject(error: unknown): void } | undefined
-  let dshStartupSettled = false
-  const dshStartup = dshInEntry
-    ? new Promise<ChannelStartup>((resolve, reject) => {
-      settleDshStartup = {
-        resolve: startup => { dshStartupSettled = true; resolve(startup) },
-        reject: error => { dshStartupSettled = true; reject(error) },
-      }
-    })
-    : undefined
-  // A boot that fails before the channel holds the startup must not leak an
-  // unhandled rejection.
-  dshStartup?.catch(() => undefined)
+  // A standalone channel starts on the same placeholder whether its session
+  // arrives from the profile row or from a registered backend's open().
+  const startup = dshInEntry || deferBackendOpen ? createSessionStartup(backendChoice, sessionCwd) : undefined
+  if (startup !== undefined) ctx.effect(() => startup.dispose, 'dsh-tui deferred session startup')
   if (backendChoice !== 'dsh') {
     try {
+      const backendModule = await loadBackend(backendChoice)
+      const host = await createBackendHost(ctx, backendModule.id, sessionCwd, line => {
+        logForDebugging(`[${backendChoice}-stderr] ${line}`)
+        stderrReporter.push(line)
+      })
       const startupInput = {
-        cwd: sessionCwd,
-        stderr: (line: string) => {
-          logForDebugging(`[${backendChoice}-stderr] ${line}`)
-          stderrReporter.push(line)
-        },
         ...(configuredSessionId === undefined ? {} : { configuredSessionId }),
         argv: startupArgv,
       }
-      // One load per launch, shared by the deferred path (the entry mounts
-      // between `prepare` and `start`) and the eager one.
-      const backendModule = await loadBackend(backendChoice)
-      if (deferBackendOpen) {
-        const prepared = await prepareBackendStartup(ctx, backendModule, startupInput)
-        const startup = prepared.start().then(opened => ({ session: opened.session, history: opened.initialHistory }))
-        backendStartup = startup
-        // As for dshStartup above; the effect closes an unadopted session.
-        startup.catch(() => undefined)
-        ctx.effect(() => () => {
-          if (backendStartupAdopted) return
-          void startup.then(opened => opened.session.dispose(), () => undefined).catch(() => undefined)
-        }, 'dsh-tui deferred backend startup')
-        backendStart = { ...prepared, session: createStartingSession(prepared.backendId, sessionCwd), initialHistory: [] }
-      } else {
-        backendStart = await openBackendStartup(ctx, backendModule, startupInput)
-      }
+      backendStart = await openBackendStartup(host, backendModule, startupInput, startup)
     } catch (error) {
       if (deferBackendOpen || backendPinned || handoffBackend !== undefined || effectiveSessionId !== undefined) throw error
       const reason = error instanceof Error ? error.message : String(error)
@@ -1773,11 +1743,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   const bootSessionId = backendStart === undefined
     ? effectiveSessionId ?? resumeTargetFromArgv(startupArgv)
     : backendStart.resumedSessionId
-  // The backend session (and its child process) belongs to this fiber until the
+  // An eagerly opened backend session belongs to this fiber until the
   // channel adopts it: a boot that throws before then disposes the fiber's
   // effects, and this one stops the child instead of leaking it. Dispose is
   // idempotent, so the channel's own release later is unaffected.
-  if (backendStart !== undefined) {
+  if (backendStart !== undefined && startup === undefined) {
     ctx.effect(() => () => {
       void backendStart.session.dispose().catch((error: unknown) => {
         logForDebugging(`dsh-tui: backend session dispose failed (${error instanceof Error ? error.message : String(error)})`)
@@ -1926,11 +1896,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   const executionHostStore = createExecutionHostStore(ctx)
   // The channel holds a backend session; this DSH one owns the resolved
   // handle (disposed by the binding when a later adoption replaces it).
-  let startupSession: AgentSession
-  if (backendStart !== undefined) startupSession = backendStart.session
-  else if (agent !== undefined) startupSession = createDshSession(ctx, { agent, handle })
-  else if (dshInEntry) startupSession = createStartingSession('dsh', sessionCwd)
-  else throw new Error('dsh-tui: no startup session was opened')
+  const startupSession = startup?.session ?? backendStart?.session
+    ?? (agent === undefined ? undefined : createDshSession(ctx, { agent, handle }))
+  if (startupSession === undefined) throw new Error('dsh-tui: no startup session was opened')
   // The in-process DSH kernel's route and Config pins from its dsh-tui row,
   // set in `attachDsh` before adoption; the getters below serve them.
   const rowFacts: {
@@ -1943,10 +1911,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    */
   let openDshSession: ((cwd: string) => Promise<AgentSession>) | undefined
   let compositionFailed = false
-  /** How the in-process DSH kernel's composition ended: a failing startup open
-   *  waits for it, so a failed composition (the root cause) is reported. */
-  let settleComposition: (ok: boolean) => void = () => undefined
-  const compositionSettled = new Promise<boolean>(resolve => { settleComposition = resolve })
   // Defer importing `./channel/extensions.js` (51 modules) off the first-frame
   // path: standalone placeholder sessions load it in parallel during `attachDsh`,
   // and non-DSH kernels (Claude/Codex) never load it at all.
@@ -2023,12 +1987,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       sessionPrefs: backendStart.sessionPrefs,
       initialHistory: backendStart.initialHistory,
       resumeCommand: backendStart.resumeCommand,
-      ...(backendStartup === undefined ? {} : { startup: backendStartup }),
     }),
-    // The in-process DSH kernel: a DSH placeholder until the row's session.
-    ...(dshStartup === undefined ? {} : {
+    ...(startup === undefined ? {} : { startup: startup.promise }),
+    // A DSH placeholder uses its profile row for /new after a failed open.
+    ...(!dshInEntry ? {} : {
       backendLabel: backendLabel('dsh'),
-      startup: dshStartup,
       openSession: async target => {
         if (target.kind !== 'create' || openDshSession === undefined) throw new Error(t('new-session-unavailable'))
         return await openDshSession(target.cwd)
@@ -2111,7 +2074,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // 的改动由 applyBrand 实时接上（branding.ts 负责解析）。
     brand: config.brand,
   })
-  backendStartupAdopted = backendStartup !== undefined
+  startup?.handoff()
   // Register the live Channel for the adapter Kernel. The Channel driver
   // resolves it lazily from the composition root, so this can be called after
   // the plugin-host Kernel started without requiring a re-mount.
@@ -3945,8 +3908,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     }, 1500)
     updateCheckTimer.unref?.()
   }
-  const pendingStartup = dshStartup ?? backendStartup
-  if (pendingStartup !== undefined) void pendingStartup.then(scheduleUpdateCheck, scheduleUpdateCheck)
+  if (startup !== undefined) void startup.promise.then(scheduleUpdateCheck, scheduleUpdateCheck)
   else scheduleUpdateCheck()
 
   // If the surrounding tree goes down (reload, teardown), unmount the UI —
@@ -3993,7 +3955,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // so the slot does it.
   if (entrySlot !== undefined && !entrySlot.dsh) entrySlot.composeSucceeded = () => { refreshHostServices() }
 
-  if (entrySlot?.dsh === true) {
+  if (entrySlot?.dsh === true && startup !== undefined) {
+    // An open failure waits for composition so the root cause takes priority.
+    const { promise: compositionSettled, resolve: settleComposition } = Promise.withResolvers<boolean>()
     entrySlot.composeSucceeded = () => { settleComposition(true) }
     entrySlot.composeFailed = (error, logPath) => {
       settleComposition(false)
@@ -4003,10 +3967,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       openDshSession = undefined
       // No DSH to open on: the failure row names the report and the ways out.
       const hint = logPath === undefined ? t('startup-compose-failed-hint') : t('startup-compose-failed-hint-log', { path: logPath })
-      if (!dshStartupSettled) {
-        settleDshStartup?.reject(new StartupOpenError(reason.split('\n')[0] ?? reason, hint, { cause: error }))
-        return
-      }
+      if (startup.reject(new StartupOpenError(reason.split('\n')[0] ?? reason, hint, { cause: error }))) return
       if (exited) return
       // The session may already be adopted (the audit runs after the tree
       // settled): a row that stays, not a toast.
@@ -4108,20 +4069,26 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           await session.dispose().catch(() => undefined)
           return
         }
-        const route = await takeOpened(opened, startupMeta.cwd)
-        loadedAttachDsh ??= (await extensionsPreload).attachDshExtensions
-        settleDshStartup?.resolve({
+        let route: NonNullable<typeof rowFacts.route>
+        try {
+          route = await takeOpened(opened, startupMeta.cwd)
+          loadedAttachDsh ??= (await extensionsPreload).attachDshExtensions
+        } catch (error) {
+          await session.dispose().catch(() => undefined)
+          throw error
+        }
+        if (!startup.resolve({
           session,
           history: [],
           route,
           ...(opened.agentPreset === undefined ? {} : { agentPreset: opened.agentPreset }),
-        })
+        })) return
         refreshLastRunRecord()
       } catch (error) {
         logForDebugging(`dsh-tui: DSH session failed to open (${error instanceof Error ? error.message : String(error)})`)
         // A composition that fails reports itself (its row names the report).
         if (!await compositionSettled) return
-        settleDshStartup?.reject(error)
+        startup.reject(error)
       }
     }
   }

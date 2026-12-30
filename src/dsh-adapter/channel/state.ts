@@ -2,6 +2,7 @@ import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { OpenTarget, SessionCatalog } from '../../agent/backend.js'
 import type { AgentEvent } from '../../agent/events.js'
 import type { AgentSession } from '../../agent/session.js'
+import type { ChannelStartup } from '../../runtime/sessionStartup.js'
 import type { PermissionStore } from '../../channel/permissions.js'
 import type { QuestionStoreLike } from '../../channel/questions.js'
 import type { ContextPressureSource } from '../context-occupancy.js'
@@ -16,16 +17,10 @@ import { normalizeSplashFont, type SplashFontSetting } from '../../components/sp
 import { normalizeBrandSetting, type BrandSetting } from '../../branding.js'
 import type { ChannelState } from './types.js'
 
+export type { ChannelStartup }
+
 /** The DSH backend's user-facing name (capability snapshot default). */
 export const DSH_BACKEND_LABEL = 'DSH'
-
-/** The settled startup open (`ChannelLaunchOptions.startup`). */
-export interface ChannelStartup {
-  readonly session: AgentSession
-  readonly history: readonly AgentEvent[]
-  readonly route?: { readonly provider: string; readonly model: string }
-  readonly agentPreset?: string
-}
 
 /**
  * A startup open that failed for a reason `/new` cannot fix: the in-process DSH

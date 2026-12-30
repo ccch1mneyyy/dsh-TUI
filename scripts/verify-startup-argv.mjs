@@ -157,9 +157,9 @@ if (probeMode) {
     process.exit(1)
   }
   if (scope.backendInput.backend !== 'dsh') {
-    // Replace only the native process boundary. The real startup adapter reads
+    // Replace only the native process boundary. The real startup runtime reads
     // this backend's marker and chooses create/resume against the real ledger.
-    const { openBackendStartup } = await import('../lib/types/dsh-adapter/backends.js')
+    const { openBackendStartup } = await import('../lib/types/runtime/backendStartup.js')
     const backendId = scope.backendInput.backend
     const backend = {
       id: backendId,
@@ -184,7 +184,7 @@ if (probeMode) {
         dispose: async () => undefined,
       }),
     }
-    scope.backendStart = await openBackendStartup(ctx, backend, scope.backendInput.input)
+    scope.backendStart = await openBackendStartup({ cwd: scope.sessionCwd }, backend, scope.backendInput.input)
   }
   runInContext([
     ...resolution, submit,
