@@ -50,7 +50,7 @@ bin/dsh-tui.js（启动器：对齐、安全模式、Windows 解析）
        入口（host-entry.ts → host-dsh.ts）：用已装 dsh 的模块（realpath）建 Cordis 根
          ├─ 模块解析先于任何 TUI 模块加载（宿主那份 react 与 @deepseek-ai/*）
          └─ 本包运行时（plugin.ts 的 apply）挂在这个根上，后端延后打开
-              └─ createCoreChannel(cordisChannelHost(ctx), pendingSession, …) ──► render(Chat)
+              └─ createSessionChannel(cordisChannelHost(ctx), pendingSession, …) ──► render(Chat)
                                                                                   ← 首帧
        内核判定（hostEntryRoute.entryKernel）：
          ├─ claude / codex：首帧后组合轻量 profile（4.6）
@@ -83,14 +83,15 @@ Loader 能求值（只转发 `DSH_TUI_BACKEND` 的写法与入口已排的环境
 扩展现有的 `CoreHost`（`core/host.ts` 的 `resolveCoreHost(host, owner)`），不新造抽象。宿主接口
 `ChannelHost`（`channel/channel-host.ts`）只有一个实现 `cordisChannelHost(ctx, services)`
 （`channel/cordis-host.ts`），因为入口始终有 Cordis 根；`get(name)` 即原来的 `ctx.get`，其余成员
-（logger、runtime、effect、决策/通知分发、`watchServices` 等）见源文件。它的价值不在替换 Cordis，
+（实时服务、设置、消息构造、决策/通知分发、`watchServices` 等）由适配器注入。它的价值不在替换 Cordis，
 而在守住 channel 核心的边界：
 
 - **边界门禁**：`src/dsh-adapter/channel/core/` 不得 import 任何 `@deepseek-ai/*`，也不得依赖
-  extensions / backend（`scripts/verify-adapter-boundary.ts` 的 `CORE_DIR` 规则）。
+  extensions / backend（`scripts/verify-adapter-boundary.ts` 的 `CORE_DIR` 规则）。`verify-channel-composition.ts`
+  还会禁止加载厂商包，实际走一遍组装、接管、发送和释放。
 - shell / fs / attachments / settings / credentials / dshAuth 与全部 `tui*` 注册表**都不是宿主
   对象的字段**，统一走 `get(name)`：没有该服务时返回 `undefined`，调用点各自降级。
-- **注册表实时取**：`resolveCoreHost` 的 `themeHost` / `workspaceService` / `commandTrees` /
+- **注册表实时取**：`cordisChannelServices` 的 `themeHost` / `workspaceService` / `commandTrees` /
   `sceneRuntime` / `settingsSectionsRuntime` / `rendererRuntime` 都是 getter，晚到的组合带来的
   注册立刻可见；`startHostSubscriptions` 经 `watchServices` 在服务变动时重绑，授权存储每次操作重读。
 

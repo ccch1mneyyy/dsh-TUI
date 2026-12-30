@@ -5,6 +5,23 @@ import type {
 } from '../extension-events.js'
 import { cleanRenderText, cleanScalarText, NOTICE_CELLS } from '../sanitize.js'
 
+/** Shared normalizer for the veto-only decisions (session-switch, compact):
+ *  `{ cancel: true, reason? }` or no opinion; everything else is ignored.
+ *  The reason is toast-bound plugin text — sanitized (a veto must not
+ *  smuggle control sequences onto the screen). */
+export function normalizeCancelDecision(
+  result: unknown,
+  warn: (what: string) => void,
+): { cancel: true; reason?: string } | undefined {
+  if (result === undefined || result === null || result === false) return undefined
+  if (typeof result === 'object' && (result as { cancel?: unknown }).cancel === true) {
+    const reason = cleanScalarText((result as { reason?: unknown }).reason, NOTICE_CELLS)
+    return { cancel: true, ...(reason === '' ? {} : { reason }) }
+  }
+  warn('an unrecognized decision shape')
+  return undefined
+}
+
 /** `tui/input` return normalization: transform/handled/cancel or no opinion.
  *  A blank `{ text }` rewrite is NOT a decision — it is logged and the chain
  *  continues so a later veto listener still runs. */

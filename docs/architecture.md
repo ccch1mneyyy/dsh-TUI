@@ -11,7 +11,7 @@ Cordis profile
   -> src/index.ts（插件契约与 Schema）
   -> src/dsh-adapter/plugin.ts（服务、Agent、React 生命周期）
   -> AgentSession（DSH Agent、Claude Agent SDK 或 Codex app-server 后端）
-  -> src/dsh-adapter/channel.ts（核心 + DSH 扩展；AgentEvent -> 共享投影器 -> Channel）
+  -> src/dsh-adapter/channel/entry.ts -> src/runtime/channel.ts（核心 + 会话扩展）
   -> src/screens/Chat.tsx（键盘与模式编排）
   -> src/components/*（视图）
   -> src/ui.ts（主题化 renderer facade）
@@ -27,7 +27,8 @@ Cordis profile
 | `src/dsh-adapter/plugin.ts` | TTY 检查、服务装配、Agent 创建/恢复、React 挂载、统一退出清理 |
 | `src/dsh-adapter/oauth/`、`src/oauth.ts` | pi-ai 订阅 OAuth 路由、`/auth` 命令、凭据存储与问卷桥接；DeepSeek 账号登录委派给宿主服务，公共子入口只转发内部实现 |
 | `src/dsh-adapter/questions-answerer.ts` / `preset-resolution.ts` | user-questions 与 agent-preset 的预发布兼容分派；调用方不感知上游版本分支 |
-| `src/dsh-adapter/channel.ts` | Channel 入口：建核心、按 `native.dsh` 挂 DSH 扩展、启动；构造失败经同一 owner 全量回滚；兼容导出（含接收裸 DSH `Agent`） |
+| `src/runtime/channel.ts` | 统一组装和启动 Channel，接入工作状态与首次会话接管；构造失败由同一 owner 回滚 |
+| `src/dsh-adapter/channel/entry.ts` | 注入 Cordis 宿主，按 `native.dsh` 挂载扩展；`channel.ts` 保留接收裸 DSH `Agent` 的同步入口 |
 | `src/dsh-adapter/channel/core/` | 后端中立核心：任何 `AgentSession` 都走它（见下表） |
 | `src/dsh-adapter/channel/extensions.ts` | DSH 扩展：只接线、不改 DSH specialist 内部 |
 | `src/agent/`、`src/channel/` | 后端中立的会话领域（`AgentEvent`、`AgentSession`、能力）与共享投影器、中立 store |
@@ -55,7 +56,8 @@ Channel 是一个后端中立核心加 DSH 扩展（见[多后端架构](agent-b
 | 文件 | 职责 |
 | --- | --- |
 | `channel/core/compose.ts` | `createCoreChannel`：binding、emitter、通知、上下文记账、IDE 选区、composer 与输入管线、共享状态字面量、`extend`/`start` |
-| `channel/core/host.ts` | 宿主接缝查找、决策闸门与拓扑标记、settings/scenes 订阅、git 分支面包屑 |
+| `channel/cordis-host.ts` | 实时查找宿主服务，提供本地工作区回退、设置接口与用户消息构造 |
+| `channel/core/host.ts` | 决策闸门与拓扑标记、settings/scenes 订阅、git 分支面包屑 |
 | `channel/core/binding-feed.ts` | 共享投影器、会话批次路由（唯一 transcript 写入者）、`bind()`、历史回放 |
 | `channel/core/session-controls.ts` | 后端能力上报的会话事实：原生模式、effort、后端命令、`/mcp` 与 `/context` 报告、订阅用量 |
 | `channel/core/session-switch.ts` | `tui/session-switch` 否决、`tui/session-switched` 通知、通用 `/new`（注入 opener；慢握手后复查，不打断进行中的回合） |

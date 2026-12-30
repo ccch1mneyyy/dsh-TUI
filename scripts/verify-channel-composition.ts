@@ -4,27 +4,88 @@
  *
  * Phase 4a (docs/agent-backend-design.md §3.5) split the one composition root
  * into the backend-neutral core (`channel/core/compose.ts`) and the DSH
- * extensions (`channel/extensions.ts`), with `channel.ts` as the entry that
- * attaches the latter only to a DSH session. The structural regexes below
- * follow that layout: state construction and the feed live in the core, the
+ * extensions (`channel/extensions.ts`). Both entry paths now use the same
+ * runtime transaction: state construction and the feed live in the core, the
  * binding-events owner is composed by the DSH extension, and the one
  * session-batch writer (subscription + projector) is `core/binding-feed.ts`.
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import type { ChannelHost } from '../src/dsh-adapter/channel/channel-host.js'
+import type { ChannelStartup } from '../src/dsh-adapter/channel/state.js'
+import home from './lib/fake-home.mjs'
 import { compositionSource } from './lib/channel-composition.mjs'
 
+process.on('exit', () => rmSync(home, { recursive: true, force: true }))
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier.startsWith('@deepseek-ai/') || /\/(?:cordis-host|extensions)\.js$/u.test(specifier)) {
+    throw new Error(`channel core loaded a host dependency: ${specifier} from ${context.parentURL}`)
+  }
+  return next(specifier, context)
+} })
+// No Cordis, SDK, profile or real CLI: exercise the actual channel, including
+// the input pipeline and release of a session delivered after first paint.
+const { createSessionChannel } = await import('../src/runtime/channel.js')
+const { createStartingSession } = await import('../src/agent/starting-session.js')
+const session = createStartingSession('local', home)
+const startup = Promise.withResolvers<ChannelStartup>()
+const steps: string[] = []
+const host = {
+  get: () => undefined,
+  logger: { warn: (message: string) => { throw new Error(message) } },
+  resolveServices: () => ({ workspaceService: { describe: () => ({}) }, currentGrantStore: () => ({}) }),
+  createSettingsHosts: () => ({}),
+  createUserMessage: ({ content }: { content: unknown }) => ({ id: 'local-id', content }),
+  dispatchDecision: async () => undefined,
+  installDecisionGuard: () => { steps.push('guard') },
+  markDecisionDispatchTopology: () => () => { steps.push('release') },
+} as unknown as ChannelHost
+const channel = createSessionChannel(host, session, {
+  model: 'local', provider: 'local', cwd: home, startup: startup.promise,
+  publishActivity: () => undefined,
+  clearActivity: id => { steps.push(`clear:${id}`) },
+})
+try {
+  assert.equal(channel.ready, false)
+  startup.resolve({ session: {
+    ...session, status: 'idle', ref: { backendId: 'local', sessionId: 'first' },
+    capabilities: { native: {}, workingActivity: { subscribe() {
+      steps.push('subscribe')
+      return () => { steps.push('unsubscribe') }
+    } } },
+    async submit(input) { steps.push(`${input.clientMessageId}:${input.text}`); return { accepted: true } },
+    async dispose() { steps.push('dispose') },
+  }, history: [] })
+  await nextTurn()
+  assert.ok(channel.ready)
+  channel.submit('hello')
+  await nextTurn()
+  assert.deepEqual(steps, ['guard', 'subscribe', 'local-id:hello'])
+} finally {
+  channel.releaseContributions()
+}
+await nextTurn()
+assert.deepEqual(steps.slice(3).sort(), ['clear:first', 'dispose', 'release', 'unsubscribe'])
+
 const read = (path: string): string => readFileSync(new URL(`../src/dsh-adapter/${path}`, import.meta.url), 'utf8')
-const entry = read('channel.ts')
+const entry = read('channel/entry.ts')
+const runtime = read('../runtime/channel.ts')
 const core = read('channel/core/compose.ts')
 const extensions = read('channel/extensions.ts')
 const root = compositionSource()
 
-// The entry: core + DSH extensions, attached by capability only.
-assert.match(entry, /createCoreChannel\(cordisChannelHost\(ctx, [^)]*\), session, options, owner\)/u, 'the entry builds the core against the Cordis host')
-assert.match(entry, /attachDshExtensions\(core, ctx, native, options\)/u, 'DSH specialists attach to the core')
-assert.match(entry, /session\.capabilities\.native\.dsh/u, 'the DSH extension is chosen by capability')
-assert.match(entry, /return core\.start\(\)/u, 'the core starts the composed channel')
+// Both paths share the same transaction; the plugin must not import the eager facade.
+const plugin = read('plugin.ts')
+assert.match(plugin, /createChannelEntry\(\)/u)
+assert.match(read('channel.ts'), /createChannelEntry\(attachDshExtensions\)/u)
+assert.doesNotMatch(plugin + read('channel.ts'), /createCoreChannel\(|createChannelOwner\(/u)
+assert.doesNotMatch(plugin, /from '\.\/channel(?:\/extensions)?\.js'/u)
+assert.match(entry, /createSessionChannel\(host, /u)
+assert.match(entry, /session\.capabilities\.native\.dsh/u)
+assert.match(runtime, /createCoreChannel\(host, /u)
+assert.match(runtime, /return core\.start\(\)/u)
 
 // The core: state construction and the feed are delegated owners.
 assert.match(core, /from '\.\.\/state\.js'/u, 'the core composes ../state.js')

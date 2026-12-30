@@ -11,7 +11,7 @@ Cordis profile
   -> src/index.ts (plugin contract and Schema)
   -> src/dsh-adapter/plugin.ts (services, Agent, and React lifecycle)
   -> AgentSession (DSH Agent, Claude Agent SDK or Codex app-server backend)
-  -> src/dsh-adapter/channel.ts (core + DSH extensions; AgentEvent -> shared projector -> Channel)
+  -> src/dsh-adapter/channel/entry.ts -> src/runtime/channel.ts (core + session extensions)
   -> src/screens/Chat.tsx (keyboard and mode orchestration)
   -> src/components/* (views)
   -> src/ui.ts (themed renderer facade)
@@ -27,7 +27,8 @@ Cordis profile
 | `src/dsh-adapter/plugin.ts` | TTY guard, service assembly, Agent create/resume, React mount, and the single cleanup funnel |
 | `src/dsh-adapter/oauth/`, `src/oauth.ts` | pi-ai subscription OAuth routes, `/auth` command, credential store, and question bridge; DeepSeek account sign-in delegates to the Host, and the public subpath only forwards to the internal implementation |
 | `src/dsh-adapter/questions-answerer.ts` / `preset-resolution.ts` | Prerelease dispatch for user questions and agent presets; consumers stay unaware of upstream version branches |
-| `src/dsh-adapter/channel.ts` | Channel entry: builds the core, attaches the DSH extensions by `native.dsh`, starts; a construction failure rolls back through one owner; compatibility exports (including a raw DSH `Agent`) |
+| `src/runtime/channel.ts` | Shared channel construction, working activity, first adoption and start; one owner rolls back failed setup |
+| `src/dsh-adapter/channel/entry.ts` | Supplies the Cordis host and attaches extensions only for `native.dsh`. `channel.ts` keeps the synchronous raw `Agent` entry for embedders |
 | `src/dsh-adapter/channel/core/` | The backend-neutral core every `AgentSession` goes through (table below) |
 | `src/dsh-adapter/channel/extensions.ts` | DSH extensions: wiring only, DSH specialist internals unchanged |
 | `src/agent/`, `src/channel/` | The backend-neutral session domain (`AgentEvent`, `AgentSession`, capabilities), the shared projector and neutral stores |
@@ -59,7 +60,8 @@ The channel is one backend-neutral core plus the DSH extensions (see
 | File | Responsibility |
 | --- | --- |
 | `channel/core/compose.ts` | `createCoreChannel`: binding, emitter, notifications, context bookkeeping, IDE selection, composer and input pipeline, the common state literal, `extend`/`start` |
-| `channel/core/host.ts` | Host-seam lookups, decision gate and topology marker, settings/scene subscriptions, git-branch breadcrumb |
+| `channel/cordis-host.ts` | Live service lookups, local workspace fallback, settings and user-message construction |
+| `channel/core/host.ts` | Decision gate and topology marker, settings/scene subscriptions, git-branch breadcrumb |
 | `channel/core/binding-feed.ts` | Shared projector, session-batch router (the one transcript writer), `bind()`, history replay |
 | `channel/core/session-controls.ts` | Session facts a backend reports by capability: native mode, effort, backend commands, `/mcp` and `/context` reports, subscription usage |
 | `channel/core/session-switch.ts` | `tui/session-switch` veto, `tui/session-switched` notice, the generic `/new` (injected opener; re-checked after a slow handshake, never tears down a running turn) |

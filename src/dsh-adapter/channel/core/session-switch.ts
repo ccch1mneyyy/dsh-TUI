@@ -27,7 +27,7 @@ import { t } from '../../../i18n.js'
 import { WORKING_GATE_NOTICES } from '../../../commands.js'
 import { mountFailureText } from '../../../sessions/resumeFailure.js'
 import { releaseMount, reserveMount, reserveNewSession, type MountReservation } from '../../../sessionMounts.js'
-import { normalizeCancelDecision } from '../../extension-events.js'
+import { normalizeCancelDecision } from '../decisions.js'
 import type { ChannelHost } from '../channel-host.js'
 import type { ChannelCapabilities } from '../../../adapter/ports/channel-view.js'
 import type { ChannelBinding } from '../binding.js'
@@ -419,6 +419,8 @@ export function createBackendOpener(deps: {
   /** Forget the replaced session's backend commands and reports. */
   resetControls(): void
   bind(seed: readonly AgentEvent[]): void
+  /** Prepare a placeholder's first extension before the synchronous bind. */
+  prepare?(candidate: AgentSession): Promise<void>
   /** Runs before the bind (core/compose.ts `attachOnAdopt`). */
   attach?(candidate: AgentSession): void
   /** The bound session (its backend-qualified reference is the ledger key). */
@@ -429,12 +431,14 @@ export function createBackendOpener(deps: {
 }): { create: NewSessionOpener; resume: ResumeSessionOpener } {
   const { state } = deps
   const boundKey = (): string => formatSessionRef(deps.bound().ref)
-  /** Open, then read the history ahead of the adoption (a failed read
-   *  closes the session it opened). */
+  /** Finish history and extension preparation before the synchronous adoption.
+   *  Until this returns, a failure must close the candidate here. */
   const openWithHistory = async (open: () => Promise<AgentSession>): Promise<{ session: AgentSession; history: readonly AgentEvent[] }> => {
     const session = await open()
     try {
-      return { session, history: await session.history() }
+      const history = await session.history()
+      if (deps.prepare !== undefined) await deps.prepare(session)
+      return { session, history }
     } catch (error) {
       await session.dispose().catch(() => undefined)
       throw error
