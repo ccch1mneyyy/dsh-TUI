@@ -1,6 +1,6 @@
 /**
  * The channel's composition roots, as the structural gates read them:
- * `src/dsh-adapter/channel.ts` (the entry: core + DSH extensions),
+ * `runtime/channelLaunch.ts` (options), `dsh-adapter/channel.ts` (the entry: core + DSH extensions),
  * `channel/core/compose.ts` (the backend-neutral core) and
  * `channel/extensions.ts` (the DSH-specific wiring). A gate that checks
  * "the root composes X / does not retain Y" reads their concatenation.
@@ -8,6 +8,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 
 export const COMPOSITION_ROOTS = Object.freeze([
+  'runtime/channelLaunch.ts',
   'dsh-adapter/channel.ts',
   'dsh-adapter/channel/core/compose.ts',
   'dsh-adapter/channel/extensions.ts',

@@ -59,7 +59,7 @@ import { adapterRuntimeFor } from '../adapter/kernel/runtime-context.js'
 import { ApprovalStore, bindApprovalStore, reasonOf } from './approvals.js'
 import { PermissionStore } from '../channel/permissions.js'
 import { registerPromptDebug } from './promptDebug.js'
-import { readActivityFrames } from '../activityPrefs.js'
+import { createChannelLaunch, type ChannelRowFacts } from '../runtime/channelLaunch.js'
 import { commitFullscreenFactoryMigration, planFullscreenFactoryMigration, readAppliedMigrations } from '../migrationPrefs.js'
 import { readModelPref } from '../modelPrefs.js'
 import { explicitModelRoute, recordedModelRoute, resolveModelRoute, validateModelRoute } from '../modelRoute.js'
@@ -1931,12 +1931,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   else if (agent !== undefined) startupSession = createDshSession(ctx, { agent, handle })
   else if (dshInEntry) startupSession = createStartingSession('dsh', sessionCwd)
   else throw new Error('dsh-tui: no startup session was opened')
-  // The in-process DSH kernel's route and Config pins from its dsh-tui row,
-  // set in `attachDsh` before adoption; the getters below serve them.
-  const rowFacts: {
-    route?: { readonly provider: string; readonly model: string }
-    config?: Pick<Config, 'provider' | 'model' | 'preset' | 'effort' | 'modes' | 'upstreamRetry'>
-  } = {}
+  // The profile may attach or reload after the channel has already mounted.
+  const rowFacts: ChannelRowFacts = {}
   /**
    * The in-process DSH kernel's `/new` while no DSH session was adopted (its
    * startup open failed). Installed by `attachDsh`.
@@ -2002,33 +1998,25 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       throw error
     }
   }
-  const rawChannel = createChannel(ctx, startupSession, {
-    // The namespace this boot actually registered the settings section under
-    // (the Config owner's Loader id; custom ids are supported). Chat and the
-    // channel's own settings reads look the section up by it.
+  const rawChannel = createChannel(ctx, startupSession, createChannelLaunch({
+    config,
+    rowFacts,
+    route: displayRoute,
+    // Resuming must keep the persisted header directory for @ completion (#96).
+    cwd: agent?.session.header.cwd ?? sessionCwd,
+    agentPreset,
+    startup: dshStartup ?? backendStartup,
+    backend: backendStart,
+    interaction: backendPermissions === undefined ? undefined : { permissions: backendPermissions, questions: questionStore },
+    // Use the Config owner's actual Loader id, including custom mounts.
     settingsNs: tuiSettingsNs,
+    settingsService: tuiSettings,
     onTaskComplete: preview => {
       if (!shadow) announceTaskCompletion(preview, rawChannel.sessionRef.backendId)
     },
-    settingsService: tuiSettings,
-    // The backend reports its model with its first turn (`system/init`);
-    // until then the status line names the backend.
-    get model() { return rowFacts.route?.model ?? (backendStart !== undefined ? backendStart.label : displayRoute.model) },
-    ...(backendStart === undefined || backendPermissions === undefined ? {} : {
-      backendLabel: backendStart.label,
-      openSession: backendStart.open,
-      interaction: { permissions: backendPermissions, questions: questionStore },
-      // The session browser, /resume, /fork and rewind.
-      sessionCatalog: backendStart.catalog,
-      sessionPrefs: backendStart.sessionPrefs,
-      initialHistory: backendStart.initialHistory,
-      resumeCommand: backendStart.resumeCommand,
-      ...(backendStartup === undefined ? {} : { startup: backendStartup }),
-    }),
-    // The in-process DSH kernel: a DSH placeholder until the row's session.
+    // A DSH placeholder uses its profile row for /new after a failed open.
     ...(dshStartup === undefined ? {} : {
       backendLabel: backendLabel('dsh'),
-      startup: dshStartup,
       openSession: async target => {
         if (target.kind !== 'create' || openDshSession === undefined) throw new Error(t('new-session-unavailable'))
         return await openDshSession(target.cwd)
@@ -2051,66 +2039,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     seedTeam: session => teamRosterStore.seed(session),
     timeline: timelineStore,
     executionHost: executionHostStore,
-    // A RESUMED session keeps its persisted header cwd (issue #96 review):
-    // pre-upgrade sessions recorded the launch directory, and re-resolving
-    // from the current launch directory would split @ expansion / file
-    // completion (state.cwd) from the agent's own workspace record. Fresh
-    // sessions record sessionCwd at creation, so both agree there.
-    // A resumed backend session runs where it was recorded.
-    cwd: backendStart?.session.cwd ?? agent?.session.header.cwd ?? sessionCwd,
-    get provider() { return rowFacts.route?.provider ?? (backendStart !== undefined ? backendStart.backendId : displayRoute.provider) },
-    // Raw cordis.yml route (undefined when unset): the channel's
-    // new-session path re-resolves prefs against these, and resume passes
-    // only explicit values so the target session's own record wins.
-    get configuredModel() { return rowFacts.config === undefined ? config.model : rowFacts.config.model },
-    get configuredProvider() { return rowFacts.config === undefined ? config.provider : rowFacts.config.provider },
-    // Raw cordis.yml `lang` / `activityFrames`: /reload must not override a
-    // static deployment choice with the persisted preference.
-    configuredLang: config.lang,
-    configuredActivityFrames: config.activityFrames,
-    // Read when the DSH extensions attach (the adoption), after the row's
-    // facts are in; the display fields below are fixed at the first frame.
-    get effort() { return rowFacts.config === undefined ? config.effort : rowFacts.config.effort },
-    activity: config.activity,
-    // Explicit cordis.yml value (static deployment choice) wins over the
-    // runtime `/activity` preference, which wins over the default.
-    activityFrames: config.activityFrames ?? readActivityFrames() ?? 'moon8',
-    // Static footer preference: cordis.yml `contextBar` (schema default on).
-    contextBar: config.contextBar,
-    // Same precedence for the agent preset: cordis.yml `preset` over the
-    // persisted `/preset` choice; undefined adopts the roster default.
-    get configuredPreset() { return rowFacts.config === undefined ? config.preset : rowFacts.config.preset },
-    agentPreset,
-    // Shift+Tab session-mode cycle (undefined → the built-in default/
-    // plan/full cycle in sessionModes.ts).
-    get modes() { return rowFacts.config === undefined ? config.modes : rowFacts.config.modes },
-    // Edit/Write diff presentation (schema default 'auto'); the /settings
-    // screen edits this key live through the dsh-tui namespace.
-    diffLayout: config.diffLayout,
-    // Upstream auto-retry seeding (cordis.yml upstreamRetry, default on):
-    // only an explicit opt-out disables it.
-    get upstreamRetry() { return rowFacts.config === undefined ? config.upstreamRetry : rowFacts.config.upstreamRetry },
-    thinkingFold: config.thinkingFold,
-    jobGroupFold: config.jobGroupFold,
-    toolBackground: config.toolBackground,
-    scrollGutter: config.scrollGutter,
-    pageMargin: config.pageMargin,
-    foldTerminalCommand: config.foldTerminalCommand,
-    turnUsageRow: config.turnUsageRow,
-    promptSessionLabel: config.promptSessionLabel,
-    expandEditor: config.expandEditor,
-    smoothStreaming: config.smoothStreaming,
-    statusBar: config.statusBar,
-    // 启动种子：与上面各显示偏好同款（设置服务的 boot apply 会再对一次
-    // 值，setWhaleGirl 对同值是 no-op，不会多通知）。
-    whaleGirl: config.whaleGirl,
-    // 开屏大字字体：cordis.yml 这一层的值（未设置时 undefined → 通道归一化成
-    // `daily`）；/settings 的改动由 applySplashFont 实时接上。
-    splashFont: config.splashFont,
-    // 品牌外观（`dsh-tui.brand`）：`auto`（未设置）跟随后端自动切，/settings
-    // 的改动由 applyBrand 实时接上（branding.ts 负责解析）。
-    brand: config.brand,
-  })
+  }))
   backendStartupAdopted = backendStartup !== undefined
   // Register the live Channel for the adapter Kernel. The Channel driver
   // resolves it lazily from the composition root, so this can be called after
