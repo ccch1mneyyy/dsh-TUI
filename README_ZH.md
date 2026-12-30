@@ -28,6 +28,10 @@ npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui
 dsh-tui   # 或短别名 dst
 ```
 
+**DSH 未安装或启动不了时**，完整 npm 包仍可打开交互界面。用 `/kernel` 选择可用内核，或直接运行 `dsh-tui --backend codex`、`dsh-tui --backend claude`。各内核仍需自己的 CLI 或 SDK 和凭据。本地恢复模式不加载 profile 插件，不会把原提示词或 DSH 会话交给其他内核。DSH 不可用时，恢复 DSH 会话的请求和非交互 DSH 命令仍会报错退出。
+
+**DSH 卡住或怀疑插件冲突**：运行 `dsh-tui --no-dsh --backend codex`。把 `--no-dsh` 放在第一个参数，本次交互启动就会跳过宿主探测、profile 安装、插件及其后端配置。省略 `--backend` 时可在界面用 `/kernel` 选择。不能与 `--backend dsh` 或 DSH 宿主参数混用。执行 `/restart` 或 `/kernel` 后仍保持隔离。从终端重新普通启动时，才会按原配置加载插件。
+
 > **升级 DSH `0.4.0-rc.1` 前**，请备份 `<DSH_HOME>/storages/` 下的 `workspace.json` 和 `schedule.json`，共享该目录的进程请一起升级。首次启动会把这两个文件单向升级到 v3，DSH 0.3 无法读取升级后的文件。从 TUI 0.22 起，`/update` 跨过这一版本时会先询问。旧版更新器没有这一步。
 
 DSH 0.4 下，`/preset chat` 支持日常对话、搜索和读取网页，`/preset minimal` 提供持久 Shell 和 `read_image`。两者都支持 `/compact`。恢复或分支 Chat 会话要求当前宿主提供可用的 Chat 预设。

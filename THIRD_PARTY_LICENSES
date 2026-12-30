@@ -57,6 +57,11 @@ Portions of this project contain code from wrap-ansi 10.0.2, modified for
 CJK line breaking and inlined into the distributed runtime bundle.
 https://github.com/chalk/wrap-ansi
 
+The hostless runtime also bundles MIT-licensed portions of:
+@deepseek-ai/cordis, cosmokit and schemastery — Copyright (c) 2021-present Shigma
+@deepseek-ai/dsh-* framework libraries — Copyright (c) 2026 DeepSeek
+Zod — Copyright (c) 2025 Colin McDonnell
+
 MIT License
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)

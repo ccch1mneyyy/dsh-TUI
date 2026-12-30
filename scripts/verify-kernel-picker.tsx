@@ -251,6 +251,23 @@ const POINTER = '\u276f'
   picker.close()
 }
 
+// A failed startup still owns the focus, but it is not an active kernel.
+{
+  const hint = 'DSH 不可用'
+  const entries = KERNEL_ENTRIES.map(entry => entry.id === 'dsh'
+    ? { ...entry, alwaysAvailable: false, unavailableHint: hint } : entry)
+  for (const statuses of [undefined, { dsh: { installed: true }, codex: { installed: true } }]) {
+    const options = buildKernelCatalog({ entries, current: 'dsh', statuses })
+    const focusIndex = options.findIndex(option => option.id === 'dsh')
+    const picker = await mountPicker({ options, focusIndex, columns: 52, rows: 39 })
+    check('恢复占位不打勾，探测前后都保留故障提示与焦点', !options[focusIndex]?.selectable
+      && picker.rowOf(DSH_LABEL) >= 0 && picker.rowOf(POINTER) === picker.rowOf(DSH_LABEL)
+      && picker.rowOf(TICK) === -1 && picker.rowOf(hint) >= 0
+      && options[focusIndex]?.reasonKey === 'kernel-unavailable-host', picker.lines().join('\n'))
+    picker.close()
+  }
+}
+
 // ── 3. 勾跟着当前内核挪位（current=claude）─────────────────────────────────
 {
   const picker = await mountPicker({ options: CLAUDE_CURRENT, focusIndex: 1 })

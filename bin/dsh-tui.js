@@ -10,6 +10,7 @@
  *        版本随 /update 一起前进，启动器滞后问题从结构上消失）；
  *     3. 不可读（首次运行）→ 探测 dsh/pnpm 后自举
  *        `dsh plugin --profile dsh-tui add <本包>@<本包版本>`，成功后委托。
+ *     4. 交互启动时 profile 不可用 → 用自带运行库进入本包界面，不加载损坏的 profile。
  *
  *   profile 内副本（被委托执行，或 junction/源码目录里直接运行）→ 完整
  *   启动逻辑（与 0.8.6 及之前一致）：
@@ -637,6 +638,7 @@ const MSG = {
       `Options:\n` +
       `  --resume [id]          Resume the last (or the given) session\n` +
       `  -c, --continue         Same as --resume\n` +
+      `  --no-dsh               First option only: skip the DSH host and its plugins (interactive)\n` +
       `  --backend <id>         Agent backend: dsh | claude | codex, built-in ACP presets\n` +
       `                         (acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi),\n` +
       `                         custom ACP (~/.dsh-tui/acp-backends.json), or an installed plugin backend\n` +
@@ -670,6 +672,7 @@ const MSG = {
       `选项：\n` +
       `  --resume [id]          恢复上次（或指定 id 的）会话\n` +
       `  -c, --continue         同 --resume\n` +
+      `  --no-dsh               放在首位：跳过 DSH 宿主和插件（仅交互启动）\n` +
       `  --backend <id>         Agent 后端：dsh | claude | codex、内置 ACP 预设\n` +
       `                         （acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi）、\n` +
       `                         自定义 ACP（~/.dsh-tui/acp-backends.json）或已安装的插件后端\n` +
@@ -1659,16 +1662,16 @@ const profileReady = () => {
     return false
   }
 }
-const bootstrapProfile = () => {
-  const probe = spawnSync(...cmd('dsh', ['--version']), { stdio: 'pipe', ...shellOpt })
+const bootstrapProfile = (fail = (_reason, code) => process.exit(code)) => {
+  const probe = spawnSync(...cmd('dsh', ['--version']), { stdio: 'pipe', timeout: 10000, ...shellOpt })
   if (probe.error || probe.status !== 0) {
     console.error(msg('noDsh'))
-    process.exit(1)
+    return fail(probe.error?.code === 'ENOENT' ? 'missing' : 'probe', 1)
   }
   const pnpm = readPnpmStatus()
   if (!pnpm.supported) {
     console.error(`[dsh-tui] ${pnpm.detail}`)
-    process.exit(1)
+    return fail('pnpm', 1)
   }
   console.log(msg('bootstrapStart'))
   const runAdd = (extraArgs, capture) => spawnSync(
@@ -1688,11 +1691,11 @@ const bootstrapProfile = () => {
   }
   if (add.status !== 0) {
     console.error(msg('installFailed'))
-    process.exit(add.status ?? 1)
+    return fail('install', add.status ?? 1)
   }
   if (!profileReady()) {
     console.error(msg('bootstrapUnreadable')(profileDir))
-    process.exit(1)
+    return fail('profile', 1)
   }
 }
 
@@ -1729,7 +1732,7 @@ const repairLauncherBundlePatch = async () => {
   }
 }
 
-const checkProfileAlignment = async installedVersion => {
+const checkProfileAlignment = async (installedVersion, fail) => {
   if (installedVersion === undefined || ownVersion === undefined) return
   if (installedVersion === ownVersion) {
     // A source checkout is not an installed launcher; comparing its files
@@ -1769,7 +1772,7 @@ const checkProfileAlignment = async installedVersion => {
       `[dsh-tui] cannot start: the profile runs v${installedVersion} but this launcher is v${ownVersion}.\n` +
         `  dsh plugin --profile ${PROFILE} add ${PACKAGE}@${ownVersion}`,
     )
-    process.exit(1)
+    return fail('skew', 1)
   }
   if (isVersionNewer(installedVersion, ownVersion)) {
     console.error(
@@ -1899,21 +1902,49 @@ if (subcommand === 'update') {
   // 副本的 bin/dsh-tui.js，保持升级后的新启动器接管语义。
   let runtimePkgDir = ownDir
   let delegateToProfileBin = false
-  let alignedFastPath = false
-  if (!runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1') {
-    if (!profileReady()) bootstrapProfile()
-    const installed = profileVersion()
-    // Refuse to delegate into a profile from an older release line: the profile
-    // copy would launch `dsh --profile dsh-tui` against a composition built from
-    // this launcher's patch surface and fail inside the loader.
-    await checkProfileAlignment(installed)
-    // 保持既有契约：profile 的 bin 不可读时（半损坏安装）必须显式给出重装指引。
+  // Migrated thin launchers may have no runtime of their own. Never import
+  // helpers from lib here, or pretend such a launcher can recover by itself.
+  const hasLocalRuntime = dir => existsSync(join(dir, 'lib', 'bundle', 'dsh-adapter', 'local-peers', 'lib', 'cordis.js'))
+    && existsSync(join(dir, 'lib', 'bundle', 'dsh-adapter', 'host-entry.js'))
+  const canRecover = isInteractive() && process.env.DSH_TUI_HOST_ENTRY !== '0' && hasLocalRuntime(ownDir)
+  // This prefix must take effect *before* checking, repairing or delegating
+  // to a profile. Never search the rest of argv: it can contain literal text.
+  const noDsh = subcommand === '--no-dsh'
+  if (noDsh && !canRecover) {
+    console.error(lang === 'zh'
+      ? '--no-dsh 需要交互终端、完整的 dsh-tui 运行库和启用的独立入口。'
+      : '--no-dsh requires a terminal, a full dsh-tui package and the standalone entry enabled.')
+    process.exit(2)
+  }
+  let localFailure
+  const profileFailed = (reason, code) => {
+    if (!canRecover) process.exit(code)
+    localFailure = { reason, code }
+  }
+  const useProfile = !runningInsideProfile && ownVersion !== undefined && process.env.DSH_TUI_NO_DELEGATE !== '1'
+  // A cold non-DSH launch must not require a package manager, network, or
+  // even a working dsh probe. Wait for the real argv parser below: guessing
+  // here would mistake a literal prompt after `--` for a backend switch.
+  const needsProfile = !noDsh && !profileReady()
+  const cold = noDsh || (canRecover && needsProfile)
+  if (!cold && needsProfile) bootstrapProfile(profileFailed)
+  const installed = cold ? undefined : profileVersion()
+  if (!cold && !localFailure && !runningInsideProfile) {
+    if (typeof installed === 'string') await checkProfileAlignment(installed, profileFailed)
+    else if (canRecover) profileFailed('profile', 1)
+  }
+  if (!cold && useProfile && !localFailure) {
     try {
       accessSync(profileBin, constants.R_OK)
     } catch {
       console.error(msg('delegateFailed')(profileBin))
-      process.exit(1)
+      profileFailed('profile', 1)
     }
+    // A previous /update may have migrated just the launcher. Conversely,
+    // don't delegate a new launcher to a legacy profile that lacks recovery.
+    if (canRecover && !hasLocalRuntime(profilePkgDir) && !isVersionNewer(installed, ownVersion)) profileFailed('profile', 1)
+  }
+  if (!cold && useProfile && !localFailure) {
     process.env.DSH_TUI_LAUNCHER_VERSION = ownVersion
     // 启动器自己的 bin 路径：TUI 进程里的 argv[1] 是 profile 副本或入口，/update
     // 只能靠这个标记找到要覆写的全局安装（#1844）。与 VERSION 同一处交代。
@@ -1930,34 +1961,9 @@ if (subcommand === 'update') {
       forwardExit(child)
     } else {
       runtimePkgDir = profilePkgDir
-      alignedFastPath = true
     }
   }
   if (!delegateToProfileBin) {
-    // ─── profile 副本（或版本对齐直达快路径 / 源码运行）：完整启动逻辑 ───────
-    if (!alignedFastPath) {
-      let installedVersion
-      try {
-        installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
-      } catch {
-        installedVersion = undefined
-      }
-      // 残骸/未初始化 profile：与旧启动器一致地就地自举（add 固定到本包版
-      // 本，成功后版本天然对齐），而不是拒绝启动。
-      if (installedVersion === undefined) {
-        bootstrapProfile()
-        try {
-          installedVersion = JSON.parse(readFileSync(installedPkgPath, 'utf8')).version
-        } catch {
-          installedVersion = undefined
-        }
-      }
-      // 版本错位诊断与瘦壳委托路径共用同一实现（见 checkProfileAlignment）。
-      // `!runningInsideProfile` 只在 DSH_TUI_NO_DELEGATE=1 的调试口下成立，因此
-      // 该判定不能只留在这里——委派出去的子进程就是 profile 副本，看不到外层
-      // 启动器版本。
-      if (!runningInsideProfile) await checkProfileAlignment(installedVersion)
-    }
 
   // --resume / 工作区目标拦截（launcher 契约，见 src/sessionHistory.ts）。
   // sourceBackend 只在**派生**目标时给出（读的是那个内核的上次会话）；显式敲的
@@ -1982,7 +1988,7 @@ if (subcommand === 'update') {
   const dshSwitches = new Set(['--dump-config', '--dump-default-config', '--dump-config-schema', '-V', '--version'])
   const hostArgs = []
   const args = []
-  const argv = process.argv.slice(2)
+  const argv = process.argv.slice(noDsh ? 3 : 2)
   // `dsh-tui path1 path2 [path3 ...] [prompt]`: only `path1` is the workspace
   // target; consecutive directory arguments after it are collected as that
   // workspace's additional folders until a non-directory positional, `--`, or
@@ -2142,11 +2148,44 @@ if (subcommand === 'update') {
   // the app-level separator too, and replay this same argv on a safe retry.
   const firstArgs = [...hostArgs, ...(args.length > 0 ? ['--', ...args] : [])]
 
+  if (noDsh) {
+    if (hostArgs.length || process.env.DSH_TUI_BACKEND?.trim().toLowerCase() === 'dsh') {
+      console.error(lang === 'zh'
+        ? '--no-dsh 不能与 DSH 宿主参数或 --backend dsh 同用。'
+        : '--no-dsh cannot be combined with DSH host flags or --backend dsh.')
+      process.exit(2)
+    }
+    // No profile pins, and no implicit destination for a prompt. The user
+    // can still choose a backend in /kernel without a command-line choice.
+    localFailure = { reason: 'disabled', code: 2 }
+  } else if (cold) {
+    const preferred = process.env.DSH_TUI_BACKEND_HANDOFF?.trim().toLowerCase()
+      || process.env.DSH_TUI_BACKEND?.trim().toLowerCase()
+      || readJson(join(homedir(), '.dsh-tui', 'kernel.json'))?.backend
+    if (!hostArgs.length && isBackendIdSyntax(preferred) && preferred !== 'dsh'
+      && !existsSync(join(profileDir, 'cordis.patch.yml'))) {
+      // Only a hint to skip bootstrap. Membership and the final route are
+      // still decided in host-entry, including custom ACP backends.
+      profileFailed('profile', 1)
+    } else {
+      bootstrapProfile(profileFailed)
+      if (!localFailure && useProfile) {
+        if (profileVersion() === ownVersion && hasLocalRuntime(profilePkgDir)) runtimePkgDir = profilePkgDir
+        else profileFailed('profile', 1)
+      }
+    }
+  }
+
   // 内核分流（docs/standalone-host-design.md）：默认所有内核都走本包入口，由入口
   // 判定内核（src/hostEntryRoute.ts）。DSH_TUI_HOST_ENTRY=0 让所有内核回到
   // `dsh --profile`；dsh 自己的 hostArgs（--version、--dump-config* 等）始终交给 dsh。
   const hostEntry = resolvePkgEntry(runtimePkgDir, join('dsh-adapter', 'host-entry.js'))
   const hostEntryEnabled = process.env.DSH_TUI_HOST_ENTRY !== '0' && existsSync(hostEntry)
+  if (localFailure) {
+    // Host flags are requests to DSH itself, not arguments for a local TUI.
+    if (!hostEntryEnabled || hostArgs.length > 0) process.exit(localFailure.code)
+    process.env.DSH_TUI_LOCAL_REASON = localFailure.reason
+  }
   // 必须在首次 spawn 之前：本次启动的 TUI 写的记录都晚于这个时刻。
   noteLaunchChain()
   if (hostEntryEnabled && hostArgs.length === 0) {
@@ -2158,7 +2197,7 @@ if (subcommand === 'update') {
     const result = await startEntrySession(hostEntry, args, withGuideSkillDir(process.env, runtimePkgDir))
     // 没有 dsh CLI：安全模式与排查提示都指向不存在的 `dsh --profile`（DSH 内核下
     // 入口已打印 noDsh），原样退出。
-    if (result.kind === 'exit' && result.code !== 0 && !(await probeDsh())) process.exit(result.code)
+    if (result.kind === 'exit' && result.code !== 0 && (localFailure || !(await probeDsh()))) process.exit(result.code)
     settleFirstResult(result, firstArgs)
   } else {
     // `dsh --profile` 出口：hostArgs，或入口被关闭的非默认路径。

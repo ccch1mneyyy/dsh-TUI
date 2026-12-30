@@ -148,6 +148,9 @@ export function hostEntryDisabled(env: NodeJS.ProcessEnv = process.env): boolean
  *  cleared once by the runtime (plugin.ts), also in a delegated `dsh --profile`. */
 export const HOST_NOTICE_ENV = 'DSH_TUI_HOST_NOTICE'
 
+/** One-shot launcher / replacement handoff: do not touch the failed host again. */
+export const LOCAL_REASON_ENV = 'DSH_TUI_LOCAL_REASON'
+
 /**
  * The kernel boot runs on (plugin.ts backendChoice): a valid switch handoff
  * first, then the Config row, then DSH_TUI_BACKEND, then the remembered

@@ -129,9 +129,14 @@ writeFileSync(${JSON.stringify(record)}, JSON.stringify({ args: process.argv.sli
 process.exit(7)
 `)
 chmodSync(join(brokenHost, 'lib', 'bin.js'), 0o755)
-const binDir = join(fakeRoot, 'bin')
-mkdirSync(binDir)
-symlinkSync(join(brokenHost, 'lib', 'bin.js'), join(binDir, 'dsh'))
+const binDir = process.platform === 'win32' ? resolve(brokenHost, '../../..') : join(fakeRoot, 'bin')
+if (process.platform === 'win32') {
+  // cmd.exe resolves npm's .cmd shim, not an extensionless POSIX link.
+  writeFileSync(join(binDir, 'dsh.cmd'), '@node "%~dp0node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n')
+} else {
+  mkdirSync(binDir)
+  symlinkSync(join(brokenHost, 'lib', 'bin.js'), join(binDir, 'dsh'))
+}
 const entryHome = mkdtempSync(join(tmpdir(), 'verify-host-contract-home-'))
 const env: NodeJS.ProcessEnv = {
   ...process.env,
