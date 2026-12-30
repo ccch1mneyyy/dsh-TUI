@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
 
@@ -126,13 +126,19 @@ try {
   const [major, minor] = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version.split('.')
   writeFileSync(join(legacy, 'package.json'), JSON.stringify({ version: `${major}.${minor}.0-0` }))
   writeFileSync(join(legacy, 'bin/dsh-tui.js'), `console.log('delegated to compatible profile')`)
-  const delegated = run([], { DSH_HOME: legacyHome })
+  // cmd.exe starts successfully even when its dsh command is absent.
+  const missingHost = process.platform === 'win32'
+    ? /DSHsessionfailedtoopen:dsh--versionfailed/ : /DSHsessionfailedtoopen:nodshonPATH/
+  screen(['private-prompt'], missingHost, { DSH_HOME: legacyHome })
+  const legacyBin = join(legacyHome, 'bin')
+  mkdirSync(legacyBin)
+  if (process.platform === 'win32') writeFileSync(join(legacyBin, 'dsh.cmd'), '@exit /b 0\r\n')
+  else writeFileSync(join(legacyBin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const delegated = run([], { DSH_HOME: legacyHome, PATH: legacyBin + delimiter + path })
   assert.equal(delegated.status, 0, delegated.output)
   assert.match(delegated.output, /delegated to compatible profile/)
 
-  // cmd.exe starts successfully even when its dsh command is absent.
-  screen(['--', 'private-prompt', '--backend', 'codex', '--no-dsh'], process.platform === 'win32'
-    ? /DSHsessionfailedtoopen:dsh--versionfailed/ : /DSHsessionfailedtoopen:nodshonPATH/)
+  screen(['--', 'private-prompt', '--backend', 'codex', '--no-dsh'], missingHost)
   // A replacement may have selected a plugin right before its host failed.
   // Neither the one-shot handoff nor the remembered backend can open it here.
   const orphaned = { DSH_TUI_BACKEND_HANDOFF: 'plugin-demo', DSH_TUI_BACKEND: 'plugin-demo' }

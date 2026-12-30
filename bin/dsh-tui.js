@@ -1651,6 +1651,13 @@ const settleFirstResult = async (result, firstArgs) => {
   process.exit(result.code)
 }
 
+// Installation and delegation to a pre-recovery launcher both need a working
+// CLI before starting a child that could consume the launch prompt.
+const dshProbeFailure = () => {
+  const probe = spawnSync(...cmd('dsh', ['--version']), { stdio: 'ignore', timeout: 10000, ...shellOpt })
+  if (probe.error || probe.status !== 0) return probe.error?.code === 'ENOENT' ? 'missing' : 'probe'
+}
+
 // 首次运行自举：探测 dsh 与 pnpm，随后 `dsh plugin add` 固定到与启动器一
 // 致的版本（避免 pnpm store 缓存带来的旧版漂移）。-w 重试（issue #239）与
 // 「no-op 假成功」复查（issue #209）在此集中实现，瘦壳与完整逻辑共用。
@@ -1663,10 +1670,10 @@ const profileReady = () => {
   }
 }
 const bootstrapProfile = (fail = (_reason, code) => process.exit(code)) => {
-  const probe = spawnSync(...cmd('dsh', ['--version']), { stdio: 'pipe', timeout: 10000, ...shellOpt })
-  if (probe.error || probe.status !== 0) {
+  const failure = dshProbeFailure()
+  if (failure) {
     console.error(msg('noDsh'))
-    return fail(probe.error?.code === 'ENOENT' ? 'missing' : 'probe', 1)
+    return fail(failure, 1)
   }
   const pnpm = readPnpmStatus()
   if (!pnpm.supported) {
@@ -1939,6 +1946,12 @@ if (subcommand === 'update') {
     } catch {
       console.error(msg('delegateFailed')(profileBin))
       profileFailed('profile', 1)
+    }
+    // An older launcher without private peers cannot recover on its own.
+    // Check before delegation: a failed child may have submitted the prompt.
+    if (!localFailure && canRecover && isVersionNewer(ownVersion, installed) && !hasLocalRuntime(profilePkgDir)) {
+      const failure = dshProbeFailure()
+      if (failure) profileFailed(failure, 1)
     }
   }
   if (!cold && useProfile && !localFailure) {
