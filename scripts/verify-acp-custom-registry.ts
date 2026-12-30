@@ -275,7 +275,7 @@ registerHooks({
     return res
   },
 })
-const reg = await import(${JSON.stringify(new URL('../src/dsh-adapter/backend-registry.ts', import.meta.url).href)})
+const reg = await import(${JSON.stringify(new URL('../src/runtime/backendRegistry.ts', import.meta.url).href)})
 const entry = reg.getBackend(${JSON.stringify(bootCustomId)})
 const offered = reg.listOfferedBackends().some(e => e.id === ${JSON.stringify(bootCustomId)})
 const parsed = reg.parseBackendChoice(${JSON.stringify(bootCustomId)})
@@ -318,7 +318,7 @@ console.log(JSON.stringify({
     syncCustomAcpBackends,
     unregisterCustomAcpBackend,
     upsertCustomAcpBackend,
-  } = await import('../src/dsh-adapter/backend-registry.js')
+  } = await import('../src/runtime/backendRegistry.js')
 
   const bootEntry = getBackend(bootCustomId)
   check('in-process backend-registry seeded boot custom ACP entry from fake home',
@@ -462,8 +462,9 @@ console.log('fake-acp 2.4.6')
 // ── 4. Composition root CustomAcpManagerHost & createBackendHost wiring ──────
 {
   const { createCustomAcpManagerHost } = await import('../src/dsh-adapter/plugin.js')
-  const { createBackendHost } = await import('../src/dsh-adapter/backends.js')
-  const { getBackend, listOfferedBackends } = await import('../src/dsh-adapter/backend-registry.js')
+  const { backendServices } = await import('../src/dsh-adapter/backends.js')
+  const { createBackendHost } = await import('../src/runtime/backends.js')
+  const { getBackend, listOfferedBackends } = await import('../src/runtime/backendRegistry.js')
 
   const hostFile = join(tmp, 'manager-host', 'acp-backends.json')
   const manager = createCustomAcpManagerHost({ file: hostFile })
@@ -497,7 +498,16 @@ console.log('fake-acp 2.4.6')
       && !listOfferedBackends().some(e => e.id === 'host-custom')
       && !manager.listKernelEntries().some(e => e.id === 'host-custom'))
 
-  const backendHost = await createBackendHost(new Context(), 'acp-agy', tmp, () => undefined)
+  const ctx = new Context()
+  const lines: string[] = []
+  const services = await backendServices(ctx, tmp, line => lines.push(line))
+  const backendHost = createBackendHost('acp-agy', services)
+  backendHost.stderr?.('child warning')
+  check('adapter services forward backend stderr', lines.join() === 'child warning')
+  const source = backendHost.oauthCredential?.('anthropic')
+  const claude = createBackendHost('claude', await backendServices(ctx, tmp))
+  check('separate hosts share one OAuth source per provider',
+    source !== undefined && source === claude.oauthCredential?.('anthropic') && source !== claude.oauthCredential?.('other'))
   check('createBackendHost injects runTerminalCommand', typeof backendHost.runTerminalCommand === 'function')
   const hostTermRes = await backendHost.runTerminalCommand!({
     command: process.execPath,
@@ -575,6 +585,7 @@ console.log('fake-acp 2.4.6')
       { exitRequests })
   } finally {
     instances.delete(sigStream)
+    await ctx.fiber.dispose()
     for (const sig of TERMINATION_SIGNALS) {
       const before = baselineListeners.get(sig)!
       for (const listener of process.listeners(sig) as ((...args: unknown[]) => void)[]) {

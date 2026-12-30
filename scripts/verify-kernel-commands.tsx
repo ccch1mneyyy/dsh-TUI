@@ -18,7 +18,7 @@ const [{ Writable, PassThrough }, React, { Terminal: XTerm }, ui, { Chat }, { Qu
   import('node:stream'), import('react'), import('@xterm/headless'), import('../src/ui.js'),
   import('../src/screens/Chat.js'), import('../src/channel/questions.js'), import('../src/channel/permissions.js'),
   import('../src/dsh-adapter/channel.js'), import('../src/agent/starting-session.js'), import('../src/i18n.js'),
-  import('../src/components/kernelCatalog.js'), import('../src/dsh-adapter/backend-registry.js'),
+  import('../src/components/kernelCatalog.js'), import('../src/runtime/backendRegistry.js'),
   import('../src/commands.js'), import('./lib/term-test.mjs'),
 ])
 setLang('en')

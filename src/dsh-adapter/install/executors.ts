@@ -1,7 +1,7 @@
 /**
  * The host's install-executor table (roadmap Stage B / B-1, §6 item 12).
  *
- * Stage A locked the install surface to a **backend id** — `backend-registry.ts`
+ * Stage A locked the install surface to a **backend id** — `backendRegistry.ts`
  * kept `HOST_INSTALLABLE_BACKEND_ID = 'claude'` and `backends.ts` statically
  * imported that one backend's installer. That held only while the host had
  * exactly one consumer writing manifests. A manifest now names an **executor**
@@ -16,7 +16,7 @@
  * a non-breaking act once the contribution family freezes (§6 item 5).
  */
 import type { SdkInstallTarget, SdkInstaller } from '../../agent/backend.js'
-import { PNPM_PROFILE_ADD } from './executor-names.js'
+import { PNPM_PROFILE_ADD } from '../../runtime/installExecutorNames.js'
 import { pnpmProfileAdd } from './pnpm-profile-add.js'
 
 export { PNPM_PROFILE_ADD }

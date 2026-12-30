@@ -77,7 +77,7 @@ import {
 } from './component-identity.js'
 import { activationContext, activationFiber, assertCallerContext, bindCallerEffect, compositionRoot, concreteService, withHostRootCapability } from './host-access.js'
 import { bindHostGrantStore } from './host-grants.js'
-import { probeBackendAdmission, type BackendAdmissionProbe } from './backend-registry.js'
+import { probeBackendAdmission, type BackendAdmissionProbe } from '../runtime/backendRegistry.js'
 import { registerCommandLiveProbe } from '../adapter/kernel/host-probe-access.js'
 
 /** Caller-safe grant facade exposed through `ctx.tuiPluginHost.grants`.

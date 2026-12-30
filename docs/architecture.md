@@ -25,6 +25,8 @@ Cordis profile
 | --- | --- |
 | `src/index.ts` | Cordis 插件名称、注入声明、配置接口与 Schema；保持入口轻量并延迟加载 runtime |
 | `src/dsh-adapter/plugin.ts` | TTY 检查、服务装配、Agent 创建/恢复、React 挂载、统一退出清理 |
+| `src/runtime/backendRegistry.ts` | 管理内置、用户自定义 ACP 和插件后端的准入、按需加载与资源池关闭；profile 的插件发现仍由 `dsh-adapter/backend-assembly.ts` 负责 |
+| `src/runtime/backends.ts` | 启动和内核探测共用同一注册表，按后端创建 `BackendHost`；日志告警、OAuth 和终端信号协调由适配器注入 |
 | `src/dsh-adapter/oauth/`、`src/oauth.ts` | pi-ai 订阅 OAuth 路由、`/auth` 命令、凭据存储与问卷桥接；DeepSeek 账号登录委派给宿主服务，公共子入口只转发内部实现 |
 | `src/dsh-adapter/questions-answerer.ts` / `preset-resolution.ts` | user-questions 与 agent-preset 的预发布兼容分派；调用方不感知上游版本分支 |
 | `src/dsh-adapter/channel.ts` | Channel 入口：建核心、按 `native.dsh` 挂 DSH 扩展、启动；构造失败经同一 owner 全量回滚；兼容导出（含接收裸 DSH `Agent`） |

@@ -22,7 +22,7 @@ const [{ Writable, PassThrough }, React, { Terminal: XTerm }, ui, { Chat }, { Qu
   import('../src/dsh-adapter/channel.js'),
   import('../src/i18n.js'),
   import('../src/components/kernelCatalog.js'),
-  import('../src/dsh-adapter/backend-registry.js'),
+  import('../src/runtime/backendRegistry.js'),
   import('./lib/term-test.mjs'),
 ])
 

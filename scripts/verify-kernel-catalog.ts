@@ -13,7 +13,7 @@ import { setLang, t } from '../src/i18n.js'
 import { isBackendIdSyntax } from '../src/agent/backend-manifest.js'
 import { BUILTIN_BACKEND_IDS, parseBackendId, resolveRememberedBackend, resolveResumeTarget } from '../src/kernelPrefs.js'
 import { normalizeBackendChoice } from '../src/dsh-adapter/index.js'
-import { isRegisteredBackend, listBackends, parseBackendChoice } from '../src/dsh-adapter/backend-registry.js'
+import { isRegisteredBackend, listBackends, parseBackendChoice } from '../src/runtime/backendRegistry.js'
 import { installSurfaceFor } from '../src/dsh-adapter/backends.js'
 
 setLang('en')

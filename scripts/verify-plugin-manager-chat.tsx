@@ -59,7 +59,7 @@ const [{ Writable, PassThrough }, { existsSync, mkdtempSync, mkdirSync, readFile
   import('../src/i18n.js'),
   import('../src/dsh-adapter/plugins-info.js'),
   import('../src/components/kernelCatalog.js'),
-  import('../src/dsh-adapter/backend-registry.js'),
+  import('../src/runtime/backendRegistry.js'),
   import('./lib/term-test.mjs'),
   import('@deepseek-ai/cordis'),
   import('../src/dsh-adapter/plugin-install.js'),

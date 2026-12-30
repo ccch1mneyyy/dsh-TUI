@@ -47,8 +47,8 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { logForDebugging } from '../utils/debug.js'
 import { findManifest, loadThroughLoader, compositionLoader, resolveEntryUrl, type LoaderLike } from './admission-loader.js'
-import { backendManifestOf } from './backend-contribution.js'
-import { registerBackend } from './backend-registry.js'
+import { backendManifestOf } from '../runtime/backendContribution.js'
+import { registerBackend } from '../runtime/backendRegistry.js'
 import { declaredBackendsIn, isCompositionOwned } from './plugin-declaration.js'
 
 /** One bundle whose `Backend` declaration did not become a registry entry. */

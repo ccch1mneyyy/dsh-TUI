@@ -28,11 +28,12 @@ import './lib/fake-home.mjs' // 必须最先：DATA_DIR/effect-ledger 在 import
 const { Context } = await import('@deepseek-ai/cordis')
 const { default: Loader } = await import('@deepseek-ai/cordis-plugin-loader')
 const { assembleBackendsFromProfile } = await import('../src/dsh-adapter/backend-assembly.js')
-const { listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends } = await import('../src/dsh-adapter/backend-registry.js')
+const { listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends } = await import('../src/runtime/backendRegistry.js')
 const { declaredBackendsIn } = await import('../src/dsh-adapter/plugin-declaration.js')
 const { kernelEntriesOf } = await import('../src/components/kernelCatalog.js')
 const { assertBackendHandler } = await import('../src/adapter/spec/tui-contributions.js')
-const { probeKernels } = await import('../src/dsh-adapter/backends.js')
+const { backendServices } = await import('../src/dsh-adapter/backends.js')
+const { probeKernels } = await import('../src/runtime/backends.js')
 type KernelBackendId = import('../src/kernelPrefs.js').KernelBackendId
 
 let failed = 0
@@ -795,7 +796,7 @@ const waitingFailure = await loadFailure(WAITING_ID)
 check('an explicit waiting backend choice fails without importing its module',
   parseBackendChoice(WAITING_ID) === WAITING_ID && waitingFailure.includes('PERMISSION_NOT_GRANTED')
   && waitingFailure.includes('storage.local.read') && !importedAt(waitingDir), waitingFailure)
-const statuses = await probeKernels(composition.root, profileDir)
+const statuses = await probeKernels(await backendServices(composition.root, profileDir))
 check('kernel probing never imports a waiting backend or reports it as available',
   !Object.hasOwn(statuses, WAITING_ID) && !importedAt(waitingDir))
 await unloadBackends()

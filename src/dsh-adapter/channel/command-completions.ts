@@ -1,6 +1,6 @@
 import { completeSlashInput, isAcpKernelEntry, isCommandCompletionToken, type CommandCompletionNode } from '../../commands.js'
 import { ACP_BUILTIN_PRESET_IDS } from '../../adapter/ports/acp-backends.js'
-import { listOfferedBackends, type RegisteredBackend } from '../backend-registry.js'
+import { listOfferedBackends, type RegisteredBackend } from '../../runtime/backendRegistry.js'
 import { getHiddenTemporarySidePanels, getSidePanelPanels, resolveSidePanelIds } from '../../tuiDisplayPrefs.js'
 import { panelStore } from '../../components/sidePanel/PanelStore.js'
 import { SESSION_COLOR_NAMES } from '../../terminal-utils/sessionColors.js'

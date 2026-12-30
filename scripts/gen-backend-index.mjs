@@ -14,7 +14,7 @@
  * per backend, so a missing one fails the build (fail loud) instead.
  *
  * Why it writes into `src/`: `lib/` is generated *by* tsc, so a file written
- * there is invisible to the compiler — `src/dsh-adapter/backend-registry.ts`
+ * there is invisible to the compiler — `src/runtime/backendRegistry.ts`
  * imports this module and must be type-checked against the real manifests.
  *
  * Why the output is **committed**: the CI test groups and the `gates` job reuse
@@ -55,7 +55,7 @@ const flag = (name, fallback) => {
   return index < 0 ? fallback : process.argv[index + 1]
 }
 const backendsDir = resolve(ROOT, flag('--dir', 'src/backends'))
-const outputFile = resolve(ROOT, flag('--out', 'src/dsh-adapter/backends.generated.ts'))
+const outputFile = resolve(ROOT, flag('--out', 'src/runtime/backends.generated.ts'))
 
 /** Import specifier for a compiled module, relative to the emitted file. */
 const specifierFor = (fromFile, targetFile) => {

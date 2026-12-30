@@ -30,7 +30,7 @@ const [{ Writable, PassThrough }, React, { Terminal: XTerm }, ui, { Chat }, { Qu
     import('../src/ink/instances.js'),
     import('./lib/term-test.mjs'),
     import('../src/components/kernelCatalog.js'),
-    import('../src/dsh-adapter/backend-registry.js'),
+    import('../src/runtime/backendRegistry.js'),
   ])
 import type { AgentEvent, AgentEventMeta } from '../src/agent/events.js'
 import type { AgentInput, AgentSession, SubmitPlacement } from '../src/agent/session.js'

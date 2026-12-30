@@ -21,7 +21,7 @@ const [
   { stringWidth },
 ] = await Promise.all([
   import('../src/ui.js'), import('../src/screens/Launchpad.js'),
-  import('../src/components/kernelCatalog.js'), import('../src/dsh-adapter/backend-registry.js'),
+  import('../src/components/kernelCatalog.js'), import('../src/runtime/backendRegistry.js'),
   import('../src/i18n.js'), import('../src/ink/stringWidth.js'),
 ])
 const { Terminal } = xterm

@@ -36,10 +36,10 @@ import { setBackendMembershipCheck } from '../hostEntryRoute.js'
 import { BUILTIN_BACKEND_IDS, type KernelBackendId } from '../kernelPrefs.js'
 import { logForDebugging } from '../utils/debug.js'
 import { expandHomePrefix } from '../utils/paths.js'
-import { backendAdmission, type BackendAdmission } from './backend-admission.js'
-import { backendContributionOf } from './backend-contribution.js'
+import { backendAdmission, type BackendAdmission } from './backendAdmission.js'
+import { backendContributionOf } from './backendContribution.js'
 import { GENERATED_BACKENDS } from './backends.generated.js'
-import { KNOWN_INSTALL_EXECUTOR_NAMES } from './install/executor-names.js'
+import { KNOWN_INSTALL_EXECUTOR_NAMES } from './installExecutorNames.js'
 
 export { isBackendIdSyntax }
 
@@ -129,6 +129,7 @@ const LABEL_MAX_CELLS = 48
 
 /** Close hooks of the entries whose module was actually imported (D4). */
 const loadedUnloads = new Map<string, () => Promise<void>>()
+let unloading: Promise<void> | undefined
 
 /** Cached lazy instances of custom ACP backends; cleared on upsert/unregister/sync. */
 const loadedCustomBackends = new Map<string, AgentBackend>()
@@ -556,7 +557,12 @@ export async function loadBackend(id: KernelBackendId): Promise<AgentBackend> {
  * reach the debug log, and a stuck one is caught by the funnel's existing 5s
  * bound (P4).
  */
-export async function unloadBackends(): Promise<void> {
+export function unloadBackends(): Promise<void> {
+  // The entry and the plugin can both reach teardown before the first pool closes.
+  return unloading ??= closeLoadedPools().finally(() => { unloading = undefined })
+}
+
+async function closeLoadedPools(): Promise<void> {
   for (const [id, unload] of loadedUnloads) {
     try {
       await unload()
