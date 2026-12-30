@@ -203,9 +203,10 @@ check(
 
 // ── funnel wiring tripwire: reverting plugin.ts to message-only goes red ──
 const plugin = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
-check('funnel serializes the crash', plugin.includes('(deps.serialize ?? serializeCrashDetail)(deps.error)'), 'plugin.ts crash branch no longer calls serializeCrashDetail')
+const terminalExit = readFileSync(new URL('../src/runtime/terminalExit.ts', import.meta.url), 'utf8')
+check('funnel serializes the crash', terminalExit.includes('(deps.serialize ?? serializeCrashDetail)(deps.error)'), 'terminalExit.ts no longer calls serializeCrashDetail')
 check('funnel appends to crash.log', plugin.includes('appendLog: appendCrashLog'), 'plugin.ts crash branch no longer calls appendCrashLog')
-check('funnel crash tail degrades diagnostics independently of cleanup', plugin.includes('export function runCrashExit'), 'plugin.ts runCrashExit extraction is gone')
+check('funnel crash tail degrades diagnostics independently of cleanup', plugin.includes('runCrashExit({') && terminalExit.includes('export function runCrashExit'), 'plugin.ts no longer delegates to the crash tail')
 
 // ── regression note: a deep-but-finite chain is capped, not dropped ──
 const chain: Error[] = []

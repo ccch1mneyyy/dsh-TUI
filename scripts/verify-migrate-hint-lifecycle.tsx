@@ -35,7 +35,7 @@ const [React, { render, AlternateScreen }, { Chat }, { createChannel },
   import('../src/adapter/channel/host-registry.js'),
   import('../src/dsh-adapter/channel/commands.js'),
   import('../src/channel/questions.js'),
-  import('../src/dsh-adapter/plugin.js'),
+  import('../src/runtime/terminalExit.js'),
   import('../src/ink/termio/dec.js'),
   import('../src/dsh-adapter/migrate/recent-agents.js'),
   import('../src/dsh-adapter/migrate/index.js'),
@@ -168,7 +168,7 @@ try {
           revoke()
         } else {
           const outputBeforeExit = stdout.chunks.length
-          await finishExit(ctx as never, instance, fullscreen, undefined, undefined, () => {
+          await finishExit(ctx.logger.debug, instance, fullscreen, undefined, undefined, () => {
             revoke()
             instance.unmount()
           }, { keepAltScreen: fullscreen })

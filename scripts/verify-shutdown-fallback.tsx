@@ -14,7 +14,8 @@ import { createRoot, render, AlternateScreen, Text, useInput } from '../src/ui.j
 import { claimShutdownInput, getShutdownInput } from '../src/ink/shutdown-input.js'
 import { cursorMove } from '../src/ink/termio/csi.js'
 import { Context } from '@deepseek-ai/cordis'
-import { createExitFunnel, finishExit, runCrashExit, writeCrashResumeMarkers } from '../src/dsh-adapter/plugin.js'
+import { writeCrashResumeMarkers } from '../src/dsh-adapter/plugin.js'
+import { createExitFunnel, finishExit, runCrashExit } from '../src/runtime/terminalExit.js'
 import { UNSERIALIZABLE } from '../src/utils/crashDetail.js'
 import instances from '../src/ink/instances.js'
 import { ESU, EXIT_ALT_SCREEN, DISABLE_MOUSE_TRACKING } from '../src/ink/termio/dec.js'
@@ -50,7 +51,7 @@ const swapStdout = (stream: NodeJS.WriteStream): void => {
   })
 }
 
-const ctx = { logger: { debug() {} } } as never
+const debug = () => {}
 const fakeInstance = (unmount: () => void) => ({ unmount }) as never
 
 // Case A: runtime lookup miss → full unmount must run before the notice write.
@@ -59,7 +60,7 @@ let doneA = false
 swapStdout(captured)
 instances.delete(captured)
 await finishExit(
-  ctx,
+  debug,
   fakeInstance(() => { unmountsA += 1 }),
   true,
   'hint-one',
@@ -86,7 +87,7 @@ let unmountsB = 0
 let doneB = false
 swapStdout(captured)
 await finishExit(
-  ctx,
+  debug,
   fakeInstance(() => { unmountsB += 1 }),
   false,
   'hint-two',
@@ -165,7 +166,7 @@ for (const mode of ['owned', 'revoked', 'replacement', 'revoked-before', 'replac
     }, 20)
   }
   const legacy = mode === 'owned' ? handle : { unmount() { unmounts++; handle.unmount() } }
-  await finishExit(ctx, legacy as never,
+  await finishExit(debug, legacy as never,
     false, 'owned-notice', undefined, () => {}, mode === 'owned' ? {} : { shutdownInput: lease })
   check(`${mode}: legacy lookup miss fully unmounts exactly once`, unmounts === 1)
   check(`${mode}: notice written exactly once to actual custom output`, output.chunks.join('').split('owned-notice').length === (mode.endsWith('-before') ? 1 : 2))
@@ -213,7 +214,7 @@ for (const mode of ['destroyed', 'detached-legacy', 'throwing-drain', 'revoked',
     if (mode === 'destroyed') input.destroy()
     else await ink.detachForShutdown()
     output.chunks.length = 0
-    await finishExit(ctx, { unmount: handle.unmount } as never, true, 'still-restored', undefined, () => {})
+    await finishExit(debug, { unmount: handle.unmount } as never, true, 'still-restored', undefined, () => {})
     check(`${mode}: actual output exits alt screen and retains notice`,
       output.chunks.join('').includes(EXIT_ALT_SCREEN) && output.chunks.join('').includes('still-restored'))
   } else if (mode === 'throwing-drain') {
@@ -319,11 +320,11 @@ broken.write = () => { throw new Error('terminal unavailable') }
 let exitCode: number | undefined
 swapStdout(broken)
 try {
-  await finishExit(ctx, undefined, false, undefined, undefined, () => { exitCode = 1 })
+  await finishExit(debug, undefined, false, undefined, undefined, () => { exitCode = 1 })
   check('terminal write failure preserves nonzero exit continuation', exitCode === 1)
   exitCode = undefined
   await finishExit(
-    { logger: { debug() { throw new Error('diagnostics unavailable') } } } as never,
+    () => { throw new Error('diagnostics unavailable') },
     undefined, false, undefined, undefined, () => { exitCode = 1 },
   )
 } finally {

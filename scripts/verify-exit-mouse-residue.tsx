@@ -89,7 +89,7 @@ if (!ink) process.exit(1)
 await flush()
 await sleep(50) // 固定窗:pacing 挂载首帧收尾，无可轮询锚点
 
-// ── 模拟退出漏斗 finishExit（src/dsh-adapter/plugin.ts）：先 detach（置
+// ── 模拟退出漏斗 finishExit（src/runtime/terminalExit.ts）：先 detach（置
 // isUnmounted），cleanup 序列随后写出——与真实退出同序。detach 置位后，
 // 窗口期一切终端写入都不应再发生。
 const querier: TerminalQuerier | undefined = ink.app?.querier
