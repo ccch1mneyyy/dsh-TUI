@@ -23,6 +23,22 @@ const check = (label: string, ok: boolean, detail?: unknown): void => {
   console.log(`PASS ${label}`)
 }
 
+if (process.argv[2] !== '--child') {
+  // Only a dynamic profile pin may bypass the normal kernel route. Check this
+  // on both platforms, independently of the signal delivery mechanism.
+  const entry = readFileSync(join(here, '../src/dsh-adapter/host-entry.ts'), 'utf8')
+  const resolved = 'entryKernel(process.env, { configured })'
+  const routesKernel = (source: string): boolean =>
+    source.includes('if (dynamic && !canRecover) await delegateLaunch()')
+    && source.includes(`else await runInEntry(dynamic ? DSH_BACKEND_ID : ${resolved})`)
+  check('the entry preserves the resolved kernel except for dynamic pins', routesKernel(entry))
+  check('the wiring check rejects a forced DSH backend',
+    !routesKernel(entry.replace(resolved, 'DSH_BACKEND_ID')))
+  check('the wiring check rejects guessing a dynamic pin from the environment',
+    !routesKernel(entry.replace('dynamic ? DSH_BACKEND_ID : ', '')))
+  check('the entry\'s own dispose closes the backend resources the funnel also closes', /await unloadBackends\(\)/u.test(entry))
+}
+
 if (process.argv[2] === '--child') {
   const { installEntrySignals, dieBySignal } = await import('../src/dsh-adapter/process-exit.js')
   const mode = process.argv[3]
@@ -318,12 +334,6 @@ esac
   } finally {
     rmSync(sandbox, { recursive: true, force: true })
   }
-
-  // Two past bugs with no cheap behavioural repro: a non-DSH kernel downgraded
-  // to DSH, and the codex hub pool left open when the funnel never filled.
-  const entry = readFileSync(join(here, '../src/dsh-adapter/host-entry.ts'), 'utf8')
-  check('the entry runs the kernel its route found, not a literal backend', /await runInEntry\(entryKernel\(/u.test(entry))
-  check('the entry\'s own dispose closes the backend resources the funnel also closes', /await unloadBackends\(\)/u.test(entry))
 
   console.log(`\nverify-entry-process-exit: ${passed} checks passed`)
 }

@@ -263,7 +263,11 @@ async function runInEntry(kernelBeforeHost: KernelBackendId): Promise<void> {
   // no-op the second time. Without a host root there is no Loader and no profile to
   // read: the assembly says so and registers nothing.
   assembleBackendsFromProfile(ctx)
-  const kernel: KernelBackendId = root === undefined ? kernelBeforeHost : entryKernel(env, { configured: configuredBackend(profile) })
+  // A handoff is syntactically valid before discovery but may need a plugin
+  // the local root cannot load. Keep the failure screen, not another backend.
+  const kernel: KernelBackendId = root !== undefined
+    ? entryKernel(env, { configured: configuredBackend(profile) })
+    : isLocalBackend(kernelBeforeHost) ? kernelBeforeHost : DSH_BACKEND_ID
   try {
     await root?.selectKernel(kernel === 'dsh')
   } catch (error) {

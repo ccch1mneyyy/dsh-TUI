@@ -1940,9 +1940,6 @@ if (subcommand === 'update') {
       console.error(msg('delegateFailed')(profileBin))
       profileFailed('profile', 1)
     }
-    // A previous /update may have migrated just the launcher. Conversely,
-    // don't delegate a new launcher to a legacy profile that lacks recovery.
-    if (canRecover && !hasLocalRuntime(profilePkgDir) && !isVersionNewer(installed, ownVersion)) profileFailed('profile', 1)
   }
   if (!cold && useProfile && !localFailure) {
     process.env.DSH_TUI_LAUNCHER_VERSION = ownVersion
@@ -1959,7 +1956,9 @@ if (subcommand === 'update') {
         env: process.env,
       })
       forwardExit(child)
-    } else {
+    } else if (!canRecover || hasLocalRuntime(profilePkgDir)) {
+      // A same-version launcher can supply the entry without bypassing the
+      // host. Compatible version skew still delegates to the profile above.
       runtimePkgDir = profilePkgDir
     }
   }
@@ -2170,8 +2169,8 @@ if (subcommand === 'update') {
     } else {
       bootstrapProfile(profileFailed)
       if (!localFailure && useProfile) {
-        if (profileVersion() === ownVersion && hasLocalRuntime(profilePkgDir)) runtimePkgDir = profilePkgDir
-        else profileFailed('profile', 1)
+        if (profileVersion() !== ownVersion) profileFailed('profile', 1)
+        else if (hasLocalRuntime(profilePkgDir)) runtimePkgDir = profilePkgDir
       }
     }
   }

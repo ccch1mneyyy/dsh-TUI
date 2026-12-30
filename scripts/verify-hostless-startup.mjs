@@ -119,9 +119,25 @@ function screen(args, expected, env) {
 }
 
 try {
+  // A compatible profile predating the private peers still owns normal startup.
+  const legacyHome = join(home, 'legacy')
+  const legacy = join(legacyHome, 'profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui')
+  mkdirSync(join(legacy, 'bin'), { recursive: true })
+  const [major, minor] = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version.split('.')
+  writeFileSync(join(legacy, 'package.json'), JSON.stringify({ version: `${major}.${minor}.0-0` }))
+  writeFileSync(join(legacy, 'bin/dsh-tui.js'), `console.log('delegated to compatible profile')`)
+  const delegated = run([], { DSH_HOME: legacyHome })
+  assert.equal(delegated.status, 0, delegated.output)
+  assert.match(delegated.output, /delegated to compatible profile/)
+
   // cmd.exe starts successfully even when its dsh command is absent.
   screen(['--', 'private-prompt', '--backend', 'codex', '--no-dsh'], process.platform === 'win32'
     ? /DSHsessionfailedtoopen:dsh--versionfailed/ : /DSHsessionfailedtoopen:nodshonPATH/)
+  // A replacement may have selected a plugin right before its host failed.
+  // Neither the one-shot handoff nor the remembered backend can open it here.
+  const orphaned = { DSH_TUI_BACKEND_HANDOFF: 'plugin-demo', DSH_TUI_BACKEND: 'plugin-demo' }
+  screen(['private-prompt'], /DSHsessionfailedtoopen:dsh-tuiprofileunavailable/, orphaned)
+  assert.equal(run(['--resume', 'previous-dsh'], orphaned).status, 1)
   assert.equal(readFileSync(join(data, 'resume.txt'), 'utf8'), 'previous-dsh')
   assert.equal(readFileSync(join(data, 'last-run.json'), 'utf8'), 'previous-run')
   assert.ok(!existsSync(join(data, 'kernel.json')))
