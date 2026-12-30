@@ -187,7 +187,9 @@ check('isPeakHour 周日北京 10:00 → 空闲', !isPeakHour(new Date('2026-08-
   const vision = priceForModel('deepseek-v4-flash-vision-exp')
   check('priceForModel 最长前缀匹配 vision（flash 价）', vision !== undefined && vision.output[1] === 8.0
     && vision.inputMiss[1] === 2.0, JSON.stringify(vision))
-  check('priceForModel v4-pro 已下线（未收录）', priceForModel('deepseek-v4-pro') === undefined)
+  const pro = priceForModel('deepseek-v4-pro')
+  check('priceForModel v4-pro 仍在售（官方现价）', pro !== undefined && pro.output[1] === 27.0
+    && pro.inputMiss[1] === 9.0 && pro.inputHit[1] === 0.30, JSON.stringify(pro))
   check('priceForModel 未知模型', priceForModel('gpt-4o') === undefined)
 }
 
@@ -266,7 +268,7 @@ const buckets = (peak: Partial<import('../src/deepseekPricing.js').CostTokenTota
   // 非官方 provider / 未收录模型：金额为 0，但 token 计入 unpriced（AC-A6）。
   const unpriced = estimateCostFromBucketsCny([
     { provider: 'kimi-coding', model: 'kimi-k2', buckets: buckets({ input: 500, output: 100 }), scope: 'subagent' },
-    { provider: 'deepseek-official', model: 'deepseek-v4-pro', buckets: buckets({ input: 300 }), scope: 'subagent' },
+    { provider: 'deepseek-official', model: 'deepseek-v5-pro', buckets: buckets({ input: 300 }), scope: 'subagent' },
   ])
   check('多模型桶：未计价金额为 0、token 仍上报 900', unpriced !== undefined
     && unpriced.total === 0 && unpriced.main === 0 && unpriced.subagent === 0

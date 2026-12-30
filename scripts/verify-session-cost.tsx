@@ -3,7 +3,7 @@
  * （AC-A1..A6，#1089 / #857）。
  *
  * 覆盖：
- *  - AC-A5：价目表按 #857 更新（v4-flash / -vision-exp 用 Flash 价，v4-pro 行移除），
+ *  - AC-A5：价目表按 #857 更新（v4-flash / -vision-exp 用 Flash 价，v4-pro 按官方现价收录），
  *    priceForModel 前缀匹配结果；
  *  - AC-A1：SubagentActivityStore 消费 durable assistant/message.usage，按
  *    (provider, model) 累计并进入 estimateCostFromBucketsCny；
@@ -68,6 +68,7 @@ const noop = (): void => {}
 const PEAK = Date.parse('2026-08-17T02:00:00Z')
 const IDLE = Date.parse('2026-08-17T05:00:00Z')
 const FLASH_PRICE = { inputMiss: [1.0, 2.0], inputHit: [0.02, 0.04], output: [4.0, 8.0] }
+const PRO_PRICE = { inputMiss: [4.5, 9.0], inputHit: [0.15, 0.30], output: [13.5, 27.0] }
 
 /** 一条固定 time 的 durable assistant/message 事件。 */
 function durableMessage(seq: number, time: number, usage: Record<string, number>): unknown {
@@ -123,8 +124,10 @@ function makeProjector(state: Record<string, unknown>): { renderEvent: (event: u
   const vision = priceForModel('deepseek-v4-flash-vision-exp')
   check('AC-A5 priceForModel(v4-flash-vision-exp) = Flash 价（最长前缀）', vision !== undefined
     && JSON.stringify(vision) === JSON.stringify(FLASH_PRICE), JSON.stringify(vision))
-  check('AC-A5 v4-pro 行已移除', priceForModel('deepseek-v4-pro') === undefined
-    && !Object.prototype.hasOwnProperty.call(DEEPSEEK_MODEL_PRICES, 'deepseek-v4-pro'))
+  check('AC-A5 v4-pro 仍在售（收录）', priceForModel('deepseek-v4-pro') !== undefined
+    && JSON.stringify(priceForModel('deepseek-v4-pro')) === JSON.stringify(PRO_PRICE)
+    && Object.prototype.hasOwnProperty.call(DEEPSEEK_MODEL_PRICES, 'deepseek-v4-pro'),
+  JSON.stringify(priceForModel('deepseek-v4-pro')))
   check('AC-A5 既有 deepseek-flash 仍为 Flash 价', priceForModel('deepseek-flash') !== undefined
     && JSON.stringify(priceForModel('deepseek-flash')) === JSON.stringify(FLASH_PRICE))
   check('AC-A5 未收录模型不估价', priceForModel('gpt-4o') === undefined)
@@ -403,7 +406,7 @@ function makeProjector(state: Record<string, unknown>): { renderEvent: (event: u
   store.onSessionEvent('child-official', durableMessage(1, PEAK, { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }))
   store.onSpawned('child-third-party', 'kimi-coding', 'kimi-k2')
   store.onSessionEvent('child-third-party', durableMessage(1, PEAK, { inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }))
-  store.onSpawned('child-unlisted', 'deepseek-official', 'deepseek-v4-pro')
+  store.onSpawned('child-unlisted', 'deepseek-official', 'deepseek-v5-pro')
   store.onSessionEvent('child-unlisted', durableMessage(1, PEAK, { inputTokens: 300, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }))
   const snapshot = store.costSnapshot()
   check('AC-A6 非官方与未收录各自成桶', snapshot.entries.length === 3, JSON.stringify(snapshot.entries))
