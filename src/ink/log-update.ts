@@ -55,6 +55,47 @@ const CARRIAGE_RETURN = { type: 'carriageReturn' } as const
 const NEWLINE = { type: 'stdout', content: '\n' } as const
 
 /**
+ * Whether two consecutive frames are visually identical: same viewport,
+ * same cursor, and byte-identical packed cell buffers. Cell ids and style
+ * ids are pool-interned, so equal bytes mean equal glyphs and styles.
+ * Conservative: any scroll hint, scroll-drain or poison request, or any
+ * image placement on either frame refuses the equality, so the fast path
+ * can never swallow a real repaint.
+ */
+function idleFramesIdentical(prev: Frame, next: Frame): boolean {
+  if (
+    prev.viewport.width !== next.viewport.width ||
+    prev.viewport.height !== next.viewport.height
+  ) {
+    return false
+  }
+  if (
+    prev.cursor.x !== next.cursor.x ||
+    prev.cursor.y !== next.cursor.y ||
+    prev.cursor.visible !== next.cursor.visible
+  ) {
+    return false
+  }
+  if (prev.screen.width !== next.screen.width || prev.screen.height !== next.screen.height) {
+    return false
+  }
+  // scrollHint is explicitly null on steady-state frames; only a real
+  // DECSTBM hint is a repaint request.
+  if (prev.scrollHint != null || next.scrollHint != null) return false
+  if (prev.scrollDrainPending === true || next.scrollDrainPending === true) return false
+  if (prev.poisonNextFrame === true || next.poisonNextFrame === true) return false
+  if ((prev.images?.length ?? 0) !== 0 || (next.images?.length ?? 0) !== 0) return false
+
+  const a = prev.screen.cells
+  const b = next.screen.cells
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/**
  * Converts frame diffs into terminal write patches. Holds per-instance
  * state (previous output, style pool, TTY mode) across frames.
  */
@@ -191,6 +232,16 @@ export class LogUpdate {
   ): Diff {
     if (!this.options.isTTY) {
       return this.renderFullFrame(next)
+    }
+
+    // Identical steady-state frame: nothing to paint. The screen cells are
+    // pool-interned, so byte-equality of the packed buffers means the frame
+    // is visually unchanged. Main-screen only, and only while no reanchor,
+    // images, scroll hints, drain or poison requests are in play — alt-screen
+    // keeps its per-frame CSI H anchor, and any real content change fails the
+    // comparison and falls through to the normal diff below.
+    if (!altScreen && !this.state.reanchorPending && idleFramesIdentical(prev, next)) {
+      return []
     }
 
     const startTime = performance.now()
