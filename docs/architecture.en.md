@@ -28,6 +28,7 @@ Cordis profile
 | `src/dsh-adapter/oauth/`, `src/oauth.ts` | pi-ai subscription OAuth routes, `/auth` command, credential store, and question bridge; DeepSeek account sign-in delegates to the Host, and the public subpath only forwards to the internal implementation |
 | `src/dsh-adapter/questions-answerer.ts` / `preset-resolution.ts` | Prerelease dispatch for user questions and agent presets; consumers stay unaware of upstream version branches |
 | `src/dsh-adapter/channel.ts` | Channel entry: builds the core, attaches the DSH extensions by `native.dsh`, starts; a construction failure rolls back through one owner; compatibility exports (including a raw DSH `Agent`) |
+| `src/dsh-adapter/channel/mount.ts` | Registers the Channel at the composition root and routes commands through the guarded UI. The mounting Cordis row releases both the UI and the registration |
 | `src/dsh-adapter/channel/core/` | The backend-neutral core every `AgentSession` goes through (table below) |
 | `src/dsh-adapter/channel/extensions.ts` | DSH extensions: wiring only, DSH specialist internals unchanged |
 | `src/agent/`, `src/channel/` | The backend-neutral session domain (`AgentEvent`, `AgentSession`, capabilities), the shared projector and neutral stores |
