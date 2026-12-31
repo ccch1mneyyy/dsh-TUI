@@ -77,10 +77,11 @@ import { readHomePrefs } from '../homePrefs.js'
 import { handoffEventTag, formatHandoffNotice } from '../handoffEvents.js'
 import { adoptHeldInputs, collectHeldInputs, heldInputsResumeCommand, takeHeldInputs, writeHeldInputs } from '../heldInputs.js'
 import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit } from '../handoffAck.js'
+import { backendSessionMarkers, mountSessionPersistence, type SessionMarkers } from '../runtime/sessionPersistence.js'
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
-import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, type TuiRestartOptions, type UpdatePlan } from '../update.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
 import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
@@ -2125,34 +2126,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   const uiMount = mountChannelUi(ctx, rawChannel, ctx.get('tuiPluginHost'), adapterRuntime.mode, () => ctx.get('tuiPluginHost'))
   const channel = uiMount.channel
   bindChannelCommands(rawChannel, channel)
-  // last-run.json for the launcher's crash retry (see writeLastRunRecord):
-  // written once here, refreshed by the exit funnel with what is resumable
-  // at that point. The kernel-switch branch skips the refresh because the
-  // replacement writes its own record when it boots.
-  const bootAttemptId = `${process.pid.toString(36)}-${Date.now().toString(36)}`
-  /** None before DSH has composed (the in-process DSH kernel) or off DSH. */
-  const liveDshAgent = (): Agent | undefined => dshAgentOn(ctx, channel.agentId)
-  const refreshLastRunRecord = (): void => {
-    // An observational composition (replay/embedding) is not "the instance the
-    // user ran last" — it must not overwrite the interactive record.
-    if (adapterRuntime.mode === 'passive-shadow' || adapterRuntime.mode === 'replay-shadow') return
-    const resumable = backendStart !== undefined
-      ? backendStart.persisted(channel.agentId, channel.rows)
-      : isExitResumable({
-        pendingCount: channel.pending.length,
-        liveAgent: liveDshAgent(),
-        startupAgent: agent,
-      })
-    writeLastRunRecord({
-      backendId: backendChoice,
-      sessionId: resumable ? channel.agentId : '',
-      cwd: sessionCwd,
-      attemptId: bootAttemptId,
-      pid: process.pid,
-    })
-  }
-  refreshLastRunRecord()
   const shadow = adapterRuntime.mode === 'passive-shadow' || adapterRuntime.mode === 'replay-shadow'
+  const sessionMarkers = backendStart === undefined
+    ? dshSessionMarkers(ctx, channel, () => agent)
+    : backendSessionMarkers(backendChoice, channel, backendStart)
+  const persistence = mountSessionPersistence(channel, shadow ? undefined : sessionMarkers)
   // Bootstrap notices/prompts are deliberately dropped in observational mode;
   // interactive commands retain rejection semantics through the UI capability.
   const notifyChannel: typeof channel.notify = (text, options) => {
@@ -3282,13 +3260,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // not share a fate (issue #12). Teardown only unmounts the UI; user exit
   // runs the full leave sequence below (resume marker, terminal restore,
   // update handoff or resume hint).
-  /** The session id for a restart or update handoff, or empty when the backend
-   * has not persisted it and the replacement must start fresh. */
-  const handoffSessionId = (): string => {
-    if (backendStart !== undefined) return backendStart.persisted(channel.agentId, channel.rows) ? channel.agentId : ''
-    return isUnstoredFreshSession(liveDshAgent()?.session) ? '' : channel.agentId
-  }
-  const handoffHint = backendStart === undefined ? undefined : (sessionId: string): string => backendStart.resumeCommand(sessionId)
+  const handoffHint = backendStart?.resumeCommand ?? ((id: string) => resumeCommand(profile, id))
   const funnel = createExitFunnel({
     onUserExit: error => {
       // Mirror the funnel's internal exited flag for the /update and
@@ -3304,22 +3276,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           appendLog: appendCrashLog,
           logRestart: logRestartEvent,
           logDebug: logForDebugging,
-          // A crash must leave the resume marker a clean exit would leave: the
-          // launcher's next start (and its safe-mode retry) then reopens the
-          // session the user was actually in instead of a blank one. Only the
-          // resumable case writes — unlike the clean-exit branch below, a crash
-          // never CLEARS a marker, so a session the user still has cannot be
-          // dropped by a failure that happened before the first message landed.
-          writeResumeMarkers: () => {
-            writeCrashResumeMarkers({
-              ctx,
-              backendStart,
-              channel,
-              startupAgent: agent,
-              writeResumeTarget,
-              refreshLastRunRecord,
-            })
-          },
+          writeResumeMarkers: () => { persistence.exit('crash') },
           finish: crashLine => {
             void finishExit(
               ctx,
@@ -3342,17 +3299,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           void disposeRootAndExit(ctx, 1)
           return
         }
-        try {
-          // Non-DSH sessions keep their marker in backend prefs, not DSH's `resume.txt`.
-          if (backendStart === undefined) {
-            const sessionId = handoffSessionId()
-            if (sessionId === '') clearResumeTarget()
-            else writeResumeTarget(sessionId)
-          } else if (backendStart.persisted(channel.agentId, channel.rows)) backendStart.sessionPrefs.setLastSession(channel.agentId)
-        } catch {
-          // Resume persistence is best effort and must never block an update.
-        }
-        refreshLastRunRecord()
+        const handoffSessionId = persistence.exit('update')
         const hintText = isStandaloneRuntime()
           ? t('update-standalone-starting')
           : t('update-starting')
@@ -3362,7 +3309,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           bootedFullscreen,
           hintText,
           undefined,
-          () => runUpdate(ctx, profile, handoffSessionId(), plan, backendChoice, handoffHint, exitSeam),
+          () => runUpdate(ctx, profile, handoffSessionId, plan, sessionMarkers.backendId, handoffHint, exitSeam),
         )
         return
       }
@@ -3376,6 +3323,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         // Captured: the closure below runs after this block, where the outer
         // `let` is no longer narrowed.
         const switchingTo = backendSwitchRequested
+        persistence.exit('switch')
         logRestartEvent('funnel: backend-switch branch entered', { backend: switchingTo })
         // Fullscreen keeps the alternate screen and writes the "switching"
         // notice into it until the replacement takes over (see handoffAck.ts);
@@ -3405,20 +3353,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       if (restartRequested) {
         beginRestartAttempt(channel.agentId)
         logRestartEvent('funnel: /restart branch entered')
-        try {
-          if (backendStart === undefined) {
-            const sessionId = handoffSessionId()
-            if (sessionId === '') clearResumeTarget()
-            else writeResumeTarget(sessionId)
-          } else if (backendStart.persisted(channel.agentId, channel.rows)) backendStart.sessionPrefs.setLastSession(channel.agentId)
-          logRestartEvent('funnel: resume target updated')
-        } catch (error) {
-          // Resume persistence is best effort and must never block a restart.
-          logRestartEvent('funnel: resume target write failed', {
-            message: error instanceof Error ? error.message : String(error),
-          })
-        }
-        refreshLastRunRecord()
+        const handoffSessionId = persistence.exit('restart')
         // The queue dies with this process (the kernel records it canceled);
         // the replacement parks the same inputs, images included, as held
         // dock rows (#1651). Their bytes are read now, while the session's
@@ -3444,47 +3379,16 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
             // dispose the root a second time and race two replacements for the
             // same session mount.
             void held.then(
-              inputs => { runRestart(ctx, profile, handoffSessionId(), handoffHint, { kernel: backendChoice, env: writeHeldInputs(inputs) }, exitSeam) },
-              () => { runRestart(ctx, profile, handoffSessionId(), handoffHint, { kernel: backendChoice }, exitSeam) },
+              inputs => { runRestart(ctx, profile, handoffSessionId, handoffHint, { kernel: sessionMarkers.backendId, env: writeHeldInputs(inputs) }, exitSeam) },
+              () => { runRestart(ctx, profile, handoffSessionId, handoffHint, { kernel: sessionMarkers.backendId }, exitSeam) },
             )
           },
         )
         return
       }
 
-      // Judge against the live session behind the channel (channel.agentId),
-      // not the boot-time agent captured above: /resume, /new and /model swap
-      // the active agent, so the captured reference can go stale (see
-      // isExitResumable).
-      let hint: string | undefined
-      if (backendStart !== undefined) {
-        // Each non-DSH backend provides its marker and resume command; DSH uses
-        // `resume.txt`.
-        const resumable = backendStart.persisted(channel.agentId, channel.rows)
-        try {
-          if (resumable) backendStart.sessionPrefs.setLastSession(channel.agentId)
-        } catch {
-          // Resume persistence is best effort and must never block shutdown.
-        }
-        hint = resumable ? `Resume with the command below:\n${backendStart.resumeCommand(channel.agentId)}` : undefined
-      } else {
-        const resumable = isExitResumable({
-          pendingCount: channel.pending.length,
-          liveAgent: liveDshAgent(),
-          startupAgent: agent,
-        })
-        try {
-          if (resumable) writeResumeTarget(channel.agentId)
-          else clearResumeTarget()
-        } catch {
-          // Resume persistence is best effort and must never block shutdown.
-        }
-        hint = resumable
-          ? `Resume with the command below:\n${resumeCommand(profile, channel.agentId)}`
-          : undefined
-      }
-      // Same resumability as the markers above.
-      refreshLastRunRecord()
+      const resumeId = persistence.exit('quit')
+      const hint = resumeId === '' ? undefined : `Resume with the command below:\n${handoffHint(resumeId)}`
       const request = processExitRequest
       void finishExit(
         ctx,
@@ -3720,7 +3624,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       profileName: profile ?? resolveDshProfileName(),
       // The bound session's live Agent; team-mode walks to the tree root whose
       // saved selection owns the switch (a descendant is rejected upstream).
-      rootAgent: () => liveDshAgent(),
+      rootAgent: () => dshAgentOn(ctx, channel.agentId),
     }),
     kernelPinned: backendPinned,
     // Only a `dsh --profile <name>` launch has a profile installation for
@@ -4079,7 +3983,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         openDshSession = async cwd => {
           const created = await openOnRow(undefined, { cwd })
           await takeOpened(created)
-          refreshLastRunRecord()
           return createDshSession(dshCtx, { agent: created.agent, handle: created.handle }, { screenOutlivesContext: true })
         }
         // The entry mounted on rebuilt defaults: the row's own `workspace` /
@@ -4116,7 +4019,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           route,
           ...(opened.agentPreset === undefined ? {} : { agentPreset: opened.agentPreset }),
         })
-        refreshLastRunRecord()
       } catch (error) {
         logForDebugging(`dsh-tui: DSH session failed to open (${error instanceof Error ? error.message : String(error)})`)
         // A composition that fails reports itself (its row names the report).
@@ -4613,40 +4515,26 @@ function dshAgentOn(ctx: Context, agentId: string): Agent | undefined {
   return (ctx.get('agents') as { get(id: ReturnType<typeof SessionId>): Agent | undefined } | undefined)?.get(SessionId(agentId))
 }
 
-/**
- * The crash tail's resume markers (exported for scripts/verify-shutdown-fallback).
- * Leaves the marker a clean exit would, never CLEARS one.
- */
-export function writeCrashResumeMarkers(deps: {
-  readonly ctx: Context
-  /** The non-DSH backend startup; undefined on the DSH kernel. */
-  readonly backendStart: {
-    persisted(sessionId: string, rows: readonly { readonly kind: string }[]): boolean
-    readonly sessionPrefs: { setLastSession(sessionId: string): void }
-  } | undefined
-  readonly channel: {
-    readonly agentId: string
-    readonly pending: readonly unknown[]
-    readonly rows: readonly { readonly kind: string }[]
+/** DSH resolves the current agent after /new, /resume or a model switch. */
+export function dshSessionMarkers(
+  ctx: Context,
+  channel: { readonly pending: readonly unknown[] },
+  startupAgent: () => Agent | undefined,
+): SessionMarkers {
+  return {
+    backendId: DSH_BACKEND_ID,
+    inspect(id) {
+      const liveAgent = dshAgentOn(ctx, id)
+      const startup = startupAgent()
+      const session = liveAgent?.session ?? (startup?.session.id === id ? startup.session : undefined)
+      return {
+        resumable: isExitResumable({ pendingCount: channel.pending.length, liveAgent, startupAgent: startup }),
+        handoff: !isUnstoredFreshSession(session),
+      }
+    },
+    write: writeResumeTarget,
+    clear: clearResumeTarget,
   }
-  readonly startupAgent: Agent | undefined
-  readonly writeResumeTarget: (sessionId: string) => void
-  readonly refreshLastRunRecord: () => void
-}): void {
-  const { ctx, backendStart, channel } = deps
-  if (backendStart === undefined) {
-    if (isExitResumable({
-      pendingCount: channel.pending.length,
-      liveAgent: dshAgentOn(ctx, channel.agentId),
-      startupAgent: deps.startupAgent,
-    })) {
-      deps.writeResumeTarget(channel.agentId)
-    }
-  } else if (backendStart.persisted(channel.agentId, channel.rows)) {
-    // Non-DSH sessions use their backend preference as the launcher marker.
-    backendStart.sessionPrefs.setLastSession(channel.agentId)
-  }
-  deps.refreshLastRunRecord()
 }
 
 /**

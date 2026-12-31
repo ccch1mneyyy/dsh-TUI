@@ -52,7 +52,7 @@ export function logRestartEvent(event: string, data?: Record<string, unknown>): 
 
 /**
  * `~/.dsh-tui/last-run.json`: which kernel and session the most recent TUI
- * instance ran, written at boot (plugin.ts) and refreshed by the exit funnel.
+ * instance ran, stamped at boot, on deferred adoption and at exit.
  * The launcher's safe-mode retry reads it. After a kernel switch the
  * launcher's own env still names the original backend, so retrying from that
  * env would reopen the old kernel, or hand a DSH session id to a Claude boot.

@@ -87,7 +87,7 @@ const { createForkSessionAction } = await import('../src/dsh-adapter/channel/ses
 const { createRewindToAction } = await import('../src/dsh-adapter/channel/session-rewind.js')
 const { dshHandleOf } = await import('../src/dsh-adapter/backend/session.js')
 const { rewindTarget } = await import('../src/dsh-adapter/sessionTree.js')
-const { isExitResumable } = await import('../src/dsh-adapter/plugin.js')
+const { dshSessionMarkers, isExitResumable } = await import('../src/dsh-adapter/plugin.js')
 const { concreteService } = await import('../src/dsh-adapter/host-access.js')
 const { createSeededAgent } = await import('../src/dsh-adapter/compat/index.js')
 const { holdsNoConversation, latestPolicyFacts } = await import('../src/dsh-adapter/session-seed.js')
@@ -254,6 +254,11 @@ async function verify(compression: 'zstd' | 'none'): Promise<SessionId> {
     abandonedIds.add(startup.agent.session.id)
     assert.deepEqual(startup.agent.session.snapshotEvents().map(event => event.type), policyTypes, 'permissions are initialized before input')
     assert.equal(isUnstoredFreshSession(startup.agent.session), true, 'restart/update must not resume this unstored id')
+    for (const root of [ctx, new Context()]) {
+      const markers = dshSessionMarkers(root, { pending: ['held'] }, () => startup.agent)
+      assert.deepEqual(markers.inspect(startup.agent.session.id), { resumable: false, handoff: false },
+        'an unstored startup agent is not a handoff target even before registry attachment')
+    }
     assert.equal(isExitResumable({ pendingCount: 1, liveAgent: startup.agent, startupAgent: startup.agent }), false, 'a parked TUI input cannot leave a marker for an unstored session')
     await sleep(250) // 固定窗:探针 — permission-only sessions must remain absent beyond JSONL's 200ms drain timer.
     assert.equal(existsSync(artifact(startup.agent.session)), false)
