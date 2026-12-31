@@ -620,6 +620,10 @@ const MSG = {
     zh: value => `[dsh-tui] 工作区目录不存在或不是目录：${value}\n` +
       `第一个目录是主目录，紧随其后的目录作为同一工作区的附加目录。`,
   },
+  effortInvalid: {
+    en: value => `[dsh-tui] Invalid --effort: ${JSON.stringify(value)} (expected one non-empty effort level id, for example low, medium, high, xhigh, or max)`,
+    zh: value => `[dsh-tui] 非法的 --effort：${JSON.stringify(value)}（需要一个非空的推理强度档位 ID，例如 low、medium、high、xhigh 或 max）`,
+  },
   helpText: {
     en:
       `Usage: dsh-tui|dst [command] [options] [path1 [path2 ...]] [prompt]\n\n` +
@@ -641,6 +645,8 @@ const MSG = {
       `                         (acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi),\n` +
       `                         custom ACP (~/.dsh-tui/acp-backends.json), or an installed plugin backend\n` +
       `                         (non-dsh backends: experimental)\n` +
+      `  --effort <level>       Reasoning effort for this launch only; outranks saved preferences and\n` +
+      `                         never writes them (DSH kernel)\n` +
       `  -- <prompt...>        Treat the remaining arguments as literal prompt text\n` +
       `  <path1|url>            Open this folder (or workspace URI) as the main directory\n` +
       `  [path2 ...]            Additional folders in the same workspace; collected only while\n` +
@@ -674,6 +680,7 @@ const MSG = {
       `                         （acp-agy, acp-opencode, acp-gemini, acp-qwen, acp-pi）、\n` +
       `                         自定义 ACP（~/.dsh-tui/acp-backends.json）或已安装的插件后端\n` +
       `                         （非 dsh 后端均为实验性）\n` +
+      `  --effort <档位>        仅本次启动的推理强度；优先于已保存偏好且不写回（DSH 内核）\n` +
       `  -- <提示词...>         将剩余参数作为字面提示词\n` +
       `  <路径1|URL>            以该目录（或工作区 URI）作为主目录启动\n` +
       `  [路径2 ...]            同一工作区的附加目录；仅收集首个提示词或 -- 之前、\n` +
@@ -2030,6 +2037,20 @@ if (subcommand === 'update') {
         process.exit(2)
       }
       process.env.DSH_TUI_BACKEND = backend
+      continue
+    }
+    // `--effort <level>`: launch-scoped reasoning effort (DSH kernel); never
+    // persisted. Kept as an env handoff like --backend so both launch routes
+    // (standalone entry and `dsh --profile`) read the same input.
+    if (a === '--effort' || a.startsWith('--effort=')) {
+      let effort = a.startsWith('--effort=') ? a.slice('--effort='.length) : ''
+      if (a === '--effort' && argv[i + 1] !== undefined && !argv[i + 1].startsWith('-')) effort = argv[++i]
+      effort = effort.trim()
+      if (effort === '' || /\s/u.test(effort)) {
+        console.error(msg('effortInvalid')(effort))
+        process.exit(2)
+      }
+      process.env.DSH_TUI_EFFORT = effort
       continue
     }
     if (a === '--resume' || a === '-c' || a === '--continue' || a.startsWith('--resume=')) {

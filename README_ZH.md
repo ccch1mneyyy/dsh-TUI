@@ -91,6 +91,7 @@ agy 已打开会话中的 `/login` 可列出声明的登录方法，并通过主
 | --- | --- |
 | `dsh-tui` / `dst` · `dst -p "任务"` | 启动 TUI · 无界面自动化 CLI（[自动化 CLI](docs/cli.md)） |
 | `dsh-tui 路径1 路径2 ...` | 以多个目录打开工作区（DSH 0.4+；同步该工作区的目录列表） |
+| `dsh-tui --effort <档位>` | 仅本次启动的推理强度（DSH 内核；优先于已保存偏好且不写回） |
 | `dsh-tui update` · `doctor` · `safe` | 一键对齐版本 · 环境体检 · 只读诊断与救援 profile |
 | `dsh-tui migrate [agent]` | 只读导入 Claude Code / Codex / OMP / zcode / Grok Build 对话 |
 | `/model` `/kernel` `/resume` `/team` `/settings` | 模型与推理强度 · 切内核 · 统一会话管理（DSH 0.4+ 工作区内全文搜索）· Agent Teams · 设置 |

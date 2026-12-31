@@ -3,7 +3,7 @@ import { ReasoningEffortId, type LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { WORKING_GATE_NOTICES, type CommandCompletionNode } from '../../commands.js'
 import type { ModelSelectionRef } from './model-selection.js'
-import { nearestLowerEffort, readEffortPref, resolveEffortDefault, writeEffortPref, STANDARD_EFFORT_LADDER } from '../../effortPrefs.js'
+import { nearestLowerEffort, readEffortPref, readLaunchEffort, resolveEffortDefault, writeEffortPref, STANDARD_EFFORT_LADDER } from '../../effortPrefs.js'
 import { snapshotLiveSessionEvents } from '../compat/liveSession.js'
 import { getLang, t, tOr, type I18nKey, type Lang } from '../../i18n.js'
 import { migratePresetPref, writePresetPref } from '../../presetPrefs.js'
@@ -48,7 +48,10 @@ export function createModelActions(
       listModels(provider: string): Promise<readonly LlmModelInfo[]>
     }
     | undefined
-  let preferredEffort: string | undefined = readEffortPref() ?? deps.initialEffort
+  // Launch-scoped DSH_TUI_EFFORT outranks saved preferences for this launch
+  // only; it stays in memory and never writes effort.json or settings.json.
+  const launchEffort = readLaunchEffort()
+  let preferredEffort: string | undefined = launchEffort ?? readEffortPref() ?? deps.initialEffort
   // Last fallback notice shown for a (preferred → applied) pair: bind fires on
   // every session switch, so an unchanged downgrade must not re-toast.
   let lastEffortFallbackNotice: { preferred: string; applied: string | undefined } | undefined
@@ -269,13 +272,14 @@ export function createModelActions(
   /**
    * Re-seat the future-sessions default reasoning effort. `id` is the settings
    * user layer (an explicit value there outranks the persisted `/effort`
-   * choice); an absent level re-derives the boot chain (the persisted
-   * `/effort` choice → the cordis.yml `effort` deployment default). Also
-   * re-pins the live agent when its route offers the level, so the change
-   * lands on the next request. No-op when unchanged.
+   * choice), while a launch-scoped `DSH_TUI_EFFORT` outranks both for this
+   * launch; an absent level re-derives the boot chain (the persisted `/effort`
+   * choice → the cordis.yml `effort` deployment default). Also re-pins the
+   * live agent when its route offers the level, so the change lands on the
+   * next request. No-op when unchanged.
    */
   const setDefaultEffort = (id: string | undefined): void => {
-    const resolved = resolveEffortDefault(id, deps.initialEffort, readEffortPref())
+    const resolved = resolveEffortDefault(id, deps.initialEffort, readEffortPref(), launchEffort)
     if (resolved === preferredEffort) return
     preferredEffort = resolved
     void applyPreferredEffort()

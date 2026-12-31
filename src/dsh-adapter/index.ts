@@ -76,12 +76,13 @@ export interface Config {
   /** Reasoning effort applied to every request, validated against the live
    *  route's adapter levels (an unlisted level is ignored and the adapter
    *  default applies). This is the deployment DEFAULT beneath the persisted
-   *  `/effort` choice (the level the last session ran); it also seeds the
-   *  startup status line until the first request header reports the live
-   *  value. */
+   *  `/effort` choice (the level the last session ran) and the launch-scoped
+   *  `DSH_TUI_EFFORT` override; it also seeds the startup status line until
+   *  the first request header reports the live value. */
   effort?: string
   /** Settings user-layer default for future sessions; when set it outranks
-   *  both the persisted `/effort` choice and the `effort` fallback. */
+   *  both the persisted `/effort` choice and the `effort` fallback, while a
+   *  launch-scoped `DSH_TUI_EFFORT` outranks it for that launch. */
   effortDefault?: string
   /** Show header artwork. The chat title can still animate with the art off. */
   whale?: boolean

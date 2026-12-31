@@ -90,6 +90,7 @@ For agy, an open session's `/login` offers advertised methods and saves Gemini k
 | --- | --- |
 | `dsh-tui` / `dst` · `dst -p "task"` | Launch TUI · headless automation CLI ([Automation CLI](docs/cli.en.md)) |
 | `dsh-tui path1 path2 ...` | Open a workspace with additional folders (DSH 0.4+; syncs the workspace folder list) |
+| `dsh-tui --effort <level>` | Reasoning effort for this launch only (DSH kernel; outranks saved preferences without writing them) |
 | `dsh-tui update` · `doctor` · `safe` | One-shot aligned upgrade · pre-flight checks · diagnostics & rescue |
 | `dsh-tui migrate [agent]` | Read-only import from Claude Code, Codex, OMP, zcode, or Grok Build |
 | `/model` `/kernel` `/resume` `/team` `/settings` | Model & effort · switch kernel · session manager (workspace full-text search on DSH 0.4+) · Agent Teams · settings |

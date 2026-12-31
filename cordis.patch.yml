@@ -497,7 +497,8 @@
         # 每个请求实际生效的推理强度，按当前路由的 adapter 档位校验
         #（deepseek: off/low/high/max）；非法值回落 adapter 默认。
         # 这是部署默认值：上一次 /effort 的持久化选择（~/.dsh-tui/effort.json）
-        # 优先于它，它只决定"还没有选择过"的会话。
+        # 优先于它，它只决定"还没有选择过"的会话；启动级 DSH_TUI_EFFORT
+        #（dsh-tui --effort）在本次启动中优先于两者，且不写回偏好。
         effort: max
         # Shift+Tab session-mode cycle (array order IS the cycle order;
         # absent → the built-in default/plan/full trio below). Each entry

@@ -65,7 +65,7 @@ import { readModelPref } from '../modelPrefs.js'
 import { explicitModelRoute, recordedModelRoute, resolveModelRoute, validateModelRoute } from '../modelRoute.js'
 import type { ModelRoute } from '../modelRoute.js'
 import { migratePresetPref, presetOverrideFromEnv, readPresetPref } from '../presetPrefs.js'
-import { readEffortPref } from '../effortPrefs.js'
+import { readEffortPref, readLaunchEffort } from '../effortPrefs.js'
 import { ChatPresetUnavailableError, composePreset, filterMinimalPresetTools, resolvePersistedSessionMetadata, runningPresetOf } from './presets.js'
 import { createFreshAgent, isUnstoredFreshSession } from './fresh-agent.js'
 import { ensurePackagedPresets, retireRemovedPackagedPresets } from './packaged-presets.js'
@@ -2909,10 +2909,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           optionsSource: 'effort',
           format(value: unknown): string {
             // Unset in settings.yaml: show what a boot would actually start
-            // on (the persisted /effort choice → the cordis effort default)
-            // instead of a misleading blank.
+            // on (the launch-scoped DSH_TUI_EFFORT → persisted /effort choice
+            // → the cordis effort default) instead of a misleading blank.
             if (value === undefined || value === null) {
-              return readEffortPref() ?? config.effort ?? 'auto'
+              return readLaunchEffort() ?? readEffortPref() ?? config.effort ?? 'auto'
             }
             return String(value)
           },

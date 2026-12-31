@@ -154,8 +154,8 @@ TUI bundle 继承已安装 DSH 官方组合的上报配置；上游未提供的�
 | `model` | Harness `agentDefaultModel`；裸组合回落 `deepseek-flash` | 启动模型；`/model` 可在同一 session 内切换后续请求的模型。优先级：`/model` 持久化选择（`~/.dsh-tui/model.json`，上次实际运行的路由，完整 pair）> 此处的完整 `provider`+`model` 对（部署默认值）> Harness 默认。半 pin（只有 `provider` 或只有 `model`）视为未设置，绝不与偏好拼成半个路由（issue #67） |
 | `cwd` | 启动目录所在的 git worktree 根（不在任何 worktree 内时为 `process.cwd()`；家目录的 dotfiles 仓不算） | TUI 会话侧工作区：agent meta、`@` 补全/提及展开、/resume 过滤、状态栏；恢复已有会话时以该会话持久化的 cwd 为准。注意 bash/fs-policy/sandbox 的根仍由组合层 cordis 配置决定（默认启动目录，归 dsh-base 管），与这里的会话侧 cwd 可能不同 |
 | `workspace` | 未设置 | 启动工作区目标；可用本地路径、`file://` URI 或插件提供的 URI，设置后优先于 `cwd` |
-| `effort` | 配置层通常为 `max` | 每个请求实际生效的推理等级（按运行时模型档位校验，不支持的偏好向下回落到可用档位，否则回到模型默认，并给出提示；兼作顶栏启动显示）。优先级：/settings 的 `effortDefault`（`auto` 时让位）> `/effort` 持久化选择（`~/.dsh-tui/effort.json`，上次实际运行的档位）> 本字段（部署默认值）> 模型默认 |
-| `effortDefault` | 未设置 | 默认推理强度（`/settings` 用户层）。DSH 显式值优先于持久化 `/effort`；`auto` 让位给持久化选择与 `effort`。Claude/Codex 通过自身控制接口和后端偏好应用修改；启动采用自动模式或恢复会话时保留后端偏好，在设置中主动选择自动会重置为模型默认。`/settings` 使用当前后端/模型的实际档位目录，包括自定义 ID；未支持的已存值仍显示并保留，加载中或失败时仅可选自动。明确修改作用于下一请求；恢复会话保留会话自己的强度 |
+| `effort` | 配置层通常为 `max` | 每个请求实际生效的推理等级（按运行时模型档位校验，不支持的偏好向下回落到可用档位，否则回到模型默认，并给出提示；兼作顶栏启动显示）。优先级：启动级 `DSH_TUI_EFFORT`（或 `dsh-tui --effort`，不写回偏好）> /settings 的 `effortDefault`（`auto` 时让位）> `/effort` 持久化选择（`~/.dsh-tui/effort.json`，上次实际运行的档位）> 本字段（部署默认值）> 模型默认 |
+| `effortDefault` | 未设置 | 默认推理强度（`/settings` 用户层）。DSH 显式值优先于持久化 `/effort`；`auto` 让位给持久化选择与 `effort`；启动级 `DSH_TUI_EFFORT` 在本次启动中优先于两者。Claude/Codex 通过自身控制接口和后端偏好应用修改；启动采用自动模式或恢复会话时保留后端偏好，在设置中主动选择自动会重置为模型默认。`/settings` 使用当前后端/模型的实际档位目录，包括自定义 ID；未支持的已存值仍显示并保留，加载中或失败时仅可选自动。明确修改作用于下一请求；恢复会话保留会话自己的强度 |
 | `recap.model` / `recap.reasoningEffort` | 未设置 | 会话回顾（Recap）独立模型与推理强度（仅 DSH 内核生效；通常经 `/settings → 辅助模型` 编辑，保存在 `~/.dsh-tui/settings.json`）。未配置 `model` 时 DSH 0.4+ 跟随共享辅助模型、≤0.3.0 跟随主模型；未配置 `reasoningEffort` 时 DSH 0.4+ 或固定路由取目标模型最低档位，≤0.3.0 主模型路由沿用主会话推理强度；显式无效档位拒绝执行。`auxiliary` / 显式 `provider/model` 路径与主会话采样参数隔离，见「辅助模型与会话回顾」 |
 | `whale` / `whaleIdle` | `true` / `true` | 在 `/settings` 中关闭标题图案后，聊天页的文字标题仍可播放开场动画。`whaleIdle` 控制标题区鲸鱼或吉祥物的闲置动画。要隐藏整个标题区，可开启下方的 `minimal`。 |
 | `splashFont` | `daily` | 开屏大字字体：`daily` 按本地日期轮换（默认），其余取字体 id（`bold` / `square` / `bevel` / `wide` / `dot` / `stencil` / `classic` / `slab`）pin 住那一款；非法值回落 `daily`。也可经 `/settings` 修改 |
@@ -373,6 +373,7 @@ Profile 模式不再使用旧的 `DSH_TUI_COMPACT_RATIO`、`DSH_TUI_COMPACT_RETA
 | `DSH_HOME` | harness 家目录（profile、会话、凭据、附件）；未设置时用上游默认 `~/.dsh` |
 | `DSH_TUI_PERSONA` | 覆盖组合注入的 Agent persona |
 | `DSH_TUI_PRESET` | 覆盖新会话默认 Agent preset |
+| `DSH_TUI_EFFORT` | 本次启动的推理强度（DSH 内核），通常由 `dsh-tui --effort` 设置；在本次启动中优先于 /settings 的 `effortDefault`、持久化 `/effort` 选择与 cordis `effort`，不写入任何偏好文件；恢复会话保留其自身记录的强度 |
 | `DSH_TUI_THEME` | 锁定内置（`auto`/`light`/`dark`/`dark-ansi`/`pink-day`/`pink-night`/`pink-ansi`）、静态主题或已注册的插件主题，优先于持久化选择 |
 | `DSH_TUI_DISABLE_MOUSE` | 在 fullscreen 模式临时关闭鼠标处理 |
 | `DSH_TUI_PROGRAM_STATUS` | 设为 `0`（或 `false`/`no`/`off`）可停止用 [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) 向终端报告会话状态；默认开启，未实现该协议的终端上无副作用 |

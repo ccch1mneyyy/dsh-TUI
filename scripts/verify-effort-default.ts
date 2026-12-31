@@ -2,22 +2,23 @@
  * verify-effort-default — 默认推理强度（/settings effortDefault）纯函数回归。
  *
  * 覆盖 src/effortPrefs.ts：
- *   1. resolveEffortDefault 优先级链：settings 用户层 > 持久化 /effort 选择
- *      （effort.json，即上次实际运行的档位）> cordis `effort`（部署默认值）>
- *      undefined（模型/适配器默认）；`auto` 由调用方折叠为 undefined 后走同一
- *      链（这里显式传入 undefined 验证折叠后行为）；
- *   2. readEffortPref / writeEffortPref 的 best-effort 文件语义：写入回读、
+ *   1. resolveEffortDefault 优先级链：启动级 DSH_TUI_EFFORT > settings 用户层
+ *      > 持久化 /effort 选择（effort.json，即上次实际运行的档位）> cordis
+ *      `effort`（部署默认值）> undefined（模型/适配器默认）；`auto` 由调用方
+ *      折叠为 undefined 后走同一链（这里显式传入 undefined 验证折叠后行为）；
+ *   2. readLaunchEffort 的启动级输入解析：原样档位、首尾空白、缺省/空白回落；
+ *   3. readEffortPref / writeEffortPref 的 best-effort 文件语义：写入回读、
  *      缺文件、坏 JSON、结构不符（非对象 / effort 非字符串 / 空串）均回落
  *      undefined。
- *   3.（组合节）优先级链与文件链的交叉。
- *   4. nearestLowerEffort 向下就近降档矩阵（只降不升；未知 id 双向不参与）。
+ *   4.（组合节）优先级链与文件链的交叉。
+ *   5. nearestLowerEffort 向下就近降档矩阵（只降不升；未知 id 双向不参与）。
  *
  * 运行：node --import tsx/esm scripts/verify-effort-default.ts
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { nearestLowerEffort, readEffortPref, resolveEffortDefault, writeEffortPref } from '../src/effortPrefs.js'
+import { LAUNCH_EFFORT_ENV, nearestLowerEffort, readEffortPref, readLaunchEffort, resolveEffortDefault, writeEffortPref } from '../src/effortPrefs.js'
 
 let failures = 0
 function check(name: string, ok: boolean, extra = ''): void {
@@ -48,6 +49,24 @@ function check(name: string, ok: boolean, extra = ''): void {
     '空串不与未设置混淆（写坏值也原样透传，由调用方/运行时校验）',
     resolveEffortDefault('', undefined, undefined) === '',
   )
+  check(
+    '启动级 DSH_TUI_EFFORT 优先于 settings / 持久化 / cordis',
+    resolveEffortDefault('high', 'max', 'low', 'xhigh') === 'xhigh',
+  )
+  check(
+    '无启动级输入时回落到原 settings > 持久化 > cordis 链',
+    resolveEffortDefault('high', 'max', 'low') === 'high'
+      && resolveEffortDefault(undefined, 'max', 'low') === 'low',
+  )
+}
+
+// ── 1b. 启动级输入解析 ───────────────────────────────────────────────────
+{
+  check('缺省 DSH_TUI_EFFORT → undefined', readLaunchEffort({}) === undefined)
+  check('空串/空白 DSH_TUI_EFFORT → undefined', readLaunchEffort({ [LAUNCH_EFFORT_ENV]: '  \t ' }) === undefined)
+  check('档位首尾空白被裁剪', readLaunchEffort({ [LAUNCH_EFFORT_ENV]: '  high ' }) === 'high')
+  check('未知/自定义档位原样返回（由运行时按路由校验）', readLaunchEffort({ [LAUNCH_EFFORT_ENV]: 'ultra-custom' }) === 'ultra-custom')
+  check('非字符串环境值 → undefined', readLaunchEffort({ [LAUNCH_EFFORT_ENV]: 3 as unknown as string }) === undefined)
 }
 
 // ── 2. effort.json best-effort 文件语义 ─────────────────────────────────
@@ -99,6 +118,10 @@ try {
   check(
     'settings auto → 跟随最近一次 /effort（不被 cordis effort 压过）',
     resolveEffortDefault(undefined, 'high', readEffortPref(dir2)) === 'low',
+  )
+  check(
+    '启动级输入压过 settings 与磁盘上的 /effort 选择',
+    resolveEffortDefault('max', 'high', readEffortPref(dir2), 'xhigh') === 'xhigh',
   )
 } finally {
   rmSync(dir2, { recursive: true, force: true })

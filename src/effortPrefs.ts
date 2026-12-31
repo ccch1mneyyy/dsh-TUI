@@ -6,6 +6,8 @@
  * file is best-effort; a level the current route's tier list does not offer
  * falls back to the nearest LOWER tier (nearestLowerEffort, never up) with a
  * loud notice — a missing/corrupt file falls back to the provider default.
+ * A launch-scoped `DSH_TUI_EFFORT` input outranks these persisted preferences
+ * for that launch only and is never written back to the preference files.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -13,6 +15,24 @@ import { join } from 'node:path'
 import { DATA_DIR } from './utils/paths.js'
 
 const PREFS_DIR = DATA_DIR
+
+/** Environment variable carrying the launch-scoped reasoning-effort id. */
+export const LAUNCH_EFFORT_ENV = 'DSH_TUI_EFFORT'
+
+/**
+ * The launch-scoped reasoning-effort id from `DSH_TUI_EFFORT`, or undefined
+ * when unset or blank. The value is a candidate id only: route support is
+ * validated when the route metadata resolves, because custom tier ids are
+ * adapter-owned.
+ * @param env - Environment to read (injectable for tests).
+ * @returns The trimmed launch effort id, if any.
+ */
+export function readLaunchEffort(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+  const raw = env[LAUNCH_EFFORT_ENV]
+  if (typeof raw !== 'string') return undefined
+  const effort = raw.trim()
+  return effort === '' ? undefined : effort
+}
 
 /**
  * The persisted reasoning-effort id, or undefined when unset or invalid.
@@ -32,7 +52,8 @@ export function readEffortPref(dir: string = PREFS_DIR): string | undefined {
 
 /**
  * Default reasoning-effort precedence for sessions that do not carry their
- * own choice: the /settings 默认推理强度 user layer (`settings.yaml
+ * own choice: the launch-scoped `DSH_TUI_EFFORT` input (this launch only,
+ * never persisted), then the /settings 默认推理强度 user layer (`settings.yaml
  * dsh-tui.effortDefault`; the plugin folds the `auto` option to undefined
  * before calling), then this persisted `/effort` file — the level the last
  * session actually ran on — then the cordis.yml `effort` value, which is the
@@ -43,14 +64,16 @@ export function readEffortPref(dir: string = PREFS_DIR): string | undefined {
  * @param settingsDefault - settings user-layer level (undefined = auto).
  * @param configured - cordis.yml `effort` value, if any.
  * @param persisted - The /effort choice, if any.
+ * @param launchScoped - The DSH_TUI_EFFORT launch override, if any.
  * @returns The winning level id, or undefined for the adapter default.
  */
 export function resolveEffortDefault(
   settingsDefault: string | undefined,
   configured: string | undefined,
   persisted: string | undefined,
+  launchScoped?: string | undefined,
 ): string | undefined {
-  return settingsDefault ?? persisted ?? configured
+  return launchScoped ?? settingsDefault ?? persisted ?? configured
 }
 
 /** Standard effort-tier order, weakest to strongest (`xhigh` sits between

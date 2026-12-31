@@ -173,6 +173,48 @@ if (!process.argv.includes('--legacy-only')) {
 }
 
 if (!process.argv.includes('--legacy-only')) {
+  const previousLaunchEffort = process.env.DSH_TUI_EFFORT
+  process.env.DSH_TUI_EFFORT = 'max'
+  const fresh = makeAgent('launch-fresh', 'p', 'a')
+  fresh.session.events.length = 0
+  fresh.session.requestHeader = () => undefined as never
+  const resumed = makeAgent('launch-resumed', 'p', 'a')
+  resumed.record({ provider: 'p', model: 'a', reasoningEffort: 'high' })
+  const registry = new Map([fresh, resumed].map(agent => [agent.id, agent]))
+  writeEffortPref('low')
+  const launchChannel = createChannel({ on: () => () => {}, logger: { warn() {} }, get(name: string) {
+    if (name === 'agents') return { get: (id: string) => registry.get(id), list: () => [...registry.values()] }
+    if (name === 'llm') return {
+      listProviders: () => [{ id: 'p' }], listModels: async () => [{ id: 'a' }],
+      resolveModelInfo: async () => ({ reasoning: { efforts: ['low', 'high', 'max'].map(id => ({ id, name: id })) } }),
+    }
+  } } as never, fresh as never, { provider: 'p', model: 'a', cwd: '/tmp/demo', activity: false })
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const requestOf = async (agent: ReturnType<typeof makeAgent>) => {
+    await invoke<Assembly>(agent.hooks.get('system-prompt/assemble'), {}, {}, async () => ({ variables: agent.options }))
+    return invoke<Route>(agent.hooks.get('agent/request'), {}, async () => agent.options)
+  }
+  try {
+    await settle()
+    assert.equal(launchChannel.reasoningEffort, 'max', 'launch effort seeds a fresh session above saved preferences')
+    assert.equal((await requestOf(fresh)).reasoningEffort, 'max', 'the fresh request carries the launch effort')
+    assert.equal(readEffortPref(), 'low', 'the launch effort never rewrites effort.json')
+    launchChannel.setDefaultEffort('high')
+    await settle()
+    assert.equal((await requestOf(fresh)).reasoningEffort, 'max', 'a settings default cannot displace the launch effort')
+    assert.deepEqual(await launchChannel.resumeTo(resumed.id), { ok: true })
+    await settle()
+    assert.equal(launchChannel.reasoningEffort, 'high', 'resuming preserves the session recorded effort over the launch input')
+    assert.equal((await requestOf(resumed)).reasoningEffort, 'high')
+    assert.equal(readEffortPref(), 'low', 'resume and launch effort leave the saved preference untouched')
+  } finally {
+    launchChannel.releaseContributions()
+    if (previousLaunchEffort === undefined) delete process.env.DSH_TUI_EFFORT
+    else process.env.DSH_TUI_EFFORT = previousLaunchEffort
+  }
+}
+
+if (!process.argv.includes('--legacy-only')) {
   const child = makeAgent('seeded-child', 'p', 'b')
   child.record({ provider: 'p', model: 'a' })
   const channel = createChannel({ on: () => () => {}, get: () => undefined, logger: { warn() {} } } as never,

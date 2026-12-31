@@ -62,7 +62,7 @@ mkdirSync(stubDir, { recursive: true })
 // stub 还记父进程（启动器）的 comm/cmdline；cmdline 只在 /proc 存在时读——
 // macOS 没有 /proc，输入重定向失败的错误由 shell 写到 stderr，会经继承的
 // stderr 污染后面的 silent 断言。
-writeFileSync(join(stubDir, 'dsh'), '#!/bin/sh\nprintf \'%s\\n\' "$(ps -o comm= -p $PPID 2>/dev/null)" >> "$DSH_STUB_LOG.comm"\nif [ -r /proc/$PPID/cmdline ]; then printf \'%s\\n\' "$(tr \'\\000\' \' \' < /proc/$PPID/cmdline 2>/dev/null)" >> "$DSH_STUB_LOG.cmdline"; fi\nfor a in "$@"; do printf \'<%s>\' "$a"; done >> "$DSH_STUB_LOG"\nprintf \'\\n\' >> "$DSH_STUB_LOG"\nprintf \'%s\\n\' "${DSH_BUNDLED_SKILL_DIR-<unset>}" >> "$DSH_STUB_LOG.env"\nprintf \'%s\\n\' "${DSH_TUI_LAUNCHER_PATH-<unset>}" >> "$DSH_STUB_LOG.launcher"\nif [ "$1" = "plugin" ]; then\n  c="$DSH_STUB_LOG.count"\n  n=$(cat "$c" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$c"\n  if [ "$n" -le "${DSH_STUB_ADD_FAILS:-0}" ]; then\n    [ -n "$DSH_STUB_ADD_SIG" ] && printf \'%s\\n\' "$DSH_STUB_ADD_SIG"\n    exit "${DSH_STUB_ADD_EXIT_CODE:-1}"\n  fi\n  if [ -z "$DSH_STUB_ADD_NOCREATE" ]; then\n    d="$DSH_HOME/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui"\n    mkdir -p "$d" && printf \'{"version":"%s"}\' "${DSH_STUB_PKG_VERSION:-0.0.0-stub}" > "$d/package.json"\n  fi\n  exit 0\nfi\nif [ "$1" = "--profile" ]; then exit "${DSH_STUB_EXIT:-0}"; fi\nexit 0\n')
+writeFileSync(join(stubDir, 'dsh'), '#!/bin/sh\nprintf \'%s\\n\' "$(ps -o comm= -p $PPID 2>/dev/null)" >> "$DSH_STUB_LOG.comm"\nif [ -r /proc/$PPID/cmdline ]; then printf \'%s\\n\' "$(tr \'\\000\' \' \' < /proc/$PPID/cmdline 2>/dev/null)" >> "$DSH_STUB_LOG.cmdline"; fi\nfor a in "$@"; do printf \'<%s>\' "$a"; done >> "$DSH_STUB_LOG"\nprintf \'\\n\' >> "$DSH_STUB_LOG"\nprintf \'%s\\n\' "${DSH_BUNDLED_SKILL_DIR-<unset>}" >> "$DSH_STUB_LOG.env"\nprintf \'%s\\n\' "${DSH_TUI_LAUNCHER_PATH-<unset>}" >> "$DSH_STUB_LOG.launcher"\nprintf \'%s\\n\' "${DSH_TUI_EFFORT-<unset>}" >> "$DSH_STUB_LOG.effort"\nif [ "$1" = "plugin" ]; then\n  c="$DSH_STUB_LOG.count"\n  n=$(cat "$c" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$c"\n  if [ "$n" -le "${DSH_STUB_ADD_FAILS:-0}" ]; then\n    [ -n "$DSH_STUB_ADD_SIG" ] && printf \'%s\\n\' "$DSH_STUB_ADD_SIG"\n    exit "${DSH_STUB_ADD_EXIT_CODE:-1}"\n  fi\n  if [ -z "$DSH_STUB_ADD_NOCREATE" ]; then\n    d="$DSH_HOME/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui"\n    mkdir -p "$d" && printf \'{"version":"%s"}\' "${DSH_STUB_PKG_VERSION:-0.0.0-stub}" > "$d/package.json"\n  fi\n  exit 0\nfi\nif [ "$1" = "--profile" ]; then exit "${DSH_STUB_EXIT:-0}"; fi\nexit 0\n')
 writeFileSync(join(stubDir, 'pnpm'), '#!/bin/sh\nprintf "%s\\n" "${PNPM_STUB_VERSION-11.21.0}"\nexit "${PNPM_STUB_FAIL:-0}"\n')
 chmodSync(join(stubDir, 'dsh'), 0o755)
 chmodSync(join(stubDir, 'pnpm'), 0o755)
@@ -72,7 +72,7 @@ chmodSync(join(stubDir, 'pnpm'), 0o755)
 if (isWin) {
   writeFileSync(
     join(stubDir, 'dsh.cmd'),
-    '@echo off\r\nnode -e "const fs=require(\'fs\');const a=process.argv.slice(1);fs.appendFileSync(process.env.DSH_STUB_LOG,a.map(v=>\'<\'+v+\'>\').join(\'\')+\'\\n\');fs.appendFileSync(process.env.DSH_STUB_LOG+\'.env\',(process.env.DSH_BUNDLED_SKILL_DIR||\'<unset>\')+\'\\n\');fs.appendFileSync(process.env.DSH_STUB_LOG+\'.launcher\',(process.env.DSH_TUI_LAUNCHER_PATH||\'<unset>\')+\'\\n\');if(a[0]===\'plugin\'){const c=process.env.DSH_STUB_LOG+\'.count\';let n=0;try{n=Number(fs.readFileSync(c,\'utf8\'))||0}catch(e){}n++;fs.writeFileSync(c,String(n));if(n<=Number(process.env.DSH_STUB_ADD_FAILS||0)){if(process.env.DSH_STUB_ADD_SIG)console.log(process.env.DSH_STUB_ADD_SIG);process.exit(Number(process.env.DSH_STUB_ADD_EXIT_CODE||1));}if(!process.env.DSH_STUB_ADD_NOCREATE){const d=process.env.DSH_HOME+\'/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui\';fs.mkdirSync(d,{recursive:true});fs.writeFileSync(d+\'/package.json\',JSON.stringify({version:process.env.DSH_STUB_PKG_VERSION||\'0.0.0-stub\'}));}process.exit(0);}process.exit(a[0]===\'--profile\'?Number(process.env.DSH_STUB_EXIT||0):0)" -- %*\r\n@exit /b %errorlevel%\r\n',
+    '@echo off\r\nnode -e "const fs=require(\'fs\');const a=process.argv.slice(1);fs.appendFileSync(process.env.DSH_STUB_LOG,a.map(v=>\'<\'+v+\'>\').join(\'\')+\'\\n\');fs.appendFileSync(process.env.DSH_STUB_LOG+\'.env\',(process.env.DSH_BUNDLED_SKILL_DIR||\'<unset>\')+\'\\n\');fs.appendFileSync(process.env.DSH_STUB_LOG+\'.launcher\',(process.env.DSH_TUI_LAUNCHER_PATH||\'<unset>\')+\'\\n\');fs.appendFileSync(process.env.DSH_STUB_LOG+\'.effort\',(process.env.DSH_TUI_EFFORT||\'<unset>\')+\'\\n\');if(a[0]===\'plugin\'){const c=process.env.DSH_STUB_LOG+\'.count\';let n=0;try{n=Number(fs.readFileSync(c,\'utf8\'))||0}catch(e){}n++;fs.writeFileSync(c,String(n));if(n<=Number(process.env.DSH_STUB_ADD_FAILS||0)){if(process.env.DSH_STUB_ADD_SIG)console.log(process.env.DSH_STUB_ADD_SIG);process.exit(Number(process.env.DSH_STUB_ADD_EXIT_CODE||1));}if(!process.env.DSH_STUB_ADD_NOCREATE){const d=process.env.DSH_HOME+\'/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui\';fs.mkdirSync(d,{recursive:true});fs.writeFileSync(d+\'/package.json\',JSON.stringify({version:process.env.DSH_STUB_PKG_VERSION||\'0.0.0-stub\'}));}process.exit(0);}process.exit(a[0]===\'--profile\'?Number(process.env.DSH_STUB_EXIT||0):0)" -- %*\r\n@exit /b %errorlevel%\r\n',
     'ascii',
   )
   writeFileSync(join(stubDir, 'pnpm.cmd'), '@echo off\r\n@if defined PNPM_STUB_FAIL exit /b 1\r\n@node -e "console.log(process.env.PNPM_STUB_VERSION ?? \'11.21.0\')"\r\n', 'ascii')
@@ -100,6 +100,7 @@ function resetStubLog() {
   rmSync(`${stubLog}.comm`, { force: true })
   rmSync(`${stubLog}.cmdline`, { force: true })
   rmSync(`${stubLog}.launcher`, { force: true })
+  rmSync(`${stubLog}.effort`, { force: true })
 }
 function stubCalls() {
   return readFileSync(stubLog, 'utf8').trim().split('\n').filter(Boolean)
@@ -127,6 +128,14 @@ function stubProc(file) {
 function stubLauncherPaths() {
   try {
     return readFileSync(`${stubLog}.launcher`, 'utf8').trim().split('\n').filter(Boolean)
+  } catch {
+    return []
+  }
+}
+// 启动级推理强度走 DSH_TUI_EFFORT 交给 TUI；每次调用记一行（未设记 <unset>）。
+function stubEfforts() {
+  try {
+    return readFileSync(`${stubLog}.effort`, 'utf8').trim().split('\n').filter(Boolean)
   } catch {
     return []
   }
@@ -310,6 +319,29 @@ for (const [args, suffix] of [
   r = runBin(args)
   check(`DSH prefix: ${args.join(' ')}`, r.status === 0 && stubCalls().at(-1) === `<--profile><dsh-tui>${suffix}`)
 }
+
+// --- 2.2 启动级 --effort：仅转成 DSH_TUI_EFFORT，不进入宿主/应用 argv ----------
+resetStubLog()
+r = runBin(['--effort', 'high', 'foo'])
+check('effort: --effort hands DSH_TUI_EFFORT to the launch and leaves the app prompt',
+  r.status === 0 && stubCalls().at(-1) === '<--profile><dsh-tui><--><foo>' && stubEfforts().at(-1) === 'high', r.stderr)
+resetStubLog()
+r = runBin(['--effort=medium'])
+check('effort: --effort=<level> form works',
+  r.status === 0 && stubCalls().at(-1) === '<--profile><dsh-tui>' && stubEfforts().at(-1) === 'medium', r.stderr)
+resetStubLog()
+r = runBin(['--effort', 'low', '--effort=xhigh'])
+check('effort: the last --effort flag wins', r.status === 0 && stubEfforts().at(-1) === 'xhigh', r.stderr)
+resetStubLog()
+r = runBin(['--effort'], { DSH_TUI_LANG: 'en' })
+check('effort: a missing level fails before launch',
+  r.status === 2 && r.stderr.includes('Invalid --effort') && launchCalls().length === 0, r.stderr)
+resetStubLog()
+r = runBin(['--effort=  '], { DSH_TUI_LANG: 'zh' })
+check('effort: a blank level fails in Chinese before launch',
+  r.status === 2 && r.stderr.includes('非法的 --effort') && launchCalls().length === 0, r.stderr)
+r = runBin(['help'], { DSH_TUI_LANG: 'en' })
+check('effort: help lists --effort <level>', r.status === 0 && r.stdout.includes('--effort <level>'))
 
 // --- 2.5 profile 非零退出：保留退出码与可直接复现的命令（须在版本对齐时测，
 // 错位提示/拒绝会干扰退出码与 stderr 断言）-------------------------------------

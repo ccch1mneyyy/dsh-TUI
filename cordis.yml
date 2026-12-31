@@ -77,7 +77,9 @@
     # route's adapter levels. An unlisted level falls back to the adapter
     # default. This is the deployment DEFAULT for sessions that carry no
     # choice of their own: the persisted /effort pick (last session's level)
-    # outranks it, and it seeds the startup header/statusline.
+    # outranks it, and it seeds the startup header/statusline. A launch-scoped
+    # DSH_TUI_EFFORT (dsh-tui --effort) outranks both for that launch without
+    # writing preferences.
     effort: max
     # Shift+Tab 会话模式循环（数组顺序即循环顺序；缺省为下面三档）。
     # 每档可声明 plan（计划模式开/关）、sandbox（read-only/
