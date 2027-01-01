@@ -2,7 +2,8 @@ import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { addUsageToCostBuckets, cloneCostBuckets, emptyCostBuckets, isDeepSeekOfficialProvider, isPeakHour, priceForModel } from '../deepseekPricing.js'
 import { toolResultPayload } from './compat/messages.js'
 import { preview, toolFailureText } from './channel/transcript.js'
-import type { CostTokenBuckets, SubagentCostEntry, SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenTotals, SubagentTokenUsage } from '../adapter/ports/channel-view.js'
+import { freezeChannelReadData } from '../adapter/channel/read-view.js'
+import type { CostTokenBuckets, SubagentCostEntry, SubagentSettledRun, SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenTotals, SubagentTokenUsage } from '../adapter/ports/channel-view.js'
 export type { SubagentState, SubagentStatus, SubagentOutputLine, SubagentOutputKind, SubagentToolCall, SubagentTokenTotals, SubagentTokenUsage, SubagentCostEntry } from '../adapter/ports/channel-view.js'
 
 
@@ -83,8 +84,24 @@ function isSessionHandle(session: unknown): session is object {
   return (typeof session === 'object' && session !== null) || typeof session === 'function'
 }
 
+type SnapshotInvalidation = 'all' | 'meta' | 'output' | 'toolCalls' | 'tokens' | 'cumulativeTokens' | 'settledRuns'
+
+interface CachedSubagentSnapshot {
+  whole?: SubagentState
+  output?: string[]
+  outputEvents?: SubagentOutputLine[]
+  toolCalls?: SubagentToolCall[]
+  tokens?: SubagentTokenUsage
+  cumulativeTokens?: SubagentTokenTotals
+  settledRuns?: readonly SubagentSettledRun[]
+}
+
 export class SubagentActivityStore {
   private states = new Map<string, SubagentState>()
+  /** Per-agent detached immutable snapshot cache; each slice is invalidated only when mutated. */
+  private stateSnapshots = new Map<string, CachedSubagentSnapshot>()
+  /** Cached frozen roster array returned by `snapshot()`; cleared on any agent mutation. */
+  private snapshotCache?: SubagentState[]
   private sessionHandles = new WeakMap<object, string>()
   private sessionToAgent = new Map<unknown, string>()
   private listeners = new Set<() => void>()
@@ -115,10 +132,73 @@ export class SubagentActivityStore {
    *  队列（没人建行时不能无界增长）。 */
   private earlyLabels = new Map<string, string>()
 
+  private invalidateAgent(agentId: string, scope: SnapshotInvalidation = 'all'): void {
+    this.snapshotCache = undefined
+    if (scope === 'all') {
+      this.stateSnapshots.delete(agentId)
+      return
+    }
+    const cached = this.stateSnapshots.get(agentId)
+    if (cached === undefined) return
+    cached.whole = undefined
+    switch (scope) {
+      case 'meta':
+        break
+      case 'output':
+        cached.output = undefined
+        cached.outputEvents = undefined
+        break
+      case 'toolCalls':
+        cached.toolCalls = undefined
+        break
+      case 'tokens':
+        cached.tokens = undefined
+        break
+      case 'cumulativeTokens':
+        cached.cumulativeTokens = undefined
+        break
+      case 'settledRuns':
+        cached.settledRuns = undefined
+        break
+    }
+  }
+
+  private snapshotOf(agentId: string, state: SubagentState): SubagentState {
+    let cached = this.stateSnapshots.get(agentId)
+    if (cached === undefined) {
+      cached = {}
+      this.stateSnapshots.set(agentId, cached)
+    }
+    if (cached.whole !== undefined) return cached.whole
+    const output = cached.output ??= freezeChannelReadData([...state.output])
+    const outputEvents = cached.outputEvents ??= freezeChannelReadData(state.outputEvents.map(line => ({ ...line })))
+    const toolCalls = cached.toolCalls ??= freezeChannelReadData(state.toolCalls.map(tool => ({ ...tool })))
+    const tokens = state.tokens === undefined
+      ? undefined
+      : (cached.tokens ??= freezeChannelReadData({ ...state.tokens }))
+    const cumulativeTokens = state.cumulativeTokens === undefined
+      ? undefined
+      : (cached.cumulativeTokens ??= freezeChannelReadData({ ...state.cumulativeTokens }))
+    const settledRuns = state.settledRuns === undefined
+      ? undefined
+      : (cached.settledRuns ??= freezeChannelReadData(state.settledRuns.map(run => ({ ...run }))))
+    cached.whole = freezeChannelReadData({
+      ...state,
+      output,
+      outputEvents,
+      toolCalls,
+      tokens,
+      cumulativeTokens,
+      settledRuns,
+    })
+    return cached.whole
+  }
+
   private commitLine(agentId: string, kind: SubagentOutputKind, text: string): void {
     const state = this.states.get(agentId)
     if (!state) return
     this.pushLine(state, { kind, text, at: Date.now(), settled: true })
+    this.invalidateAgent(agentId, 'output')
   }
 
   private pushLine(state: SubagentState, line: SubagentOutputLine): void {
@@ -165,6 +245,7 @@ export class SubagentActivityStore {
         ...(info.parentAgentId === undefined ? {} : { parentAgentId: info.parentAgentId }),
       })
       this.descriptionSource.set(agentId, source)
+      this.invalidateAgent(agentId, 'all')
       this.notify()
       return
     }
@@ -212,6 +293,7 @@ export class SubagentActivityStore {
       if (info.local !== undefined) existing.local = info.local
       if (info.parentAgentId !== undefined && existing.parentAgentId === undefined) existing.parentAgentId = info.parentAgentId
     }
+    this.invalidateAgent(agentId, 'all')
     this.notify()
   }
 
@@ -246,6 +328,7 @@ export class SubagentActivityStore {
     this.descriptionSource.set(agentId, 'bound')
     if (state.description === label) return false
     state.description = label
+    this.invalidateAgent(agentId, 'meta')
     return true
   }
 
@@ -272,7 +355,10 @@ export class SubagentActivityStore {
         changed = true
       }
       if (this.describeFromLabel(agentId, info.label)) changed = true
-      if (changed) this.notify()
+      if (changed) {
+        this.invalidateAgent(agentId, 'meta')
+        this.notify()
+      }
       return
     }
     // An empty label is not a fact: the row keeps a visible placeholder that a
@@ -295,6 +381,7 @@ export class SubagentActivityStore {
       toolCalls: [],
     })
     this.descriptionSource.set(agentId, label === undefined ? 'placeholder' : 'bound')
+    this.invalidateAgent(agentId, 'all')
     this.notify()
   }
 
@@ -302,7 +389,10 @@ export class SubagentActivityStore {
     if (isSessionHandle(session)) this.sessionHandles.set(session, agentId)
     else if (session !== undefined && session !== null) this.sessionToAgent.set(session, agentId)
     const state = this.states.get(agentId)
-    if (state && typeof session === 'string') state.sessionId = session
+    if (state && typeof session === 'string' && state.sessionId !== session) {
+      state.sessionId = session
+      this.invalidateAgent(agentId, 'meta')
+    }
   }
 
   getSubagentIdBySession(session: unknown): string | undefined {
@@ -324,6 +414,7 @@ export class SubagentActivityStore {
     if (last === undefined || last.settled || last.kind !== kind) {
       if (last !== undefined && !last.settled) last.settled = true
       this.pushLine(state, { kind, text, at: Date.now(), settled: false })
+      this.invalidateAgent(agentId, 'output')
       this.notify()
       return
     }
@@ -340,6 +431,7 @@ export class SubagentActivityStore {
     } else {
       state.output = state.outputEvents.map(entry => entry.text)
     }
+    this.invalidateAgent(agentId, 'output')
     this.notify()
   }
 
@@ -349,6 +441,7 @@ export class SubagentActivityStore {
     const last = state?.outputEvents[state.outputEvents.length - 1]
     if (last !== undefined && !last.settled) {
       last.settled = true
+      this.invalidateAgent(agentId, 'output')
       this.notify()
     }
   }
@@ -399,6 +492,7 @@ export class SubagentActivityStore {
     state.outputEvents = stream.attempt.before
     state.output = state.outputEvents.map(line => line.text)
     stream.attempt = undefined
+    this.invalidateAgent(agentId, 'output')
     this.notify()
   }
 
@@ -468,7 +562,13 @@ export class SubagentActivityStore {
         break
       }
       case 'tool/call': {
-        this.recordTool(agentId, { id: data.callId, name: data.name, status: 'running', startedAt: Date.now(), argsPreview: data.arguments })
+        this.recordTool(agentId, {
+          ...(typeof data.callId === 'string' ? { id: data.callId } : {}),
+          name: typeof data.name === 'string' ? data.name : undefined,
+          status: 'running',
+          startedAt: Date.now(),
+          ...(typeof data.arguments === 'string' ? { argsPreview: data.arguments } : {}),
+        })
         break
       }
       case 'tool/result': {
@@ -484,6 +584,7 @@ export class SubagentActivityStore {
           else {
             tool.resultPreview = this.previewOf(payload.content)
           }
+          this.invalidateAgent(agentId, 'toolCalls')
           this.notify()
         }
         break
@@ -507,6 +608,7 @@ export class SubagentActivityStore {
     Object.assign(state, partial)
     // A description handed in directly is authoritative, never a queue guess.
     if (partial.description !== undefined) this.descriptionSource.set(agentId, 'bound')
+    this.invalidateAgent(agentId, 'all')
     this.notify()
   }
 
@@ -526,6 +628,7 @@ export class SubagentActivityStore {
     const current = input.id ? state.toolCalls.find(tool => tool.id === input.id) : undefined
     if (current) Object.assign(current, input)
     else state.toolCalls.push({ name: input.name, status: input.status ?? 'completed', startedAt: input.startedAt ?? Date.now(), ...input })
+    this.invalidateAgent(agentId, 'toolCalls')
     this.notify()
   }
 
@@ -533,6 +636,7 @@ export class SubagentActivityStore {
     const state = this.states.get(agentId)
     if (!state || !this.applyTokens(state, usage)) return
     this.streamUsageAt.set(agentId, at === undefined ? {} : { ...at })
+    this.invalidateAgent(agentId, 'tokens')
     this.notify()
   }
 
@@ -554,11 +658,13 @@ export class SubagentActivityStore {
     if (totals === undefined) {
       if (current === undefined) return
       state.cumulativeTokens = undefined
+      this.invalidateAgent(agentId, 'cumulativeTokens')
       this.notify()
       return
     }
     if (current !== undefined && sameTokenTotals(current, totals)) return
     state.cumulativeTokens = { ...totals }
+    this.invalidateAgent(agentId, 'cumulativeTokens')
     this.notify()
   }
 
@@ -578,6 +684,7 @@ export class SubagentActivityStore {
       ...(typeof step === 'number' ? { step } : {}),
     })
     this.streamUsageAt.delete(agentId)
+    this.invalidateAgent(agentId, 'tokens')
     this.notify()
   }
 
@@ -603,6 +710,7 @@ export class SubagentActivityStore {
     this.streamUsageAt.delete(agentId)
     if (state.tokens === undefined) return
     state.tokens = undefined
+    this.invalidateAgent(agentId, 'tokens')
     this.notify()
   }
 
@@ -618,6 +726,7 @@ export class SubagentActivityStore {
     this.lastUsageAt.delete(agentId)
     if (state.tokens === undefined) return
     state.tokens = undefined
+    this.invalidateAgent(agentId, 'tokens')
     this.notify()
   }
 
@@ -712,6 +821,7 @@ export class SubagentActivityStore {
     if (summary) state.summary = summary
     if (status === 'failed') state.error = reason
     this.recordSettledRun(state, status)
+    this.invalidateAgent(agentId, 'settledRuns')
     this.notify()
   }
 
@@ -735,6 +845,8 @@ export class SubagentActivityStore {
    * session-scoped cost buckets reset with them. */
   reset(): void {
     this.states.clear()
+    this.stateSnapshots.clear()
+    this.snapshotCache = undefined
     this.sessionHandles = new WeakMap()
     this.sessionToAgent.clear()
     this.streams.clear()
@@ -749,8 +861,19 @@ export class SubagentActivityStore {
     this.notify()
   }
 
-  snapshot(): SubagentState[] { return Array.from(this.states.values()).map(state => ({ ...state, output: [...state.output], outputEvents: [...state.outputEvents], toolCalls: state.toolCalls.map(tool => ({ ...tool })), tokens: state.tokens ? { ...state.tokens } : undefined, cumulativeTokens: state.cumulativeTokens ? { ...state.cumulativeTokens } : undefined, settledRuns: state.settledRuns?.map(run => ({ ...run })) })) }
-  get(agentId: string): SubagentState | undefined { return this.snapshot().find(state => state.agentId === agentId) }
+  snapshot(): SubagentState[] {
+    if (this.snapshotCache !== undefined) return this.snapshotCache
+    const result: SubagentState[] = []
+    for (const [agentId, state] of this.states) {
+      result.push(this.snapshotOf(agentId, state))
+    }
+    this.snapshotCache = freezeChannelReadData(result)
+    return this.snapshotCache
+  }
+  get(agentId: string): SubagentState | undefined {
+    const state = this.states.get(agentId)
+    return state === undefined ? undefined : this.snapshotOf(agentId, state)
+  }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener) }
   private notify(): void { for (const listener of this.listeners) listener() }
 }

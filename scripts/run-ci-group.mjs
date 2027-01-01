@@ -1497,6 +1497,11 @@ const GROUPS = {
     ["verify-subagent-panel-sync", ['node', '--import', 'tsx/esm', 'scripts/verify-subagent-panel-sync.tsx']],
     ["verify-transcript-preview-retention", ['node', '--expose-gc', 'scripts/verify-transcript-preview-retention.mjs']],
     ["verify-subagent-retention", ['node', '--expose-gc', 'scripts/verify-subagent-retention.mjs']],
+// 子代理增量不可变快照与 read-view O(1) 复用回归（issue #2362）：
+// freezeChannelReadData fail-closed 围栏、SubagentActivityStore 按 agent 与字段
+// 分片缓存及全部变更失效路径、syncRows 脏行隔离与 unknown 行不每秒标脏，
+// 以及真实 createChannel + mountChannelUi 下的 O(1) 引用复用。
+    ["verify-subagent-incremental-snapshot", ['node', '--import', 'tsx/esm', 'scripts/verify-subagent-incremental-snapshot.ts']],
 // 子代理卡片描述绑定回归：无身份的队列 term 不得覆盖 childId-keyed 的 label
 // （含 one-shot 的 catalog 先行形态与 resume 折叠行、continuable 二次 epoch），
 // keyed 事实（label/mode）必须落到自己的行、迟到也不丢；并发派发时首帧宁可
