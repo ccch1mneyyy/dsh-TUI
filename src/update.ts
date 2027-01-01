@@ -4253,6 +4253,19 @@ export function restartEnvFor(outcome: Pick<TuiUpdateOutcome, 'updatedFrom' | 't
   return env
 }
 
+/** Consume the one-shot markers from restartEnvFor before a recompose or another child sees them. */
+export function takeUpdateRestart(env: NodeJS.ProcessEnv) {
+  const tuiFrom = env[UPDATED_FROM_ENV]
+  const engineFrom = env[UPDATED_DSH_FROM_ENV]
+  const launcherAbsent = env[LAUNCHER_ABSENT_ENV] !== undefined
+  if (launcherAbsent) delete env[LAUNCHER_ABSENT_ENV]
+  if (tuiFrom === undefined && engineFrom === undefined) return undefined
+  delete env[UPDATED_FROM_ENV]
+  delete env[UPDATED_DSH_FROM_ENV]
+  // The next /update still needs the launcher's identity.
+  return { tuiFrom, engineFrom, launcherAbsent, launcherVersion: env[GLOBAL_LAUNCHER_VERSION_ENV] }
+}
+
 /**
  * Update the installed dsh-tui package and restart the same launcher while
  * preserving the active session. The TUI must already be unmounted before
