@@ -6,6 +6,8 @@
  * and service managers); a second signal forces the exit at once.
  */
 
+import type { TuiRestartOptions } from '../update.js'
+
 export type TerminationSignal = 'SIGTERM' | 'SIGHUP' | 'SIGINT'
 export const TERMINATION_SIGNALS: readonly TerminationSignal[] = ['SIGTERM', 'SIGHUP', 'SIGINT']
 
@@ -21,6 +23,35 @@ export type ExitRequestAnswer = 'exiting' | 'pending' | 'supervising' | 'refused
 
 export interface ProcessExitSeam {
   request?: (request: ExitRequest) => ExitRequestAnswer
+}
+
+/** The installer owns cancellation until the replacement takes over. Only
+ * SIGTERM needs forwarding: SIGINT/SIGHUP already reach the process group. */
+export function superviseReplacement(
+  seam: ProcessExitSeam | undefined,
+  log: NonNullable<EntrySignalOptions['log']>,
+  cancelInstall?: () => void,
+): Pick<TuiRestartOptions, 'onSpawn' | 'onTerminationSignal'> {
+  if (seam === undefined) return {}
+  let replacement: { kill(signal: NodeJS.Signals): boolean } | undefined
+  seam.request = request => {
+    if (replacement === undefined) {
+      if (cancelInstall === undefined) return 'refused'
+      cancelInstall()
+      // Do not arm the entry backstop while the installer tree is settling.
+      return 'supervising'
+    }
+    const forwarded = request.kind === 'signal' && request.signal === 'SIGTERM'
+    if (forwarded) replacement.kill('SIGTERM')
+    log('supervisor: exit request while following the replacement', request.kind === 'signal' ? { signal: request.signal, forwarded } : { code: request.code })
+    return 'supervising'
+  }
+  return {
+    onSpawn: child => { replacement = child },
+    onTerminationSignal: signal => {
+      if ((TERMINATION_SIGNALS as readonly string[]).includes(signal)) dieBySignal(signal as TerminationSignal)
+    },
+  }
 }
 
 /** dsh `process-shutdown` PROCESS_SHUTDOWN_TIMEOUT_MS (0.2.2-rc.1): the dispose bound. */

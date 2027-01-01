@@ -17,6 +17,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -120,12 +121,12 @@ function note(text) {
   notes += 1
 }
 
-async function detectProvider() {
+const require = createRequire(import.meta.url)
+function detectProvider() {
   const forced = process.env.DSH_TUI_PTY_GATE
   if (forced !== undefined && forced !== '') return forced
   try {
     // node-pty 是可选依赖，装了就用（Windows 上是 ConPTY）。
-    const require = (await import('node:module')).createRequire(import.meta.url)
     require.resolve('node-pty')
     return 'node-pty'
   } catch {
@@ -136,7 +137,7 @@ async function detectProvider() {
     return 'pipe'
   }
 }
-const provider = await detectProvider()
+const provider = detectProvider()
 
 const tmp = mkdtempSync(join(tmpdir(), 'verify-pty-gate-'))
 const marker = join(tmp, 'replacement.json')
@@ -149,7 +150,7 @@ delete env.DSH_TUI_HOST_ENTRY_PATH // restart this fixture, not an enclosing TUI
 const driverCommand = [process.execPath, '--import', 'tsx/esm', selfPath, '--pty-driver']
 let run
 if (provider === 'node-pty') {
-  const pty = (await import('node-pty')).default
+  const pty = require('node-pty')
   const chunks = []
   const term = pty.spawn(driverCommand[0], driverCommand.slice(1), {
     name: 'xterm-256color', cols: 100, rows: 30, env, cwd: dirname(selfPath),

@@ -74,13 +74,13 @@ import { ensureLegacySessionEventTypes, snapshotLiveSessionEvents } from './comp
 import { clearResumeTarget, resumeTargetFromArgv, stripResumeArgs, writeResumeTarget } from '../sessionHistory.js'
 import { cmdlineArgsOf, initialPromptFromCmdlineArgs } from './startup-args.js'
 import { readHomePrefs } from '../homePrefs.js'
-import { handoffEventTag, formatHandoffNotice } from '../handoffEvents.js'
-import { adoptHeldInputs, collectHeldInputs, heldInputsResumeCommand, takeHeldInputs, writeHeldInputs } from '../heldInputs.js'
+import { runProcessHandoff, type HandoffRequest } from '../runtime/processHandoff.js'
+import { adoptHeldInputs } from '../heldInputs.js'
 import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit } from '../handoffAck.js'
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
-import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { LAUNCH_PROMPT_SENT_ENV, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeLastRunRecord } from '../update.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
 import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
@@ -137,11 +137,10 @@ import { getShutdownInput, type ShutdownInput } from '../ink/shutdown-input.js'
 import { cursorMove, DISABLE_KITTY_KEYBOARD, DISABLE_MODIFY_OTHER_KEYS, DISABLE_WIN32_INPUT_MODE } from '../ink/termio/csi.js'
 import { DBP, DFE, DISABLE_MOUSE_TRACKING, ESU, EXIT_ALT_SCREEN, SHOW_CURSOR } from '../ink/termio/dec.js'
 import { CLEAR_ITERM2_PROGRESS, CLEAR_TAB_STATUS, supportsTabStatus, wrapForMultiplexer } from '../ink/termio/osc.js'
-import { addProcessErrorAbsorber, fatalReasonForExit, registerProcessGuardFatalSink } from '../ink/update-overflow-guard.js'
-import { CHANNEL_UI_LIFETIME_ENDED } from '../adapter/channel/ui.js'
+import { fatalReasonForExit, registerProcessGuardFatalSink } from '../ink/update-overflow-guard.js'
 import { markBoot } from '../utils/bootTrace.js'
 import type { EntrySlot } from './entry-slot.js'
-import { TERMINATION_SIGNALS, dieBySignal, type ExitRequest, type ExitRequestAnswer, type ProcessExitSeam, type TerminationSignal } from './process-exit.js'
+import { dieBySignal, superviseReplacement, type ExitRequest, type ExitRequestAnswer, type ProcessExitSeam } from './process-exit.js'
 import { StartupOpenError, type ChannelStartup } from './channel/state.js'
 
 /**
@@ -3258,18 +3257,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // keep the shell prompt from overlapping the TUI's last line.
   let instance: Awaited<ReturnType<typeof render>> | undefined
   let exited = false
-  let updateRequested = false
   let updateChecking = false
-  /** The preflight plan for /update (TUI + engine + launcher, #1844). */
-  let updatePlan: UpdatePlan | undefined
-  // `/restart` flag: same exit funnel as `/update` minus the pnpm step —
-  // write the resume target, restore the terminal, respawn the process with
-  // the original argv, and let the fresh boot attach the same session.
-  let restartRequested = false
-  // The launchpad kernel selector's switch target: set once a choice was
-  // accepted; the exit funnel then respawns onto that kernel (a NEW session —
-  // no resume markers at all).
-  let backendSwitchRequested: KernelBackendId | undefined
+  let handoff: HandoffRequest | undefined
   // A signal or `ctx.appExit` via the entry's exit seam: the clean-exit branch
   // runs as for `/quit`, then ends the process by the signal / with the code.
   let processExitRequest: ExitRequest | undefined
@@ -3282,13 +3271,27 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // not share a fate (issue #12). Teardown only unmounts the UI; user exit
   // runs the full leave sequence below (resume marker, terminal restore,
   // update handoff or resume hint).
-  /** The session id for a restart or update handoff, or empty when the backend
-   * has not persisted it and the replacement must start fresh. */
-  const handoffSessionId = (): string => {
-    if (backendStart !== undefined) return backendStart.persisted(channel.agentId, channel.rows) ? channel.agentId : ''
-    return isUnstoredFreshSession(liveDshAgent()?.session) ? '' : channel.agentId
+  const persistHandoff = (reason: HandoffRequest['kind']): string => {
+    // A kernel switch starts fresh. The replacement owns its last-run record.
+    if (reason === 'switch') return ''
+    const sessionId = backendStart === undefined
+      ? (isUnstoredFreshSession(liveDshAgent()?.session) ? '' : channel.agentId)
+      : (backendStart.persisted(channel.agentId, channel.rows) ? channel.agentId : '')
+    try {
+      if (backendStart === undefined) {
+        if (sessionId === '') clearResumeTarget()
+        else writeResumeTarget(sessionId)
+      } else if (sessionId !== '') backendStart.sessionPrefs.setLastSession(sessionId)
+      logRestartEvent('funnel: resume target updated')
+    } catch (error) {
+      // Resume persistence is best effort and must never block a handoff.
+      logRestartEvent('funnel: resume target write failed', {
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    refreshLastRunRecord()
+    return sessionId
   }
-  const handoffHint = backendStart === undefined ? undefined : (sessionId: string): string => backendStart.resumeCommand(sessionId)
   const funnel = createExitFunnel({
     onUserExit: error => {
       // Mirror the funnel's internal exited flag for the /update and
@@ -3333,122 +3336,19 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         })
         return
       }
-      if (updateRequested) {
-        // The plan is assigned in the same onUpdate block that raises
-        // `updateRequested`; capturing it keeps the narrowed type inside the
-        // exit closure. Unreachable, but exiting non-zero beats hanging.
-        const plan = updatePlan
-        if (plan === undefined) {
-          void disposeRootAndExit(ctx, 1)
-          return
-        }
-        try {
-          // Non-DSH sessions keep their marker in backend prefs, not DSH's `resume.txt`.
-          if (backendStart === undefined) {
-            const sessionId = handoffSessionId()
-            if (sessionId === '') clearResumeTarget()
-            else writeResumeTarget(sessionId)
-          } else if (backendStart.persisted(channel.agentId, channel.rows)) backendStart.sessionPrefs.setLastSession(channel.agentId)
-        } catch {
-          // Resume persistence is best effort and must never block an update.
-        }
-        refreshLastRunRecord()
-        const hintText = isStandaloneRuntime()
-          ? t('update-standalone-starting')
-          : t('update-starting')
-        void finishExit(
-          ctx,
-          instance,
-          bootedFullscreen,
-          hintText,
-          undefined,
-          () => runUpdate(ctx, profile, handoffSessionId(), plan, backendChoice, handoffHint, exitSeam),
-        )
-        return
-      }
-      // The kernel selector's switch: the same respawn machinery, no resume.
-      // The new kernel starts a NEW session — no resume target is written
-      // (this kernel's sessions stay persisted; /resume finds them again
-      // after switching back), and restartTui's backend option deletes the
-      // inherited DSH_TUI_RESUME_SESSION marker from the replacement env.
-      // kernel.json was already written when the choice was accepted.
-      if (backendSwitchRequested !== undefined) {
-        // Captured: the closure below runs after this block, where the outer
-        // `let` is no longer narrowed.
-        const switchingTo = backendSwitchRequested
-        logRestartEvent('funnel: backend-switch branch entered', { backend: switchingTo })
-        // Fullscreen keeps the alternate screen and writes the "switching"
-        // notice into it until the replacement takes over (see handoffAck.ts);
-        // inline restores the main screen and writes the notice there.
-        logRestartEvent(handoffEventTag('starting'), { backend: switchingTo })
-        const keepAlt = bootedFullscreen
-        void finishExit(
-          ctx,
-          instance,
-          bootedFullscreen,
-          formatHandoffNotice('starting', { name: backendLabel(switchingTo), color: process.stdout.isTTY === true }),
-          undefined,
-          () => runRestart(ctx, profile, '', undefined, {
-            backend: switchingTo,
-            // The replacement's parent prints the same name this process just
-            // put on screen (update.ts has no registry to look it up in).
-            backendName: backendLabel(switchingTo),
-            ...(keepAlt ? { handoffScreen: 'alt' } : {}),
-          }, exitSeam),
-          { keepAltScreen: keepAlt },
-        )
-        return
-      }
-      // `/restart`: same handoff as the update path, no installation step.
-      // A fresh initialization-only session has no log to reopen. Restart
-      // it fresh; saved sessions keep their identity across the handoff.
-      if (restartRequested) {
-        beginRestartAttempt(channel.agentId)
-        logRestartEvent('funnel: /restart branch entered')
-        try {
-          if (backendStart === undefined) {
-            const sessionId = handoffSessionId()
-            if (sessionId === '') clearResumeTarget()
-            else writeResumeTarget(sessionId)
-          } else if (backendStart.persisted(channel.agentId, channel.rows)) backendStart.sessionPrefs.setLastSession(channel.agentId)
-          logRestartEvent('funnel: resume target updated')
-        } catch (error) {
-          // Resume persistence is best effort and must never block a restart.
-          logRestartEvent('funnel: resume target write failed', {
-            message: error instanceof Error ? error.message : String(error),
-          })
-        }
-        refreshLastRunRecord()
-        // The queue dies with this process (the kernel records it canceled);
-        // the replacement parks the same inputs, images included, as held
-        // dock rows (#1651). Their bytes are read now, while the session's
-        // attachment store is still up; the spawn waits for them.
-        const held = collectHeldInputs(channel.pending, stageId => channel.stagedImage(stageId))
-        void finishExit(
-          ctx,
-          instance,
-          bootedFullscreen,
-          // This line is the one the user actually sees before the terminal is
-          // handed over (the composer's toast dies with the unmount): a
-          // mid-turn restart must say that the running turn is interrupted,
-          // not promise a clean resume.
-          t(channel.working ? 'restart-during-turn' : 'restart-starting'),
-          undefined,
-          () => {
-            // A failed collection must still restart, without the carried
-            // input: the alternative is a half-disposed process that never
-            // spawns a replacement. The texts stay in the composer's own
-            // history either way.
-            // `then(onOk, onErr)`, not `.then(...).catch(...)`: the catch form
-            // also swallows a synchronous throw from `runRestart`, which would
-            // dispose the root a second time and race two replacements for the
-            // same session mount.
-            void held.then(
-              inputs => { runRestart(ctx, profile, handoffSessionId(), handoffHint, { kernel: backendChoice, env: writeHeldInputs(inputs) }, exitSeam) },
-              () => { runRestart(ctx, profile, handoffSessionId(), handoffHint, { kernel: backendChoice }, exitSeam) },
-            )
-          },
-        )
+      if (handoff !== undefined) {
+        runProcessHandoff(handoff, {
+          channel,
+          kernel: backendChoice,
+          fullscreen: bootedFullscreen,
+          persist: persistHandoff,
+          hint: backendStart?.resumeCommand ?? ((id: string) => resumeCommand(profile, id)),
+          finishExit: (notice, stderr, done, flags) => finishExit(ctx, instance, bootedFullscreen, notice, stderr, done, flags),
+          dispose: (done, stalled) => disposeRootAndThen(ctx, done, stalled),
+          supervise: cancel => superviseReplacement(exitSeam, logRestartEvent, cancel),
+          restartTui,
+          updateTuiAndRestart,
+        })
         return
       }
 
@@ -3507,7 +3407,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   const requestProcessExit = (request: ExitRequest): ExitRequestAnswer => {
     // A handoff is under way: no backstop, which could kill the supervisor of
     // a replacement already up; superviseReplacement takes the seam over.
-    if (updateRequested || restartRequested || backendSwitchRequested !== undefined) return 'supervising'
+    if (handoff !== undefined) return 'supervising'
     // A `/quit` or a crash is already ending this process.
     if (exited) return 'pending'
     processExitRequest = request
@@ -3527,11 +3427,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    *  new kernel; this kernel's sessions stay persisted (/resume finds them
    *  again after switching back). */
   const switchBackend = (backend: KernelBackendId): void => {
-    if (exited || restartRequested || backendSwitchRequested !== undefined) return
-    backendSwitchRequested = backend
+    if (exited || handoff !== undefined) return
+    handoff = { kind: 'switch', backend, name: backendLabel(backend) }
     writeKernelPrefs({ backend })
     logRestartEvent('command: backend switch accepted', { backend })
-    notifyChannel(t('kernel-switch-restarting', { name: backendLabel(backend) }))
+    notifyChannel(t('kernel-switch-restarting', { name: handoff.name }))
     handleExit()
   }
 
@@ -3540,9 +3440,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    *  branch as a kernel switch: same kernel, new session, no resume target.
    *  The caller supplies the notice. */
   const restartFreshSession = (notice: string): void => {
-    if (exited || restartRequested || backendSwitchRequested !== undefined) return
-    if (backendChoice === 'codex') restartRequested = true
-    else backendSwitchRequested = backendChoice
+    if (exited || handoff !== undefined) return
+    handoff = backendChoice === 'codex'
+      ? { kind: 'restart' }
+      : { kind: 'switch', backend: backendChoice, name: backendLabel(backendChoice) }
     logRestartEvent('command: channel connection switch accepted', { backend: backendChoice })
     notifyChannel(notice)
     handleExit()
@@ -3679,8 +3580,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     onExit: () => handleExit(),
     // `/restart`: respawn this process and resume the session, no update.
     onRestart: () => {
-      if (exited || restartRequested) return
-      restartRequested = true
+      if (exited || handoff !== undefined) return
+      handoff = { kind: 'restart' }
       logRestartEvent('command: /restart accepted')
       notifyChannel(t('restart-starting'))
       handleExit()
@@ -3727,14 +3628,14 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // `/update` to act on; source checkouts and `--config` overlays get the
     // unavailable notice instead.
     onUpdate: profile === undefined ? undefined : () => {
-      if (exited || updateRequested || updateChecking) return
+      if (exited || handoff !== undefined || updateChecking) return
       updateChecking = true
       // Resolve the WHOLE set before tearing the TUI down (#1844): the TUI
       // target, the engine version its peer range validates, and whether the
       // global launcher lags. An already-current TUI does NOT end the check —
       // the engine and launcher layers may still have work to do.
       void resolveUpdatePlan().then(async (plan) => {
-        if (exited || updateRequested) return
+        if (exited || handoff !== undefined) return
         const state = updatePlanState(plan)
         if (state === 'blocked') {
           // The composer toast is a single truncated row; the refusal promises
@@ -3794,19 +3695,18 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           }
         }
         if (!await confirmUpdateStorageMigration(plan, questionStore)) return
-        if (exited || updateRequested) return
+        if (exited || handoff !== undefined) return
         if (channel.working) {
           notifyChannel(t(WORKING_GATE_NOTICES.update), { color: 'warning' })
           return
         }
-        updatePlan = plan
         if (isStandaloneRuntime()) {
           notifyChannel(t('update-standalone-starting'))
         } else {
           const layers = updatePlanLayers(plan)
           notifyChannel(layers.length === 0 ? t('update-starting') : t('update-plan-starting', { layers: layers.join(' · ') }))
         }
-        updateRequested = true
+        handoff = { kind: 'update', plan, profile }
         handleExit()
       }).finally(() => { updateChecking = false })
     },
@@ -3923,12 +3823,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // A failed/offline check is intentionally silent; `/update` remains manual.
   let updateCheckTimer: ReturnType<typeof setTimeout> | undefined
   const scheduleUpdateCheck = (): void => {
-    if (exited || updateRequested || updateCheckTimer !== undefined) return
+    if (exited || handoff !== undefined || updateCheckTimer !== undefined) return
     updateCheckTimer = setTimeout(() => {
       updateCheckTimer = undefined
-      if (exited || updateRequested) return
+      if (exited || handoff !== undefined) return
       void checkForTuiUpdate().then((update) => {
-        if (update === undefined || exited || updateRequested) return
+        if (update === undefined || exited || handoff !== undefined) return
         const key = update.isStandalone ? 'update-standalone-available' : 'update-available'
         // A standalone release without a SHA256SUMS asset (published before the
         // checksum workflow landed) still updates, but the notice must say the
@@ -4863,160 +4763,6 @@ function writeStream(stream: NodeJS.WriteStream, data: string): Promise<void> {
       clearTimeout(timer)
       finish()
     }
-  })
-}
-
-/**
- * Restart the TUI in place and resume the same session — the `/restart`
- * tail of `/reload`: the soft reload cannot re-read boot-time-only state
- * (cordis.yml root config, frozen fullscreen layout, newly built code), so
- * /restart respawns the process with the original argv through the same
- * terminal handoff the /update path uses, minus the installation step.
- * The resume contract is dual-written (env + resume.txt) before this runs.
- */
-/**
- * The tail of a failed restart / update notice: how to resume the session —
- * or nothing, when there is none to resume (a backend session the CLI never
- * persisted hands over an empty id: a hint without an id would mislead).
- */
-function preservedSessionTail(sessionId: string, hint: (sessionId: string) => string): string {
-  return sessionId === '' ? '\n\n' : ` Your session is preserved — resume with:\n${hint(sessionId)}\n\n`
-}
-
-/**
- * The entry's signals while following a replacement: SIGTERM is forwarded;
- * SIGINT/SIGHUP already reach it through the process group. A replacement
- * that dies by a termination signal ends this process the same way.
- */
-function superviseReplacement<T extends TuiRestartOptions>(exitSeam: ProcessExitSeam | undefined, options: T): T {
-  if (exitSeam === undefined) return options
-  let replacement: { kill(signal: NodeJS.Signals): boolean } | undefined
-  exitSeam.request = request => {
-    if (replacement === undefined) return 'refused'
-    const forwarded = request.kind === 'signal' && request.signal === 'SIGTERM'
-    if (forwarded) replacement.kill('SIGTERM')
-    logRestartEvent('supervisor: exit request while following the replacement', request.kind === 'signal' ? { signal: request.signal, forwarded } : { code: request.code })
-    return 'supervising'
-  }
-  return {
-    ...options,
-    onSpawn: child => { replacement = child },
-    onTerminationSignal: signal => {
-      if ((TERMINATION_SIGNALS as readonly string[]).includes(signal)) dieBySignal(signal as TerminationSignal)
-    },
-  }
-}
-
-function runRestart(ctx: Context, profile: string | undefined, sessionId: string, hint: (sessionId: string) => string = id => resumeCommand(profile, id), options: TuiRestartOptions = {}, exitSeam?: ProcessExitSeam): void {
-  logRestartEvent('runRestart: entered, disposing cordis root')
-  // A wedged turn makes the root dispose wait forever: the agent teardown
-  // waits for the loop to reach quiescence, and a tool that ignores its
-  // AbortSignal never settles (dsh-agent-loop drains every dispatched tool on
-  // abort). Spawning the replacement then would race this process for the
-  // session mount, so the only honest answer is the resume hint the user can
-  // run after this process is gone.
-  // Held texts no replacement took (a stall, a failed spawn) stay on disk for
-  // the resume command, which names their file; without a session to resume
-  // they go. A replacement that ran took them already.
-  const dropHeldInputs = (): void => { takeHeldInputs({ ...options.env }) }
-  const resumeLine = (id: string): string => heldInputsResumeCommand(hint(id), options.env)
-  const ended = (): string => {
-    if (sessionId === '') dropHeldInputs()
-    return preservedSessionTail(sessionId, resumeLine)
-  }
-  const stalled = (): void => {
-    writeHandoffNotice(`\ndsh-tui restart timed out while stopping the current turn.${ended()}`)
-    process.exit(1)
-  }
-  disposeRootAndThen(ctx, () => {
-    logRestartEvent('runRestart: root disposed, starting restartTui')
-    const supervision = superviseReplacement(exitSeam, options)
-    // The React tree stays mounted while supervising, so a late UI read of the
-    // ended channel is logged instead of crashing the supervisor.
-    addProcessErrorAbsorber(error => {
-      if (!(error instanceof Error) || error.message !== CHANNEL_UI_LIFETIME_ENDED) return false
-      logRestartEvent('supervisor: late UI read after dispose ignored', { at: error.stack?.split('\n').slice(1, 4).map(line => line.trim()).join(' | ') })
-      return true
-    })
-    void restartTui(sessionId, supervision).then(
-      restartCode => {
-        logRestartEvent('runRestart: restartTui resolved', { restartCode })
-        if (restartCode !== 0) {
-          writeHandoffNotice(
-            `\ndsh-tui restart failed to spawn (exit ${restartCode}).${ended()}`,
-          )
-        } else {
-          dropHeldInputs()
-        }
-        process.exit(restartCode)
-      },
-      restartError => {
-        const message = restartError instanceof Error ? restartError.message : String(restartError)
-        logRestartEvent('runRestart: restartTui rejected', { message })
-        writeHandoffNotice(
-          `\ndsh-tui restart failed: ${message}.${ended()}`,
-        )
-        process.exit(1)
-      },
-    )
-  }, stalled)
-}
-
-function runUpdate(
-  ctx: Context,
-  profile: string | undefined,
-  sessionId: string,
-  plan: UpdatePlan,
-  kernel: KernelBackendId,
-  hint: (sessionId: string) => string = id => resumeCommand(profile, id),
-  exitSeam?: ProcessExitSeam,
-): void {
-  const recovery = preservedSessionTail(sessionId, hint)
-  disposeRootAndThen(ctx, () => {
-    logRestartEvent('update: starting', {
-      profile,
-      tui: plan.tui.kind === 'update' ? `${plan.tui.current}->${plan.tui.latest}` : plan.tui.kind,
-      host: plan.host.kind === 'install' ? `${plan.host.from ?? '?'}->${plan.host.to}` : plan.host.kind,
-      launcher: plan.launcher.kind,
-    })
-    writeHandoffNotice(`\ndsh-tui: installation starts. Check/repair an interrupted installation before resuming.${recovery}`)
-    if (profile === undefined) {
-      writeHandoffNotice(`\n${t('update-aborted-no-profile')}${recovery}`)
-      process.exit(1)
-    }
-    const cancellation = new AbortController()
-    const supervision: TuiRestartOptions = superviseReplacement(exitSeam, {})
-    const replacementRequest = exitSeam?.request
-    if (exitSeam !== undefined) exitSeam.request = () => {
-      cancellation.abort()
-      // Installer owns its cancellation deadline. Entry fallback disposal
-      // must not kill this process before the owned installer tree settles.
-      return 'supervising'
-    }
-    const onSpawn = supervision.onSpawn
-    supervision.onSpawn = child => {
-      if (exitSeam !== undefined) exitSeam.request = replacementRequest
-      onSpawn?.(child)
-    }
-    void updateTuiAndRestart(sessionId, profile, plan, kernel, supervision, cancellation.signal).then(
-      ({ updateCode, restartCode }) => {
-        logRestartEvent('update: finished', { updateCode, restartCode })
-        if (updateCode !== 0) {
-          writeHandoffNotice(
-            `\ndsh-tui update failed (exit ${updateCode}). Check/repair the installation before resuming.${preservedSessionTail(sessionId, hint)}`,
-          )
-        }
-        process.exit(restartCode)
-      },
-      updateError => {
-        logRestartEvent('update: rejected')
-        const message = updateError instanceof Error ? updateError.message : String(updateError)
-        writeHandoffNotice(
-          `\ndsh-tui update failed: ${message}. Check/repair the installation before resuming.${preservedSessionTail(sessionId, hint)}`,
-        )
-        process.exit(1)
-      },
-    )
   })
 }
 

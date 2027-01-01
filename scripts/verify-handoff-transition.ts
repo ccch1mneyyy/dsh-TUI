@@ -8,7 +8,7 @@
  *     succeeded 为空；color=false 时没有 ANSI，color=true 时失败黄、崩溃红、
  *     进行中青；
  *   - writeHandoffStage 在 write 回调之后才 resolve，write 抛错也 resolve；
- *   - 源码检查：plugin.ts 切换分支用 starting 文案，update.ts 在 spawn 前写
+ *   - 源码检查：processHandoff.ts 切换分支用 starting 文案，update.ts 在 spawn 前写
  *     stage-start、结局记 handoff/ 事件。
  *
  * 运行：node --import tsx/esm scripts/verify-handoff-transition.ts
@@ -100,8 +100,8 @@ check('事件 tag 采用共享 attemptId 词汇表', handoffEventTag('starting')
 }
 
 // ── 源接线 tripwire（verify-handoff-stdin 同款）──────────────────────────
-const pluginSource = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
-check('plugin.ts 切换分支：finishExit notice 走 starting 事件', /backendSwitchRequested !== undefined[\s\S]{0,900}formatHandoffNotice\('starting'/.test(pluginSource))
+const handoff = readFileSync(new URL('../src/runtime/processHandoff.ts', import.meta.url), 'utf8')
+check('processHandoff.ts 切换分支：finishExit notice 走 starting 事件', /host\.finishExit\(\s*formatHandoffNotice\('starting'/.test(handoff))
 const updateSource = readFileSync(new URL('../src/update.ts', import.meta.url), 'utf8')
 check('update.ts：replacement spawn 前写已 flush 的 stage-start 行', /await writeHandoffStage\(\s*process\.stdout,\s*formatHandoffNotice\('stage-start'/.test(updateSource))
 check('update.ts：结局走 classifyReplacementOutcome 三分', updateSource.includes('classifyReplacementOutcome(') && updateSource.includes('handoffEventTag(outcome.kind)'))

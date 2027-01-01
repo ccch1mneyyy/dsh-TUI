@@ -4772,11 +4772,12 @@ export async function restartTui(sessionId: string, options: TuiRestartOptions =
       // moment it boots; stderr is captured so a boot failure is reportable
       // through THIS process (the terminal may already be mid-handoff when
       // the child dies, and a raw inherit write can vanish). fd 3 is the
-      // one-way ACK pipe (replacement → supervisor): adopted / first frame.
+      // one-way ACK pipe (replacement → supervisor), see handoffAck.ts.
       stdio: handoff ? ['inherit', 'inherit', 'pipe', 'pipe'] : ['inherit', 'inherit', 'pipe'],
     })
     let ackAdoptedAt: number | undefined
     let ackReadyAt: number | undefined
+    let exitHookRan = false
     const ackStream = handoff ? (child.stdio[3] ?? undefined) as import('node:stream').Readable | undefined : undefined
     if (ackStream !== undefined) {
       ackStream.setEncoding('utf8')
@@ -4790,6 +4791,7 @@ export async function restartTui(sessionId: string, options: TuiRestartOptions =
           pending = pending.slice(newline + 1)
           const ack = parseHandoffAckLine(line)
           if (ack === null || ack.attemptId !== attemptId) continue
+          if (ack.kind === 'exiting' && ackReadyAt !== undefined) exitHookRan = true
           if (ack.kind === 'adopted' && ackAdoptedAt === undefined) {
             ackAdoptedAt = Date.now()
             logRestartEvent('handoff/screen-adopted', { attemptId, backend: options.backend })
@@ -4936,9 +4938,9 @@ export async function restartTui(sessionId: string, options: TuiRestartOptions =
             }) + `${suffix}\n`,
           )
         } else if (outcome.kind === 'crashed') {
-          // A signal death after the first frame skipped the replacement's
-          // own exit cleanup, so the screen and input modes are still its.
-          if (handoff && signal !== null) restoreHandoffScreen()
+          // Windows reports a forced termination as an ordinary nonzero
+          // code. Only a replacement that ran its exit hooks cleaned up.
+          if (handoff && (signal !== null || (process.platform === 'win32' && !exitHookRan))) restoreHandoffScreen()
           writeHandoffNotice(
             '\n' + formatHandoffNotice('crashed', {
               name: options.backendName ?? options.backend,

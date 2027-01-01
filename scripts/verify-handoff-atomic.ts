@@ -9,7 +9,7 @@
  *     管道断开后自己收尾，env 只消费一次；armFirstFrameAck 放过 adoption
  *     之前的写入，在之后第一次写入的 flush 回调里发 ready 并自行卸下；
  *   - 真进程端到端（同一文件分父子角色，走真实 spawn）：ready 后旧进程不写
- *     1049l；ready 前死亡、ready 前 Ctrl+C、ready 后被 SIGKILL、不认协议的
+ *     1049l；ready 前死亡、ready 前 Ctrl+C、ready 后被 SIGKILL 或自行清理退出、不认协议的
  *     旧版 replacement，旧进程都恰好恢复一次屏幕；
  *   - 源码检查：AlternateScreen、plugin.ts、update.ts 的接线，
  *     restartChildEnv 清除旧标记。
@@ -31,6 +31,7 @@ import {
   armFirstFrameAck,
   beginHandoffAck,
   handoffAckArmed,
+  markScreenReady,
   noteScreenAdopted,
   ownsAltScreenExit,
   parseHandoffAckLine,
@@ -67,19 +68,25 @@ if (isReplacement) {
   } else if (scenario === 'die-pre-ready') {
     ack('adopted')
     setTimeout(() => process.exit(7), 150)
-  } else if (scenario === 'killed-after-ready') {
-    // Owns the screen after ready, then dies without running any cleanup.
-    ack('adopted')
+  } else if (scenario === 'killed-after-ready' || scenario === 'exit-after-ready') {
+    // Windows reports both as code 1 with no signal. Only the hard kill
+    // bypasses the replacement's cleanup and leaves the screen to the parent.
+    beginHandoffAck()
+    noteScreenAdopted()
     process.stdout.write('CHILD-FIRST-FRAME\n', () => {
-      ack('ready')
-      setTimeout(() => process.kill(process.pid, 'SIGKILL'), 50)
+      markScreenReady()
+      if (scenario === 'killed-after-ready') process.kill(process.pid, 'SIGKILL')
+      else {
+        writeSync(1, '\u001b[?1049lCHILD-CLEANED\n')
+        process.exit(1)
+      }
     })
   } else if (scenario === 'interrupt-pre-ready') {
     // Ctrl+C during boot: the terminal delivers SIGINT to the whole process
     // group, the old parent included. Signal only the parent here, then die
     // the way an unhandled SIGINT would end the replacement.
     ack('adopted')
-    process.kill(process.ppid, 'SIGINT')
+    if (process.platform !== 'win32') process.kill(process.ppid, 'SIGINT')
     setTimeout(() => process.exit(130), 200)
   } else {
     ack('adopted')
@@ -100,6 +107,13 @@ if (isReplacement) {
     backend: 'claude',
     handoffScreen: 'alt',
     env: { E2E_HANDOFF_SCENARIO: scenario },
+    onSpawn: () => {
+      // Windows kill(pid, 'SIGINT') terminates the process outright rather
+      // than delivering a console Ctrl+C. Exercise the real Node listener.
+      if (scenario === 'interrupt-pre-ready' && process.platform === 'win32') {
+        if (!process.emit('SIGINT', 'SIGINT')) process.exit(130)
+      }
+    },
   })
   process.stderr.write('E2E-RESULT ' + JSON.stringify({ scenario, code }) + '\n')
   process.exit(code)
@@ -276,6 +290,13 @@ const stateTmp = mkdtempSync(join(tmpdir(), 'verify-handoff-atomic-'))
       result !== undefined && JSON.parse(result).code === 1, stderr.slice(-200))
   }
   {
+    const run = runParent('exit-after-ready')
+    const text = run.stdout ?? ''
+    check('e2e exit-after-ready: a nonzero exit after cleanup never closes the screen twice',
+      run.status === 1 && text.includes('\u001b[?1049lCHILD-CLEANED') && (text.match(/\u001b\[\?1049l/g) ?? []).length === 1,
+      JSON.stringify(text.slice(-200)))
+  }
+  {
     const run = runParent('old-build')
     const text = run.stdout ?? ''
     check('e2e old-build: protocol-silent replacement still gets the screen restored',
@@ -294,45 +315,18 @@ const stateTmp = mkdtempSync(join(tmpdir(), 'verify-handoff-atomic-'))
   const plugin = readFileSync(join(here, '../src/dsh-adapter/plugin.ts'), 'utf8')
   check('plugin.ts: boot consumes the handoff env (beginHandoffAck)', /beginHandoffAck()/.test(plugin))
   check('plugin.ts: first-frame watch armed before render', plugin.indexOf('armFirstFrameAck(process.stdout)') < plugin.indexOf('instance = await render(tree'))
-  check('plugin.ts: switch branch passes handoffScreen + keepAltScreen (fullscreen only)',
-    /const keepAlt = bootedFullscreen/.test(plugin) && /handoffScreen: 'alt'/.test(plugin) && /keepAltScreen: keepAlt/.test(plugin))
   check('plugin.ts: finishExit gates 1049l on ownsAltScreenExit', /ownsAltScreenExit\(\) \? EXIT_ALT_SCREEN : ''/.test(plugin))
   const update = readFileSync(join(here, '../src/update.ts'), 'utf8')
   check('update.ts: handoff spawn opens the ACK pipe (stdio[3])', /\['inherit', 'inherit', 'pipe', 'pipe'\]/.test(update))
   check('update.ts: close-without-ready restores the bracket', /if \(handoff && ackReadyAt === undefined\) restoreHandoffScreen\(\)/.test(update))
   check('update.ts: first-frame fact feeds the classification', /firstFrameAcked: ackReadyAt !== undefined/.test(update))
-  check('plugin.ts: /restart and /update pass the current kernel to the replacement',
-    // (the trailing argument is the standalone entry's exit seam / supervision hooks;
-    // `env` carries the queue a /restart holds for the replacement)
-    /runRestart\(ctx, profile, handoffSessionId\(\), handoffHint, \{ kernel: backendChoice, env: writeHeldInputs\(inputs\) \}(, exitSeam)?\)/.test(plugin)
-    // The queue the replacement holds (#1651): collected, images included,
-    // from what the screen still shows, taken back at the replacement's boot.
-    && /const held = collectHeldInputs\(channel\.pending, stageId => channel\.stagedImage\(stageId\)\)/.test(plugin)
-    && /void held\.then\(\s*inputs => \{ runRestart\(/.test(plugin)
-    && /const stopHeldInputs = adoptHeldInputs\(channel\)/.test(plugin)
-    && /runUpdate\(ctx, profile, handoffSessionId\(\), plan, backendChoice, handoffHint(, exitSeam)?\)/.test(plugin)
-    && /updateTuiAndRestart\(sessionId, profile, plan, kernel, supervision, cancellation\.signal\)/.test(plugin))
-  // The toast the composer raises for `/restart` dies with the unmount; the
-  // handoff notice written by finishExit is the line the user actually reads.
-  // It must own the mid-turn warning (turn interrupted, queue dropped), or the
-  // recovery hatch promises a clean resume it cannot deliver on a wedged agent.
-  check('plugin.ts: the /restart handoff notice warns when the turn is interrupted',
-    /t\(channel\.working \? 'restart-during-turn' : 'restart-starting'\)/.test(plugin))
-  // A turn whose abort never converges keeps the agent teardown in
-  // `whenIdle()` forever; the 5 s dispose bound must then print the resume
-  // hint instead of a bare exit, or the advertised recovery hatch "restarts"
-  // without resuming.
-  {
-    const start = plugin.indexOf('function runRestart(')
-    const end = plugin.indexOf('\nfunction runUpdate(', start)
-    const restart = start >= 0 && end > start ? plugin.slice(start, end) : ''
-    check('plugin.ts: a stalled /restart dispose hands back the resume hint (no bare exit)',
-      restart.includes('restart timed out while stopping the current turn')
-      // The hint may carry the queued messages' file (#1651), never replace it.
-      && /preservedSessionTail\(sessionId, resumeLine\)/.test(restart)
-      && /resumeLine = \(id: string\): string => heldInputsResumeCommand\(hint\(id\), options\.env\)/.test(restart)
-      && /\}, stalled\)/.test(restart))
-  }
+  // verify-update-notice exercises the compiled replacement branches with
+  // real held-input files, notices and exits. Check only the adapter wiring.
+  check('plugin.ts: replacements use the mounted screen, session markers and host lifecycle',
+    plugin.includes('runProcessHandoff(handoff, {') && plugin.includes('kernel: backendChoice')
+    && plugin.includes('fullscreen: bootedFullscreen') && plugin.includes('finishExit(ctx, instance, bootedFullscreen, notice, stderr, done, flags)')
+    && plugin.includes('disposeRootAndThen(ctx, done, stalled)') && plugin.includes('superviseReplacement(exitSeam, logRestartEvent, cancel)')
+    && plugin.includes('const stopHeldInputs = adoptHeldInputs(channel)'))
 }
 
 if (!isReplacement && !process.argv.includes('--e2e-parent')) {

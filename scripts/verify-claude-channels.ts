@@ -1298,7 +1298,7 @@ try {
     chatSrc.includes('host.importFromSettings()') && chatSrc.includes('if (imported?.restart) restart(imported.option.name)'))
   const pluginSrc = readRepo('../src/dsh-adapter/plugin.ts')
   check('tripwire: the composition root wires the funnel reusing the backend-switch branch',
-    pluginSrc.includes('onRestartFreshSession: restartFreshSession') && pluginSrc.includes('backendSwitchRequested = backendChoice'))
+    pluginSrc.includes('onRestartFreshSession: restartFreshSession') && pluginSrc.includes("{ kind: 'switch', backend: backendChoice,"))
   const authSrc = readRepo('../src/backends/claude/auth.ts')
   check('tripwire: the auth plan pins the channel connection in the flag layer', authSrc.includes('settings: { env: pinned }'))
   const actionsSrc = readRepo('../src/dsh-adapter/channel/core/compose.ts')
@@ -1497,6 +1497,7 @@ try {
         // What the CLI was started with: the argv the SDK built and, on
         // Linux, the kernel's view of it (/proc/<pid>/cmdline).
         const argv: string[] = []
+        const children: Promise<void>[] = []
         const query = sdk.query({
           prompt: 'loopback probe: reply with the single word ok',
           options: {
@@ -1513,6 +1514,7 @@ try {
               const child = spawnProcess(spawnOptions.command, spawnOptions.args, {
                 cwd: spawnOptions.cwd, env: spawnOptions.env as NodeJS.ProcessEnv, signal: spawnOptions.signal, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
               })
+              children.push(new Promise(resolve => child.once('close', () => resolve())))
               argv.push(...spawnOptions.args)
               if (process.platform === 'linux' && child.pid !== undefined) {
                 try { argv.push(...readFileSync(`/proc/${child.pid}/cmdline`, 'utf8').split('\0')) } catch { /* already gone */ }
@@ -1537,7 +1539,10 @@ try {
           ])
         } finally {
           abort.abort()
-          try { await Promise.race([query.close().catch(() => undefined), new Promise(resolve => { setTimeout(resolve, 5000) })]) } catch { /* already gone */ }
+          // The SDK closes synchronously, but Windows holds the CLI's cwd
+          // until the child process handles have actually closed.
+          query.close()
+          await Promise.all(children)
           await new Promise<void>(resolve => server.close(() => resolve()))
           flagFile?.dispose()
         }
@@ -1575,23 +1580,7 @@ try {
       }
       await cell('token-ANTHROPIC_AUTH_TOKEN-inline', { ANTHROPIC_BASE_URL: 'https://old.invalid', ANTHROPIC_AUTH_TOKEN: OLD_SENTINEL }, { token: CHANNEL_SENTINEL, inline: true })
     } finally {
-      // Cleanup only ever removes the directory this run created under
-      // tmpdir, by exact prefix, retrying through the Windows EPERM window
-      // where a just-killed CLI still holds a handle (the same retry pattern
-      // as channels.ts's renameIntoPlace).
-      if (root.startsWith(join(tmpdir(), 'dshtui-channels-loop-'))) {
-        const waitCell = new Int32Array(new SharedArrayBuffer(4))
-        for (let attempt = 0; ; attempt++) {
-          try {
-            rmSync(root, { recursive: true, force: true })
-            break
-          } catch (error) {
-            const code = typeof error === 'object' && error !== null ? String((error as NodeJS.ErrnoException).code) : ''
-            if (attempt >= 10 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'ENOTEMPTY')) throw error
-            Atomics.wait(waitCell, 0, 0, Math.min(2 ** attempt, 500))
-          }
-        }
-      }
+      if (root.startsWith(join(tmpdir(), 'dshtui-channels-loop-'))) rmSync(root, { recursive: true, force: true })
     }
   }
 }
