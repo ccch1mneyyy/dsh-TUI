@@ -467,6 +467,7 @@ const GROUPS = {
 // /update 纯函数回归：版本探测（双布局+外来 manifest 拒绝）、
 // registry 解析（env/npmrc/默认）、semver 比较、pnpm --latest。
     ["verify-update", ['node', 'scripts/verify-update.mjs']],
+    ["verify-update-preflight", ['node', 'scripts/verify-update-preflight.mjs']],
 // #1844 engine alignment end-to-end: fake registry + fake npm global prefix,
 // plan selection (validated line, never alpha), installation + verification,
 // compatible-failure continuation, blocked refusal, launcher/offline paths.
