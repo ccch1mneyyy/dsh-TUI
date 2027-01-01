@@ -33,6 +33,14 @@ const RUN_BENCH = process.argv.includes('--bench')
   const v2 = read({ outer }, 2)
   assert.equal(v1.outer, outer, 'branded plain data is reused in O(1) by read-view')
   assert.equal(v2.outer, outer, 'branded plain data stays identical across channel versions')
+  assert.equal(freezeChannelReadData(outer), outer, 'validated frozen data stays reusable')
+
+  // Ordinary read projections brand containers as non-executable even when
+  // they hold mutable non-plain leaves; that marker must not skip freeze validation.
+  const projectedMutable = read({ date: new Date(0), map: new Map([['k', 1]]) }, 3)
+  assert.throws(() => freezeChannelReadData(projectedMutable), TypeError, 'read-projected mutable leaves must still be rejected')
+  const projectedCallable = read({ run: () => 'live' }, 4)
+  assert.throws(() => freezeChannelReadData(projectedCallable), TypeError, 'read-projected callable graph must still be rejected')
 
   // Reject unsafe shapes and leave rejected graphs unbranded so read-view still fences them.
   let invoked = 0

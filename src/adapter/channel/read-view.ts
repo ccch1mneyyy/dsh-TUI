@@ -12,6 +12,12 @@ const dirtyRevisions = new WeakMap<object, number>()
  * the latter so its own lifetime fence wraps every retained callback.
  */
 const projectedValues = new WeakMap<object, boolean>()
+/**
+ * Nodes that passed `freezeChannelReadData`'s full validation. This is
+ * stricter than `projectedValues=false`: an ordinary read projection may
+ * retain mutable non-plain leaves, so only this brand may skip validation.
+ */
+const frozenPlainData = new WeakSet<object>()
 let nextDirtyRevision = 1
 
 export function markChannelReadDirty(value: object): void {
@@ -26,7 +32,7 @@ export function markChannelReadDirty(value: object): void {
  * Fail-closed: rejects functions, accessor properties, symbol keys, cycles,
  * transcript rows, array expandos, and non-plain objects (Map/Set/Date/RegExp/
  * class instances) so no mutable reference or unfenced callback can bypass the
- * ChannelUi fence. Children already branded immutable are reused in O(1).
+ * ChannelUi fence. Children already validated by this helper are reused in O(1).
  */
 export function freezeChannelReadData<T extends object>(value: T): T {
   if (value === null || typeof value !== 'object') {
@@ -40,7 +46,7 @@ export function freezeChannelReadData<T extends object>(value: T): T {
       }
       return
     }
-    if (projectedValues.get(node) === false) return
+    if (frozenPlainData.has(node)) return
     if (visiting.has(node)) {
       throw new TypeError('dsh-tui: channel read data cannot contain cycles')
     }
@@ -79,6 +85,7 @@ export function freezeChannelReadData<T extends object>(value: T): T {
     visiting.delete(node)
     Object.freeze(node)
     projectedValues.set(node, false)
+    frozenPlainData.add(node)
   }
   seal(value)
   return value

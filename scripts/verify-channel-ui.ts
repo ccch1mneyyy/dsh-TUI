@@ -860,6 +860,7 @@ for (const method of ['writeProfile', 'mutateProfile', 'removeProfile'] as const
   const callable = { run: () => 'live' }
   assert.throws(() => freezeChannelReadData(callable), TypeError)
   assert.notEqual(read(callable, 4), callable, 'rejected callable object stays fenced')
+  assert.throws(() => freezeChannelReadData(read({ date: new Date(0) }, 5)), TypeError, 'ordinary read projection does not bypass freeze validation')
   assert.throws(() => freezeChannelReadData({ id: 1, kind: 'subagent', text: 'x' }), TypeError)
   assert.throws(() => freezeChannelReadData(new Date()), TypeError)
 }
