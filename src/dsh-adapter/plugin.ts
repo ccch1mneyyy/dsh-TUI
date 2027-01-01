@@ -80,8 +80,8 @@ import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit 
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
-import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
-import { WORKING_GATE_NOTICES } from '../commands.js'
+import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, checkForTuiUpdate, deliverEngineSkipReport, installedTuiVersion, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { createUpdatePreflight } from '../runtime/updatePreflight.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
 import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
 import {
@@ -3226,15 +3226,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       ctx.effect(() => unsubscribe, 'dsh-tui initial prompt after startup')
     }
   }
-  // The /update that restarted into this process skipped the engine. Its own
-  // screen was torn down in the same tick, so the guidance lands here, on the
-  // mount that survives the boot recompose.
-  if (!shadow) {
-    ctx.effect(() => deliverEngineSkipReport(channel, skip => {
-      channel.pushLocal(skip.title, skip.report.split('\n').map(line => line.trimEnd()), { lineLimit: 2000 })
-      notifyChannel(skip.toast, { color: 'warning' })
-    }), 'dsh-tui engine skip report after startup')
-  }
   // Attach the stderr reporter to the live channel and flush anything a
   // startup-spawned server produced while the channel didn't exist yet.
   notifyStderr = (text, options) => notifyChannel(text, options)
@@ -3259,7 +3250,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   let instance: Awaited<ReturnType<typeof render>> | undefined
   let exited = false
   let updateRequested = false
-  let updateChecking = false
   /** The preflight plan for /update (TUI + engine + launcher, #1844). */
   let updatePlan: UpdatePlan | undefined
   // `/restart` flag: same exit funnel as `/update` minus the pnpm step —
@@ -3503,6 +3493,25 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     },
   })
   const handleExit = funnel.handleExit
+  const updates = createUpdatePreflight({
+    profile, channel, notify: notifyChannel, questionStore,
+    closed: () => exited || updateRequested || restartRequested || backendSwitchRequested !== undefined,
+    resolvePlan: resolveUpdatePlan,
+    checkVersion: checkForTuiUpdate,
+    onReady(plan) {
+      updatePlan = plan
+      updateRequested = true
+      handleExit()
+    },
+  })
+  ctx.effect(() => {
+    // A skipped engine step is reported on the mount that survives recompose.
+    const stopReport = shadow ? undefined : deliverEngineSkipReport(channel, updates.showReport)
+    return () => {
+      updates.dispose()
+      stopReport?.()
+    }
+  }, 'dsh-tui update preflight')
   const exitSeam = runtimeOptions.exitSeam
   const requestProcessExit = (request: ExitRequest): ExitRequestAnswer => {
     // A handoff is under way: no backstop, which could kill the supervisor of
@@ -3723,93 +3732,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       rootAgent: () => liveDshAgent(),
     }),
     kernelPinned: backendPinned,
-    // Only a `dsh --profile <name>` launch has a profile installation for
-    // `/update` to act on; source checkouts and `--config` overlays get the
-    // unavailable notice instead.
-    onUpdate: profile === undefined ? undefined : () => {
-      if (exited || updateRequested || updateChecking) return
-      updateChecking = true
-      // Resolve the WHOLE set before tearing the TUI down (#1844): the TUI
-      // target, the engine version its peer range validates, and whether the
-      // global launcher lags. An already-current TUI does NOT end the check —
-      // the engine and launcher layers may still have work to do.
-      void resolveUpdatePlan().then(async (plan) => {
-        if (exited || updateRequested) return
-        const state = updatePlanState(plan)
-        if (state === 'blocked') {
-          // The composer toast is a single truncated row; the refusal promises
-          // a manual repair command, so the complete text goes into a durable
-          // transcript report and the toast stays a short pointer.
-          const blocked = blockedUpdateMessages(plan)
-          channel.pushLocal(
-            blocked.title,
-            blocked.report.split('\n').map(line => line.trimEnd()),
-            { lineLimit: 2000 },
-          )
-          notifyChannel(blocked.toast, { color: 'warning' })
-          return
-        }
-        if (state === 'empty') {
-          notifyChannel(t('update-plan-empty', { layers: updatePlanSuite(plan) }))
-          return
-        }
-        if (state === 'idle') {
-          const report = idleReportMessages(plan)
-          if (report !== undefined) {
-            // The composer toast is one truncated row; either the engine cannot
-            // be aligned automatically (with a computed repair command) or a
-            // newer release is waiting for a TUI that declares it, so the whole
-            // explanation goes into the durable transcript.
-            channel.pushLocal(
-              report.title,
-              report.report.split('\n').map(line => line.trimEnd()),
-              { lineLimit: 2000 },
-            )
-            notifyChannel(report.toast, { color: 'warning' })
-            return
-          }
-          notifyChannel(t('update-plan-idle', {
-            current: plan.tui.kind === 'latest' ? plan.tui.current : installedTuiVersion() ?? 'unknown',
-            reason: describeLauncherStepReason(plan.launcher) ?? describeHostStepReason(plan.host),
-          }), { color: 'warning' })
-          return
-        }
-        if (plan.tui.kind === 'unknown') {
-          notifyChannel(t('update-check-failed'))
-        } else if (plan.tui.kind === 'update') {
-          // 0.7.0/0.7.1 hard-inject tuiWorkspaces at the code level; under
-          // an older global launcher patch (no service row) that is a
-          // permanent boot deadlock (issues #183/#307, the exact report
-          // "pending (waiting for service: tuiWorkspaces)"). A stale mirror
-          // pinning /update onto that range must be refused, not installed.
-          if (isBootDeadlockTarget(plan.tui.latest)) {
-            notifyChannel(t('update-refused-deadlock', {
-              latest: plan.tui.latest,
-              authoritative: plan.tui.authoritative ?? plan.tui.latest,
-            }), { color: 'warning' })
-            return
-          }
-          if (plan.tui.authoritative !== undefined) {
-            notifyChannel(t('update-mirror-lag', { latest: plan.tui.latest, authoritative: plan.tui.authoritative }))
-          }
-        }
-        if (!await confirmUpdateStorageMigration(plan, questionStore)) return
-        if (exited || updateRequested) return
-        if (channel.working) {
-          notifyChannel(t(WORKING_GATE_NOTICES.update), { color: 'warning' })
-          return
-        }
-        updatePlan = plan
-        if (isStandaloneRuntime()) {
-          notifyChannel(t('update-standalone-starting'))
-        } else {
-          const layers = updatePlanLayers(plan)
-          notifyChannel(layers.length === 0 ? t('update-starting') : t('update-plan-starting', { layers: layers.join(' · ') }))
-        }
-        updateRequested = true
-        handleExit()
-      }).finally(() => { updateChecking = false })
-    },
+    onUpdate: updates.onUpdate,
   })
   // Freeze the fullscreen decision only NOW, right before the tree mounts:
   // Chat above was created after the same settingsReady await, so the root
@@ -3921,33 +3844,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // Check in the background after startup settles + short idle delay so neither
   // registry latency nor built-in undici initialization competes with compose.
   // A failed/offline check is intentionally silent; `/update` remains manual.
-  let updateCheckTimer: ReturnType<typeof setTimeout> | undefined
-  const scheduleUpdateCheck = (): void => {
-    if (exited || updateRequested || updateCheckTimer !== undefined) return
-    updateCheckTimer = setTimeout(() => {
-      updateCheckTimer = undefined
-      if (exited || updateRequested) return
-      void checkForTuiUpdate().then((update) => {
-        if (update === undefined || exited || updateRequested) return
-        const key = update.isStandalone ? 'update-standalone-available' : 'update-available'
-        // A standalone release without a SHA256SUMS asset (published before the
-        // checksum workflow landed) still updates, but the notice must say the
-        // package's integrity cannot be verified — silent degradation is exactly
-        // how the unverified-download window went unnoticed.
-        const suffix = update.isStandalone && update.checksumUrl === undefined
-          ? ` ${t('update-standalone-no-checksum')}`
-          : ''
-        notifyChannel(
-          `${t(key, { current: update.current, latest: update.latest })}${suffix}`,
-          { color: 'warning', timeoutMs: 12000 },
-        )
-      })
-    }, 1500)
-    updateCheckTimer.unref?.()
-  }
-  const pendingStartup = dshStartup ?? backendStartup
-  if (pendingStartup !== undefined) void pendingStartup.then(scheduleUpdateCheck, scheduleUpdateCheck)
-  else scheduleUpdateCheck()
+  updates.checkAfterStartup(dshStartup ?? backendStartup)
 
   // If the surrounding tree goes down (reload, teardown), unmount the UI —
   // but flag it as teardown first so the settling waitUntilExit does not
@@ -3959,10 +3856,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // re-mounted channel would find the names taken, freezing its menu.
   ctx.effect(() => () => {
     logMouseDebug('apply teardown')
-    if (updateCheckTimer !== undefined) {
-      clearTimeout(updateCheckTimer)
-      updateCheckTimer = undefined
-    }
     funnel.markTeardown()
     // Drop the crash backstop with this mount: a torn-down funnel cannot own
     // the process, so a later fatal error falls back to Node's default crash
