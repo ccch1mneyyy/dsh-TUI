@@ -80,7 +80,8 @@ import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit 
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
-import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { reportUpdateRestart } from '../runtime/updateRestartDiagnostics.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
 import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
@@ -1232,81 +1233,15 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   const envLang = process.env.DSH_TUI_LANG
   setLang(isLang(envLang) ? envLang : isLang(config.lang) ? config.lang : resolveStartupLang())
 
-  // /update restart verification: the pre-update process stamps the version
-  // it was leaving behind; if the freshly loaded one is not newer, the
-  // package manager "succeeded" without actually moving the version (mirror
-  // lag, cached manifest, wrong profile). Say so instead of silently
-  // pretending the update landed.
-  {
-    const updatedFrom = process.env.DSH_TUI_UPDATED_FROM
-    const updatedDshFrom = process.env.DSH_TUI_UPDATED_DSH_FROM
-    const launcherAbsent = process.env.DSH_TUI_LAUNCHER_ABSENT !== undefined
-    // Assigning undefined would stringify to "undefined" and leak the marker
-    // into every child process; remove them for real.
-    if (updatedFrom !== undefined) delete process.env.DSH_TUI_UPDATED_FROM
-    if (updatedDshFrom !== undefined) delete process.env.DSH_TUI_UPDATED_DSH_FROM
-    if (launcherAbsent) delete process.env.DSH_TUI_LAUNCHER_ABSENT
-    if (updatedFrom !== undefined) {
-      const now = installedTuiVersion()
-      if (now === undefined || !isVersionNewer(now, updatedFrom)) {
-        ctx.logger.warn(
-          `dsh-tui: /update restarted but the version did not advance (still ${now ?? 'unknown'}, was ${updatedFrom})`,
-        )
-        if (process.stderr.isTTY) {
-          process.stderr.write(
-            `\ndsh-tui: 更新后版本未变化（仍为 ${now ?? 'unknown'}，原为 ${updatedFrom}）；` +
-              `可能是镜像 registry 未同步，请稍后重试或检查 registry 配置。\n`,
-          )
-        }
-      }
-    }
-    // Engine counterpart (#1844 §3.6): the engine step reports its own stamp,
-    // so a "TUI already latest, engine-only" update is checked against the
-    // engine instead of tripping the TUI version-advance warning above.
-    if (updatedDshFrom !== undefined) {
-      const engine = installedKernelVersion()
-      if (engine === undefined || !isVersionNewer(engine, updatedDshFrom)) {
-        ctx.logger.warn(
-          `dsh-tui: /update restarted but the dsh engine did not advance (still ${engine ?? 'unknown'}, was ${updatedDshFrom})`,
-        )
-        if (process.stderr.isTTY) {
-          process.stderr.write(
-            `\n${t('update-engine-not-advanced', {
-              now: engine ?? 'unknown',
-              from: updatedDshFrom,
-              command: 'dsh-tui update',
-            })}\n`,
-          )
-        }
-      }
-    }
-    if ((updatedFrom !== undefined || updatedDshFrom !== undefined) && process.stderr.isTTY) {
-      // Launcher alignment bridge (0.8.3): the profile copy was just
-      // replaced; a globally installed `dsh-tui` launcher is a separate copy
-      // that keeps its old version. Launchers >=0.8.3 export
-      // DSH_TUI_LAUNCHER_VERSION so we can tell whether the outer launcher
-      // lags the freshly installed profile. Both stamps exist only on the
-      // replacement process immediately after /update.
-      const launcherVersion = process.env.DSH_TUI_LAUNCHER_VERSION
-      if (launcherVersion === undefined) {
-        // A `dsh --profile` boot has no launcher to align at all, and plan
-        // §3.5 asks for no warning there: the update that just ran resolved no
-        // launcher and left a one-shot marker. An engine-only update stays
-        // silent unless a launcher actually reported itself; a TUI-only update
-        // through an older shim (version marker, no path) still warns.
-        if (updatedFrom !== undefined && !launcherAbsent) {
-          process.stderr.write(`\n[dsh-tui] ${t('update-launcher-align-unknown', { version: installedTuiVersion() ?? 'unknown' })}\n`)
-        }
-      } else {
-        const profileVersion = installedTuiVersion()
-        if (profileVersion !== undefined && isVersionNewer(profileVersion, launcherVersion)) {
-          process.stderr.write(
-            `\n[dsh-tui] ${t('update-launcher-outdated', { profile: profileVersion, launcher: launcherVersion })}\n`,
-          )
-        }
-      }
-    }
-  }
+  reportUpdateRestart({
+    env: process.env,
+    tuiVersion: installedTuiVersion,
+    // Only the standalone entry can run without a host. Direct profile rows have no slot.
+    engineVersion: runtimeOptions.entryKernel !== undefined && entrySlot === undefined
+      ? undefined : () => entrySlot?.kernelVersion ?? installedKernelVersion(),
+    warn: message => ctx.logger.warn(message),
+    notice: process.stderr.isTTY ? message => process.stderr.write(`\n${message}\n`) : undefined,
+  })
 
   // The questionnaire store every backend's questions park in (a non-DSH
   // session's `question.request` events too); Chat renders it.

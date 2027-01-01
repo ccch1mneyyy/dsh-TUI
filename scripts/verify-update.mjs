@@ -1840,15 +1840,61 @@ check(
     launcher: { kind: 'copied', reason: 'copy', version: '0.19.0' },
   })) === JSON.stringify({ DSH_TUI_UPDATED_FROM: '0.18.0', DSH_TUI_LAUNCHER_VERSION: '0.19.0' }),
 )
+// Exercise the restart consumer, including the actual markers emitted by restartEnvFor.
 {
-  // Boot side: the engine stamp is consumed, deleted, and compared with the
-  // freshly resolved host (a source-only assertion; the comparison needs a
-  // restarted process to exercise).
-  const pluginSource = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
-  check(
-    'boot: DSH_TUI_UPDATED_DSH_FROM is deleted and compared against installedKernelVersion',
-    /updatedDshFrom = process\.env\.DSH_TUI_UPDATED_DSH_FROM[\s\S]{0,400}?delete process\.env\.DSH_TUI_UPDATED_DSH_FROM[\s\S]{0,1200}?installedKernelVersion\(\)/.test(pluginSource),
-  )
+  const { reportUpdateRestart } = await import('../lib/types/runtime/updateRestartDiagnostics.js')
+  const { getLang, setLang } = await import('../lib/types/i18n.js')
+  const savedLang = getLang()
+  const moved = { updatedFrom: '0.18.0', tuiChanged: true }
+  const engine = { from: '0.3.0-rc.4', to: '0.3.0-rc.5', code: 0, verified: true, manual: '' }
+  function boot(env, { tui = '0.19.0', dsh = engine.to, tty = true, hosted = true } = {}) {
+    const warnings = [], notices = [], reads = []
+    reportUpdateRestart({
+      env,
+      tuiVersion() { reads.push('tui'); return tui ?? undefined },
+      engineVersion: hosted ? () => { reads.push('engine'); return dsh ?? undefined } : undefined,
+      warn: text => warnings.push(text),
+      notice: tty ? text => notices.push(text) : undefined,
+    })
+    return { warnings, notices, reads }
+  }
+  setLang('en')
+  const env = { ...restartEnvFor({ ...moved, host: engine }), DSH_TUI_LAUNCHER_VERSION: '0.17.0' }
+  const both = boot(env, { tui: moved.updatedFrom, dsh: engine.from })
+  check('boot: check both stale layers independently, reading the profile only once',
+    both.reads.join() === 'tui,engine' && both.warnings.length === 2 && both.notices.length === 3
+    && both.notices[0].includes('TUI version did not advance') && both.notices[0].includes('0.18.0')
+    && both.notices[1].includes('dsh-tui update') && both.notices[1].includes(engine.from)
+    && both.notices[2].includes('v0.17.0') && both.notices[2].includes('dsh-tui@0.18.0'))
+  check('boot: recompose retains only launcher identity; a cold mount reads neither version',
+    JSON.stringify(env) === '{"DSH_TUI_LAUNCHER_VERSION":"0.17.0"}' && boot(env).reads.length === 0)
+  const absent = restartEnvFor({ ...moved, launcher: { kind: 'none', reason: 'absent' } })
+  const direct = boot(absent)
+  check('boot: advanced profile without a global launcher is silent and consumes the absent marker',
+    direct.notices.length === 0 && direct.warnings.length === 0 && Object.keys(absent).length === 0)
+  const legacy = boot(restartEnvFor(moved))
+  check('boot: a launcher of unknown generation gets the generic alignment command',
+    legacy.notices.length === 1 && legacy.notices[0].includes('dsh-tui@0.19.0'))
+  const onlyEngine = { ...moved, tuiChanged: false, host: engine }
+  const advanced = boot(restartEnvFor(onlyEngine))
+  check('boot: engine-only advance needs neither a TUI read nor a generic launcher hint',
+    advanced.reads.join() === 'engine' && advanced.warnings.length === 0 && advanced.notices.length === 0)
+  const localEnv = restartEnvFor(onlyEngine)
+  const local = boot(localEnv, { hosted: false })
+  check('boot: a hostless root consumes the engine stamp without probing a peer or warning',
+    local.reads.length === 0 && local.warnings.length === 0 && local.notices.length === 0 && Object.keys(localEnv).length === 0)
+  const behind = boot({ ...restartEnvFor(onlyEngine), DSH_TUI_LAUNCHER_VERSION: '0.18.0' })
+  check('boot: an engine-only update can still identify an older launcher',
+    behind.notices.length === 1 && behind.notices[0].includes('v0.18.0') && behind.notices[0].includes('dsh-tui@0.19.0'))
+  const missing = boot(restartEnvFor({ ...moved, host: engine }), { tui: null, dsh: null, tty: false })
+  check('boot: unknown versions warn in the log without terminal output on a pipe',
+    missing.notices.length === 0 && missing.warnings.length === 2
+    && missing.warnings[0].includes('still unknown, was 0.18.0') && missing.warnings[1].includes(`still unknown, was ${engine.from}`))
+  setLang('zh')
+  const stale = boot({ ...restartEnvFor(moved), DSH_TUI_LAUNCHER_VERSION: '0.18.0' }, { tui: '0.17.0' })
+  check('boot: a downgrade warns in Chinese without asking to downgrade a newer launcher',
+    stale.notices.length === 1 && stale.notices[0].includes('更新后版本未变化（仍为 0.17.0，原为 0.18.0）'))
+  setLang(savedLang)
 }
 // The --latest fallback (preflight failed) can also land on the deadlock
 // range on a stale mirror: the post-install guard must refuse a restart
@@ -1860,24 +1906,6 @@ check(
   'deadlock: post-install guard refuses a fresh landing on the range',
   (compiledSource.match(/isBootDeadlockTarget/g) ?? []).length >= 3
     && /installedNow !== updatedFrom && isBootDeadlockTarget\(installedNow\)/.test(compiledSource),
-)
-
-// ---- launcher bridge (0.8.3): the compiled runtime must keep the
-// post-/update launcher-alignment hints — static contract against the built
-// output so future refactors cannot silently drop the bridge.
-const compiledPluginPath = join(repoRoot, 'lib', 'types', 'dsh-adapter', 'plugin.js')
-const compiledPluginSource = readFileSync(compiledPluginPath, 'utf8')
-check(
-  'launcher bridge: runtime reads the launcher version marker',
-  compiledPluginSource.includes('DSH_TUI_LAUNCHER_VERSION'),
-)
-check(
-  'launcher bridge: old-launcher update path keeps a generic alignment hint',
-  compiledPluginSource.includes('update-launcher-align-unknown'),
-)
-check(
-  'launcher bridge: known older launcher gets a directional hint',
-  compiledPluginSource.includes('update-launcher-outdated'),
 )
 
 // ---- isTransientUpdateFailure: the Windows tmp-rename race (issue #225)
