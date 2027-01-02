@@ -143,6 +143,42 @@ function fixture(jobs?: unknown, options: { throwOnEvent?: string; effectCleanup
   raw.releaseContributions()
 }
 
+// Streaming revisions do not change the job capability or its lease.
+for (const mode of ['new', 'passive-shadow'] as const) {
+  const { ctx, raw } = fixture()
+  const unregister = registerTuiChannel(ctx, raw)
+  const mount = mountChannelUi(ctx, raw, undefined, mode)
+  try {
+    const pushed = mount.channel.jobControl
+    assert.equal(pushed.watchOutput, undefined)
+    raw.emit()
+    assert.equal(mount.channel.jobControl, pushed)
+
+    let stops = 0
+    raw.jobControl = {
+      kill(id) { return this === raw.jobControl && id === 'live' },
+      watchOutput: () => () => { stops++ },
+    }
+    const watched = mount.channel.jobControl
+    assert.ok(Object.isFrozen(watched))
+    assert.equal(mount.channel.jobControl, watched)
+    const stop = watched.watchOutput!('live')
+    if (mode === 'new') assert.equal(watched.kill('live'), true)
+    else assert.throws(() => watched.kill('live'), /shadow policy/)
+
+    raw.jobControl.kill = () => false
+    if (mode === 'new') assert.equal(mount.channel.jobControl.kill('live'), false)
+    delete raw.jobControl.watchOutput
+    assert.equal(mount.channel.jobControl.watchOutput, undefined)
+    mount.dispose()
+    assert.equal(stops, 1)
+    stop()
+    assert.equal(stops, 1)
+    assert.throws(() => watched.kill('live'), /lifetime/)
+    assert.throws(() => watched.watchOutput!('live'), /lifetime/)
+  } finally { mount.dispose(); unregister(); raw.releaseContributions() }
+}
+
 // Native subhosts keep passive reads available in shadow mode while their
 // writes and every retained callback stay behind the production UI lease.
 for (const mode of ['new', 'passive-shadow', 'replay-shadow'] as const) {
