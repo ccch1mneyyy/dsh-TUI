@@ -2,16 +2,17 @@
 
 [Documentation index](README.md) · [简体中文](architecture.md)
 
-This document describes the **current** implementation: dsh-TUI runs as a plugin mounted in a DSH profile (the path below reflects that). For the move to an app that owns its entry and composition root, with DSH loaded in process as the first-party backend, see [Standalone host design](standalone-host-design.md).
+The diagram shows the DSH profile plugin path. The standalone entry shares the same screen and terminal lifecycle in `src/runtime/`. See [Standalone host design](standalone-host-design.md) for entry and backend composition.
 
 ## Runtime path
 
 ```text
 Cordis profile
   -> src/index.ts (plugin contract and Schema)
-  -> src/dsh-adapter/plugin.ts (services, Agent, and React lifecycle)
+  -> src/dsh-adapter/plugin.ts (services, Agent, session and restart policy)
   -> AgentSession (DSH Agent, Claude Agent SDK or Codex app-server backend)
   -> src/dsh-adapter/channel.ts (core + DSH extensions; AgentEvent -> shared projector -> Channel)
+  -> src/runtime/screen.ts (mount, first-frame acknowledgement, refresh and unmount)
   -> src/screens/Chat.tsx (keyboard and mode orchestration)
   -> src/components/* (views)
   -> src/ui.ts (themed renderer facade)
@@ -24,7 +25,8 @@ Cordis profile
 | Module | Owns |
 | --- | --- |
 | `src/index.ts` | Cordis plugin name, injection declaration, config interface, and Schema; keep the entry small and lazy |
-| `src/dsh-adapter/plugin.ts` | TTY guard, service assembly, Agent create/resume, React mount, and the single cleanup funnel |
+| `src/dsh-adapter/plugin.ts` | TTY guard, service assembly, Agent create/resume, session markers and restart decisions |
+| `src/runtime/` | Owns the Ink instance, distinguishes host teardown from user exit, and handles first-frame handoff, crash cleanup and terminal restoration without loading DSH |
 | `src/dsh-adapter/oauth/`, `src/oauth.ts` | pi-ai subscription OAuth routes, `/auth` command, credential store, and question bridge; DeepSeek account sign-in delegates to the Host, and the public subpath only forwards to the internal implementation |
 | `src/dsh-adapter/questions-answerer.ts` / `preset-resolution.ts` | Prerelease dispatch for user questions and agent presets; consumers stay unaware of upstream version branches |
 | `src/dsh-adapter/channel.ts` | Channel entry: builds the core, attaches the DSH extensions by `native.dsh`, starts; a construction failure rolls back through one owner; compatibility exports (including a raw DSH `Agent`) |

@@ -2,16 +2,17 @@
 
 [文档索引](README.md) · [English](architecture.en.md)
 
-本文描述**当前实现**的形态：dsh-TUI 作为 DSH profile 里的插件挂载运行（下面的链路以此为准）。向「本包自持入口与组装根、DSH 在进程内作为首方后端加载」的演进见 [独立宿主设计](standalone-host-design.md)。
+下图以 DSH profile 的插件入口为例。独立入口与插件入口共用 `src/runtime/` 管理界面和终端。入口和后端的组装方式见[独立宿主设计](standalone-host-design.md)。
 
 ## 运行链路
 
 ```text
 Cordis profile
   -> src/index.ts（插件契约与 Schema）
-  -> src/dsh-adapter/plugin.ts（服务、Agent、React 生命周期）
+  -> src/dsh-adapter/plugin.ts（服务、Agent、会话和重启策略）
   -> AgentSession（DSH Agent、Claude Agent SDK 或 Codex app-server 后端）
   -> src/dsh-adapter/channel.ts（核心 + DSH 扩展；AgentEvent -> 共享投影器 -> Channel）
+  -> src/runtime/screen.ts（挂载、首帧确认、刷新与卸载）
   -> src/screens/Chat.tsx（键盘与模式编排）
   -> src/components/*（视图）
   -> src/ui.ts（主题化 renderer facade）
@@ -24,7 +25,8 @@ Cordis profile
 | 模块 | 所有权 |
 | --- | --- |
 | `src/index.ts` | Cordis 插件名称、注入声明、配置接口与 Schema；保持入口轻量并延迟加载 runtime |
-| `src/dsh-adapter/plugin.ts` | TTY 检查、服务装配、Agent 创建/恢复、React 挂载、统一退出清理 |
+| `src/dsh-adapter/plugin.ts` | TTY 检查、服务装配、Agent 创建/恢复、退出时的会话记录与重启决策 |
+| `src/runtime/` | 持有 Ink 实例，区分宿主重组和用户退出，负责首帧交接、崩溃收尾和终端恢复；不加载 DSH |
 | `src/dsh-adapter/oauth/`、`src/oauth.ts` | pi-ai 订阅 OAuth 路由、`/auth` 命令、凭据存储与问卷桥接；DeepSeek 账号登录委派给宿主服务，公共子入口只转发内部实现 |
 | `src/dsh-adapter/questions-answerer.ts` / `preset-resolution.ts` | user-questions 与 agent-preset 的预发布兼容分派；调用方不感知上游版本分支 |
 | `src/dsh-adapter/channel.ts` | Channel 入口：建核心、按 `native.dsh` 挂 DSH 扩展、启动；构造失败经同一 owner 全量回滚；兼容导出（含接收裸 DSH `Agent`） |
