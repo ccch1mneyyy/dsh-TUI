@@ -35,9 +35,7 @@ import type { AgentSession } from '../agent/session.js'
 import { createStartingSession } from '../agent/starting-session.js'
 import { mountFailureText } from '../sessions/resumeFailure.js'
 import { createChannelSceneOutlet } from './channel-scene-outlet.js'
-import { mountChannelUi } from './channel-ui.js'
-import { bindChannelCommands } from './channel/commands.js'
-import { registerTuiChannel } from '../adapter/channel/host-registry.js'
+import { mountChannel } from './channel/mount.js'
 import { createChildStderrReporter, installChildStderrGuard } from './childStderr.js'
 import { describeMissingHostService } from './host-service-diagnostics.js'
 import { removeClipboardImageDir } from '../utils/clipboard.js'
@@ -121,7 +119,7 @@ import {
 } from './workspace.js'
 import { createLocalWorkspaceRuntime, getHostWorkspaceRuntime } from './workspaces.js'
 import { trackHostSettingsSection, type TuiSettingsField, type TuiSettingsFieldWrite, type TuiSettingsSection } from './settings-sections.js'
-import { compositionRoot, outsideActivation, withHostRootCapability } from './host-access.js'
+import { outsideActivation, withHostRootCapability } from './host-access.js'
 import { rootContext } from './cordis-root.js'
 import { createRowAttachment } from './row-attachment.js'
 import { armAdmissionLoader } from './admission-loader.js'
@@ -2112,19 +2110,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     brand: config.brand,
   })
   backendStartupAdopted = backendStartup !== undefined
-  // Register the live Channel for the adapter Kernel. The Channel driver
-  // resolves it lazily from the composition root, so this can be called after
-  // the plugin-host Kernel started without requiring a re-mount.
-  // Normalize to the composition root: the Kernel and its Channel driver
-  // query the registry through the root context, never through this plugin's
-  // child activation context.
-  const unregisterTuiChannel = registerTuiChannel(compositionRoot(ctx), rawChannel)
-  ctx.effect(() => () => { unregisterTuiChannel() })
-  const adapterRuntime = adapterRuntimeFor(ctx)
-  // Looked up per probe: the plugin-host row can compose after the mount.
-  const uiMount = mountChannelUi(ctx, rawChannel, ctx.get('tuiPluginHost'), adapterRuntime.mode, () => ctx.get('tuiPluginHost'))
-  const channel = uiMount.channel
-  bindChannelCommands(rawChannel, channel)
+  const uiMount = mountChannel(ctx, rawChannel)
+  const { channel, shadow } = uiMount
   // last-run.json for the launcher's crash retry (see writeLastRunRecord):
   // written once here, refreshed by the exit funnel with what is resumable
   // at that point. The kernel-switch branch skips the refresh because the
@@ -2133,9 +2120,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   /** None before DSH has composed (the in-process DSH kernel) or off DSH. */
   const liveDshAgent = (): Agent | undefined => dshAgentOn(ctx, channel.agentId)
   const refreshLastRunRecord = (): void => {
-    // An observational composition (replay/embedding) is not "the instance the
-    // user ran last" — it must not overwrite the interactive record.
-    if (adapterRuntime.mode === 'passive-shadow' || adapterRuntime.mode === 'replay-shadow') return
+    // Observational compositions must not overwrite the interactive record.
+    if (shadow) return
     const resumable = backendStart !== undefined
       ? backendStart.persisted(channel.agentId, channel.rows)
       : isExitResumable({
@@ -2152,7 +2138,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     })
   }
   refreshLastRunRecord()
-  const shadow = adapterRuntime.mode === 'passive-shadow' || adapterRuntime.mode === 'replay-shadow'
   // Bootstrap notices/prompts are deliberately dropped in observational mode;
   // interactive commands retain rejection semantics through the UI capability.
   const notifyChannel: typeof channel.notify = (text, options) => {
@@ -2178,7 +2163,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   const submitChannel: typeof channel.submit = text => {
     if (!shadow) channel.submit(text)
   }
-  ctx.effect(() => () => { uiMount.dispose() })
   // Root page-margin store: the PageMargin inset box sits ABOVE Chat, so
   // the channel version bump (which re-renders everything below Chat)
   // cannot drive it. Seed the store from config before the tree mounts;

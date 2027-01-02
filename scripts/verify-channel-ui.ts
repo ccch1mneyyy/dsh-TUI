@@ -7,9 +7,10 @@ import { readFileSync } from 'node:fs'
 import { compositionAndCoreSource } from './lib/channel-composition.mjs'
 import { Context } from '@deepseek-ai/cordis'
 import { createChannel } from '../src/dsh-adapter/channel.js'
-import { bindChannelCommands } from '../src/dsh-adapter/channel/commands.js'
+import { bindChannelCommands, channelCommands } from '../src/dsh-adapter/channel/commands.js'
+import { mountChannel } from '../src/dsh-adapter/channel/mount.js'
 import { mountChannelUi } from '../src/dsh-adapter/channel-ui.js'
-import { registerTuiChannel } from '../src/adapter/channel/host-registry.js'
+import { getRegisteredTuiChannel, registerTuiChannel } from '../src/adapter/channel/host-registry.js'
 import { CHANNEL_UI_EFFECTS } from '../src/adapter/channel/ui-policy.js'
 import { createChannelReadView, freezeChannelReadData } from '../src/adapter/channel/read-view.js'
 import { createChannelUi, createChannelUiLease } from '../src/adapter/channel/ui.js'
@@ -99,6 +100,12 @@ function fixture(jobs?: unknown, options: { throwOnEvent?: string; effectCleanup
   }
   const raw = createChannel(ctx as never, agent as never, { model: 'model', provider: 'provider', cwd: '/tmp', activity: false })
   return { ctx, raw, writes, services, agent, listeners, get creates() { return creates } }
+}
+
+async function mountRow(root: Context, raw: ReturnType<typeof fixture>['raw']) {
+  let mount!: ReturnType<typeof mountChannel>
+  const row = await root.plugin(ctx => { mount = mountChannel(ctx, raw) })
+  return { ...mount, dispose: () => row.dispose() }
 }
 
 // Real bare production startup, not raw createChannel passed to a renderer.
@@ -353,15 +360,18 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
     ctx.logger.warn = () => undefined
     const fiber = ctx.plugin({ name: `channel-ui-${mode}-host`, apply(child: Context) { new TuiPluginHostRuntime(child) } })
     const live = fixture()
-    const unregister = registerTuiChannel(ctx, live.raw)
     await tick()
-    const mount = mountChannelUi(ctx, live.raw, ctx.get('tuiPluginHost'), mode)
+    // The child must use the mode the root already captured, not a fresh env read.
+    process.env.DSH_TUI_ADAPTER_MODE = 'new'
+    const mount = await mountRow(ctx, live.raw)
+    assert.equal(mount.shadow, true)
     assert.throws(
       () => mount.channel.switchWorkspace({ kind: 'remote', cwd: '/production-shadow', uri: 'production-shadow:', label: 'production shadow' } as never),
       /shadow policy/,
     )
     assert.equal(live.creates, 0, `production ${mode} workspace target cannot create an Agent`)
-    mount.dispose(); unregister(); live.raw.releaseContributions()
+    await mount.dispose()
+    live.raw.releaseContributions()
     await fiber.dispose()
   } finally {
     if (oldMode === undefined) delete process.env.DSH_TUI_ADAPTER_MODE
@@ -434,18 +444,37 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
   live.raw.releaseContributions()
 }
 
-// Late cleanup from an old same-object mount cannot revoke the successor.
+// The production row owns its mount, not the root or the next row reusing A.
 {
-  const { ctx, raw, writes } = fixture()
-  const removeFirst = registerTuiChannel(ctx, raw)
-  const first = mountChannelUi(ctx, raw, undefined, 'new')
-  const removeSecond = registerTuiChannel(ctx, raw)
-  const second = mountChannelUi(ctx, raw, undefined, 'new')
-  first.dispose()
+  const root = new Context()
+  const { raw, writes } = fixture()
+  const first = await mountRow(root, raw)
+  assert.equal(getRegisteredTuiChannel(root), raw)
+  let releases = 0
+  first.own(() => { releases++ })
+  const retained = first.channel.cancel
+  const second = await mountRow(root, raw)
+  assert.throws(() => retained(), /lifetime/)
+  await first.dispose()
+  assert.equal(releases, 1)
+  assert.equal(getRegisteredTuiChannel(root), raw)
+  assert.equal(channelCommands(raw), second.channel)
   second.channel.cancel()
   assert.deepEqual(writes, ['cancel'])
-  assert.equal(removeFirst(), false)
-  second.dispose(); removeSecond()
+  await second.dispose()
+  assert.equal(getRegisteredTuiChannel(root), undefined)
+  assert.throws(() => channelCommands(raw).cancel(), /lifetime/)
+  raw.releaseContributions()
+}
+
+// A host lookup that fails during mount must not leave a published Channel.
+{
+  const effects: (() => void)[] = []
+  const { ctx, raw, services } = fixture(undefined, { effectCleanups: effects })
+  Object.defineProperty(services, 'tuiPluginHost', { get() { throw new Error('host lookup failed') } })
+  assert.throws(() => mountChannel(ctx as never, raw), /host lookup failed/)
+  assert.equal(getRegisteredTuiChannel(ctx), undefined)
+  for (const release of effects.reverse()) release()
 }
 
 // A first Port call after owner release cannot acquire even read authority.
@@ -476,16 +505,17 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
 // Cleanup has a single-attempt, exhaustive funnel. A throwing observer during
 // one notification dismissal cannot strand a later UI lease notification.
 {
-  const { ctx, raw } = fixture()
-  const unregister = registerTuiChannel(ctx, raw)
-  const mount = mountChannelUi(ctx, raw, undefined, 'new')
+  const effects: (() => void)[] = []
+  const { ctx, raw } = fixture(undefined, { effectCleanups: effects })
+  const mount = mountChannel(ctx as never, raw)
   mount.channel.notify('first', { timeoutMs: 0 })
   mount.channel.notify('second', { timeoutMs: 0 })
   const stopThrowingObserver = raw.subscribe(() => { throw new Error('observer cleanup failure') })
-  assert.throws(() => mount.dispose(), /Channel UI cleanup failed/)
+  assert.throws(effects.pop()!, /Channel UI cleanup failed/)
+  assert.equal(getRegisteredTuiChannel(ctx), undefined)
   assert.deepEqual(raw.notifications, [])
   stopThrowingObserver()
-  unregister()
+  for (const release of effects.reverse()) release()
 }
 
 // Actual kernel production assembly: settings can arrive before async mount.
@@ -497,17 +527,14 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
   try {
     const ctx = new Context()
     ctx.logger.warn = () => undefined
-    const fiber = ctx.plugin({ name: 'channel-ui-host', apply(child: Context) { new TuiPluginHostRuntime(child) } })
-    const live = fixture()
-    const { raw } = live
-    const unregister = registerTuiChannel(ctx, raw)
-    await tick()
-    const host = ctx.get('tuiPluginHost')
-    const mount = mountChannelUi(ctx, raw, host, 'new')
+    const { raw } = fixture()
+    const mount = await mountRow(ctx, raw)
+    assert.equal(mount.shadow, false)
     mount.channel.setWhale(false)
     const earlySettings = mount.channel.settingsHost()!
-    await tick(); await tick()
-    assert.ok(getHostFacade(host)?.channel?.projection.ui)
+    const fiber = await ctx.plugin({ name: 'channel-ui-host', apply(child: Context) { new TuiPluginHostRuntime(child) } })
+    const host = ctx.get('tuiPluginHost')
+    assert.ok(await settled(() => getHostFacade(host)?.channel?.projection.ui !== undefined))
     mount.channel.setWhale(true)
     assert.equal(raw.whale, true)
     const settings = mount.channel.settingsHost()!
@@ -587,7 +614,11 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
     assert.equal(beforeTool.resultFull, 'RESULT-FULL')
     assert.equal(beforeTool.resultView?.card, 'terminal')
     assert.throws(() => { (beforeTool as { argsFull?: string }).argsFull = 'mutate' }, TypeError)
-    mount.dispose()
+    // The row is still alive: losing the late host must not revive the local writer.
+    await fiber.dispose()
+    assert.throws(() => mount.channel.setWhale(false), /lost Channel UI|disposed|lifetime/)
+    assert.equal(raw.whale, true)
+    await mount.dispose()
     assert.throws(() => mount.channel.version, /lifetime/)
     if (choices?.kind === 'choices') {
       assert.throws(() => choices.choices[0]!.choose(), /lifetime/)
@@ -596,16 +627,10 @@ for (const mode of ['passive-shadow', 'replay-shadow'] as const) {
     assert.throws(() => field.format?.('x'), /lifetime/)
     assert.throws(() => field.parse?.('x'), /lifetime/)
     assert.equal(nestedCalls, 1, 'outer disposal prevents all retained nested callbacks')
-    unregister()
-    // The original Host Port was explicitly retired when its Channel was
-    // replaced above. Removing the Kernel must not revive this retained UI or
-    // allow it to fall back to the raw writer.
-    await fiber.dispose()
-    assert.throws(() => mount.channel.setWhale(false), /lost Channel UI|disposed|lifetime/)
-    assert.equal(raw.whale, true, 'kernel loss must not downgrade to the local writer')
+    assert.equal(getRegisteredTuiChannel(ctx), undefined)
     assert.throws(() => settings.write('x', []), /lifetime/)
     assert.throws(() => earlySettings.write('x', []), /lost Channel UI|disposed|lifetime/)
-    mount.dispose(); raw.releaseContributions()
+    raw.releaseContributions()
   } finally {
     if (oldMode === undefined) delete process.env.DSH_TUI_ADAPTER_MODE
     else process.env.DSH_TUI_ADAPTER_MODE = oldMode
@@ -1045,10 +1070,10 @@ for (const method of ['writeProfile', 'mutateProfile', 'removeProfile'] as const
 
 // Production source fence includes lifecycle exceptions explicitly, not raw UI.
 const plugin = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
-assert.match(plugin, /const channel = uiMount\.channel/)
-assert.match(plugin, /bindChannelCommands\(rawChannel, channel\)/)
-assert.ok(!plugin.includes('ViaChannelFacade('), 'bootstrap must not use legacy raw-fallback helpers')
-const rawCalls = [...plugin.matchAll(/rawChannel\.([A-Za-z]+)\s*\(/g)].map(match => match[1])
+const bootstrap = plugin + readFileSync(new URL('../src/dsh-adapter/channel/mount.ts', import.meta.url), 'utf8')
+assert.match(plugin, /const \{ channel, shadow \} = uiMount/)
+assert.ok(!bootstrap.includes('ViaChannelFacade('), 'bootstrap must not use legacy raw-fallback helpers')
+const rawCalls = [...bootstrap.matchAll(/rawChannel\.([A-Za-z]+)\s*\(/g)].map(match => match[1])
 assert.deepEqual(rawCalls.sort(), ['bindApprovalStore', 'bindQuestionStore', 'releaseContributions'])
 // Every composition root (channel.ts + core/compose.ts + extensions.ts) plus
 // the channel core modules they compose.
