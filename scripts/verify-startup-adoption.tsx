@@ -156,6 +156,15 @@ const notices = (channel: { rows: readonly { kind: string; text: string }[] }): 
   const open = deferred()
   const placeholder = createStartingSession('claude', LAUNCH)
   const channel = createChannel(ctx, placeholder, launch(open.promise))
+  const { backendSessionMarkers, mountSessionPersistence } = await import('../src/runtime/sessionPersistence.js')
+  const { readLastRunRecord } = await import('../src/updateMeta.js')
+  const { parseBackendId } = await import('../src/kernelPrefs.js')
+  mountSessionPersistence(channel, backendSessionMarkers(parseBackendId('claude')!, channel, {
+    persisted: (_id, rows) => rows.some(row => row.kind === 'user'),
+    sessionPrefs: { setLastSession() {} },
+  }))
+  const boot = readLastRunRecord()
+  check('the placeholder leaves a blank launcher record', boot?.sessionId === '')
   check('not ready while the open runs', channel.ready === false)
   check('the placeholder names no session', channel.agentId === '' && channel.sessionRef.sessionId === '' && channel.sessionRef.backendId === 'claude')
   check('the placeholder serves no subagent transcript', channel.subagentControl.history === undefined)
@@ -168,6 +177,8 @@ const notices = (channel: { rows: readonly { kind: string; text: string }[] }): 
   ]
   open.resolve({ session: real, history })
   check('ready once the open settles', await settled(() => channel.ready))
+  const adopted = readLastRunRecord()
+  check('history adoption refreshes the same launcher attempt before exit', adopted?.sessionId === real.ref.sessionId && adopted.cwd === '/fixture/recorded' && adopted.attemptId === boot?.attemptId)
   check('the real session is bound', channel.agentId === real.ref.sessionId && channel.sessionId === real.ref.sessionId && channel.sessionRef.sessionId === real.ref.sessionId)
   check('the real session is subscribed once', real.listenerCount() === 1)
   check('the cwd is the session\'s own (resume)', channel.cwd === '/fixture/recorded')

@@ -1563,20 +1563,16 @@ for (const columns of [120, 48]) {
   }
   check('LR3 写失败绝不抛（best-effort，退化到 launcher 旧逻辑）', !recordThrew)
   rmSync(recordDir, { recursive: true, force: true })
-  // 组合根写入接线：启动与退出路径都要更新最后运行记录。
-  const funnelSource = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
-  const refreshCalls = funnelSource.split('refreshLastRunRecord()').length - 1
-  // 第 6 处：进程内 DSH 内核在 attachDsh 拿到 DSH 会话后再写一次；
-  // 第 7 处：它启动失败后 /new 经 DSH 创建路径（openDshSession）打开会话时同样写一次。
-  check('LR4 plugin.ts 写记录接线齐：boot 落盘 + 崩溃/更新//restart/干净退出四个漏斗分支刷新（内核切换分支不写——替换进程自己写）+ 进程内 DSH 接管后一次 + 失败后 /new 一次',
-    funnelSource.includes('const refreshLastRunRecord = (): void =>') && refreshCalls === 7,
-    'refresh calls=' + refreshCalls)
+  // 写入时机、实际记录及后端隔离见 verify-exit-resume-marker 和 verify-startup-adoption。
+  const pluginSource = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
+  check('LR4 仅交互会话持有恢复记录，五条退出路径都交给同一个持久化实例',
+    pluginSource.includes('mountSessionPersistence(channel, shadow ? undefined : sessionMarkers)')
+    && ['crash', 'update', 'restart', 'quit', 'switch'].every(reason => pluginSource.includes(`persistence.exit('${reason}')`)))
 
   // 启动页的 boot 门（用户实测：kernel.json 记住 claude 后全新启动直接进聊天页、
   // 没有启动页）。契约断言组合根 plugin.ts 里的**调用点**——门只剩 noResume
   // （带 resume 目标的启动直达会话）与 DSH_TUI_NO_LAUNCHPAD（自动化逃生门），
   // backend 不参与：记住的内核是 dsh 还是 claude，全新启动一律先落启动页。
-  const pluginSource = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
   const declLine = (name: string): string => {
     const at = pluginSource.indexOf('const ' + name + ' = ')
     const end = pluginSource.indexOf('\n', at)

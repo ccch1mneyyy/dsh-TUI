@@ -6,6 +6,7 @@
  * full instance.unmount() so raw mode / alt screen are restored before the
  * notice is written and control returns to the shell.
  */
+import './lib/fake-home.mjs'
 import { readFileSync } from 'node:fs'
 import { PassThrough, Writable } from 'node:stream'
 import { settled } from './lib/term-test.mjs'
@@ -14,7 +15,12 @@ import { createRoot, render, AlternateScreen, Text, useInput } from '../src/ui.j
 import { claimShutdownInput, getShutdownInput } from '../src/ink/shutdown-input.js'
 import { cursorMove } from '../src/ink/termio/csi.js'
 import { Context } from '@deepseek-ai/cordis'
-import { createExitFunnel, finishExit, runCrashExit, writeCrashResumeMarkers } from '../src/dsh-adapter/plugin.js'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createExitFunnel, finishExit, runCrashExit, dshSessionMarkers } from '../src/dsh-adapter/plugin.js'
+import { backendSessionMarkers, mountSessionPersistence } from '../src/runtime/sessionPersistence.js'
+import { readLastRunRecord } from '../src/updateMeta.js'
+import { readResumeTarget, writeResumeTarget } from '../src/sessionHistory.js'
+import { parseBackendId } from '../src/kernelPrefs.js'
 import { UNSERIALIZABLE } from '../src/utils/crashDetail.js'
 import instances from '../src/ink/instances.js'
 import { ESU, EXIT_ALT_SCREEN, DISABLE_MOUSE_TRACKING } from '../src/ink/termio/dec.js'
@@ -408,25 +414,33 @@ check('cleanup and diagnostic failures preserve nonzero exit continuation', exit
 // ── Cases E/F: the crash tail's resume markers per kernel ─────────────────
 // The standalone entry runs the Claude kernel on a bare `new Context()` (no
 // `agents` service); the marker write must not fail there.
-type CrashMarkerDeps = Parameters<typeof writeCrashResumeMarkers>[0]
-const crashWithMarkers = (deps: Omit<CrashMarkerDeps, 'writeResumeTarget' | 'refreshLastRunRecord'>) => {
-  const record = { dshTargets: [] as string[], lastRunRefreshes: 0, finish: [] as string[], logged: [] as string[] }
+const crashWithMarkers = (deps: {
+  ctx: Context
+  backendStart: Parameters<typeof backendSessionMarkers>[2] | undefined
+  channel: { agentId: string; pending: unknown[]; rows: { kind: string }[] }
+  startupAgent: Agent | undefined
+}) => {
+  const record = { finish: [] as string[], logged: [] as string[] }
+  const channel = { ...deps.channel, ready: false, cwd: '/boot', subscribe: () => () => undefined }
+  const markers = deps.backendStart === undefined
+    ? dshSessionMarkers(deps.ctx, channel, () => deps.startupAgent)
+    : backendSessionMarkers(parseBackendId('claude')!, channel, deps.backendStart)
+  writeResumeTarget('previous')
+  const persistence = mountSessionPersistence(channel, markers)
+  // A crash immediately after binding must use the new session even if its
+  // first notification hasn't reached the startup observer yet.
+  channel.ready = true
+  channel.cwd = '/live'
   runCrashExit({
     error: new Error('render boom'),
     logError: message => { record.logged.push(message) },
     appendLog: () => undefined,
     logRestart: () => undefined,
     logDebug: () => undefined,
-    writeResumeMarkers: () => {
-      writeCrashResumeMarkers({
-        ...deps,
-        writeResumeTarget: id => { record.dshTargets.push(id) },
-        refreshLastRunRecord: () => { record.lastRunRefreshes += 1 },
-      })
-    },
+    writeResumeMarkers: () => { persistence.exit('crash') },
     finish: line => { record.finish.push(line) },
   })
-  return record
+  return { ...record, dshTarget: readResumeTarget(), lastRun: readLastRunRecord() }
 }
 {
   // Case E: the entry shape — a real bare cordis root, the Claude kernel.
@@ -447,8 +461,8 @@ const crashWithMarkers = (deps: Omit<CrashMarkerDeps, 'writeResumeTarget' | 'ref
   check('entry crash: the crash line reaches finish once', sent.finish.length === 1 && sent.finish[0] === 'dsh-tui crashed: render boom', sent.finish.join(' | '))
   check('entry crash: the error is logged', sent.logged.some(line => line.includes('render boom')))
   check('entry crash: a persisted Claude session is the backend\'s last session', lastSessions.length === 1 && lastSessions[0] === claudeId, JSON.stringify(lastSessions))
-  check('entry crash: the last-run record is refreshed', sent.lastRunRefreshes === 1)
-  check('entry crash: a Claude id is never a DSH resume target', sent.dshTargets.length === 0)
+  check('entry crash: the last-run record is refreshed', sent.lastRun?.backendId === 'claude' && sent.lastRun.sessionId === claudeId)
+  check('entry crash: a Claude id is never a DSH resume target', sent.dshTarget === 'previous')
   lastSessions.length = 0
   const blank = crashWithMarkers({
     ctx: bare,
@@ -457,7 +471,7 @@ const crashWithMarkers = (deps: Omit<CrashMarkerDeps, 'writeResumeTarget' | 'ref
     startupAgent: undefined,
   })
   check('entry crash before the first message: no backend marker, the record still refreshed',
-    lastSessions.length === 0 && blank.lastRunRefreshes === 1 && blank.finish.length === 1)
+    lastSessions.length === 0 && blank.lastRun?.cwd === '/live' && blank.lastRun.sessionId === '' && blank.finish.length === 1)
 }
 {
   // Case F: the DSH kernel keeps its behavior — the live session decides,
@@ -480,20 +494,20 @@ const crashWithMarkers = (deps: Omit<CrashMarkerDeps, 'writeResumeTarget' | 'ref
     startupAgent: agentWith([]),
   })
   check('dsh crash: the live session is looked up by the channel id', looked.length === 1 && String(looked[0]) === dshId)
-  check('dsh crash: a resumable session writes the resume target', resumable.dshTargets.length === 1 && resumable.dshTargets[0] === dshId)
-  check('dsh crash: the last-run record is refreshed', resumable.lastRunRefreshes === 1 && resumable.finish.length === 1)
+  check('dsh crash: a resumable session writes the resume target', resumable.dshTarget === dshId)
+  check('dsh crash: the last-run record is refreshed', resumable.lastRun?.backendId === 'dsh' && resumable.lastRun.sessionId === dshId && resumable.finish.length === 1)
   const empty = crashWithMarkers({
     ctx: dshCtx(agentWith([])),
     backendStart: undefined,
     channel: { agentId: dshId, pending: [], rows: [] },
     startupAgent: agentWith([]),
   })
-  check('dsh crash: an empty session writes no target (and clears nothing)', empty.dshTargets.length === 0 && empty.lastRunRefreshes === 1)
+  check('dsh crash: an empty session writes no target (and clears nothing)', empty.dshTarget === 'previous' && empty.lastRun?.cwd === '/live' && empty.lastRun.sessionId === '')
   // The DSH branch on a bare root (no `agents`) must not throw; runCrashExit
   // swallows a marker throw, so the refresh after the lookup tells.
   const bareDsh = crashWithMarkers({ ctx: new Context(), backendStart: undefined, channel: { agentId: dshId, pending: [], rows: [] }, startupAgent: undefined })
   check('bare-root dsh crash: no throw (the record refreshed), no target, the crash line once',
-    bareDsh.lastRunRefreshes === 1 && bareDsh.dshTargets.length === 0 && bareDsh.finish.length === 1, JSON.stringify(bareDsh))
+    bareDsh.lastRun?.cwd === '/live' && bareDsh.dshTarget === 'previous' && bareDsh.finish.length === 1, JSON.stringify(bareDsh))
 }
 
 console.log(results.join('\n'))
