@@ -73,6 +73,11 @@ sh install.sh
 `install.sh` checks for `dsh` and `pnpm` and then runs the profile plugin
 command. It does not copy source files and does not require a local build.
 
+> **Retired `dsh-tui-standalone-*` portable bundles**: single-executable `pkg` portable bundles are no longer published.
+> On Windows, use the offline installer `dsh-tui-setup-win-x64.exe` from Releases (per-user, no admin, Node and DSH bundled);
+> on macOS / Linux, run `npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui` (add `npm install -g pnpm` if pnpm is missing) or use `dsh-tui-setup.zip`.
+> Old portable-bundle data lives in `~/.dsh-tui-standalone` by default (or `$DSH_TUI_STANDALONE_HOME` if set). To keep earlier sessions and sign-ins, copy its `sessions/`, `.credentials.yaml` and, if present, `dsh-auth/` into the matching locations under the new `~/.dsh` (or your `$DSH_HOME`), merging without overwriting existing files. Do not point `DSH_HOME` at the old directory: its profile `node_modules` links into the retired runtime cache.
+
 ## Migrate from the former package
 
 Earlier releases used the unscoped `dsh-cc-tui` package and a `cc-tui` profile:
@@ -577,8 +582,7 @@ frontend (no error, the host keeps booting). That is the case when dsh-tui is
 only installed in a profile and a non-terminal host (Web / Tauri / GUI, stdout
 piped or null) starts the DSH composition.
 
-The error above only appears when `dsh-tui` (or the standalone portable build)
-was explicitly launched without a TTY.
+The error above only appears when `dsh-tui` was explicitly launched without a TTY.
 
 ### `dsh` or `pnpm` cannot be found
 

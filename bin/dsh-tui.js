@@ -52,15 +52,6 @@ if (process.platform === 'linux') {
   }
 }
 
-if (process.platform === 'win32' && process.env.DSH_TUI_STANDALONE_BINARY && process.argv[2] !== 'safe') {
-  try {
-    const oldBinary = `${process.env.DSH_TUI_STANDALONE_BINARY}.old`
-    if (existsSync(oldBinary)) rmSync(oldBinary, { force: true })
-  } catch {
-    // Best effort cleanup.
-  }
-}
-
 const here = dirname(fileURLToPath(import.meta.url))
 const ownDir = dirname(here)
 

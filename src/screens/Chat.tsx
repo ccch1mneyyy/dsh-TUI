@@ -1305,7 +1305,7 @@ export function Chat({
         ...(sdkOverlay.foundCli === undefined ? {} : { foundCli: sdkOverlay.foundCli }),
       })
     } else {
-      setSdkPhase({ kind: 'no-target', reason: target.kind === 'standalone' ? 'standalone' : 'no-profile' })
+      setSdkPhase({ kind: 'no-target', reason: 'no-profile' })
     }
     return () => {
       sdkInstallRef.current = undefined

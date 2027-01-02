@@ -162,9 +162,9 @@ async function run(): Promise<void> {
     check('6a 已取消', lines().join('\n').includes(t('sdk-install-cancelled')))
     await app.unmount()
   }
-  for (const reason of ['standalone', 'no-profile'] as const) {
-    const { app, lines } = await mountWizard({ kind: 'no-target', reason })
-    check(`6b no-target(${reason}) 理由文案`, lines().join('\n').includes(t(`sdk-install-no-target-${reason}`).slice(0, 8)))
+  {
+    const { app, lines } = await mountWizard({ kind: 'no-target', reason: 'no-profile' })
+    check('6b no-target(no-profile) 理由文案', lines().join('\n').includes(t('sdk-install-no-target-no-profile').slice(0, 8)))
     await app.unmount()
   }
   // 7. 窄终端（34 列）：长 tail 行 truncate-end 截断，任何一行不超宽。

@@ -1,13 +1,9 @@
 name: Build release bundles
 
-# 发布新 Release 时自动构建"一键安装整合包"与各平台"便携包"并上传为该 Release 的资产：
+# 发布新 Release 时自动构建"一键安装整合包"与"Windows 离线安装程序"并上传为该 Release 的资产：
 #   - dsh-tui-setup.zip（一键安装脚本整合包）
 #   - dsh-tui-setup-win-x64.exe（Windows 离线安装程序）
-#   - dsh-tui-standalone-linux-x64.tar.gz（Linux x64 便携版）
-#   - dsh-tui-standalone-linux-arm64.tar.gz（Linux arm64 便携版）
-#   - dsh-tui-standalone-win-x64.zip（Windows x64 便携版）
-#   - dsh-tui-standalone-darwin-arm64.tar.gz（macOS Apple Silicon 便携版）
-#   - dsh-tui-standalone-darwin-x64.tar.gz（macOS Intel 便携版）
+#   - SHA256SUMS（全部 Release 资产的校验和清单）
 # 也可手动触发：Actions → Build release bundles → Run workflow → 填 tag。
 
 on:
@@ -48,15 +44,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
-          submodules: recursive
-
-      # 版本来自 package.json 的 packageManager 字段，不在此内联 pin。
-      - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: pnpm
 
       - name: Generate installer bundle
         run: node scripts/make-installer-bundle.mjs --out dist-bundle
@@ -66,29 +57,10 @@ jobs:
           bash -n dist-bundle/dsh-tui-setup/install.sh
           pwsh -NoProfile -Command "[scriptblock]::Create((Get-Content -Raw -Encoding UTF8 'dist-bundle/dsh-tui-setup/install.ps1')) | Out-Null"
 
-      # The standalone build installs this version from npm, and a fresh
-      # publish can take several minutes to become resolvable.
-      - name: Wait for the version on npm
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          for i in $(seq 1 30); do
-            if npm view "@deepseek-harness-tui/dsh-tui@$version" version >/dev/null 2>&1; then
-              echo "@deepseek-harness-tui/dsh-tui@$version is on npm"
-              exit 0
-            fi
-            echo "waiting for @deepseek-harness-tui/dsh-tui@$version on npm ($i/30)"
-            sleep 30
-          done
-          echo "@deepseek-harness-tui/dsh-tui@$version not on npm after 15 minutes"
-          exit 1
-
-      - name: Generate standalone portable bundles
-        run: node scripts/make-standalone-bundle.mjs --out dist-standalone
-
-      - name: Collect portable assets
+      - name: Collect release assets
         run: |
           mkdir dist-release
-          cp dist-bundle/dsh-tui-setup.zip dist-standalone/* dist-release/
+          cp dist-bundle/dsh-tui-setup.zip dist-release/
 
       - uses: actions/download-artifact@v8
         with:

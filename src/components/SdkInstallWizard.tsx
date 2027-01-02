@@ -22,7 +22,7 @@ export type SdkInstallPhase =
   | { readonly kind: 'failed'; readonly exitCode: number; readonly tail: readonly string[]; readonly dir: string; readonly version: string; readonly specifier: string }
   | { readonly kind: 'pnpm-missing'; readonly dir: string; readonly version: string; readonly specifier: string }
   | { readonly kind: 'cancelled' }
-  | { readonly kind: 'no-target'; readonly reason: 'standalone' | 'no-profile' }
+  | { readonly kind: 'no-target'; readonly reason: 'no-profile' }
 
 /** The pnpm output tail we show on failure — enough to identify the error,
  *  not enough to push the pane past OverlayAbove's height budget. */
@@ -90,7 +90,7 @@ export function SdkInstallWizard({ phase }: { phase: SdkInstallPhase }): React.R
         )}
         {phase.kind === 'cancelled' && <Text>{t('sdk-install-cancelled')}</Text>}
         {phase.kind === 'no-target' && (
-          <Text>{t(phase.reason === 'standalone' ? 'sdk-install-no-target-standalone' : 'sdk-install-no-target-no-profile')}</Text>
+          <Text>{t('sdk-install-no-target-no-profile')}</Text>
         )}
       </Box>
       <Text dimColor italic>

@@ -4,7 +4,7 @@
  * dsh-tui installed in a profile must not fail the whole DSH composition when
  * the host is not a terminal (stdout piped or null): the plugin skips itself
  * unless the process was explicitly launched through the dsh-tui launcher
- * (DSH_TUI_LAUNCHER_VERSION / standalone runtime), which keeps failing loudly.
+ * (DSH_TUI_LAUNCHER_VERSION), which keeps failing loudly.
  *
  * Run: node --import tsx/esm scripts/verify-tui-host-mode.ts
  */
@@ -58,20 +58,6 @@ const cases: {
 for (const c of cases) {
   const actual = resolveTuiHostMode(c.stdoutTty, c.env)
   check(`${c.name} (got ${actual})`, actual === c.expected)
-}
-
-// Standalone runtime counts as an explicit launch (isStandaloneRuntime reads
-// the real process env, so drive it through the environment).
-const prevStandalone = process.env.DSH_TUI_STANDALONE
-process.env.DSH_TUI_STANDALONE = '1'
-check(
-  'no tty + DSH_TUI_STANDALONE=1 → invalid-explicit-launch',
-  resolveTuiHostMode(false) === 'invalid-explicit-launch',
-)
-if (prevStandalone === undefined) {
-  delete process.env.DSH_TUI_STANDALONE
-} else {
-  process.env.DSH_TUI_STANDALONE = prevStandalone
 }
 
 // ── integration: apply() under a non-TTY stdout ────────────────────────────
