@@ -197,6 +197,54 @@ check('rows: a settled child returns the parent to completed', rowStatus('parent
 const { verifyChildActivity } = await import('./lib/agent-view-child-activity.mjs')
 await verifyChildActivity(check)
 
+const { QuestionStore } = await import('../src/dsh-adapter/questions.js')
+const { ApprovalStore } = await import('../src/dsh-adapter/approvals.js')
+// The standalone host binds both stores before the DSH extension exists.
+const { createChannel } = await import('../src/dsh-adapter/channel.js')
+const { createStartingSession } = await import('../src/agent/starting-session.js')
+const { createDshSession } = await import('../src/dsh-adapter/backend/session.js')
+const { settled } = await import('./lib/term-test.mjs')
+for (const recovery of [false, true]) {
+  const label = recovery ? 'startup /new' : 'startup'
+  const [parent] = parentOnly()
+  const child = fakeAgent('child', 'idle', childHeader('parent', 'child'), [])
+  const ctx = {
+    get: name => name === 'agents' ? { list: () => [parent, child] } : undefined,
+    on: () => () => undefined,
+  }
+  parent.ctx = ctx
+  const session = createDshSession(ctx, { agent: parent, handle: undefined })
+  const channel = createChannel(ctx, createStartingSession('dsh', PARENT_HEADER.cwd), {
+    cwd: PARENT_HEADER.cwd, model: 'deepseek-v4-flash', provider: 'deepseek', activity: false,
+    startup: recovery ? Promise.reject(new Error('open failed')) : Promise.resolve({ session, history: [] }),
+    openSession: async () => session,
+  })
+  const approvals = new ApprovalStore()
+  const questions = new QuestionStore()
+  const status = () => channel.agentViewRows().find(row => row.id === parent.id)?.status
+  try {
+    channel.bindApprovalStore(approvals)
+    channel.bindQuestionStore(questions)
+    if (recovery) {
+      check(`${label}: the placeholder reports the failed open`, await settled(() => channel.startupFailure !== undefined))
+      await channel.newSession()
+    }
+    check(`${label}: the adopted parent starts completed`, await settled(() => channel.ready && status() === 'completed'))
+    const answer = questions.ask({ agentId: child.id, questions: [{ id: 'q', question: 'Continue?', options: [{ label: 'yes' }] }] })
+    check(`${label}: a child question keeps the parent working`, status() === 'working')
+    questions.answerCurrent({ selected: ['yes'] })
+    await answer
+    check(`${label}: answering the child restores completion`, status() === 'completed')
+    const approval = approvals.park({ agent: parent, toolName: 'exec' })
+    check(`${label}: the parent approval needs input`, status() === 'needs-input')
+    approvals.settleAll('cancelled')
+    await approval
+    check(`${label}: cancelling the approval restores completion`, status() === 'completed')
+  } finally {
+    channel.releaseContributions()
+  }
+}
+
 class FakeStdin extends PassThrough {
   isTTY = true
   setRawMode() {
@@ -235,9 +283,6 @@ const rows = Object.freeze([
 // "← N agents" footer (counting the needs-input row) and that a bare ← on
 // the empty prompt requests the background+agent-view flow.
 const { Chat } = await import('../src/screens/Chat.js')
-const { QuestionStore } = await import('../src/dsh-adapter/questions.js')
-const { ApprovalStore } = await import('../src/dsh-adapter/approvals.js')
-
 let backgroundRequests = 0
 const chatChannel = {
   version: 0,
