@@ -101,11 +101,7 @@ import { reserveMount, reserveNewSession } from '../sessionMounts.js'
 import { getHostDialogStore, type TuiDialogRuntime } from './dialogs.js'
 import { getHostStatusStore, type TuiStatusRuntime } from './status.js'
 import { attachSessionListMetadata } from './session-list-metadata.js'
-import { createActivityStore } from './activity-store.js'
-import { createContextOccupancyStore } from './context-occupancy.js'
-import { createTeamRosterStore } from './team-roster.js'
-import { createTimelineStore } from './timeline.js'
-import { createExecutionHostStore } from './execution-host.js'
+import { createChannelProjections } from './channel/projections.js'
 import { createTeamCommandEntry, filterTeamReplacedTools } from './team-mode.js'
 import { toolOffered } from './tool-scope.js'
 import { getHostToastStore, type TuiToastRuntime } from './toast.js'
@@ -1897,33 +1893,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // validated startup resolution, on resume the route the target session's
   // own records carry (a complete cordis.yml pin wins over them).
   const displayRoute = createdRoute ?? startupRoute
-  // Read side of the activity projection: filled by the working-activity
-  // plugin's unit, read by the status line. Created BEFORE the channel on
-  // purpose — `createChannel` binds its agent synchronously while it is still
-  // being constructed, and that bind seeds this store (see `seedActivity`
-  // below), so a store declared after the channel is still in its temporal
-  // dead zone when the first seed arrives and takes the whole boot down with
-  // it. One store per process; a composition without the projection service
-  // simply leaves it empty. `activity: false` is a static config-time switch
-  // (the runtime `/activity` command only changes the preset), so a hidden
-  // line attaches nothing at all — no feed, no 500ms tick.
-  const activityStore = createActivityStore(ctx, config.activity !== false)
-  // Read side of the token meter's `contextPressure` unit: the ONE occupancy
-  // source for the footer, the segmented bar, the status commands and the
-  // context-low warning. Created unconditionally (unlike the activity store,
-  // there is no config gate: hiding the bar must not make the warning or the
-  // footer read a stale sample). A composition without the meter leaves it
-  // empty and the channel falls back to the last-request sample — as does a
-  // non-DSH session, whose id the DSH meter never projects.
-  const contextOccupancyStore = createContextOccupancyStore(ctx)
-  // Read side of the Agent Teams `agentTeam` projection, for the same TDZ
-  // reason; empty unless the profile mounts the team service.
-  const teamRosterStore = createTeamRosterStore(ctx)
-  // The optional timeline bundle's `timeline` projection and the exec-host
-  // `workingDirectoryHost` projection, for the same TDZ reason; both stay
-  // empty in a composition that does not mount them.
-  const timelineStore = createTimelineStore(ctx)
-  const executionHostStore = createExecutionHostStore(ctx)
+  // The first bind seeds these stores synchronously inside createChannel.
+  const projections = createChannelProjections(ctx, config)
   // The channel holds a backend session; this DSH one owns the resolved
   // handle (disposed by the binding when a later adoption replaces it).
   let startupSession: AgentSession
@@ -2034,23 +2005,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         return await openDshSession(target.cwd)
       },
     }),
-    // The activity projection only pushes on change; read the current value as
-    // soon as this session binds so a resumed or reattached session renders its
-    // line immediately instead of waiting for the next event.
-    seedActivity: session => activityStore.seed(session),
-    // A backend-provided working line lands
-    // in the SAME store the projection feed fills, so the Chat/StatusLine
-    // read side stays one seam for every backend.
-    publishActivity: (sessionId, view) => activityStore.update(sessionId, view),
-    clearActivity: sessionId => activityStore.clear(sessionId),
-    // Same reason as the activity line: the occupancy projection only pushes on
-    // change, so a resumed session reads one baseline at bind time.
-    contextPressure: contextOccupancyStore,
-    seedContextOccupancy: session => contextOccupancyStore.seed(session),
-    team: teamRosterStore,
-    seedTeam: session => teamRosterStore.seed(session),
-    timeline: timelineStore,
-    executionHost: executionHostStore,
+    ...projections.ports,
     // A RESUMED session keeps its persisted header cwd (issue #96 review):
     // pre-upgrade sessions recorded the launch directory, and re-resolving
     // from the current launch directory would split @ expansion / file
@@ -3664,10 +3619,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     extensionDialogs: getHostDialogStore(ctx.get('tuiDialogs') as TuiDialogRuntime | undefined),
     bonusNotices: (ctx.get('dshAuth') as DshAuthService | undefined)?.coupons,
     extensionStatus: getHostStatusStore(ctx.get('tuiStatus') as TuiStatusRuntime | undefined),
-    // The working line's semantics belong to the dsh-working-activity plugin's
-    // session projection; this store is the read side of that seam, so the TUI
-    // no longer runs a second activity tracker of its own.
-    activityStore,
+    activityStore: projections.activityStore,
     extensionShortcuts: getHostShortcuts(ctx.get('tuiShortcuts') as TuiShortcutRuntime | undefined),
     // Plugin `@` completion rows (same row); absent ⇒ files only.
     extensionMentions: getHostMentions(ctx.get('tuiMentions') as TuiMentionRuntime | undefined),

@@ -30,7 +30,7 @@ const { activateModernEmojiWidths } = await import('./lib/modern-widths.mjs')
 import type { AgentEvent, AgentEventMeta } from '../src/agent/events.js'
 import type { AgentInput, AgentSession, SubmitPlacement } from '../src/agent/session.js'
 import type { WorkingActivityView } from '../src/adapter/ports/channel-view.js'
-import { ActivityStore } from '../src/dsh-adapter/activity-store.js'
+import { createChannelProjections } from '../src/dsh-adapter/channel/projections.js'
 import { VALIDATED_SDK_VERSION } from '../src/backends/claude/contract.js'
 
 setLang('en')
@@ -75,6 +75,7 @@ const emit = (events: readonly AgentEvent[]): void => {
 }
 
 const ctx = {
+  inject: () => undefined,
   on: () => () => undefined,
   get: () => undefined,
   logger: { warn: () => undefined, info: () => undefined, debug: () => undefined },
@@ -705,16 +706,15 @@ await runEffortCase('bare /effort with a real range', [{ id: 'low', label: 'Low'
   const pushActivity = (view: WorkingActivityView): void => {
     for (const listener of [...activityListeners]) listener(view)
   }
-  const activityStore = new ActivityStore()
+  const { activityStore, ports } = createChannelProjections(ctx, { activity: true })
   const channel = createChannel(ctx, session, {
     model: 'fake-model', provider: '', cwd: process.cwd(),
     activity: true, backendLabel: 'Fake Agent',
     // The status bar's activity field is default-off; the done card's resting
     // place is that row, so this block turns it on (a user preference).
     statusBar: { activity: true },
-    publishActivity: (sessionId, view) => activityStore.update(sessionId, view),
-    clearActivity: sessionId => activityStore.clear(sessionId),
-  } as never)
+    ...ports,
+  })
   const term = new XTerm({ cols: 100, rows: 30, scrollback: 0, allowProposedApi: true })
   // The spinner frames are emoji: measure them the way a real terminal does
   // (lib/modern-widths.mjs), or in-place repaints of that row land a cell off.
@@ -759,6 +759,8 @@ await runEffortCase('bare /effort with a real range', [{ id: 'low', label: 'Low'
     channel.releaseContributions()
     term.dispose()
   }
+  check('releasing the channel clears the backend line and its subscription',
+    activityStore.get(session.ref.sessionId) === undefined && activityListeners.size === 0)
 }
 // An open channel picker must follow a capability roster replaced by /new.
 {

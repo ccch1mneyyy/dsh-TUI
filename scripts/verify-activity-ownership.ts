@@ -17,6 +17,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import { COMPOSITION_ROOTS } from './lib/channel-composition.mjs'
 
 const SRC = fileURLToPath(new URL('../src', import.meta.url))
 
@@ -71,25 +72,21 @@ for (const relative of ['adapter/ports/channel-ui.ts', 'dsh-adapter/channel/type
 }
 
 // 4. The channel layer routes no activity events and owns no activity timer.
-for (const relative of ['dsh-adapter/channel.ts', 'dsh-adapter/channel/core/compose.ts', 'dsh-adapter/channel/core/binding-feed.ts', 'dsh-adapter/channel/extensions.ts', 'dsh-adapter/channel/binding-events.ts']) {
+for (const relative of [...COMPOSITION_ROOTS, 'dsh-adapter/channel/core/binding-feed.ts', 'dsh-adapter/channel/binding-events.ts']) {
   const text = readFileSync(join(SRC, relative), 'utf8')
   assert.doesNotMatch(text, /onModelSwitch|onCompact\(|onGitBranch|onAgentStatus/, `${relative} forwards no activity signals`)
   assert.doesNotMatch(text, /setInterval\(/, `${relative} owns no activity tick`)
 }
 
-// 5. The store is created BEFORE the channel binds its agent. `createChannel`
-//    binds synchronously while it is still being constructed, and that bind
-//    seeds this store (`seedActivity`), so a store declared after the channel
-//    is still in its temporal dead zone when the first seed arrives: the boot
-//    dies with "Cannot access 'activityStore' before initialization" instead of
-//    merely losing a line. The ordering IS the invariant, so assert the order.
+// 5. The first bind seeds the stores synchronously. They must exist before
+// channel construction, and Chat must read the same working line.
 const pluginSource = readFileSync(join(SRC, 'dsh-adapter/plugin.ts'), 'utf8')
-const storeDeclaration = pluginSource.indexOf('const activityStore = createActivityStore(ctx, ')
-// The channel receives the startup backend session (DSH: the resolved agent
-// wrapped by createDshSession; Claude: the backend's own session).
+const storeDeclaration = pluginSource.indexOf('const projections = createChannelProjections(ctx, config)')
 const channelConstruction = pluginSource.indexOf('const rawChannel = createChannel(ctx, startupSession, {')
-assert.notEqual(storeDeclaration, -1, 'plugin.ts declares the activity store')
+assert.notEqual(storeDeclaration, -1, 'plugin.ts prepares the projection stores')
+assert.match(pluginSource, /activityStore: projections\.activityStore,/, 'Chat reads the store the channel publishes into')
 assert.notEqual(channelConstruction, -1, 'plugin.ts constructs the channel')
+assert.match(pluginSource.slice(channelConstruction), /\.\.\.projections\.ports,/, 'channel launch receives the projection ports')
 assert.ok(
   storeDeclaration < channelConstruction,
   'the activity store must be declared before the channel: the channel seeds it synchronously during construction',

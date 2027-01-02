@@ -37,6 +37,7 @@ import type { SessionCapabilities } from '../src/agent/capabilities.js'
 import { LOCAL_COMMANDS } from '../src/commands.js'
 import { mergeAttachedContexts } from '../src/dsh-adapter/channel/attached-context.js'
 import { createChannel } from '../src/dsh-adapter/channel.js'
+import { createChannelProjections } from '../src/dsh-adapter/channel/projections.js'
 import { annotateCommandCapabilities } from '../src/dsh-adapter/channel/capabilities.js'
 import { Config, normalizeBackendChoice } from '../src/dsh-adapter/index.js'
 import { MAX_ROWS } from '../src/channel/transcript.js'
@@ -101,11 +102,12 @@ const fakeSession = (sessionId: string, capabilities: Omit<SessionCapabilities, 
 // A bare context: no host services mounted (degraded composition). The team
 // service is the one exception below: `/team` is now gated on it, and the DSH
 // command-list check expects the full built-in list.
-const ctx = {
+const bareHost = {
   on: () => () => undefined,
   get: (name: string) => name === 'agentTeams' ? {} : undefined,
   logger: { warn: () => undefined, info: () => undefined, debug: () => undefined },
-} as never
+}
+const ctx = bareHost as never
 
 const workdir = mkdtempSync(join(tmpdir(), 'dsh-tui-backend-channel-'))
 mkdirSync(join(workdir, 'src'))
@@ -703,6 +705,50 @@ try {
     const agentView = state.agentViewRows()
     await state.cycleMode()
     return { models, providers, presets, efforts, resume, permissions, agentView, mode: state.mode.id, toasts: state.notifications.map(item => item.text) }
+  }
+
+  // The first DSH bind is synchronous. Hiding the working line must not
+  // disconnect any of the other projections, including the context meter.
+  for (const activity of [undefined, false]) {
+    type Feed = (session: { id: string }, key: string, value: unknown) => void
+    const feeds = new Set<Feed>()
+    const cleanup: (() => void)[] = []
+    const host = {
+      ...bareHost,
+      inject(keys: string[], attach: (fiber: unknown) => void) {
+        if (!keys.includes('sessionProjections')) return
+        attach({
+          sessionProjections: {
+            getProjections: () => ({ values: {
+              workingActivity: { phase: 'done', line: 'resumed', live: false },
+              contextPressure: { projectedTokens: 42 }, agentTeam: { enabled: true, tasks: [] },
+              timeline: { trees: [] }, workingDirectoryHost: { id: 'remote', cwd: '/work' },
+            } }),
+            onChanged(listener: Feed) {
+              feeds.add(listener)
+              return () => feeds.delete(listener)
+            },
+          },
+          effect: (install: () => () => void) => cleanup.push(install()),
+        })
+      },
+    } as never
+    const config = { activity }
+    const { activityStore, ports } = createChannelProjections(host, config)
+    const session = dshSession('projected')
+    const state = createChannel(host, session, { ...launch, ...config, ...ports })
+    try {
+      check('the DSH bind seeds the visible line only', activityStore.get('projected')?.line === (activity === false ? undefined : 'resumed'))
+      check('the meter, team, timeline and execution host are ready at bind time',
+        state.contextOccupancy?.usedTokens === 42 && state.team?.leadSessionId === 'projected'
+        && state.timeline?.trees.length === 0 && state.executionHost?.id === 'remote')
+      for (const feed of feeds) feed({ id: 'projected' }, 'workingActivity', { phase: 'done', line: 'changed', live: false })
+      check('only a visible line consumes the activity feed', activityStore.get('projected')?.line === (activity === false ? undefined : 'changed'))
+    } finally {
+      state.releaseContributions()
+      for (const dispose of cleanup) dispose()
+    }
+    check('the injected host releases all projection feeds', feeds.size === 0)
   }
 
   const reference = createChannel(ctx, dshSession('dsh-ref'), launch)
