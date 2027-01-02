@@ -101,7 +101,7 @@ applyCompanionSkin('whale')
 
 /** 内核目录由 buildKernelCatalog 生成，与 Chat 使用同一构造函数。 */
 const { buildKernelCatalog, kernelEntriesOf } = await import('../src/components/kernelCatalog.js')
-const { listBackends } = await import('../src/dsh-adapter/backend-registry.js')
+const { listBackends } = await import('../src/runtime/backendRegistry.js')
 
 /** P0：目录由宿主投影后传进来（Chat 拿到的就是 `kernelEntriesOf(listBackends())`），
  *  行的静态半边来自 manifest；回归直接用真实 registry 目录（dsh / claude / codex）。 */
@@ -1382,7 +1382,7 @@ for (const columns of [120, 48]) {
 {
   const { kernelVersionLabel, kernelSubtitle } = await import('../src/components/kernelCatalog.js')
   const { readKernelPrefs, writeKernelPrefs, resolveRememberedBackend } = await import('../src/kernelPrefs.js')
-  const { isRegisteredBackend, parseBackendChoice } = await import('../src/dsh-adapter/backend-registry.js')
+  const { isRegisteredBackend, parseBackendChoice } = await import('../src/runtime/backendRegistry.js')
   const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')

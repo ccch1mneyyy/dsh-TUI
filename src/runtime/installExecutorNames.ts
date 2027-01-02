@@ -2,7 +2,7 @@
  * Known install-executor names supported by this host.
  *
  * Kept separate from `executors.ts` and its implementation modules so
- * `backend-registry.ts` can derive `RegisteredBackend.installable` without
+ * `backendRegistry.ts` can derive `RegisteredBackend.installable` without
  * statically pulling `pnpm-profile-add.ts`, `update.ts`, `semver`, or
  * `strip-ansi` during startup.
  */

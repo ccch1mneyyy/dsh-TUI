@@ -31,7 +31,7 @@ function createStage1BackendCheck(customAcpFile?: string): BackendMembershipChec
 let registeredBackendCheck: BackendMembershipCheck | undefined
 
 /**
- * Installed by `src/dsh-adapter/backend-registry.ts` once loaded so post-assembly
+ * Installed by `src/runtime/backendRegistry.ts` once loaded so post-assembly
  * routing observes registered plugin backends without statically pulling the
  * full backend registry into pre-hijack Stage 1 boot.
  */

@@ -125,7 +125,7 @@ async function disposeEntryRoot(ctx: Context): Promise<void> {
     await disposeRootSettled(ctx)
   } finally {
     try {
-      const { unloadBackends } = await import('./backend-registry.js')
+      const { unloadBackends } = await import('../runtime/backendRegistry.js')
       await unloadBackends()
     } catch (error) {
       logForDebugging(`dsh-tui: closing backend resources on the entry's exit path failed (${error instanceof Error ? error.message : String(error)})`)

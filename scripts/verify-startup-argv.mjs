@@ -99,7 +99,7 @@ if (probeMode) {
   const { cmdlineArgsOf, initialPromptFromCmdlineArgs } = await import('../lib/types/dsh-adapter/startup-args.js')
   const { resumeTargetFromArgv, stripResumeArgs } = await import('../lib/types/sessionHistory.js')
   const { DSH_BACKEND_ID, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget } = await import('../lib/types/kernelPrefs.js')
-  const { backendLabel, isBackendIdSyntax, isRegisteredBackend, listBackends, parseBackendChoice } = await import('../lib/types/dsh-adapter/backend-registry.js')
+  const { backendLabel, isBackendIdSyntax, isRegisteredBackend, listBackends, parseBackendChoice } = await import('../lib/types/runtime/backendRegistry.js')
   const { setLang, t } = await import('../lib/types/i18n.js')
   // Deterministic refusal text: the boot itself sets the language from config,
   // which is not part of the extracted startup statements.

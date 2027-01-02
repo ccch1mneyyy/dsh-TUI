@@ -47,7 +47,7 @@ Missing commands remain unavailable with their own hints; no SDK installer is de
 - **`id`**:`^[a-z0-9][a-z0-9-]{0,31}$`(`-` 之外的分隔符一律不留,`:`
   在 Windows 上做不了 `~/.dsh-tui/backends/<id>/` 目录)。**成员判断**由运行时注册表
   回答——语法合法但没装的 id 与未知值同义(回落 dsh + 告警),见
-  `src/dsh-adapter/backend-registry.ts`。
+  `src/runtime/backendRegistry.ts`。
 - **`vendorPackages` / `nativeKey`**:门禁的后端作用域规则由这两个字段派生;
   `nativeKey` **缺省即"不使用 native 通道"**,凭空给某个后端补一条规则等于放宽门禁,
   派生结果会与 `scripts/verify-adapter-boundary.ts` 里的期望快照逐字比对。
@@ -68,14 +68,14 @@ Missing commands remain unavailable with their own hints; no SDK installer is de
 - **公开子集与 in-tree 私有项**:manifest 是 `tui.dsh/v1alpha1#Backend` 公开声明的
   **超集**。`inTree`、`alwaysAvailable`、`nativeKey`、`vendorPackages`、`backendExport`
   与 `label.kind === 'key'` 是仓内私有项,不进公开面;`backendContributionOf()`
-  (`src/dsh-adapter/backend-contribution.ts`) 是唯一的投影方向——剥掉私有项、把 key
+  (`src/runtime/backendContribution.ts`) 是唯一的投影方向——剥掉私有项、把 key
   标签展开成字面量、缺省声明投影成空列表,结果必须过 `validateBackendSpec()`
   (`tui-profile/protocols/tui-contributions.js`)。`scripts/verify-backend-contribution.ts`
   断言三个内建后端都投影得干净(私有键零泄漏)、投影是纯函数。
   `capabilities` 与 `grants` 是这条公开面上的两个新字段:前者必须覆盖运行期
   `AgentSession.capabilities` 实际返回的键集,后者只取宿主权限词表
   (`registry/permissions-0.1.json`);两者的未知名字一律**降级不拒绝**,判定是
-  `src/dsh-adapter/backend-admission.ts` 的 `backendAdmission()`(已知权限名无授权 →
+  `src/runtime/backendAdmission.ts` 的 `backendAdmission()`(已知权限名无授权 →
   注册但不进 picker)。声明文本按不可信输入净化。族语义与**公开面承诺清单**(承诺什么、
   明确不承诺什么、破坏性变更怎么被发现)见
   [说明 0009](tui-profile/notes/0009-backend-contribution.md) 的「Public surface（α）」一节。
@@ -88,7 +88,7 @@ Missing commands remain unavailable with their own hints; no SDK installer is de
   恢复目标的传递方式也不在协议内。
 
 新增一个后端 = 新建 `src/backends/<id>/`(`manifest.ts` + 实现),再把
-`pnpm compile` 重新生成的 `src/dsh-adapter/backends.generated.ts` 一并提交;
+`pnpm compile` 重新生成的 `src/runtime/backends.generated.ts` 一并提交;
 `kernelPrefs.ts` 与 `backends.ts` 不用改,目录与身份回归也都按 ID 取项(新增目录
 不必同步它们)。唯一的例外是**边界快照**:声明了非空 `vendorPackages` 或
 `nativeKey` 的后端,派生规则会与 `scripts/verify-adapter-boundary.ts` 的

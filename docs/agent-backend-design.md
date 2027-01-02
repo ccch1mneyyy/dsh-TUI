@@ -576,7 +576,7 @@ claude（SDK peer + 安装向导）与 codex（系统 CLI + 进程池）必须�
    派生"这个条目可不可装"，选择器那行"按 Enter 安装"的提示由此而来，装的是**你声明的**
    specifier；没有包可装的后端（驱动系统 CLI 的那类）就不声明，那是一条一等公民的
    降级路径（落检测自己的 hint，不长假按钮）；把 `pnpm compile` 重新生成的
-   `src/dsh-adapter/backends.generated.ts` 一起提交（它是入库的生成产物，过期会被
+   `src/runtime/backends.generated.ts` 一起提交（它是入库的生成产物，过期会被
    `verify-backend-registry` 判红）。字段语义与六条边界（id 语法、`nativeKey` 缺省的含义、
    公开子集与私有项、`unloadExport` 只管进程级资源池、`install` 的执行器查表、恢复语义）见
    [ADAPTER.md](../ADAPTER.md) 的「后端 manifest」一节。

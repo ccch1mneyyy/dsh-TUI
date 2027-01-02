@@ -151,7 +151,7 @@ async function probeConfigRow(input: { readonly profileUrl: string; readonly con
   const { default: Loader } = await import('@deepseek-ai/cordis-plugin-loader')
   const { Config } = await import('../src/dsh-adapter/index.js')
   const { assembleBackendsFromProfile } = await import('../src/dsh-adapter/backend-assembly.js')
-  const { parseBackendChoice } = await import('../src/dsh-adapter/backend-registry.js')
+  const { parseBackendChoice } = await import('../src/runtime/backendRegistry.js')
 
   const root = new Context()
   const warnings: string[] = []

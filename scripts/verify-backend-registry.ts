@@ -28,21 +28,38 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { Context } from '@deepseek-ai/cordis'
+import tmp from './lib/fake-home.mjs'
 import type { AgentBackend, BackendDetection } from '../src/agent/backend.js'
 import type { BackendEntry, BackendManifest, BackendManifestSource } from '../src/agent/backend-manifest.js'
 import type { AgentSession } from '../src/agent/session.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const noAdapter = registerHooks({ resolve(specifier, context, next) {
+  if (specifier.startsWith('@deepseek-ai/') || specifier.includes('/dsh-adapter/')) {
+    throw new Error(`backend runtime loaded a host dependency: ${specifier}`)
+  }
+  return next(specifier, context)
+} })
 const { isBackendIdSyntax } = await import('../src/agent/backend-manifest.js')
 const { backendLabel, getBackend, isRegisteredBackend, listBackends, loadBackend, parseBackendChoice, registerBackend, unloadBackends } =
-  await import('../src/dsh-adapter/backend-registry.js')
-const { probeKernels, installSurfaceFor } = await import('../src/dsh-adapter/backends.js')
+  await import('../src/runtime/backendRegistry.js')
+const { createBackendHost, probeKernels } = await import('../src/runtime/backends.js')
+const { setLang } = await import('../src/i18n.js')
+const host = createBackendHost('codex', { cwd: tmp, warn: () => undefined })
+assert.equal(host.dataDir, join(tmp, '.dsh-tui', 'backends', 'codex'))
+assert.equal(host.oauthCredential, undefined)
+assert.equal(typeof host.tokenStore?.read, 'function')
+const previous = host.locale()
+setLang(previous === 'en' ? 'zh' : 'en')
+assert.notEqual(host.locale(), previous, 'an existing host follows language changes')
+setLang(previous)
+noAdapter.deregister()
+const { installSurfaceFor } = await import('../src/dsh-adapter/backends.js')
 const { PNPM_PROFILE_ADD } = await import('../src/dsh-adapter/install/executors.js')
 const { normalizeBackendChoice } = await import('../src/dsh-adapter/index.js')
 const { readKernelPrefs, resolveRememberedBackend, writeKernelPrefs, parseBackendId, BUILTIN_BACKEND_IDS } = await import('../src/kernelPrefs.js')
@@ -63,7 +80,6 @@ const throws = (fn: () => unknown): boolean => {
   }
 }
 
-const tmp = mkdtempSync(join(tmpdir(), 'verify-backend-registry-'))
 process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
 
 // ── 1. The registered reality: the seed, the generated index, the manifests ────
@@ -241,7 +257,7 @@ check('ids must match the syntax gate',
 // therefore smaller than an in-tree manifest: no `alwaysAvailable`, no `nativeKey`,
 // no `vendorPackages`, no `backendExport`, and `inTree: false` — the one fact that
 // flips every other rule in this file.
-const { backendContributionOf, backendManifestOf } = await import('../src/dsh-adapter/backend-contribution.js')
+const { backendContributionOf, backendManifestOf } = await import('../src/runtime/backendContribution.js')
 const { validateBackendSpec } = await import('../src/adapter/spec/tui-contributions.js')
 const CONTRIBUTION_ID = 'acme-contribution'
 const contributionSpec = validateBackendSpec({
@@ -343,6 +359,7 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
 // ── 5. Detection failures degrade one row, never the probe ─────────────────────
 {
   const imports: string[] = []
+  let probeDir: string | undefined
   registerBackend({
     manifest: fakeManifest({ id: 'probe-bad', backendExport: 'backend' }),
     load: async () => {
@@ -354,10 +371,19 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
     manifest: fakeManifest({ id: 'probe-ok', backendExport: 'backend' }),
     load: async () => {
       imports.push('probe-ok')
-      return { backend: fakeBackend('probe-ok', { installed: true, version: '9.9.9' }) }
+      const backend: AgentBackend = {
+        ...fakeBackend('probe-ok'),
+        async detect(host) {
+          probeDir = host.dataDir
+          return { installed: true, version: '9.9.9' }
+        },
+      }
+      return { backend }
     },
   })
-  const statuses = await probeKernels(new Context(), tmp)
+  const statuses = await probeKernels({ cwd: tmp, warn: () => undefined })
+  check('a picker probe uses its own backend directory, never the previous row’s',
+    probeDir === join(tmp, '.dsh-tui', 'backends', 'probe-ok'), probeDir)
   check('a backend whose module fails to load shows as "not installed", the others still probe',
     statuses['probe-bad']?.installed === false && statuses['probe-ok']?.installed === true
       && statuses['probe-ok']?.version === '9.9.9' && imports.join(',') === 'probe-bad,probe-ok')
@@ -392,8 +418,8 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
 
   await loadBackend('pool-one' as never)
   await loadBackend('pool-two' as never)
-  await unloadBackends()
-  check('loaded entries close in load order, and a failing hook does not stop the others nor throw (D4-P4)',
+  await Promise.all([unloadBackends(), unloadBackends()])
+  check('concurrent exits close loaded entries once in load order even when a hook fails (D4-P4)',
     closed.join(',') === 'pool-one,pool-two' && lazilyImported === 0, `closed=${closed.join(',')} idle=${lazilyImported}`)
 
   closed.length = 0
@@ -425,7 +451,7 @@ check('and opens a backend in exactly one place, inside the "not dsh" branch (D1
   check('the committed index matches the manifests on disk (no stale entry, no missing one)',
     fresh.status === 0, `${fresh.stdout.trim()} ${fresh.stderr.trim()}`.trim())
 
-  const generated = join(ROOT, 'src', 'dsh-adapter', 'backends.generated.ts')
+  const generated = join(ROOT, 'src', 'runtime', 'backends.generated.ts')
   const generatedSource = existsSync(generated) ? readFileSync(generated, 'utf8') : ''
   const staticImports = generatedSource.match(/import \{ manifest as /gu)?.length ?? 0
   const dynamicLoads = generatedSource.match(/load: \(\) => import\('/gu)?.length ?? 0

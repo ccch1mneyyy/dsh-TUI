@@ -88,7 +88,7 @@ const [
   import('../src/dsh-adapter/approvals.js'),
   import('../src/dsh-adapter/channel.js'),
   import('../src/components/kernelCatalog.js'),
-  import('../src/dsh-adapter/backend-registry.js'),
+  import('../src/runtime/backendRegistry.js'),
   import('../src/dsh-adapter/plugin-manage.js'),
 ])
 

@@ -1361,7 +1361,7 @@ ctx.effect(() => () => dispose?.())
 失败必须响亮且归属于具体条目，不能拖垮别的贡献或基础 TUI。
 
 这条的**执行强度在宿主**：贡献写不出"我没被加载就别关我的池"，那是注册表的记账行为
-（`src/dsh-adapter/backend-registry.ts`）。所以它的反例在宿主门禁里——
+（`src/runtime/backendRegistry.ts`）。所以它的反例在宿主门禁里——
 `scripts/fixtures/probe-backend/` 的假后端配一份独立模块的池台账，
 `scripts/verify-backend-contribution.ts` 用它钉住三条不变量与幂等性。conformance fixture
 层不承载这条：manifest 里没有"我还没被加载"这种形状。

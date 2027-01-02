@@ -1,22 +1,17 @@
-/** Non-DSH backend loading, detection and startup session ownership. */
+/** Profile installs, OAuth, entry signals and non-DSH startup session ownership. */
 import type { Context } from '@deepseek-ai/cordis'
-import type { AgentBackend, BackendHost, OAuthCredentialSource, OpenTarget, SdkInstallSurface, SdkInstallTarget, SdkInstaller } from '../agent/backend.js'
+import type { AgentBackend, OAuthCredentialSource, OpenTarget, SdkInstallSurface, SdkInstallTarget, SdkInstaller } from '../agent/backend.js'
 import type { AgentEvent } from '../agent/events.js'
 import type { AgentSession } from '../agent/session.js'
 import { formatSessionRef } from '../agent/refs.js'
-import { getBackend, listOfferedBackends, loadBackend } from './backend-registry.js'
-import type { KernelStatus } from '../components/kernelCatalog.js'
+import { getBackend } from '../runtime/backendRegistry.js'
+import { createBackendHost, type BackendServices } from '../runtime/backends.js'
 import { reserveMount, reserveNewSession } from '../sessionMounts.js'
 import { resumeTargetFromArgv } from '../sessionHistory.js'
 import { mountFailureText } from '../sessions/resumeFailure.js'
-import { getLang } from '../i18n.js'
 import { installedTuiVersion } from '../update.js'
-import { logForDebugging } from '../utils/debug.js'
-import { backendDataDir } from '../utils/paths.js'
-import { runTerminalHandoff } from '../utils/terminalHandoff.js'
 import { installExecutor } from './install/executors.js'
 import { suppressEntrySignal } from './process-exit.js'
-import { fileChannelTokens } from '../backends/shared/channel-tokens.js'
 
 /**
  * The install surface of one registered backend (Stage B / B-1): the manifest's
@@ -48,28 +43,16 @@ export function installSurfaceFor(id: string): SdkInstallSurface | undefined {
 
 const credentialSources = new Map<string, OAuthCredentialSource>()
 
-/**
- * The host services of one backend. Built per backend (not once for all of
- * them) because `dataDir` is backend-scoped: `<DATA_DIR>/backends/<id>` is the
- * only place a backend has any business writing, and the id is what names it.
- *
- * `locale` is a live read, not a snapshot: `/lang` switches the whole UI at
- * runtime, and a backend's own text follows it string by string (B-3). The
- * language union is restated by `getLang()`'s own return type, so a new
- * shipped language fails to compile here until the domain contract knows it.
- */
-export async function createBackendHost(ctx: Context, backendId: string, cwd: string, stderr: (line: string) => void): Promise<BackendHost> {
+/** Load the credential provider only for a selected backend or a picker probe. */
+export async function backendServices(ctx: Context, cwd: string, stderr: (line: string) => void = () => undefined): Promise<BackendServices> {
   const { createOAuthCredentialSource } = await import('./oauth-credential-source.js')
   const appVersion = installedTuiVersion()
   return {
     cwd,
-    dataDir: backendDataDir(backendId),
-    locale: () => getLang(),
     ...(appVersion === undefined ? {} : { appVersion }),
-    debug: message => logForDebugging(message),
     warn: message => ctx.logger.warn(message),
     stderr,
-    tokenStore: fileChannelTokens(undefined, message => logForDebugging(message)),
+    suppressInterrupt: () => suppressEntrySignal('SIGINT'),
     oauthCredential: provider => {
       let source = credentialSources.get(provider)
       if (source === undefined) {
@@ -77,14 +60,6 @@ export async function createBackendHost(ctx: Context, backendId: string, cwd: st
         credentialSources.set(provider, source)
       }
       return source
-    },
-    runTerminalCommand: async request => {
-      const release = suppressEntrySignal('SIGINT')
-      try {
-        return await runTerminalHandoff(request.cwd === undefined ? { ...request, cwd } : request)
-      } finally {
-        release()
-      }
     },
   }
 }
@@ -103,7 +78,7 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
 }) {
   const launch = backend.launch
   if (launch === undefined) throw new Error(`dsh-tui: backend "${backend.id}" does not support startup`)
-  const host = await createBackendHost(ctx, backend.id, input.cwd, input.stderr)
+  const host = createBackendHost(backend.id, await backendServices(ctx, input.cwd, input.stderr))
   // An ACP agent's catalog appears only once detection has asked the agent.
   if (backend.catalog === undefined && typeof backend.detect === 'function') await backend.detect(host)
   const prefs = launch.sessionPrefs(host)
@@ -165,28 +140,4 @@ export async function prepareBackendStartup(ctx: Context, backend: AgentBackend,
 export async function openBackendStartup(ctx: Context, backend: AgentBackend, input: Parameters<typeof prepareBackendStartup>[2]) {
   const prepared = await prepareBackendStartup(ctx, backend, input)
   return { ...prepared, ...await prepared.start() }
-}
-
-/**
- * Probe every optional backend once (`dsh` is always available and has no
- * loader). Loading goes through the registry, so a probed backend's pool hook is
- * booked just like an opened one's — a backend that builds its pool in `detect()`
- * (the contract does not forbid it) is then still closed at exit. Failures leave
- * their row unavailable instead of failing the probe.
- */
-export async function probeKernels(ctx: Context, cwd: string): Promise<Record<string, KernelStatus>> {
-  const statuses: Record<string, KernelStatus> = {}
-  for (const entry of listOfferedBackends()) {
-    if (entry.load === undefined) continue
-    // One host per entry: `dataDir` is backend-scoped, and a probe must not
-    // hand a backend a directory that is not its own.
-    const host = await createBackendHost(ctx, entry.id, cwd, () => undefined)
-    try {
-      statuses[entry.id] = await (await loadBackend(entry.id)).detect(host)
-    } catch (error) {
-      host.debug('dsh-tui: kernel probe failed (' + (error instanceof Error ? error.message : String(error)) + ')')
-      statuses[entry.id] = { installed: false }
-    }
-  }
-  return statuses
 }

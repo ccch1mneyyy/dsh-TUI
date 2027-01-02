@@ -68,7 +68,7 @@ const [
   import('../src/dsh-adapter/plugin.js'),
   import('../src/ink/update-overflow-guard.js'),
   import('../src/components/kernelCatalog.js'),
-  import('../src/dsh-adapter/backend-registry.js'),
+  import('../src/runtime/backendRegistry.js'),
   import('../src/tuiDisplayPrefs.js'),
   import('../src/dsh-adapter/dialogs.js'),
 ])

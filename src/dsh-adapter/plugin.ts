@@ -23,8 +23,9 @@ import { EDITABLE_CONFIG_KEYS } from '../settings/definitions.js'
 import { kernelEntriesOf, type KernelEntry } from '../components/kernelCatalog.js'
 import type { CustomAcpManagerHost } from '../adapter/ports/acp-backends.js'
 import { readCustomAcpBackends, removeCustomAcpBackend, saveCustomAcpBackend, validateCustomAcpBackend } from '../acpBackendsStore.js'
-import { openBackendStartup, prepareBackendStartup, probeKernels, installSurfaceFor } from './backends.js'
-import { backendLabel, getBackend, isBackendIdSyntax, isRegisteredBackend, listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends, unregisterCustomAcpBackend, upsertCustomAcpBackend } from './backend-registry.js'
+import { backendServices, openBackendStartup, prepareBackendStartup, installSurfaceFor } from './backends.js'
+import { probeKernels } from '../runtime/backends.js'
+import { backendLabel, getBackend, isBackendIdSyntax, isRegisteredBackend, listBackends, listOfferedBackends, loadBackend, parseBackendChoice, unloadBackends, unregisterCustomAcpBackend, upsertCustomAcpBackend } from '../runtime/backendRegistry.js'
 import { installedKernelVersion } from './contract.js'
 import type { PluginInstallFlow, PluginInstallSink, PluginInstallStep } from './plugin-install.js'
 import type { PluginManageFlow, PluginManageSink, PluginManageStep } from './plugin-manage.js'
@@ -3696,7 +3697,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // that registered without an admission are not offered (B-2).
     kernelEntries: kernelEntriesOf(listOfferedBackends()),
     customAcp,
-    onProbeKernels: () => probeKernels(ctx, sessionCwd),
+    onProbeKernels: async () => probeKernels(await backendServices(ctx, sessionCwd)),
     // The kernel picker's SDK install wizard (a dim row's Enter): the surface of
     // whichever row the user picked, looked up by id — the manifest says what to
     // install and with which executor, this host holds the actions.

@@ -20,7 +20,7 @@ import { DATA_DIR } from './utils/paths.js'
  * registry's seed and the vocabulary the launcher's messages use — **not** the
  * validation source any more: since P0 D1 any syntactically valid id may name a
  * plugin backend, and membership is decided by
- * `src/dsh-adapter/backend-registry.ts` (which the launcher cannot import when
+ * `src/runtime/backendRegistry.ts` (which the launcher cannot import when
  * it runs without compiled modules, hence the mirrored copy in `bin/dsh-tui.js`).
  */
 export const BUILTIN_BACKEND_IDS = ['dsh', 'claude', 'codex'] as const
