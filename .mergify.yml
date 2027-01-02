@@ -20,7 +20,6 @@ merge_protections_settings:
 merge_queue:
   # 一次只跑一条：CI 重（build + 四个回归组 + platform smoke），串行最省、
   # 也最接近现在的人工合并节奏。想提速再抬 max_parallel_checks。
-  mode: serial
   max_parallel_checks: 1
 
 queue_rules:
