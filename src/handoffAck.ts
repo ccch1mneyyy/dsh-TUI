@@ -3,11 +3,13 @@
  *
  * The old TUI process keeps the alternate screen open while it spawns the
  * replacement, so the user never drops back to the main screen in between.
- * The replacement reports on an extra pipe (fd 3) with two lines:
+ * The replacement reports on an extra pipe (fd 3):
  *
  *   adopted  its AlternateScreen mounted on the screen it inherited (no
  *            second 1049h);
- *   ready    its first frame after that has been flushed to the terminal.
+ *   ready    its first frame after that has been flushed to the terminal;
+ *   exiting  on Windows, a nonzero exit reached the JS cleanup hooks instead
+ *            of being forcibly terminated (both report a code, no signal).
  *
  * The alternate screen is closed exactly once: the old process closes it if
  * the replacement dies before `ready`; from `ready` on the replacement owns
@@ -29,7 +31,7 @@ export const HANDOFF_ATTEMPT_ENV = 'DSH_TUI_HANDOFF_ATTEMPT'
 /** ACK line format: `dsh-tui-handoff <kind> <attemptId>`. */
 export const ACK_PREFIX = 'dsh-tui-handoff'
 
-export type HandoffAckKind = 'adopted' | 'ready'
+export type HandoffAckKind = 'adopted' | 'ready' | 'exiting'
 
 export type HandoffAckState = {
   attemptId: string
@@ -99,7 +101,11 @@ export function markScreenReady(): void {
   if (state === undefined || state.adoption !== 'adopted') return
   sendAck('ready')
   // A failed write marks the pipe dead instead; see ownsAltScreenExit.
-  if (!state.dead) state.adoption = 'ready'
+  if (state.dead) return
+  state.adoption = 'ready'
+  if (process.platform === 'win32') {
+    process.once('exit', code => { if (code !== 0) sendAck('exiting') })
+  }
 }
 
 /**
@@ -156,7 +162,7 @@ export function armFirstFrameAck(stdout: NodeJS.WriteStream): void {
 
 /** Parse one ACK pipe line (old process side); null for anything else. */
 export function parseHandoffAckLine(line: string): { kind: HandoffAckKind; attemptId: string } | null {
-  const match = new RegExp('^' + ACK_PREFIX + ' (adopted|ready) (.*)$').exec(line.trim())
+  const match = new RegExp('^' + ACK_PREFIX + ' (adopted|ready|exiting) (.*)$').exec(line.trim())
   if (match === null) return null
   return { kind: match[1] as HandoffAckKind, attemptId: match[2] }
 }

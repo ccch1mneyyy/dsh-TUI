@@ -63,11 +63,7 @@ const installerOnlyPlan = {
   assert.match(log, /"lastOutputAt":\d+/)
   assert.match(log, /"category":"profile-install"/)
   assert.doesNotMatch(log, /restartTui/)
-  const plugin = readFileSync(new URL('../src/dsh-adapter/plugin.ts', import.meta.url), 'utf8')
-  const block = plugin.slice(plugin.indexOf('function runUpdate('), plugin.indexOf('/** Deferred runtime failures'))
-  assert.doesNotMatch(block, /process\.stderr\.write/, 'every exit notice uses synchronous handoff writer')
-  assert.match(block, /installation starts[\s\S]*?\$\{recovery\}/)
-  assert.match(block, /update failed \(exit[\s\S]*?preservedSessionTail/)
-  assert.match(block, /cancellation\.abort\(\)[\s\S]*?return 'supervising'/, 'entry signal waits for installer tree cleanup')
-  console.log('PASS: real update Done->hang returns124, no retry/replacement, PID/category/last-output log; synchronous recovery notice wiring')
+  // verify-update-notice drives the compiled handoff in a child for timeout,
+  // rejection and signal cancellation, including the synchronous recovery line.
+  console.log('PASS: real update Done->hang returns124, no retry/replacement, PID/category/last-output log')
 } finally { rmSync(root, { recursive: true, force: true }) }
