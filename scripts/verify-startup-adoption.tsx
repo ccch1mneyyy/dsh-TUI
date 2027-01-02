@@ -15,6 +15,7 @@ process.env.FORCE_COLOR = '3'
 process.env.DSH_TUI_LANG = 'en'
 process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES = '1'
 
+const { createSessionStartup } = await import('../src/runtime/sessionStartup.js')
 const [{ Writable, PassThrough }, React, { Terminal: XTerm }, ui, { Chat }, { QuestionStore }, { ApprovalStore }, { createChannel }, { createStartingSession }, { setLang, t }, { default: instances }, { settled, sleep, viewportLines }, { kernelEntriesOf }, { listBackends }] =
   await Promise.all([
     import('node:stream'),
@@ -153,9 +154,10 @@ const notices = (channel: { rows: readonly { kind: string; text: string }[] }): 
 
 // ── adoption ──────────────────────────────────────────────────────────
 {
-  const open = deferred()
-  const placeholder = createStartingSession('claude', LAUNCH)
+  const open = createSessionStartup('claude', LAUNCH)
+  const placeholder = open.session
   const channel = createChannel(ctx, placeholder, launch(open.promise))
+  open.handoff()
   check('not ready while the open runs', channel.ready === false)
   check('the placeholder names no session', channel.agentId === '' && channel.sessionRef.sessionId === '' && channel.sessionRef.backendId === 'claude')
   check('the placeholder serves no subagent transcript', channel.subagentControl.history === undefined)
@@ -183,10 +185,18 @@ const notices = (channel: { rows: readonly { kind: string; text: string }[] }): 
 
 // ── the opener's route and preset (the in-process DSH kernel) ─────────
 {
-  const open = deferred()
-  const channel = createChannel(ctx, createStartingSession('claude', LAUNCH), { ...launch(open.promise), agentPreset: 'boot-preset' })
-  check('before adoption the construction route stands', channel.model === 'Claude' && channel.provider === 'claude' && channel.agentPreset === 'boot-preset')
-  open.resolve({ session: fakeSession('77777777-7777-4777-8777-777777777777', LAUNCH), history: [], route: { provider: 'deepseek-official', model: 'deepseek-v4-pro' }, agentPreset: 'standard' })
+  const open = createSessionStartup('dsh', LAUNCH)
+  const channel = createChannel(ctx, open.session, {
+    ...launch(open.promise), backendLabel: 'DSH', provider: 'boot', model: 'default', agentPreset: 'boot-preset',
+  })
+  open.handoff()
+  check('before adoption the construction route stands', channel.model === 'default' && channel.provider === 'boot' && channel.agentPreset === 'boot-preset')
+  const session = fakeSession('77777777-7777-4777-8777-777777777777', LAUNCH)
+  open.resolve({
+    session: { ...session, ref: { ...session.ref, backendId: 'dsh' } },
+    history: [], route: { provider: 'deepseek-official', model: 'deepseek-v4-pro' }, agentPreset: 'standard',
+  })
+  check('a late failure does not replace an opened session', !open.reject(new Error('late failure')))
   check('the adoption takes the route the opener resolved', await settled(() => channel.ready) && channel.model === 'deepseek-v4-pro' && channel.provider === 'deepseek-official', `${channel.provider}/${channel.model}`)
   check('and its preset', channel.agentPreset === 'standard', String(channel.agentPreset))
   channel.releaseContributions()

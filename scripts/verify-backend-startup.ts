@@ -5,8 +5,9 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
-import type { AgentBackend, BackendSessionPrefs, OpenTarget, SessionCatalog } from '../src/agent/backend.js'
+import { registerHooks } from 'node:module'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import type { AgentBackend, BackendHost, BackendSessionPrefs, OpenTarget, SessionCatalog } from '../src/agent/backend.js'
 import type { AgentSession } from '../src/agent/session.js'
 import type { AgentEvent } from '../src/agent/events.js'
 
@@ -14,12 +15,19 @@ const home = mkdtempSync(join(tmpdir(), 'dsh-backend-startup-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
 delete process.env.DSH_TUI_RESUME_SESSION
-const { openBackendStartup, prepareBackendStartup } = await import('../src/dsh-adapter/backends.js')
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier.startsWith('@deepseek-ai/') || specifier.includes('/dsh-adapter/')) {
+    throw new Error(`session startup loaded a host dependency: ${specifier}`)
+  }
+  return next(specifier, context)
+} })
+const { openBackendStartup, prepareBackendStartup } = await import('../src/runtime/backendStartup.js')
+const { createSessionStartup } = await import('../src/runtime/sessionStartup.js')
 const { ownMounts, publishMounts, readSessionOwners } = await import('../src/sessionMounts.js')
 const dir = join(home, '.dsh-tui')
 const ledger = join(dir, 'session-mounts.json')
 mkdirSync(dir, { recursive: true })
-const ctx = new Context()
+const host: BackendHost = { cwd: home, locale: () => 'en', debug: () => {}, warn: () => {} }
 const opened: OpenTarget[] = []
 const used: string[] = []
 let lastSession: string | undefined = 'remembered'
@@ -36,18 +44,18 @@ const backend: AgentBackend = {
   descriptor: { label: 'Fake', vendor: 'Test' },
   detect: async () => ({ installed: true }),
   launch: { sessionPrefs: () => prefs, resumeCommand: id => `fake --resume ${id}` },
-  open: async target => {
+  async open(target) {
     opened.push(target)
     if (target.kind === 'resume' && target.sessionId === 'unknown') {
       publishMounts([])
-      assert.ok(ownMounts().includes('fake:unknown'), 'reservation survives publication while opening')
+      assert.ok(ownMounts().includes(`${this.id}:unknown`), 'reservation survives publication while opening')
       throw new Error('unknown session')
     }
     const session = {
-      ref: { backendId: 'fake', sessionId: target.kind === 'resume' ? target.sessionId : 'new' },
+      ref: { backendId: this.id, sessionId: target.kind === 'resume' ? target.sessionId : 'new' },
       cwd: home,
       status: 'idle' as const,
-      capabilities: {},
+      capabilities: { native: {} },
       history: () => history(),
       subscribe: () => () => undefined,
       submit: async () => ({ accepted: true }),
@@ -58,7 +66,7 @@ const backend: AgentBackend = {
     return session satisfies AgentSession
   },
 }
-const start = (argv: readonly string[]) => openBackendStartup(ctx, backend, { cwd: home, stderr: () => undefined, argv })
+const start = (argv: readonly string[]) => openBackendStartup(host, backend, { argv })
 try {
   let discovered: SessionCatalog | undefined
   const catalog: SessionCatalog = { list: async () => [] }
@@ -80,7 +88,7 @@ try {
       },
     },
   }
-  const prepared = await prepareBackendStartup(ctx, discoveryBackend, { cwd: home, stderr: () => undefined, argv: [] })
+  const prepared = await prepareBackendStartup(host, discoveryBackend, { argv: [] })
   assert.equal(prepared.catalog, catalog, 'direct startup exposes the catalog without a kernel-picker probe')
   assert.equal(detections, 1, 'startup detects only its selected backend once')
   assert.equal(opened.length, 0, 'preparing capability discovery does not open a conversation')
@@ -129,6 +137,52 @@ try {
   assert.ok(!readSessionOwners().has('fake:broken'), 'history failure releases reservation')
   assert.deepEqual(opened.map(target => target.kind), ['resume', 'create', 'resume', 'resume'])
   console.log('PASS history failure disposes session and abandons reservation')
+  // Use the real ledger and stop history at a known point: the channel must
+  // have a placeholder now, not a second open or an optimistic transcript.
+  for (const id of ['claude', 'codex']) {
+    const gate = Promise.withResolvers<readonly AgentEvent[]>()
+    history = () => gate.promise
+    const pending = createSessionStartup(id, home)
+    const launched = await openBackendStartup(host, { ...backend, id }, { argv: ['--resume', `${id}:saved`] }, pending)
+    assert.equal(launched.session, pending.session)
+    assert.equal(launched.session.status, 'starting')
+    assert.deepEqual(launched.session.ref, { backendId: id, sessionId: '' })
+    assert.deepEqual(launched.initialHistory, [])
+    assert.equal(launched.resumedSessionId, 'saved')
+    const count = disposed
+    if (id === 'claude') pending.handoff()
+    pending.dispose()
+    gate.resolve(seed)
+    const result = await pending.promise
+    assert.equal(result.history, seed)
+    assert.deepEqual(result.session.ref, { backendId: id, sessionId: 'saved' })
+    assert.deepEqual(opened.at(-1), { kind: 'resume', sessionId: 'saved' })
+    await nextTurn()
+    assert.equal(disposed, count + (id === 'claude' ? 0 : 1), 'only unclaimed sessions are closed by the runtime')
+    if (id === 'claude') await result.session.dispose()
+  }
+  console.log('PASS deferred startup keeps history and transfers cleanup to the channel only after handoff')
+
+  const failed = createSessionStartup('codex', home)
+  const startCount = opened.length
+  await openBackendStartup(host, { ...backend, id: 'codex' }, { argv: ['--resume', 'unknown'] }, failed)
+  await assert.rejects(failed.promise, /unknown session.*no fresh session was started/)
+  assert.equal(opened.length, startCount + 1, 'failed deferred resume must not retry as create')
+  assert.ok(!ownMounts().includes('codex:unknown'))
+  console.log('PASS deferred failure reaches the placeholder without changing backend or replaying startup')
+
+  const row = createSessionStartup('dsh', home)
+  row.handoff()
+  const error = new Error('composition failed')
+  assert.equal(row.reject(error), true)
+  const late = await { ...backend, id: 'dsh' }.open({ kind: 'create', cwd: home }, host)
+  const beforeLate = disposed
+  assert.equal(row.resolve({ session: late, history: [] }), false)
+  await assert.rejects(row.promise, reason => reason === error)
+  await nextTurn()
+  assert.equal(disposed, beforeLate + 1, 'a session completing after failed composition is not leaked')
+  console.log('PASS composition failure wins over a late session')
+
   console.log('ALL PASS backend startup')
 } finally {
   publishMounts([])
