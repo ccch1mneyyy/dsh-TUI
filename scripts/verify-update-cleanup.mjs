@@ -1,7 +1,7 @@
 /**
  * /update must not retry, remove stale files, repair, or restart after cleanup
  * becomes unconfirmed or cancellation is requested. Runs the real updater from a disposable transpiled
- * source copy; installer, spawn, filesystem boundaries and fetch are controlled.
+ * source copy; installer, spawn, and filesystem boundaries are controlled.
  * No network, installer, replacement process, or real user profile is touched.
  * Run: node scripts/verify-update-cleanup.mjs
  */
@@ -24,7 +24,6 @@ const pkg = join(scratch, 'package')
 const modules = join(pkg, 'lib', 'types')
 const savedEnvironment = new Map(['DSH_HOME', 'HOME', 'USERPROFILE', 'DSH_TUI_LAUNCHER_PATH', 'DSH_TUI_LAUNCHER_VERSION', 'DSH_TUI_UPDATE_LAUNCHER'].map(key => [key, process.env[key]]))
 const originalStderr = process.stderr.write
-const originalFetch = globalThis.fetch
 const originalArgv = [...process.argv]
 let stderrHook
 let diagnostics = ''
@@ -191,7 +190,6 @@ export function readFileSync(...args) {
     finally {
       filesystem.configure(undefined)
       stderrHook = undefined
-      globalThis.fetch = originalFetch
       process.argv = [...originalArgv]
     }
   }
@@ -329,7 +327,6 @@ export function readFileSync(...args) {
 
   assert.equal(failures.length, 0, failures.map(error => error.message).join('\n'))
 } finally {
-  globalThis.fetch = originalFetch
   process.argv = originalArgv
   process.stderr.write = originalStderr
   for (const [key, value] of savedEnvironment) {

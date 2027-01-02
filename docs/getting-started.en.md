@@ -75,7 +75,7 @@ command. It does not copy source files and does not require a local build.
 
 > **Retired `dsh-tui-standalone-*` portable bundles**: single-executable `pkg` portable bundles are no longer published.
 > On Windows, use the offline installer `dsh-tui-setup-win-x64.exe` from Releases (per-user, no admin, Node and DSH bundled);
-> on macOS / Linux, use the `npm install -g` commands above or `dsh-tui-setup.zip`.
+> on macOS / Linux, run `npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui` (add `npm install -g pnpm` if pnpm is missing) or use `dsh-tui-setup.zip`.
 
 ## Migrate from the former package
 

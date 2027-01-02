@@ -84,7 +84,7 @@ sh install.sh
 
 > **关于原 `dsh-tui-standalone-*` 便携包**：基于 `pkg` 打包的单文件便携版已停止发布。
 > Windows 请改用 Releases 中的离线安装程序 `dsh-tui-setup-win-x64.exe`（免管理员、内置 Node 与 DSH）；
-> macOS / Linux 请使用上方 `npm install -g` 命令或 `dsh-tui-setup.zip`。
+> macOS / Linux 请运行 `npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui`（缺少 pnpm 时再执行 `npm install -g pnpm`）或使用 `dsh-tui-setup.zip`。
 
 ## 从旧包迁移
 
