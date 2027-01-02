@@ -76,6 +76,7 @@ command. It does not copy source files and does not require a local build.
 > **Retired `dsh-tui-standalone-*` portable bundles**: single-executable `pkg` portable bundles are no longer published.
 > On Windows, use the offline installer `dsh-tui-setup-win-x64.exe` from Releases (per-user, no admin, Node and DSH bundled);
 > on macOS / Linux, run `npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui` (add `npm install -g pnpm` if pnpm is missing) or use `dsh-tui-setup.zip`.
+> Old portable-bundle data lives in `~/.dsh-tui-standalone` by default (or `$DSH_TUI_STANDALONE_HOME` if set). To keep earlier sessions and sign-ins, copy its `sessions/`, `.credentials.yaml` and, if present, `dsh-auth/` into the matching locations under the new `~/.dsh` (or your `$DSH_HOME`), merging without overwriting existing files. Do not point `DSH_HOME` at the old directory: its profile `node_modules` links into the retired runtime cache.
 
 ## Migrate from the former package
 
