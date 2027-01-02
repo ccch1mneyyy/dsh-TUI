@@ -428,6 +428,10 @@ function createSessionSubagentProjection(
    *  oldest first, folded by durable message id. */
   const agentMessages: AgentMessageView[] = []
   const rowsByAgentId = new Map<string, ChatRow>()
+  /** Last immutable `SubagentState` snapshot synced into each transcript row. */
+  const syncedSubByAgentId = new Map<string, SubagentState>()
+  /** Whole-second duration last written for each running transcript row. */
+  const syncedDurationSecByAgentId = new Map<string, number>()
   /** Empty entries reserve starts whose ambiguous description was discarded. */
   const pendingTaskDescriptions: string[] = []
   let evictedDescriptionCount = 0
@@ -450,9 +454,20 @@ function createSessionSubagentProjection(
 
   const syncRows = (snapshot: readonly SubagentState[] = store.snapshot()): void => {
     const state = getState()
+    const now = Date.now()
+    let rowsDirty = false
     for (const sub of snapshot) {
       if (!cardedIds.has(sub.agentId)) continue
       let row = rowsByAgentId.get(sub.agentId)
+      const isNewRow = row === undefined
+      const settled = sub.completedAt !== undefined || (sub.status !== 'running' && sub.status !== 'starting')
+      const durationMs = sub.completedAt !== undefined ? sub.completedAt - sub.startedAt : now - sub.startedAt
+      const durationSec = Math.floor(durationMs / 1000)
+      if (!isNewRow && syncedSubByAgentId.get(sub.agentId) === sub) {
+        if (settled || syncedDurationSecByAgentId.get(sub.agentId) === durationSec) {
+          continue
+        }
+      }
       if (!row) {
         row = { id: deps.rowIds.value++, kind: 'subagent', text: sub.description, subagent: undefined }
         rowsByAgentId.set(sub.agentId, row)
@@ -464,7 +479,7 @@ function createSessionSubagentProjection(
         ...(sub.mode === undefined ? {} : { mode: sub.mode }),
         provider: sub.provider, model: sub.model || 'default', effort: sub.effort,
         status: sub.status, startedAt: sub.startedAt, completedAt: sub.completedAt,
-        durationMs: sub.completedAt ? sub.completedAt - sub.startedAt : Date.now() - sub.startedAt,
+        durationMs,
         outputLines: sub.output.slice(-3), toolCalls: sub.toolCalls, tokens: sub.tokens,
         cumulativeTokens: sub.cumulativeTokens,
         hostMetered: sub.hostMetered,
@@ -472,9 +487,12 @@ function createSessionSubagentProjection(
       }
       row.subagent = view
       row.text = sub.description
+      syncedSubByAgentId.set(sub.agentId, sub)
+      syncedDurationSecByAgentId.set(sub.agentId, durationSec)
       markChannelReadDirty(row)
-      markChannelReadDirty(state.rows)
+      rowsDirty = true
     }
+    if (rowsDirty) markChannelReadDirty(state.rows)
   }
   const syncNow = (): void => {
     streamDirty = false
@@ -960,7 +978,12 @@ function createSessionSubagentProjection(
     },
     requestTokens,
   }
-  const dropRows = (): void => { streamDirty = false; rowsByAgentId.clear() }
+  const dropRows = (): void => {
+    streamDirty = false
+    rowsByAgentId.clear()
+    syncedSubByAgentId.clear()
+    syncedDurationSecByAgentId.clear()
+  }
   const reset = (): void => {
     live = false
     tokenBackfill.clear()

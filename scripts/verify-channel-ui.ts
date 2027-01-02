@@ -11,7 +11,7 @@ import { bindChannelCommands } from '../src/dsh-adapter/channel/commands.js'
 import { mountChannelUi } from '../src/dsh-adapter/channel-ui.js'
 import { registerTuiChannel } from '../src/adapter/channel/host-registry.js'
 import { CHANNEL_UI_EFFECTS } from '../src/adapter/channel/ui-policy.js'
-import { createChannelReadView } from '../src/adapter/channel/read-view.js'
+import { createChannelReadView, freezeChannelReadData } from '../src/adapter/channel/read-view.js'
 import { createChannelUi, createChannelUiLease } from '../src/adapter/channel/ui.js'
 import { channelDriver } from '../src/adapter/upstream/channel-driver.js'
 import type { HostChannelPort } from '../src/adapter/ports/channel.js'
@@ -850,6 +850,19 @@ for (const method of ['writeProfile', 'mutateProfile', 'removeProfile'] as const
   assert.notEqual(projected.plain, source.plain, 'plain records stay detached')
   assert.equal(projected.list[1], 2, 'arrays still project')
   assert.notEqual(projected.list, source.list, 'arrays stay detached')
+
+  // freezeChannelReadData brands verified plain data for O(1) cross-version
+  // reuse while failing closed on callbacks, accessors, cycles, non-plain
+  // objects and transcript rows.
+  const inert = freezeChannelReadData({ nested: [{ k: 'v' }] })
+  assert.equal(read({ inert }, 2).inert, inert, 'branded plain data is reused in O(1)')
+  assert.equal(read({ inert }, 3).inert, inert, 'branded plain data stays shared across versions')
+  const callable = { run: () => 'live' }
+  assert.throws(() => freezeChannelReadData(callable), TypeError)
+  assert.notEqual(read(callable, 4), callable, 'rejected callable object stays fenced')
+  assert.throws(() => freezeChannelReadData(read({ date: new Date(0) }, 5)), TypeError, 'ordinary read projection does not bypass freeze validation')
+  assert.throws(() => freezeChannelReadData({ id: 1, kind: 'subagent', text: 'x' }), TypeError)
+  assert.throws(() => freezeChannelReadData(new Date()), TypeError)
 }
 
 // The same preservation holds on the production mount path: rows keep working

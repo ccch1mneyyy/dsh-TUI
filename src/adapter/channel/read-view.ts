@@ -12,10 +12,83 @@ const dirtyRevisions = new WeakMap<object, number>()
  * the latter so its own lifetime fence wraps every retained callback.
  */
 const projectedValues = new WeakMap<object, boolean>()
+/**
+ * Nodes that passed `freezeChannelReadData`'s full validation. This is
+ * stricter than `projectedValues=false`: an ordinary read projection may
+ * retain mutable non-plain leaves, so only this brand may skip validation.
+ */
+const frozenPlainData = new WeakSet<object>()
 let nextDirtyRevision = 1
 
 export function markChannelReadDirty(value: object): void {
   dirtyRevisions.set(value, nextDirtyRevision++)
+}
+
+/**
+ * Deeply freeze a detached plain data graph and brand every container in it as
+ * inert immutable data so `createChannelReadView` can share it in O(1) across
+ * channel versions instead of recursively cloning unchanged subtrees.
+ *
+ * Fail-closed: rejects functions, accessor properties, symbol keys, cycles,
+ * transcript rows, array expandos, and non-plain objects (Map/Set/Date/RegExp/
+ * class instances) so no mutable reference or unfenced callback can bypass the
+ * ChannelUi fence. Children already validated by this helper are reused in O(1).
+ */
+export function freezeChannelReadData<T extends object>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    throw new TypeError('dsh-tui: channel read data must be a plain object or array')
+  }
+  const visiting = new Set<object>()
+  const seal = (node: unknown): void => {
+    if (node === null || typeof node !== 'object') {
+      if (typeof node === 'function') {
+        throw new TypeError('dsh-tui: channel read data cannot contain functions')
+      }
+      return
+    }
+    if (frozenPlainData.has(node)) return
+    if (visiting.has(node)) {
+      throw new TypeError('dsh-tui: channel read data cannot contain cycles')
+    }
+    const isArray = Array.isArray(node)
+    const proto = Object.getPrototypeOf(node)
+    if (isArray) {
+      if (proto !== Array.prototype) {
+        throw new TypeError('dsh-tui: channel read data only accepts plain objects and arrays')
+      }
+    } else {
+      if (proto !== Object.prototype && proto !== null) {
+        throw new TypeError('dsh-tui: channel read data only accepts plain objects and arrays')
+      }
+      if (isTranscriptRow(node)) {
+        throw new TypeError('dsh-tui: transcript rows must use dirty tracking, not immutable branding')
+      }
+    }
+    if (Object.getOwnPropertySymbols(node).length > 0) {
+      throw new TypeError('dsh-tui: channel read data cannot contain symbol properties')
+    }
+    visiting.add(node)
+    for (const key of Object.getOwnPropertyNames(node)) {
+      if (isArray && key === 'length') continue
+      if (isArray) {
+        const index = Number(key)
+        if (!Number.isInteger(index) || index < 0 || index >= node.length || String(index) !== key) {
+          throw new TypeError('dsh-tui: channel read data arrays cannot carry extra properties')
+        }
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(node, key)
+      if (descriptor !== undefined && (descriptor.get !== undefined || descriptor.set !== undefined)) {
+        throw new TypeError('dsh-tui: channel read data cannot contain accessor properties')
+      }
+      seal((node as Record<string, unknown>)[key])
+    }
+    visiting.delete(node)
+    Object.freeze(node)
+    projectedValues.set(node, false)
+    frozenPlainData.add(node)
+  }
+  seal(value)
+  return value
 }
 
 /** A row and its detached snapshots share this token without retaining one another. */
