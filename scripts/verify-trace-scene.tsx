@@ -252,7 +252,7 @@ function makeChannel(overrides: Record<string, unknown> = {}): Record<string, un
 // ───────────────────────── part A: the scene ────────────────────────────────
 
 {
-  const { stdout, stdin, screenFromTop: screen, term } = makeHarness(120, 30)
+  const { stdout, stdin, screenFromTop: screen, screen: viewport, term } = makeHarness(120, 30)
   const instance = await render(
     React.createElement(TrajectoryScene, {
       channel: makeChannel() as never,
@@ -306,19 +306,18 @@ function makeChannel(overrides: Record<string, unknown> = {}): Record<string, un
     `${before} / ${hintRow(afterUp)} / ${hintRow(afterTwo)}`,
   )
 
-  // Jump to the next failure, then confirm the inspector explains it.
+  // RATE_LIMIT is already on screen. Wait for both the cursor and the
+  // inspector to reach the retry in the same viewport before sending `/`.
   stdin.write(']')
-  // 固定窗:待迁移 断言条件在 seek 前就已成立（retry 行本来就打印 RATE_LIMIT），
-  // settled 会在旧屏立即返回；且这段延迟同时负责让下一次 `/` 写入不与 `]`
-  // 合并进同一个 stdin chunk（合并后 useInput 收到 `']/'`，两个键都不匹配）。
-  await sleep(140)
-  const atFailure = screen()
-  check('] seeks to a failure', atFailure.includes('ENOENT') || atFailure.includes('RATE_LIMIT'), '')
+  check('] seeks to the retry and shows it in the inspector', await settled(() => {
+    const frame = viewport()
+    return /▸.*RTY +RATE_LIMIT/.test(frame) && frame.includes('▎RATE_LIMIT')
+  }))
 
   // Query mode filters the whole session.
   stdin.write('/')
-  // 固定窗:pacing 同上的 stdin chunk 合并风险——查询文本不能与 `/` 同批到达
-  await sleep(80)
+  // Wait for the empty query cursor so the text cannot arrive in the same read as `/`.
+  await settle(() => viewport().includes('/ ▌'))
   stdin.write('tool:read_file')
   check('query narrows the ledger', await settled(() => {
     const s = screen()
