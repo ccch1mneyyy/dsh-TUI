@@ -2343,6 +2343,7 @@ const MemoRow = React.memo(TranscriptRow)
  * fills the viewport.
  */
 export function LogoHeader({
+  dshHostAvailable = true,
   model,
   effort,
   cwd,
@@ -2357,6 +2358,7 @@ export function LogoHeader({
   working = false,
   skipIntro = false,
 }: {
+  dshHostAvailable?: boolean
   model: string
   effort?: string | undefined
   cwd: string
@@ -2387,7 +2389,7 @@ export function LogoHeader({
   if (isMinimalUiMode()) return null
   return (
     <Box flexDirection="column" marginBottom={1}>
-      <LogoV2 model={model} effort={effort} cwd={cwd} fontId={fontId} egg={egg} whale={whale} whaleIdle={whaleIdle} whaleGirl={whaleGirl} brand={brand} starred={starred} onStarClick={onStarClick} working={working} skipIntro={skipIntro} />
+      <LogoV2 drift={dshHostAvailable ? undefined : null} model={model} effort={effort} cwd={cwd} fontId={fontId} egg={egg} whale={whale} whaleIdle={whaleIdle} whaleGirl={whaleGirl} brand={brand} starred={starred} onStarClick={onStarClick} working={working} skipIntro={skipIntro} />
     </Box>
   )
 }

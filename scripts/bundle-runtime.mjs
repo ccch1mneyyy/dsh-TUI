@@ -5,7 +5,8 @@
  * Emits `lib/bundle/` from `src/` with `packages: 'external'` so all npm,
  * React, `#tui-profile/*`, and host-provided `@deepseek-ai/*` packages stay
  * external bare specifiers (preserving PluginPackages hijack hooks and
- * singleton identity). The one exception is `wrap-ansi`: its installed copy is
+ * singleton identity). A separate, private set of peers is available only to
+ * the entry without a host. The one inlined dependency here is `wrap-ansi`: its installed copy is
  * patched through pnpm (`patches/wrap-ansi@10.0.2.patch`, CJK break
  * opportunities for #2287), and consumers never see this repo's pnpm config,
  * so the patched code is inlined into the shipped bundle. Its two runtime
@@ -244,6 +245,34 @@ const totalBytes = outputKeys.reduce((sum, key) => sum + outputs[key].bytes, 0)
 const stage1Bytes = [...stage1.localFiles].reduce((sum, key) => sum + (outputs[key]?.bytes ?? 0), 0)
 const pluginStatic = walkStaticOutputs('lib/bundle/dsh-adapter/plugin.js')
 const pluginBytes = [...pluginStatic.localFiles].reduce((sum, key) => sum + (outputs[key]?.bytes ?? 0), 0)
+
+// The published package has optional framework peers. A cold `npm i -g`
+// therefore cannot even import plugin.js without DSH's resolver. Build only
+// the screen's static peer closure, in ONE splitting build (one Cordis), not
+// the CLI, host loader, DSH extensions, or another copy of the UI.
+const localPeers = ['cordis', 'schemastery', 'dsh-atomic-write', 'dsh-llm', 'dsh-scope',
+  'dsh-session', 'dsh-tool-ask-user', 'dsh-user-questions']
+for (const spec of pluginStatic.externalImports) {
+  if (spec.startsWith('@deepseek-ai/') && !localPeers.includes(spec.slice('@deepseek-ai/'.length))) {
+    throw new Error(`bundle-runtime: unexpected framework peer on the screen's static path: ${spec}`)
+  }
+}
+const local = await build({
+  absWorkingDir: repoRoot,
+  entryPoints: Object.fromEntries(localPeers.map(name => [name, requireFromRoot.resolve(`@deepseek-ai/${name}`)])),
+  outdir: join(outDir, 'dsh-adapter', 'local-peers', 'lib'),
+  platform: 'node', target: 'node22', format: 'esm', bundle: true, splitting: true, metafile: true,
+})
+// dsh-llm reads its own version with createRequire(import.meta.url)('../package.json').
+// Preserve that relative layout without shadowing the TUI's package scope.
+writeFileSync(join(outDir, 'dsh-adapter', 'local-peers', 'package.json'), JSON.stringify({
+  type: 'module', version: requireFromRoot('@deepseek-ai/dsh-llm/package.json').version,
+}))
+for (const output of Object.values(local.metafile.outputs)) {
+  for (const dep of output.imports) {
+    if (dep.external && !dep.path.startsWith('node:')) throw new Error(`bundle-runtime: unbundled local peer dependency: ${dep.path}`)
+  }
+}
 
 // Write a small build summary marker only if explicitly requested via env (never pollutes default builds).
 if (process.env.DSH_TUI_BUNDLE_METAFILE) {

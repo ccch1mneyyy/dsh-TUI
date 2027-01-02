@@ -211,6 +211,7 @@ async function compiledStartup() {
   // In `apply` order: `entryKernel` (the route an entry hands in) is replayed
   // because `backendChoice` reads it first; the pinned scope leaves it unset.
   const names = [
+    'localReason', 'recoveryOnly',
     'cmdlineArgs', 'requestedWorkspace', 'launchSessionId', 'submitChannel', 'initialPrompt',
     'rawBackend', 'handoffBackendRaw', 'handoffBackend', 'rememberedBackend', 'configuredBackend', 'entryKernel', 'backendChoice',
     'rawBackendGiven', 'resumeBackendRaw', 'resumeRetry', 'resumeTarget', 'effectiveSessionId', 'configuredSessionId', 'startupArgv',

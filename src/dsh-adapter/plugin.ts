@@ -77,7 +77,7 @@ import { readHomePrefs } from '../homePrefs.js'
 import { handoffEventTag, formatHandoffNotice } from '../handoffEvents.js'
 import { adoptHeldInputs, collectHeldInputs, heldInputsResumeCommand, takeHeldInputs, writeHeldInputs } from '../heldInputs.js'
 import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit } from '../handoffAck.js'
-import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
+import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, LOCAL_REASON_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
 import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
@@ -203,6 +203,7 @@ export { initialPromptFromCmdlineArgs }
 export function createCustomAcpManagerHost(options: {
   readonly file?: string
   readonly warn?: (message: string) => void
+  readonly listKernelEntries?: () => readonly KernelEntry[]
 } = {}): CustomAcpManagerHost<KernelEntry> {
   const { file, warn } = options
   return {
@@ -228,7 +229,7 @@ export function createCustomAcpManagerHost(options: {
       if (removed) unregisterCustomAcpBackend(id.trim())
       return removed
     },
-    listKernelEntries: () => kernelEntriesOf(listOfferedBackends()),
+    listKernelEntries: options.listKernelEntries ?? (() => kernelEntriesOf(listOfferedBackends())),
   }
 }
 
@@ -283,6 +284,8 @@ export interface RuntimeApplyOptions {
   readonly entrySlot?: EntrySlot
   /** The entry's rebuilt Config lacks the patch's Config row: do not re-resolve the kernel. */
   readonly entryKernel?: KernelBackendId
+  /** Bare root: no DSH kernel or profile services on this launch. */
+  readonly localReason?: { readonly code: string; readonly message: string }
   /** Filled with this runtime's exit funnel once mounted, cleared on teardown. */
   readonly exitSeam?: ProcessExitSeam
 }
@@ -1193,6 +1196,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // needs DSH's services runs later, in `attachDsh`.
   const entrySlot = runtimeOptions.entrySlot
   const dshInEntry = entrySlot?.dsh === true
+  const localReason = runtimeOptions.localReason
+  const recoveryOnly = dshInEntry && localReason !== undefined
   let startupRowPreset: string | undefined
 
   // Modern hosts own a declarative registry; old hosts discover directories.
@@ -1222,7 +1227,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       presetCtx.logger.warn(`dsh-tui: unable to install packaged presets (${error instanceof Error ? error.message : String(error)})`)
     }
   }
-  if (!dshInEntry) await installPresets(ctx)
+  if (!dshInEntry && localReason === undefined) await installPresets(ctx)
 
   // UI language resolution: DSH_TUI_LANG env var wins, then the
   // settings.yaml `dsh-tui.lang` user layer (applied once the settings
@@ -1403,7 +1408,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     }
     return { registration, notice }
   }
-  const questionSeams = dshInEntry ? undefined : mountDshQuestionSeams(ctx)
+  const questionSeams = dshInEntry || localReason !== undefined ? undefined : mountDshQuestionSeams(ctx)
   let questionSeatNotice: string | undefined = questionSeams?.notice
 
   // Child-process stderr guard (issue #17): MCP servers spawned with an
@@ -1639,6 +1644,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     retry: resumeRetry,
   })
   const effectiveSessionId = resumeTarget.kind === 'usable' ? resumeTarget.sessionId : undefined
+  if (recoveryOnly && effectiveSessionId !== undefined) throw new Error(t('host-dsh-unavailable', { reason: localReason.message }))
   // The non-DSH path below opens `backendChoice`'s own session — a revoked target
   // must not reach it either.
   const configuredSessionId = resumeTarget.kind === 'revoked' ? undefined : config.sessionId
@@ -2133,6 +2139,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   /** None before DSH has composed (the in-process DSH kernel) or off DSH. */
   const liveDshAgent = (): Agent | undefined => dshAgentOn(ctx, channel.agentId)
   const refreshLastRunRecord = (): void => {
+    if (recoveryOnly) return
     // An observational composition (replay/embedding) is not "the instance the
     // user ran last" — it must not overwrite the interactive record.
     if (adapterRuntime.mode === 'passive-shadow' || adapterRuntime.mode === 'replay-shadow') return
@@ -2172,7 +2179,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // or the `dsh --profile` it handed the launch to): say why, once.
   const hostNotice = process.env[HOST_NOTICE_ENV]
   delete process.env[HOST_NOTICE_ENV]
-  if (hostNotice !== undefined && hostNotice !== '') {
+  // The local root already reports the failure on the recovery screen and
+  // in the DSH picker row. Do not put it over an unrelated backend's prompt.
+  if (localReason === undefined && hostNotice !== undefined && hostNotice !== '') {
     notifyChannel(t('host-dsh-unavailable', { reason: hostNotice }), { color: 'warning', timeoutMs: 10000 })
   }
   const submitChannel: typeof channel.submit = text => {
@@ -3178,7 +3187,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       dshCtx.effect(() => () => approvalStore.settleAll('cancelled'))
     }
   }
-  if (!dshInEntry) {
+  if (!dshInEntry && localReason === undefined) {
     mountDshApprovals(ctx)
     if (!shadow && backendStart === undefined && questionSeams?.registration.kind === 'waterfall') {
       observeQuestionWaits(ctx, uiMount, questionStore, approvalStore)
@@ -3208,7 +3217,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // from literal prompt text.
   // The standalone entry has no `ctx.cmdlineArgs` (its argv is the app's); a
   // replacement keeps the arguments but the first process sent their prompt.
-  const initialPrompt = launchPromptSent ? '' : initialPromptFromCmdlineArgs(cmdlineArgs ?? process.argv.slice(2))
+  // Recovery has no destination for this prompt. Never queue it for a later kernel.
+  const initialPrompt = launchPromptSent || recoveryOnly ? '' : initialPromptFromCmdlineArgs(cmdlineArgs ?? process.argv.slice(2))
   // The queue a /restart carried over: held, never auto-sent (heldInputs.ts).
   const stopHeldInputs = adoptHeldInputs(channel)
   if (stopHeldInputs !== undefined) ctx.effect(() => stopHeldInputs, 'dsh-tui held inputs after startup')
@@ -3366,6 +3376,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         )
         return
       }
+      // The launcher consumed --no-dsh. Carry the mode, not a localized
+      // diagnostic, through replacements that re-enter host-entry directly.
+      const localEnv: Record<string, string> = {}
+      if (localReason !== undefined) localEnv[LOCAL_REASON_ENV] = localReason.code
+      else if (compositionFailed && (backendSwitchRequested ?? backendChoice) !== 'dsh') localEnv[LOCAL_REASON_ENV] = 'host'
       // The kernel selector's switch: the same respawn machinery, no resume.
       // The new kernel starts a NEW session — no resume target is written
       // (this kernel's sessions stay persisted; /resume finds them again
@@ -3390,6 +3405,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           undefined,
           () => runRestart(ctx, profile, '', undefined, {
             backend: switchingTo,
+            env: localEnv,
             // The replacement's parent prints the same name this process just
             // put on screen (update.ts has no registry to look it up in).
             backendName: backendLabel(switchingTo),
@@ -3443,10 +3459,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
             // also swallows a synchronous throw from `runRestart`, which would
             // dispose the root a second time and race two replacements for the
             // same session mount.
-            void held.then(
-              inputs => { runRestart(ctx, profile, handoffSessionId(), handoffHint, { kernel: backendChoice, env: writeHeldInputs(inputs) }, exitSeam) },
-              () => { runRestart(ctx, profile, handoffSessionId(), handoffHint, { kernel: backendChoice }, exitSeam) },
-            )
+            const restart = (heldEnv?: Record<string, string>): void => {
+              runRestart(ctx, profile, handoffSessionId(), handoffHint, {
+                kernel: backendChoice, env: { ...localEnv, ...heldEnv },
+              }, exitSeam)
+            }
+            void held.then(inputs => restart(writeHeldInputs(inputs)), () => restart())
           },
         )
         return
@@ -3467,7 +3485,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           // Resume persistence is best effort and must never block shutdown.
         }
         hint = resumable ? `Resume with the command below:\n${backendStart.resumeCommand(channel.agentId)}` : undefined
-      } else {
+      } else if (!recoveryOnly) {
         const resumable = isExitResumable({
           pendingCount: channel.pending.length,
           liveAgent: liveDshAgent(),
@@ -3620,7 +3638,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    * plugin opened keeps warming underneath) — only a resume target skips it
    * and opens straight into its conversation.
    */
-  const dshBoot = backendStart === undefined
+  const dshBoot = backendStart === undefined && !recoveryOnly
   const noResume = isLandingLaunch({ launchSessionId: bootSessionId, initialPrompt })
   const openHomeOnBoot = dshBoot && !homeSeen && noResume && requestedWorkspace === undefined
   /**
@@ -3635,7 +3653,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    * automation that wants the old blank conversation and no dialog in front
    * of it).
    */
-  const launchpadOnBoot = noResume && bootedLaunchpad && process.env.DSH_TUI_NO_LAUNCHPAD !== '1'
+  const launchpadOnBoot = !recoveryOnly && noResume && bootedLaunchpad && process.env.DSH_TUI_NO_LAUNCHPAD !== '1'
   /**
    * The first-run guide. Gated on its own preference (not on `homeSeen`): the
    * two answer different questions, and an install that already knows its
@@ -3646,9 +3664,12 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // 蓝再变橙。Chat 里的 effect 会在品牌解析变化时跟进更新这个镜像。
   setActiveBrand(resolveBrand(config.brand, backendChoice))
   const liveThemeHost = (): TuiThemeHost | undefined => getHostThemes(ctx.get('tuiThemes') as TuiThemeRuntime | undefined)
-  const customAcp: CustomAcpManagerHost<KernelEntry> = createCustomAcpManagerHost({
-    warn: message => ctx.logger.warn(message),
-  })
+  let dshUnavailableHint = localReason === undefined ? undefined : t('host-dsh-unavailable', { reason: localReason.message })
+  const listKernelEntries = (): readonly KernelEntry[] => kernelEntriesOf(listOfferedBackends()).map(entry =>
+    dshUnavailableHint !== undefined && entry.id === 'dsh'
+      ? { ...entry, alwaysAvailable: false, unavailableHint: dshUnavailableHint }
+      : entry)
+  const customAcp = createCustomAcpManagerHost({ warn: message => ctx.logger.warn(message), listKernelEntries })
   const buildChat = (): React.ReactElement => React.createElement(Chat, {
     channel,
     renderScene: createChannelSceneOutlet(() => rawChannel.pluginScene),
@@ -3694,7 +3715,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     // The backend registry as the picker sees it: the UI takes data, not the
     // registry (P0). dsh first, then the manifest order — picker order. Entries
     // that registered without an admission are not offered (B-2).
-    kernelEntries: kernelEntriesOf(listOfferedBackends()),
+    dshHostAvailable: dshUnavailableHint === undefined,
+    kernelEntries: listKernelEntries(),
     customAcp,
     onProbeKernels: () => probeKernels(ctx, sessionCwd),
     // The kernel picker's SDK install wizard (a dim row's Enter): the surface of
@@ -3991,7 +4013,22 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   if (entrySlot !== undefined) entrySlot.firstFrameFlushed = flushFirstFrame
   // The kernels without a dsh-tui row: no row to refresh the mounted screen,
   // so the slot does it.
-  if (entrySlot !== undefined && !entrySlot.dsh) entrySlot.composeSucceeded = () => { refreshHostServices() }
+  if (entrySlot !== undefined && !entrySlot.dsh) {
+    entrySlot.composeSucceeded = () => { refreshHostServices() }
+    entrySlot.composeFailed = (_error, logPath) => {
+      if (exited || compositionFailed) return
+      compositionFailed = true
+      // No new session: the backend may have submitted the launch prompt
+      // already. Do not present an unaudited profile as a healthy one, or
+      // expose arbitrary plugin exceptions (which can include credentials).
+      const zh = getLang() === 'zh'
+      const title = zh ? '部分插件未能加载，当前会话保留' : 'Profile plugins failed to load; session retained'
+      const hint = zh
+        ? '如需跳过插件，重新启动时把 --no-dsh 放在首位。'
+        : 'To skip plugins, put --no-dsh first on your next launch.'
+      channel.pushLocal(title, logPath === undefined ? [hint] : [hint, logPath])
+    }
+  }
 
   if (entrySlot?.dsh === true) {
     entrySlot.composeSucceeded = () => { settleComposition(true) }
@@ -4004,6 +4041,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       // No DSH to open on: the failure row names the report and the ways out.
       const hint = logPath === undefined ? t('startup-compose-failed-hint') : t('startup-compose-failed-hint-log', { path: logPath })
       if (!dshStartupSettled) {
+        if (dshUnavailableHint === undefined && !exited) {
+          dshUnavailableHint = hint
+          instance?.rerender(buildTree())
+        }
         settleDshStartup?.reject(new StartupOpenError(reason.split('\n')[0] ?? reason, hint, { cause: error }))
         return
       }

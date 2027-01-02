@@ -732,7 +732,7 @@ const ASSEMBLY_CALL = 'assembleBackendsFromProfile(ctx)'
 const BOOT_READS = /\b(?:parseBackendChoice|isRegisteredBackend)\s*\(|\benvKnown:\s*isRegisteredBackend\b/gu
 /** The line that fixes the kernel the entry's composition boots on (its route
  *  helpers read membership indirectly, so the call is what is named here). */
-const ENTRY_KERNEL_LINE = 'const kernel: KernelBackendId = entryKernel('
+const ENTRY_KERNEL_LINE = 'const kernel: KernelBackendId = root !== undefined'
 
 /** Whether `source` assembles installed backends before every read of `pattern`. */
 function assemblesBeforeEvery(source: string, pattern: RegExp): boolean {
@@ -771,6 +771,7 @@ function selectsFinalKernel(source: string): boolean {
   const route = source.indexOf(ENTRY_KERNEL_LINE)
   const mode = source.indexOf(HOST_MODE_CALL)
   return assemblesBeforeLine(source, ENTRY_KERNEL_LINE)
+    && source.slice(route, mode).includes('? entryKernel(env, { configured: configuredBackend(profile) })')
     && mode > route && source.indexOf('const config = Config(') > mode
     && source.indexOf("createEntrySlot(kernel === 'dsh',") > mode
     && source.indexOf('entryKernel: kernel') > mode
@@ -780,16 +781,25 @@ check('the standalone entry uses its assembled kernel for host mode, Schema, slo
   selectsFinalKernel(entrySource))
 check('the wiring check bites: moving the assembly after the entry\'s kernel is red',
   !selectsFinalKernel(assemblyMovedAfter(entrySource, ENTRY_KERNEL_LINE)))
+check('the wiring check bites: keeping the preliminary kernel even with a host is red',
+  !selectsFinalKernel(entrySource.replace('entryKernel(env, { configured: configuredBackend(profile) })', 'kernelBeforeHost')))
 check('the wiring check bites: a host mode decided by the preliminary kernel is red',
   !selectsFinalKernel(entrySource.replace(HOST_MODE_CALL, "await root?.selectKernel(kernelBeforeHost === 'dsh')")))
 const selectionFailure = entrySource.slice(entrySource.indexOf(HOST_MODE_CALL), entrySource.indexOf('const config = Config('))
-const delegatesDshFailure = (source: string): boolean => source.includes("if (kernel === 'dsh')")
-  && source.indexOf('noteHostUnavailable(kernel, error)') >= 0
-  && source.indexOf('delegateToDsh()') > source.indexOf('noteHostUnavailable(kernel, error)')
-  && source.indexOf('handleStartupError(ctx, error)') > source.indexOf('delegateToDsh()')
-check('failed DSH-only preparation still delegates before the screen mounts', delegatesDshFailure(selectionFailure))
+function routesSelectionFailure(source: string): boolean {
+  const local = source.indexOf('if (canRecover) return await retryLocal(kernel, error)')
+  const dsh = source.indexOf("if (kernel === 'dsh')")
+  const note = source.indexOf('noteHostUnavailable(kernel, error)')
+  const delegate = source.indexOf('await delegateLaunch()')
+  return local >= 0 && dsh > local && note > dsh && delegate > note
+    && source.indexOf('handleStartupError(ctx, error)') > delegate
+}
+check('failed preparation tries local recovery before DSH-only delegation or a startup error',
+  routesSelectionFailure(selectionFailure))
+check('the wiring check bites: bypassing local recovery is red',
+  !routesSelectionFailure(selectionFailure.replace('if (canRecover)', 'if (false)')))
 check('the wiring check bites: removing DSH preparation fallback is red',
-  !delegatesDshFailure(selectionFailure.replace('delegateToDsh()', '')))
+  !routesSelectionFailure(selectionFailure.replace('await delegateLaunch()', '')))
 
 const waitingFailure = await loadFailure(WAITING_ID)
 check('an explicit waiting backend choice fails without importing its module',

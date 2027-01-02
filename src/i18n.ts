@@ -3112,6 +3112,7 @@ const dict = {
   'kernel-manage-custom-acp': { zh: '管理自定义 ACP 后端 (m)', en: 'Manage custom ACP backends (m)' },
   'kernel-picker-hint-manage': { zh: 'Enter 确认 · m 管理自定义 ACP · Esc 退出', en: 'Enter to confirm · m manage custom ACP · Esc to close' },
   'kernel-unknown': { zh: '未找到内核「{{id}}」', en: 'Unknown kernel "{{id}}"' },
+  'kernel-unavailable-host': { zh: '不可用', en: 'Unavailable' },
   'kernel-unavailable-not-installed': { zh: '未安装', en: 'Not installed' },
   'kernel-unavailable-too-old': { zh: '版本过旧 · 需升级', en: 'Too old · upgrade needed' },
   'kernel-switch-restarting': { zh: '正在以 {{name}} 内核重启…', en: 'Restarting on the {{name}} kernel…' },

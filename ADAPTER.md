@@ -136,9 +136,14 @@ Cordis 插件消费公开服务，不复刻领域逻辑或日志格式。厂商�
   所以它们也在运行期可缺的集合里(缺席不算 drift)。宿主类型包范围为 `0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2`
   (`dsh-home-paths` 沿用家族宽范围)。`cordis-plugin-loader` 只当 `unknown` 用,不声明 peer。
 - **能力探测**:`HOST_MODULES` 列出 8 个宿主模块与入口读取的每个导出。`loadHostDsh` 逐项检查,
-  缺模块 / 缺导出即抛出点名原因,入口回退(DSH 内核交给 `dsh --profile`,Claude 内核无宿主解析)
-  并把原因写 stderr 与界面通知。`host-dsh.ts` 用 `Pick<typeof 宿主模块, 契约导出名>` 取类型
+  缺模块 / 缺导出即抛出点名原因。完整包交互启动可改用本地根（见下），其他 DSH 启动仍走
+  `dsh --profile` 或报缺失。`host-dsh.ts` 用 `Pick<typeof 宿主模块, 契约导出名>` 取类型
   (`profile-boot` 除外,本地声明),契约写了 pinned 宿主不存在的导出时编译失败。
+- **本地根**：`scripts/bundle-runtime.mjs` 单独打包界面需要的框架模块。只有无宿主的入口
+  为本包 bundle 内的导入启用这份解析；不加载 profile 插件，不与健康宿主共用或混装 Cordis。
+  DSH 不可用时保留未就绪会话和 `/kernel`，不转发首句，不跨内核恢复。已经开始打开后端或
+  挂载界面后，不自动重放启动。`/restart` 和 `/kernel` 向替换进程传递隔离模式，不改变下次独立启动。
+  运行 `node scripts/verify-hostless-startup.mjs` 验证打包结果。
 - **复刻面**:`HOST_REPLICAS` 列出入口复刻的上游符号,`host-replica.snapshot.json` 记录在
   `HOST_REPLICA_VERSION` 上声明各符号的 lib 文件的整文件 sha256(信号偏粗:该文件任何改动都要求复核);
   刻意的偏差逐条记在 `HOST_DEVIATIONS`(同文件),审查复刻改动时以它为准。

@@ -302,13 +302,13 @@ const stateTmp = mkdtempSync(join(tmpdir(), 'verify-handoff-atomic-'))
   check('update.ts: close-without-ready restores the bracket', /if \(handoff && ackReadyAt === undefined\) restoreHandoffScreen\(\)/.test(update))
   check('update.ts: first-frame fact feeds the classification', /firstFrameAcked: ackReadyAt !== undefined/.test(update))
   check('plugin.ts: /restart and /update pass the current kernel to the replacement',
-    // (the trailing argument is the standalone entry's exit seam / supervision hooks;
-    // `env` carries the queue a /restart holds for the replacement)
-    /runRestart\(ctx, profile, handoffSessionId\(\), handoffHint, \{ kernel: backendChoice, env: writeHeldInputs\(inputs\) \}(, exitSeam)?\)/.test(plugin)
+    // Both restart paths keep the local mode; a held queue adds its own marker.
+    /runRestart\(ctx, profile, handoffSessionId\(\), handoffHint, \{\s*kernel: backendChoice, env: \{ \.\.\.localEnv, \.\.\.heldEnv \},\s*\}, exitSeam\)/.test(plugin)
+    && plugin.includes('localEnv[LOCAL_REASON_ENV] = localReason.code')
     // The queue the replacement holds (#1651): collected, images included,
     // from what the screen still shows, taken back at the replacement's boot.
     && /const held = collectHeldInputs\(channel\.pending, stageId => channel\.stagedImage\(stageId\)\)/.test(plugin)
-    && /void held\.then\(\s*inputs => \{ runRestart\(/.test(plugin)
+    && plugin.includes('void held.then(inputs => restart(writeHeldInputs(inputs)), () => restart())')
     && /const stopHeldInputs = adoptHeldInputs\(channel\)/.test(plugin)
     && /runUpdate\(ctx, profile, handoffSessionId\(\), plan, backendChoice, handoffHint(, exitSeam)?\)/.test(plugin)
     && /updateTuiAndRestart\(sessionId, profile, plan, kernel, supervision, cancellation\.signal\)/.test(plugin))

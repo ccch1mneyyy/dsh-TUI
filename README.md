@@ -27,6 +27,10 @@ npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui
 dsh-tui   # or short alias: dst
 ```
 
+**Without a working DSH installation:** the full npm package can still open the interactive terminal UI. Use `/kernel` to choose an available backend, or launch one directly with `dsh-tui --backend codex` or `dsh-tui --backend claude`. Each needs its own CLI or SDK and credentials. Local recovery skips profile plugins and never sends the original prompt or resumes a DSH session on another backend. DSH resume requests and non-interactive DSH commands still fail if DSH is unavailable.
+
+**If DSH hangs or a plugin interferes**, run `dsh-tui --no-dsh --backend codex`. Put `--no-dsh` first to skip host discovery, profile installation, plugins and profile backend pins for this interactive launch. Omit `--backend` to choose with `/kernel`. Do not combine it with `--backend dsh` or DSH host flags. The same isolation applies after `/restart` and `/kernel`. Starting normally from the shell loads your configured plugins again.
+
 > **Before upgrading to DSH `0.4.0-rc.1`**, back up `<DSH_HOME>/storages/workspace.json` and `schedule.json` and upgrade all processes sharing that directory together. The first launch migrates both files to v3. DSH 0.3 cannot read them after migration. Starting with TUI 0.22, `/update` asks before upgrading the engine across this boundary. Older updaters cannot show this prompt.
 
 On DSH 0.4, use `/preset chat` for conversation with web search and page fetching, or `/preset minimal` for a persistent shell and `read_image`. Both support `/compact`. Resuming or branching a Chat session requires a working Chat preset on the receiving host.

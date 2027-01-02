@@ -6,6 +6,7 @@ import { isAcpKernelEntry } from '../commands.js'
 import type { KernelBackendId } from '../kernelPrefs.js'
 
 export type KernelUnavailableReason =
+  | 'kernel-unavailable-host'
   | 'kernel-unavailable-not-installed'
   | 'kernel-probing'
   /** The installable variant of not-installed: the row stays dim but Enter
@@ -24,6 +25,8 @@ export interface KernelEntry {
   readonly shortLabel: string
   /** Always selectable, no `AgentBackend` behind it (only dsh). */
   readonly alwaysAvailable: boolean
+  /** A host-level failure is known before probing. Its placeholder is not a running kernel. */
+  readonly unavailableHint?: string
   /** Product a version belongs to (`claude-code`); absent = bare version. */
   readonly product?: string
   /** The backend declares an SDK this host can install (Enter opens the wizard). */
@@ -131,6 +134,12 @@ export function buildKernelCatalog(input: {
   readonly canInstallSdk?: boolean
 }): readonly KernelOption[] {
   return input.entries.map(entry => {
+    // A disabled or broken host isn't a missing installation. A successful
+    // binary probe cannot make a failed composition selectable either.
+    if (entry.unavailableHint !== undefined) return {
+      id: entry.id, label: entry.label, shortLabel: entry.shortLabel,
+      current: false, selectable: false, reasonKey: 'kernel-unavailable-host', hint: entry.unavailableHint,
+    }
     const status = input.statuses?.[entry.id]
     // Installation is the only gate. A missing credential does NOT dim the
     // row: credentials legitimately live where detection cannot look (the

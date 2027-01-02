@@ -28,6 +28,11 @@ function createStage1BackendCheck(customAcpFile?: string): BackendMembershipChec
   }
 }
 
+/** A plugin-provided backend must not outlive a failed profile audit. */
+export function isLocalBackend(id: KernelBackendId): boolean {
+  return id !== 'dsh' && createStage1BackendCheck()(id)
+}
+
 let registeredBackendCheck: BackendMembershipCheck | undefined
 
 /**

@@ -561,6 +561,7 @@ export function Chat({
   onSwitchBackend,
   onRestartFreshSession,
   onProbeKernels,
+  dshHostAvailable = true,
   kernelEntries = EMPTY_KERNEL_ENTRIES,
   customAcp,
   onResolveSdkInstall,
@@ -629,6 +630,8 @@ export function Chat({
    * 调一次并缓存结果；探测失败按「未安装」处理。
    */
   onProbeKernels?: () => Promise<Record<string, KernelStatus>>
+  /** A local root has no DSH installation to diagnose in the splash. */
+  dshHostAvailable?: boolean
   /**
    * The host's projection of the backend registry, in picker order (P0):
    * `{ id, label, shortLabel, alwaysAvailable, product, installable }`.
@@ -1198,7 +1201,7 @@ export function Chat({
    * `contract.installedKernelVersion`（宿主 CLI 的 manifest，回落内核线包）；
    * 两级都读不到 = undefined → 铭牌只画 TUI 段，绝不编造。
    */
-  const kernelVersion = React.useMemo(() => installedKernelVersion(), [])
+  const kernelVersion = React.useMemo(() => dshHostAvailable ? installedKernelVersion() : undefined, [dshHostAvailable])
 
   const launchpadShown = launchpadOpen && launchpadVisible()
   /**
@@ -7758,6 +7761,7 @@ export function Chat({
         <ScrollBox ref={setHandle} flexDirection="column" flexGrow={1} flexShrink={1} stickyScroll>
         <LogoHeader
           key={logoNonce}
+          dshHostAvailable={dshHostAvailable}
           model={channel.modelDisplay ?? channel.model}
           effort={channel.reasoningEffort}
           cwd={channel.displayCwd}
