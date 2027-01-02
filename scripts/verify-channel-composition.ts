@@ -10,9 +10,46 @@
  * binding-events owner is composed by the DSH extension, and the one
  * session-batch writer (subscription + projector) is `core/binding-feed.ts`.
  */
+import home from './lib/fake-home.mjs'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import type { ChannelRowFacts } from '../src/runtime/channelLaunch.js'
 import { compositionSource } from './lib/channel-composition.mjs'
+
+process.on('exit', () => rmSync(home, { recursive: true, force: true }))
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier.startsWith('@deepseek-ai/')) throw new Error(`channel launch loaded ${specifier} from ${context.parentURL}`)
+  return next(specifier, context)
+} })
+const { createChannelLaunch } = await import('../src/runtime/channelLaunch.js')
+const { createInitialChannelView } = await import('../src/dsh-adapter/channel/state.js')
+const { writeActivityFrames } = await import('../src/activityPrefs.js')
+
+// The first frame uses the launch defaults. The profile can replace its
+// entire set of pins after paint, including clearing an individual key.
+const rowFacts: ChannelRowFacts = {}
+const base = { route: { provider: 'local', model: 'display' }, rowFacts, cwd: home }
+assert.equal(createChannelLaunch({ ...base, config: {} }).activityFrames, 'moon8')
+assert.ok(writeActivityFrames('dots'))
+assert.equal(createChannelLaunch({ ...base, config: {} }).activityFrames, 'dots')
+const clearActivity = () => undefined
+const launch = createChannelLaunch({
+  ...base, settingsNs: 'custom-tui', clearActivity,
+  config: { model: 'pin', provider: 'original', preset: 'base', effort: 'low', activityFrames: 'comet', lang: 'en', diffLayout: 'split' },
+})
+const view = createInitialChannelView(launch, { sessionId: 'first', agentId: 'local', cwdDescription: home, mode: { id: 'default' } })
+assert.equal(launch.settingsNs, 'custom-tui')
+assert.equal(launch.clearActivity, clearActivity)
+assert.deepEqual([view.provider, view.model, view.configuredModel], ['local', 'display', 'pin'])
+assert.deepEqual([view.activityFrames, view.configuredActivityFrames, view.configuredLang, view.diffLayout], ['comet', 'comet', 'en', 'split'])
+rowFacts.route = { provider: 'late', model: 'adopted' }
+rowFacts.config = { provider: 'new-pin', modes: [{ id: 'plan' }], upstreamRetry: false, effort: 'high' }
+assert.deepEqual([launch.provider, launch.model], ['late', 'adopted'])
+assert.deepEqual([launch.configuredProvider, launch.configuredModel, launch.configuredPreset], ['new-pin', undefined, undefined])
+assert.deepEqual([launch.effort, launch.modes, launch.upstreamRetry], ['high', [{ id: 'plan' }], false])
+rowFacts.config = { preset: 'reattached' }
+assert.deepEqual([launch.configuredPreset, launch.effort, launch.configuredProvider], ['reattached', undefined, undefined])
 
 const read = (path: string): string => readFileSync(new URL(`../src/dsh-adapter/${path}`, import.meta.url), 'utf8')
 const entry = read('channel.ts')

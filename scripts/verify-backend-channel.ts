@@ -37,6 +37,7 @@ import type { SessionCapabilities } from '../src/agent/capabilities.js'
 import { LOCAL_COMMANDS } from '../src/commands.js'
 import { mergeAttachedContexts } from '../src/dsh-adapter/channel/attached-context.js'
 import { createChannel } from '../src/dsh-adapter/channel.js'
+import { createChannelLaunch } from '../src/runtime/channelLaunch.js'
 import { annotateCommandCapabilities } from '../src/dsh-adapter/channel/capabilities.js'
 import { Config, normalizeBackendChoice } from '../src/dsh-adapter/index.js'
 import { MAX_ROWS } from '../src/channel/transcript.js'
@@ -431,12 +432,23 @@ try {
   })
   const firstAsker = asking('55555555-5555-4555-8555-555555555555')
   const nextAsker = asking('66666666-6666-4666-8666-666666666666')
-  const prompted = createChannel(ctx, firstAsker, {
-    model: 'm', provider: '', cwd: workdir, activity: false,
-    interaction: { permissions, questions },
-    openSession: () => Promise.resolve(nextAsker),
+  const backend = {
+    backendId: 'fake', label: 'Fake Agent', session: firstAsker, initialHistory: [],
+    catalog: { list: async () => [] }, open: async () => nextAsker,
+    sessionPrefs: { lastSession: () => undefined, setLastSession() {}, touch() {}, forget() {} },
+    resumeCommand: (id: string) => `fake --resume ${id}`,
+  }
+  const options = createChannelLaunch({
+    config: { activity: false }, route: { model: 'default', provider: 'default' }, rowFacts: {}, cwd: workdir,
+    backend, interaction: { permissions, questions },
   })
+  check('the backend keeps its session history, catalog, preferences and resume command',
+    options.initialHistory === backend.initialHistory && options.sessionCatalog === backend.catalog
+    && options.sessionPrefs === backend.sessionPrefs && options.resumeCommand?.('s1') === 'fake --resume s1')
+  const prompted = createChannel(ctx, firstAsker, options)
   try {
+    check('the opened backend owns the cwd and the initial status line',
+      prompted.cwd === firstAsker.cwd && prompted.model === backend.label && prompted.provider === backend.backendId)
     const request = { requestId: 'req-1', toolName: 'Bash', command: 'ls', options: [{ id: 'allow-once', kind: 'allow-once' as const }, { id: 'reject', kind: 'reject' as const }] }
     firstAsker.emit([{ type: 'permission.request', request }])
     check('a session prompt parks in the shared store', permissions.getSnapshot()?.command === 'ls' && permissions.getSnapshot()?.agentId === firstAsker.ref.sessionId)
@@ -736,11 +748,11 @@ try {
 
   // A failed startup open is retried by `/new` through `openSession`; when
   // that opens a DSH session, the extensions attach then.
-  const retried = createChannel(ctx, createStartingSession('dsh', workdir), {
-    ...launch,
+  const retried = createChannel(ctx, createStartingSession('dsh', workdir), createChannelLaunch({
+    config: { activity: false }, route: launch, rowFacts: {}, cwd: workdir,
     startup: Promise.reject(new Error('backend down')),
     openSession: () => Promise.resolve(dshSession('dsh-retry')),
-  })
+  }))
   try {
     await settled(() => retried.startupFailure !== undefined)
     check('`/new` after a failed startup open serves the DSH session with the DSH extensions', await retried.newSession() === true && retried.backendCapabilities.rewind && retried.backendCapabilities.modelRoutes === 'providers' && retried.agentId === 'agent-dsh-retry' && JSON.stringify(retried.commandList) === JSON.stringify(annotateCommandCapabilities(LOCAL_COMMANDS, retried.capabilities())))
