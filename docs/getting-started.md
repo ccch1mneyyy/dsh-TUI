@@ -82,6 +82,10 @@ sh install.sh
 `install.sh` 只封装 profile 插件命令并检查 `dsh`、`pnpm` 是否可用；它不会
 复制源码，也不需要本地构建。
 
+> **关于原 `dsh-tui-standalone-*` 便携包**：基于 `pkg` 打包的单文件便携版已停止发布。
+> Windows 请改用 Releases 中的离线安装程序 `dsh-tui-setup-win-x64.exe`（免管理员、内置 Node 与 DSH）；
+> macOS / Linux 请使用上方 `npm install -g` 命令或 `dsh-tui-setup.zip`。
+
 ## 从旧包迁移
 
 早期版本使用无 scope 包 `dsh-cc-tui` 和 `cc-tui` profile：
@@ -506,8 +510,7 @@ stdout 不是 TTY。请直接在终端中启动，不要把主进程输出管道
 宿主启动 DSH，dsh-tui 会检测到 stdout 不是 TTY 且并非由 `dsh-tui` launcher
 启动，自动跳过 TUI 前端（不报错、不影响宿主启动）。
 
-只有显式执行 `dsh-tui`（含 standalone 便携版）却没有 TTY 时，才会报上面的
-错误。
+只有显式执行 `dsh-tui` 却没有 TTY 时，才会报上面的错误。
 
 ### 找不到 `dsh` 或 `pnpm`
 

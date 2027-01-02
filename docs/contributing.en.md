@@ -372,7 +372,7 @@ node scripts/verify-windows-installer.mjs --exe dist-windows/dsh-tui-setup-win-x
   `scripts/windows/assets/icon.svg`; the outputs are committed, so it only runs when the
   artwork changes (requires `sharp`).
 - The `windows-installer` job in `release-bundle.yml` runs the same commands on a release and
-  uploads the artifact together with the portable bundles under one `SHA256SUMS`.
+  uploads the artifact together with `dsh-tui-setup.zip` under one `SHA256SUMS`.
 
 ## Verification
 
@@ -737,7 +737,7 @@ guide owns detailed contracts such as the toolchain and verification matrix.
 | Session/channel behavior | Backend-neutral: `src/dsh-adapter/channel/core/`; DSH-only: `channel/extensions.ts` and its specialists; affected UI projections, compiled output, focused channel/replay regression (incl. `verify-backend-channel`, `verify-channel-rollback`) |
 | Renderer/layout behavior | `src/ink/` or Yoga source, compiled output, CI regressions, focused scroll/resize/PTY probe |
 | Skill discovery or presentation | DSH adapter, slash-command merge, `/skills`, and focused regressions; maintainer-only skills live in `.agents/skills/` and must stay out of npm |
-| Automation CLI | Root `cli/`, bilingual CLI guides and READMEs, package/CI/standalone checks; the engine must not depend on `src/` |
+| Automation CLI | Root `cli/`, bilingual CLI guides and READMEs, package/CI checks; the engine must not depend on `src/` |
 | User-facing documented behavior | Both READMEs, applicable config/help text and bilingual `docs/` pages; a new bundled guide also needs `scripts/guide-sources.mjs` and `guide/dsh-tui-guide/SKILL.md` routing, then `node scripts/build-guide.mjs` / `node scripts/verify-guide.mjs` (do not edit copies by hand) |
 | The three-layer `/update` alignment (TUI / dsh engine / launcher) or engine version selection | `src/updateHost.ts` (peer-range parsing, target selection, install-layout classification), `src/update.ts` (`resolveUpdatePlan` and the serial execution), `src/dsh-adapter/contract.ts` (host package constants and installed dir), `scripts/verify-update.mjs` / `verify-update-host.mjs` and their CI group, the peer-range gate in `scripts/verify-manifest-deps.ts`, and the bilingual update chapters and environment tables |
 | Contribution intake or PR gate | `.mergify.yml`, `docs/contributing.md`, `docs/contributing.en.md`, `.github/workflows/pr-gate.yml`, `.github/scripts/pr-intake/`, `.github/APPROVED_CONTRIBUTORS` |

@@ -89,7 +89,6 @@ export type AgentDetection = BackendDetection
  */
 export type SdkInstallTarget =
   | { readonly kind: 'profile'; readonly dir: string }
-  | { readonly kind: 'standalone' }
   | { readonly kind: 'no-profile' }
 
 /** How \u0060pnpm add\u0060 ended; \u0060tail\u0060 carries the captured output's last lines.

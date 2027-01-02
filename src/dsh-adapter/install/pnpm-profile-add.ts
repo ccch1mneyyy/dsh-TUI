@@ -25,18 +25,16 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import stripAnsi from 'strip-ansi'
 import type { SdkInstallResult, SdkInstallTarget, SdkInstaller } from '../../agent/backend.js'
-import { ensurePlatformFilterAt, ensureWorkspaceAllowBuilds, ensureWorkspaceStoreDir, isStandaloneRuntime, profileWorkspaceYamlPath, resolveDshProfileName } from '../../update.js'
+import { ensurePlatformFilterAt, ensureWorkspaceAllowBuilds, ensureWorkspaceStoreDir, profileWorkspaceYamlPath, resolveDshProfileName } from '../../update.js'
 import { shellQuote } from '../../utils/shellQuote.js'
 import type { InstallExecutor } from './executors.js'
 
 /** Resolve the install target for the CURRENT launch (never throws). The
- *  non-profile kinds carry the reason for the wizard's manual-instructions
- *  panel: standalone builds swap a whole binary (update.ts owns that path),
- *  and source checkouts / `--config` launches have no profile to add into.
+ *  non-profile kind carries the reason for the wizard's manual-instructions
+ *  panel: source checkouts / `--config` launches have no profile to add into.
  *  The launcher's host entry runs the TUI without `dsh --profile` in argv;
  *  it names the profile in `DSH_TUI_PROFILE` instead (src/hostEntryRoute.ts). */
 function resolveTarget(argv: readonly string[] = process.argv, env: NodeJS.ProcessEnv = process.env): SdkInstallTarget {
-  if (isStandaloneRuntime()) return { kind: 'standalone' }
   const profile = resolveDshProfileName(argv) ?? (env.DSH_TUI_PROFILE?.trim() || undefined)
   return profile === undefined ? { kind: 'no-profile' } : { kind: 'profile', dir: dirname(profileWorkspaceYamlPath(profile)) }
 }

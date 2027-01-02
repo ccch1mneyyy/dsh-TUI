@@ -190,19 +190,6 @@ export function resolveDshProfileName(argv: readonly string[] = process.argv): s
   return undefined
 }
 
-/**
- * Detect whether the current process is running in standalone / portable package mode.
- *
- * @returns `true` when running inside a standalone binary distribution, `false` otherwise.
- */
-export function isStandaloneRuntime(): boolean {
-  return (
-    process.env.DSH_TUI_STANDALONE === '1' ||
-    process.env.DSH_TUI_STANDALONE_BINARY !== undefined ||
-    (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.includes('dsh-tui-standalone'))
-  )
-}
-
 /** The profile's pnpm-workspace.yaml (`$DSH_HOME ?? ~/.dsh` layout). */
 export function profileWorkspaceYamlPath(profile: string): string {
   const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')

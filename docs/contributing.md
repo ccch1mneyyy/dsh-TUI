@@ -274,8 +274,8 @@ node scripts/verify-windows-installer.mjs --exe dist-windows/dsh-tui-setup-win-x
 - 界面资源（ICO、页头、欢迎页动画帧）由 `node scripts/windows/make-brand-assets.mjs` 从
   `docs/assets/readme/logo*.svg` 与 `scripts/windows/assets/icon.svg` 重新生成；产物已提交，
   只有改图时才需要跑（需要 `sharp`）。
-- `release-bundle.yml` 的 `windows-installer` job 在 Release 时跑同一套命令，产物与便携包
-  一起以一份 `SHA256SUMS` 上传。
+- `release-bundle.yml` 的 `windows-installer` job 在 Release 时跑同一套命令，产物与
+  `dsh-tui-setup.zip` 一起以一份 `SHA256SUMS` 上传。
 
 ## 验证（Verification）
 
@@ -558,7 +558,7 @@ import 之前 `import './lib/fake-home.mjs'`。`DATA_DIR` 在 import 时由
 | 会话/channel 行为 | 后端中立的放 `src/dsh-adapter/channel/core/`，DSH 专属的放 `channel/extensions.ts` 及其 specialist、受影响的 UI 投影、编译产物、聚焦 channel/回放回归（含 `verify-backend-channel`、`verify-channel-rollback`） |
 | 渲染器/布局行为 | `src/ink/` 或 Yoga 源、编译产物、CI 回归、聚焦滚动/resize/PTY 探针 |
 | 技能发现或呈现 | DSH adapter、slash 命令合并、`/skills` 与相关回归；项目维护技能放 `.agents/skills/` 且不得加入 npm 包 |
-| CLI 自动化 | 根级 `cli/`、中英文 CLI 手册与 README、package/CI/standalone 验证；不从引擎依赖 `src/` |
+| CLI 自动化 | 根级 `cli/`、中英文 CLI 手册与 README、package/CI 验证；不从引擎依赖 `src/` |
 | 用户可见的文档化行为 | 中英文 README，适用的配置注释/帮助文本与 `docs/` 双语页；新增用户手册同时改 `scripts/guide-sources.mjs` 清单、`guide/dsh-tui-guide/SKILL.md` 路由，再 `node scripts/build-guide.mjs` / `node scripts/verify-guide.mjs`（不手改副本） |
 | `/update` 三层对齐（TUI / dsh 引擎 / 启动器）或引擎选版 | `src/updateHost.ts`（peer 范围解析、选版、安装布局判定）、`src/update.ts`（`resolveUpdatePlan` 与串行执行）、`src/dsh-adapter/contract.ts`（宿主包常量与已装目录）、`scripts/verify-update.mjs` / `verify-update-host.mjs` 及 CI 分组、`scripts/verify-manifest-deps.ts` 的 peer 范围门禁、双语文档的更新章节与环境变量表 |
 | 贡献入口或 PR 门禁 | `.mergify.yml`、`docs/contributing.md`、`docs/contributing.en.md`、`.github/workflows/pr-gate.yml`、`.github/scripts/pr-intake/`、`.github/APPROVED_CONTRIBUTORS` |

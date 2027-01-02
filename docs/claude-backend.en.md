@@ -17,8 +17,8 @@ You need:
   default. The easiest install: open the kernel picker (the launchpad "Kernel"
   entry or `/kernel`) and press Enter on the dim Claude row — the wizard
   locates the profile directory and installs the pinned SDK via pnpm; the row
-  lights up when it finishes (standalone builds and profile-less launches get
-  manual instructions). Before installing, the wizard pins the profile's pnpm
+  lights up when it finishes (profile-less launches get manual instructions).
+  Before installing, the wizard pins the profile's pnpm
   store to a stable path (storeDir: ../../.pnpm-store, written into
   pnpm-workspace.yaml), so store drift caused by environment overrides (a
   sandbox or relay that redirected XDG_DATA_HOME, and the like) cannot recur;

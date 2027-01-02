@@ -80,7 +80,7 @@ import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit 
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
 import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
-import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
+import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, confirmUpdateStorageMigration, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
 import { WORKING_GATE_NOTICES } from '../commands.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
 import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
@@ -246,9 +246,9 @@ export function isLandingLaunch(input: { launchSessionId?: string; initialPrompt
  *     and the current process is NOT a dsh-tui frontend. stdout is a pipe or
  *     null there, and mounting a TUI would fail the whole composition.
  *
- * The official launcher (and the standalone runtime) mark explicit launches,
- * so an explicit `dsh-tui` run without a TTY keeps failing loudly, while
- * foreign hosts skip the plugin and let the host boot.
+ * The official launcher marks explicit launches, so an explicit `dsh-tui` run
+ * without a TTY keeps failing loudly, while foreign hosts skip the plugin and
+ * let the host boot.
  */
 export type TuiHostMode = 'interactive' | 'invalid-explicit-launch' | 'headless-host'
 
@@ -260,8 +260,7 @@ export function resolveTuiHostMode(
     return 'interactive'
   }
 
-  const explicitTuiLaunch =
-    env.DSH_TUI_LAUNCHER_VERSION !== undefined || isStandaloneRuntime()
+  const explicitTuiLaunch = env.DSH_TUI_LAUNCHER_VERSION !== undefined
 
   return explicitTuiLaunch ? 'invalid-explicit-launch' : 'headless-host'
 }
@@ -3353,14 +3352,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           // Resume persistence is best effort and must never block an update.
         }
         refreshLastRunRecord()
-        const hintText = isStandaloneRuntime()
-          ? t('update-standalone-starting')
-          : t('update-starting')
         void finishExit(
           ctx,
           instance,
           bootedFullscreen,
-          hintText,
+          t('update-starting'),
           undefined,
           () => runUpdate(ctx, profile, handoffSessionId(), plan, backendChoice, handoffHint, exitSeam),
         )
@@ -3800,12 +3796,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           return
         }
         updatePlan = plan
-        if (isStandaloneRuntime()) {
-          notifyChannel(t('update-standalone-starting'))
-        } else {
-          const layers = updatePlanLayers(plan)
-          notifyChannel(layers.length === 0 ? t('update-starting') : t('update-plan-starting', { layers: layers.join(' · ') }))
-        }
+        const layers = updatePlanLayers(plan)
+        notifyChannel(layers.length === 0 ? t('update-starting') : t('update-plan-starting', { layers: layers.join(' · ') }))
         updateRequested = true
         handleExit()
       }).finally(() => { updateChecking = false })
@@ -3929,16 +3921,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       if (exited || updateRequested) return
       void checkForTuiUpdate().then((update) => {
         if (update === undefined || exited || updateRequested) return
-        const key = update.isStandalone ? 'update-standalone-available' : 'update-available'
-        // A standalone release without a SHA256SUMS asset (published before the
-        // checksum workflow landed) still updates, but the notice must say the
-        // package's integrity cannot be verified — silent degradation is exactly
-        // how the unverified-download window went unnoticed.
-        const suffix = update.isStandalone && update.checksumUrl === undefined
-          ? ` ${t('update-standalone-no-checksum')}`
-          : ''
         notifyChannel(
-          `${t(key, { current: update.current, latest: update.latest })}${suffix}`,
+          t('update-available', { current: update.current, latest: update.latest }),
           { color: 'warning', timeoutMs: 12000 },
         )
       })

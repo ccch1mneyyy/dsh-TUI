@@ -22,7 +22,7 @@ const sourceRoot = join(repo, 'src')
 const scratch = mkdtempSync(join(tmpdir(), 'dsh-update-cleanup-'))
 const pkg = join(scratch, 'package')
 const modules = join(pkg, 'lib', 'types')
-const savedEnvironment = new Map(['DSH_HOME', 'DSH_TUI_STANDALONE', 'DSH_TUI_STANDALONE_BINARY', 'DSH_TUI_STANDALONE_CACHE', 'HOME', 'USERPROFILE', 'DSH_TUI_LAUNCHER_PATH', 'DSH_TUI_LAUNCHER_VERSION', 'DSH_TUI_UPDATE_LAUNCHER'].map(key => [key, process.env[key]]))
+const savedEnvironment = new Map(['DSH_HOME', 'HOME', 'USERPROFILE', 'DSH_TUI_LAUNCHER_PATH', 'DSH_TUI_LAUNCHER_VERSION', 'DSH_TUI_UPDATE_LAUNCHER'].map(key => [key, process.env[key]]))
 const originalStderr = process.stderr.write
 const originalFetch = globalThis.fetch
 const originalArgv = [...process.argv]
@@ -35,8 +35,6 @@ try {
   process.env.HOME = join(scratch, 'home')
   process.env.USERPROFILE = join(scratch, 'home')
   process.env.DSH_HOME = join(scratch, 'profiles-home')
-  delete process.env.DSH_TUI_STANDALONE
-  delete process.env.DSH_TUI_STANDALONE_BINARY
   // The launcher fixtures are located through process.argv[1]. A shell spawned
   // from a dsh-tui session (a `!` command, an agent tool) carries the session's
   // own markers, and alignGlobalLauncher prefers them over argv — the fixtures
@@ -195,8 +193,6 @@ export function readFileSync(...args) {
       stderrHook = undefined
       globalThis.fetch = originalFetch
       process.argv = [...originalArgv]
-      delete process.env.DSH_TUI_STANDALONE
-      delete process.env.DSH_TUI_STANDALONE_BINARY
     }
   }
   const cancelled = (result, name) => {
@@ -331,56 +327,6 @@ export function readFileSync(...args) {
     assert.equal(runner.calls[1].command, 'pnpm')
   })
 
-  // Only the signal received by fetch can release these pending operations.
-  // The watchdog bounds the old implementation rather than waiting 300s.
-  for (const stage of ['release lookup', 'asset headers', 'asset body', 'checksum headers', 'checksum body']) {
-    await check(`cancel standalone ${stage}`, async () => {
-      writeVersion('1.2.3')
-      runner.configure([])
-      replacement.reset()
-      const controller = new AbortController()
-      const binary = join(scratch, 'standalone-binary')
-      writeFileSync(binary, 'unchanged executable')
-      process.env.DSH_TUI_STANDALONE = '1'
-      process.env.DSH_TUI_STANDALONE_BINARY = binary
-      const cache = join(scratch, `cache-${stage.replaceAll(' ', '-')}`)
-      process.env.DSH_TUI_STANDALONE_CACHE = cache
-      const asset = updater.getStandaloneAssetName()
-      let observedAbort = false
-      let watchdog
-      let requested = 0
-      const waitForAbort = signal => new Promise((resolve, reject) => {
-        watchdog = setTimeout(() => reject(new Error('fixture watchdog: caller cancellation not consumed')), 300)
-        const abort = () => { observedAbort = true; clearTimeout(watchdog); reject(new DOMException('Cancelled', 'AbortError')) }
-        if (signal.aborted) abort()
-        else signal.addEventListener('abort', abort, { once: true })
-        queueMicrotask(() => controller.abort())
-      })
-      const hangingBody = signal => ({
-        ok: true, headers: new Headers(),
-        body: { getReader: () => ({ read: () => waitForAbort(signal), cancel: async () => {} }) },
-      })
-      globalThis.fetch = async (url, options) => {
-        requested++
-        if (stage === 'release lookup') return waitForAbort(options.signal)
-        if (String(url).endsWith('/releases/latest')) return Response.json({ tag_name: 'v9.9.9', assets: [
-          { name: asset, browser_download_url: `https://fixture.invalid/${asset}` },
-          { name: 'SHA256SUMS', browser_download_url: 'https://fixture.invalid/SHA256SUMS' },
-        ] })
-        if (stage === 'asset headers' || (stage === 'checksum headers' && String(url).endsWith('SHA256SUMS'))) return waitForAbort(options.signal)
-        if (stage === 'asset body' || String(url).endsWith('SHA256SUMS')) return hangingBody(options.signal)
-        return new Response('archive bytes never extracted: checksum download is cancelled')
-      }
-      const result = await updater.updateTuiAndRestart('fixture-session', 'standalone', planFor({ tuiTarget: undefined }), undefined, {}, controller.signal)
-      clearTimeout(watchdog)
-      assert.ok(requested >= (stage === 'release lookup' ? 1 : 2), 'real release lookup/download ran')
-      assert.equal(observedAbort, true, 'caller cancellation promptly reaches the pending transfer')
-      cancelled(result, stage)
-      assert.equal(readFileSync(binary, 'utf8'), 'unchanged executable')
-      assert.equal(runner.calls.length, 0)
-      assert.deepEqual(existsSync(cache) ? (await import('node:fs')).readdirSync(cache) : [], [], 'single cleanup path removes temporary download')
-    })
-  }
   assert.equal(failures.length, 0, failures.map(error => error.message).join('\n'))
 } finally {
   globalThis.fetch = originalFetch

@@ -74,7 +74,7 @@ bin/dsh-tui.js（只做惰性分发）
 
 `contracts.d.ts` 定义小型内部 adapter 接口。引擎不 import adapter、厂商或 `src/`；只有 entry 选择 adapter。新增命令要有实际可执行能力，不用空类、万能 service locator 或大量预占方法。未来换官方 CLI 时，实现同一接口，运行同一契约测试，切换组装根；不要改用户语法，不复制领域实现，不因执行失败切另一引擎重跑。新协议版本需要显式更新 adapter 与 schema/测试，不能把新版号当兼容证明。
 
-global 启动器优先使用已更新 profile 中的 CLI，缺席才使用自己随包的 CLI；半安装缺模块时退出，不自动安装。普通 help/version/safe 仍不依赖 CLI。npm 包和安装器随包分发现成 ESM，无需 tsx 或 TUI 编译产物。standalone 也从解压运行时调用同一 CLI；自动化子进程需要系统 Node `^22.19 || >=24`（可用 `DSH_TUI_CLI_NODE` 指定），不把 pkg 自身当普通 node 递归启动。
+global 启动器优先使用已更新 profile 中的 CLI，缺席才使用自己随包的 CLI；半安装缺模块时退出，不自动安装。普通 help/version/safe 仍不依赖 CLI。npm 包和安装器随包分发现成 ESM，无需 tsx 或 TUI 编译产物。
 
 暂未实现：任意 TUI preset 会话接续、设置/凭据写操作、OAuth 非交互登录、MCP 重连、常驻后台 daemon、Claude/Codex 自动化 adapter、Claude 云端/Remote Control。已有 slash 命令不因此自动变成 Shell 子命令；这些不属于二期当前验收清单，仍由总目标后续讨论。
 
