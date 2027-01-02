@@ -1,4 +1,4 @@
-import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentSession } from '../../agent/session.js'
 import { t } from '../../i18n.js'
 import { logForDebugging } from '../../utils/debug.js'
@@ -253,7 +253,7 @@ export function createInputDelivery(
     // mention/selection attachments. Unlike the selection there is nothing to
     // resolve and nothing that can fail — the body is already in hand.
     appendAttachedContextBlocks(expansion.blocks, origin.attachedContexts)
-    const message = createUserMessage({
+    const message = ctx.createUserMessage({
       content: expansion.blocks,
       source: { kind: 'user' },
     })

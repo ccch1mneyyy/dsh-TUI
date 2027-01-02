@@ -22,17 +22,12 @@ export type { TuiRewindMode } from '../adapter/ports/channel-session.js'
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { cleanScalarText } from './sanitize.js'
 import {
   DECISION_EVENT_PERMISSIONS,
   decisionHandlersOf,
   decisionRegistryOf,
   isDecisionHandlerLive,
 } from './decision-guard.js'
-
-/** Toast-bound plugin text (veto reasons) is render-path data: sanitized
- *  with the one shared implementation, capped at toast width. */
-const NOTICE_CELLS = 200
 
 /** Explicit budgets from the DecisionEvents profile.  A timed-out handler is
  * treated as no-opinion and the chain continues; once the total budget is
@@ -226,22 +221,7 @@ export async function dispatchTuiNotification(
   }))
 }
 
-/** Shared normalizer for the veto-only decisions (session-switch, compact):
- *  `{ cancel: true, reason? }` or no opinion; everything else is ignored.
- *  The reason is toast-bound plugin text — sanitized (a veto must not
- *  smuggle control sequences onto the screen). */
-export function normalizeCancelDecision(
-  result: unknown,
-  warn: (what: string) => void,
-): { cancel: true; reason?: string } | undefined {
-  if (result === undefined || result === null || result === false) return undefined
-  if (typeof result === 'object' && (result as { cancel?: unknown }).cancel === true) {
-    const reason = cleanScalarText((result as { reason?: unknown }).reason, NOTICE_CELLS)
-    return { cancel: true, ...(reason === '' ? {} : { reason }) }
-  }
-  warn('an unrecognized decision shape')
-  return undefined
-}
+export { normalizeCancelDecision } from './channel/decisions.js'
 
 /** Shared context every decision event carries. */
 export interface TuiDecisionContext {

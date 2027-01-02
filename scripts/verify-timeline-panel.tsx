@@ -45,6 +45,7 @@ import { setBtwClipboardReaderForTest } from '../src/components/sidePanel/btw/us
 import { applySidePanelOpen, applySidePanelPanels, applySidePanelRatio } from '../src/tuiDisplayPrefs.js'
 import { AssistantToolUseMessage } from '../src/components/messages/AssistantToolUseMessage.js'
 import { createChannel } from '../src/dsh-adapter/channel.js'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createInputDelivery } from '../src/dsh-adapter/channel/input-delivery.js'
 import { createChannelOwner } from '../src/dsh-adapter/channel/owner.js'
 import { WORKING_GATE_NOTICES } from '../src/commands.js'
@@ -846,7 +847,7 @@ check('exec host: narrowing', asExecutionHost({ id: 'ssh-1', cwd: '/srv/app' })?
     dispatchNotification: async () => undefined,
     installDecisionGuard: () => undefined,
     markDecisionDispatchTopology: () => () => undefined,
-    localSettingsSections: () => undefined,
+    createUserMessage,
   }
   const untouchable = (what: string) => () => { throw new Error(`${what} must not be read`) }
   const composer = new Proxy({}, { get: (_target, prop) => untouchable(`composer.${String(prop)}`) })

@@ -10,12 +10,7 @@ import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import Schema from '@deepseek-ai/schemastery'
 import { Config } from './index.js'
 import { configValues, createSettingsScope, resolveSettingsNamespace, type RuntimeConfig } from './compat/settings.js'
-import { cordisChannelHost } from './channel/cordis-host.js'
-import { createCoreChannel, type CoreChannel } from './channel/core/compose.js'
-import { attachSessionWorkingActivity } from './channel/session-activity.js'
-import { createChannelOwner } from './channel/owner.js'
-import type { ChannelLaunchOptions } from './channel/state.js'
-import type { ChannelState } from './channel/types.js'
+import { createChannelEntry } from './channel/entry.js'
 import { channelOwnerCurrent } from './channel/owner.js'
 import { createDshSession } from './backend/session.js'
 import { createTuiSettingsService, type DelegateSettings } from './tui-settings.js'
@@ -29,7 +24,6 @@ import { installedKernelVersion } from './contract.js'
 import type { PluginInstallFlow, PluginInstallSink, PluginInstallStep } from './plugin-install.js'
 import type { PluginManageFlow, PluginManageSink, PluginManageStep } from './plugin-manage.js'
 import { formatSessionRef } from '../agent/refs.js'
-import type { DshNative } from '../agent/capabilities.js'
 import type { AgentEvent, PermissionRequestView } from '../agent/events.js'
 import type { AgentSession } from '../agent/session.js'
 import { createStartingSession } from '../agent/starting-session.js'
@@ -1947,61 +1941,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    *  waits for it, so a failed composition (the root cause) is reported. */
   let settleComposition: (ok: boolean) => void = () => undefined
   const compositionSettled = new Promise<boolean>(resolve => { settleComposition = resolve })
-  // Defer importing `./channel/extensions.js` (51 modules) off the first-frame
-  // path: standalone placeholder sessions load it in parallel during `attachDsh`,
-  // and non-DSH kernels (Claude/Codex) never load it at all.
-  type AttachDshExtensionsFn = (core: CoreChannel, dshCtx: Context, native: DshNative, launchOptions: ChannelLaunchOptions) => void
-  let dshExtensionsPromise: Promise<{ readonly attachDshExtensions: AttachDshExtensionsFn }> | undefined
-  const loadDshExtensions = (): Promise<{ readonly attachDshExtensions: AttachDshExtensionsFn }> => {
-    if (dshExtensionsPromise === undefined) {
-      dshExtensionsPromise = import('./channel/extensions.js').catch(error => {
-        dshExtensionsPromise = undefined
-        throw error
-      })
-    }
-    return dshExtensionsPromise
-  }
-  let loadedAttachDsh: AttachDshExtensionsFn | undefined = startupSession.capabilities.native.dsh === undefined
-    ? undefined
-    : (await loadDshExtensions()).attachDshExtensions
-  const createChannel = (
-    channelCtx: Context,
-    initial: AgentSession,
-    launchOptions: ChannelLaunchOptions,
-  ): ChannelState => {
-    const owner = createChannelOwner()
-    try {
-      const core = createCoreChannel(
-        cordisChannelHost(channelCtx, launchOptions.settingsService === undefined ? {} : { settings: launchOptions.settingsService }),
-        initial,
-        launchOptions,
-        owner,
-      )
-      const native = initial.capabilities.native.dsh
-      if (native !== undefined) {
-        loadedAttachDsh!(core, channelCtx, native, launchOptions)
-      } else if (launchOptions.startup !== undefined) {
-        core.extendOnAdopt(
-          adopted => {
-            const dsh = adopted.capabilities.native.dsh
-            if (dsh !== undefined) loadedAttachDsh!(core, channelCtx, dsh, launchOptions)
-          },
-          async adopted => {
-            if (adopted.capabilities.native.dsh !== undefined && loadedAttachDsh === undefined) {
-              loadedAttachDsh = (await loadDshExtensions()).attachDshExtensions
-            }
-          },
-        )
-      }
-      if (initial.capabilities.workingActivity !== undefined || launchOptions.startup !== undefined) {
-        attachSessionWorkingActivity(core, launchOptions)
-      }
-      return core.start()
-    } catch (error) {
-      try { owner.dispose() } catch { /* primary setup error remains authoritative */ }
-      throw error
-    }
-  }
+  const { createChannel, prepare: prepareChannel, preload: preloadDshExtensions } = createChannelEntry()
+  await prepareChannel(startupSession)
   const rawChannel = createChannel(ctx, startupSession, {
     // The namespace this boot actually registered the settings section under
     // (the Config owner's Loader id; custom ids are supported). Chat and the
@@ -4051,11 +3992,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       // leaving (the root dispose waited for the Loader, which started this row).
       if (compositionFailed || exited) return
       try {
-        const extensionsPreload = loadDshExtensions()
         const rowConfig = configValues<Config>(rowRuntimeConfig as RuntimeConfig<Config>)
         rowFacts.config = rowConfig
         startupRowPreset = rowConfig.preset
-        await rowAttachment.mount(dshCtx)
+        // Load specialists beside the profile seams, never on a non-DSH boot.
+        await Promise.all([rowAttachment.mount(dshCtx), preloadDshExtensions()])
         const rowRoute = { provider: rowConfig.provider, model: rowConfig.model }
         // The same startup/deployment split the plugin's own boot makes (issue #67).
         const { startupRoute: rowStartupRoute, deploymentRoute: rowDeploymentRoute } = startupRoutes(dshCtx, rowRoute)
@@ -4109,7 +4050,6 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           return
         }
         const route = await takeOpened(opened, startupMeta.cwd)
-        loadedAttachDsh ??= (await extensionsPreload).attachDshExtensions
         settleDshStartup?.resolve({
           session,
           history: [],

@@ -26,10 +26,10 @@ Claude 清单保留当前 query 的 init 技能/子代理名单与顺序，由�
 ```text
 src/screens · src/components · src/ink          界面：只读 ChannelUi，不碰任何后端
         │ ChannelUi（src/adapter/ports/channel-ui.ts）
-src/dsh-adapter/channel.ts                      Channel 入口
-  ├ channel/core/        后端中立核心：每个会话都走它
+src/runtime/channel.ts                         Channel 组装与生命周期
+  ├ src/dsh-adapter/channel/core/   后端中立核心：每个会话都走它
   ├ src/channel/         共享投影器（AgentEvent → ChannelState）与中立 store
-  └ channel/extensions.ts  DSH 扩展：只在会话带 native.dsh 时挂载
+  └ src/dsh-adapter/channel/entry.ts   注入宿主；仅 native.dsh 会话挂载 DSH 扩展
         │ AgentSession · AgentEvent · SessionCapabilities
 src/agent/                                      Agent Domain：纯类型 + 小工具函数，无 I/O
         │

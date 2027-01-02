@@ -49,7 +49,6 @@ import { createChannelNotifications } from '../notifications.js'
 import { registerChannelOwner, type ChannelOwner } from '../owner.js'
 import { unavailablePermissionPresetSnapshot } from '../permissions.js'
 import { createPreferences } from '../preferences.js'
-import { createSettingsHosts } from '../settings-host.js'
 import { StartupOpenError, createInitialChannelView, type ChannelLaunchOptions, type ChannelStartup } from '../state.js'
 import type { ChannelState, SubagentTranscriptView } from '../types.js'
 import { createCapabilityDelegates, installChannelActions } from './actions.js'
@@ -513,7 +512,7 @@ export function createCoreChannel(
     subscribe: emitter.subscribe,
     emit: emitter.emit,
     emitStream: emitter.emitStream,
-    ...createSettingsHosts(ctx, owner.assertActive),
+    ...ctx.createSettingsHosts(owner.assertActive),
     ...createPreferences(() => state),
     /** Mount-owned settings namespace: the section registers under it, so this
      *  is the only ns whose section carries the TUI's user layer. */
@@ -995,6 +994,7 @@ export function createCoreChannel(
     snapshotOf,
     resetControls: controls.reset,
     bind: seed => feed.bind(seed),
+    get prepare() { return adoptPrepareHook },
     attach: candidate => { attachOnAdopt(candidate) },
     bound: () => binding.session,
     mounts: SESSION_MOUNT_LEDGER,
@@ -1079,11 +1079,7 @@ export function createCoreChannel(
       return opened.session
     }).then(async candidate => {
       try {
-        if (adoptPrepareHook !== undefined) {
-          const prepare = adoptPrepareHook
-          adoptPrepareHook = undefined
-          await prepare(candidate)
-        }
+        if (adoptPrepareHook !== undefined) await adoptPrepareHook(candidate)
         binding.adopt(candidate, adoption, (_previous, disposePrevious) => {
           feed.resetProjection()
           if (activityOwned()) {
@@ -1212,7 +1208,10 @@ export function createCoreChannel(
   const attachOnAdopt = (candidate: AgentSession): void => {
     const hook = adoptHook
     if (hook === undefined) return
+    // Only a committed candidate consumes the window. A failed or superseded
+    // startup must leave preparation available to /new.
     adoptHook = undefined
+    adoptPrepareHook = undefined
     const before = extension
     adoptWindow = true
     try {

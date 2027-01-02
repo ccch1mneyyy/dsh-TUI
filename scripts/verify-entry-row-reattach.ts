@@ -182,7 +182,8 @@ try {
   const attachEnd = plugin.indexOf('const rowRoute', end)
   const attach = end >= 0 && attachEnd > end ? plugin.slice(end, attachEnd) : ''
   check('P1 the first attach and the reattach share the attachment, which mounts the seams',
-    /entrySlot\.reattachDsh = rowAttachment\.reattach\b/.test(deps) && /await rowAttachment\.mount\(dshCtx\)/.test(attach)
+    /entrySlot\.reattachDsh = rowAttachment\.reattach\b/.test(deps)
+      && attach.includes('await Promise.all([rowAttachment.mount(dshCtx), preloadDshExtensions()])')
       && /closed: \(\) => compositionFailed \|\| exited,/.test(deps) && /ready: \(\) => channel\.ready,/.test(deps)
       && /mountSeams: async \(dshCtx\) => \{\s*await installPresets\(dshCtx\)\s*const seams = mountDshQuestionSeams\(dshCtx\)[\s\S]*?mountDshApprovals\(dshCtx\)/.test(deps)
       && /readConfig: \(rowRuntimeConfig\) => \{ rowFacts\.config = configValues/.test(deps))

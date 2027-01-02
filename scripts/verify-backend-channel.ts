@@ -37,6 +37,7 @@ import type { SessionCapabilities } from '../src/agent/capabilities.js'
 import { LOCAL_COMMANDS } from '../src/commands.js'
 import { mergeAttachedContexts } from '../src/dsh-adapter/channel/attached-context.js'
 import { createChannel } from '../src/dsh-adapter/channel.js'
+import { createChannelEntry } from '../src/dsh-adapter/channel/entry.js'
 import { annotateCommandCapabilities } from '../src/dsh-adapter/channel/capabilities.js'
 import { Config, normalizeBackendChoice } from '../src/dsh-adapter/index.js'
 import { MAX_ROWS } from '../src/channel/transcript.js'
@@ -736,7 +737,7 @@ try {
 
   // A failed startup open is retried by `/new` through `openSession`; when
   // that opens a DSH session, the extensions attach then.
-  const retried = createChannel(ctx, createStartingSession('dsh', workdir), {
+  const retried = createChannelEntry().createChannel(ctx, createStartingSession('dsh', workdir), {
     ...launch,
     startup: Promise.reject(new Error('backend down')),
     openSession: () => Promise.resolve(dshSession('dsh-retry')),
@@ -748,11 +749,38 @@ try {
     retried.releaseContributions()
   }
 
-  // The window is one adoption wide: a non-DSH startup session consumes it,
-  // and `extend` keeps refusing a started core.
   const { createCoreChannel } = await import('../src/dsh-adapter/channel/core/compose.js')
   const { createChannelOwner } = await import('../src/dsh-adapter/channel/owner.js')
   const { cordisChannelHost } = await import('../src/dsh-adapter/channel/cordis-host.js')
+  // The first real session may be opened by /new, not by startup. In the
+  // plugin, preparing its extension is asynchronous even though binding is not.
+  const gate = Promise.withResolvers<void>()
+  const lateStartup = fakeSession('superseded')
+  const retryCore = createCoreChannel(cordisChannelHost(ctx), createStartingSession('fake', workdir), {
+    ...launch,
+    startup: Promise.resolve({ session: lateStartup, history: [] }),
+    openSession: async () => fakeSession('retry'),
+  }, createChannelOwner())
+  const order: string[] = []
+  retryCore.extendOnAdopt(session => { order.push(`attach:${session.ref.sessionId}`) }, async session => {
+    order.push(`prepare:${session.ref.sessionId}`)
+    if (session === lateStartup) await gate.promise
+  })
+  const retry = retryCore.start()
+  try {
+    check('startup is waiting for extension preparation', await settled(() => order.length === 1))
+    check('`/new` prepares the extension before the first synchronous attachment',
+      await retry.newSession() && order.join() === 'prepare:superseded,prepare:retry,attach:retry', order)
+    gate.resolve()
+    check('late preparation cannot attach or replace the winner', await settled(() => lateStartup.disposed)
+      && order.length === 3 && retry.sessionId === 'retry' && retry.ready && lateStartup.listenerCount() === 0)
+  } finally {
+    gate.resolve()
+    retry.releaseContributions()
+  }
+
+  // The window is one adoption wide: a non-DSH startup session consumes it,
+  // and `extend` keeps refusing a started core.
   const core = createCoreChannel(cordisChannelHost(ctx), createStartingSession('fake', workdir), {
     model: 'm', provider: '', cwd: workdir, activity: false,
     startup: Promise.resolve({ session: fakeSession('f1f1f1f1-f1f1-41f1-81f1-f1f1f1f1f1f1'), history: [] }),

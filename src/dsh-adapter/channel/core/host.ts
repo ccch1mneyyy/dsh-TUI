@@ -8,39 +8,14 @@
  */
 import { readlink, realpath, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import type { AdapterRuntimeOptions } from '../../../adapter/kernel/runtime.js'
-import { readGrantStore } from '../../../adapter/standard/grants.js'
 import { readBoundedRegularFile } from '../../../utils/pastedImagePath.js'
-import { getHostCommandTrees, type TuiCommandTreeRuntime } from '../../command-trees.js'
 import { runForegroundShell, type ForegroundShell } from '../../compat/shell.js'
-import { getHostGrantStore } from '../../host-grants.js'
-import { getHostRenderers, type TuiRendererRuntime } from '../../renderers.js'
-import { getHostSceneRuntime, type TuiSceneRuntime } from '../../scenes.js'
-import { getHostSettingsSections, type TuiSettingsSectionsRuntime } from '../../settings-sections.js'
-import { getHostThemes, type TuiThemeRuntime } from '../../themes.js'
-import { createLocalWorkspaceRuntime, getHostWorkspaceRuntime, type TuiWorkspaceRuntime } from '../../workspaces.js'
-import type { ChannelHost, ServiceLookup } from '../channel-host.js'
+import type { ChannelHost, CoreHost, ServiceLookup } from '../channel-host.js'
 import type { ChannelOwner } from '../owner.js'
 import { sessionWorkingDirectory } from '../../../channel/working-directory.js'
 import type { ChannelState } from '../types.js'
 
-/**
- * The host services a channel composition reads, looked up per read: the
- * profile's `tui*` rows can compose after the mount.
- */
-export interface CoreHost {
-  readonly adapterRuntime: AdapterRuntimeOptions
-  readonly themeHost: ReturnType<typeof getHostThemes>
-  /** Workspace registry runtime; the local-only runtime without the row. */
-  readonly workspaceService: NonNullable<ReturnType<typeof getHostWorkspaceRuntime>> | ReturnType<typeof createLocalWorkspaceRuntime>
-  readonly commandTrees: ReturnType<typeof getHostCommandTrees>
-  readonly sceneRuntime: ReturnType<typeof getHostSceneRuntime>
-  readonly settingsSectionsRuntime: ReturnType<typeof getHostSettingsSections>
-  readonly rendererRuntime: ReturnType<typeof getHostRenderers>
-  /** The live grant store: the host-owned one when the plugin-host row is
-   *  mounted, else this channel's private fallback (re-read per operation). */
-  currentGrantStore(): ReturnType<typeof readGrantStore>
-}
+export type { CoreHost } from '../channel-host.js'
 
 /**
  * Resolve the host seams and install the decision gate. The topology marker
@@ -48,50 +23,19 @@ export interface CoreHost {
  * failure rolls it back.
  */
 export function resolveCoreHost(ctx: ChannelHost, owner: Pick<ChannelOwner, 'own'>): CoreHost {
-  const adapterRuntime = ctx.runtime
+  const host = ctx.resolveServices()
   // Backstop: the extensions row installs the decision-subscription gate,
   // but the channel is the dispatch path. A stale patch without that row (or
   // a bare embed mounting neither) would otherwise leave tui/input and
   // friends subscribable by default, silently voiding default-deny.
   // Idempotent per cordis root, so the full-patch path installs exactly
-  // once whichever side runs first. Keep a private fallback for
-  // bare embedders, but resolve the host-owned store on every operation so
-  // a plugin-host row mounted later (or a custom live GrantStore) is not
-  // shadowed by an early snapshot.
-  const fallbackGrantStore = readGrantStore(undefined, undefined, adapterRuntime)
-  const currentGrantStore = (): ReturnType<typeof readGrantStore> =>
-    getHostGrantStore(ctx.get('tuiPluginHost')) ?? fallbackGrantStore
-  ctx.installDecisionGuard(currentGrantStore())
+  // once whichever side runs first.
+  ctx.installDecisionGuard(host.currentGrantStore())
   // The channel is the real DecisionEvents dispatch path. Record that
   // topology so the live driver can distinguish "guard installed" (not a
   // live feature) from "events can actually be dispatched here".
   owner.own(ctx.markDecisionDispatchTopology())
-  // Workspace registry runtime (optional service, issue #183): mounted by
-  // the bundle patch's dsh-tui-workspaces row; absent the row (stale patch
-  // or a bare embedder), degrade to the local-only runtime (one per channel).
-  let localWorkspaces: ReturnType<typeof createLocalWorkspaceRuntime> | undefined
-  return {
-    adapterRuntime,
-    get themeHost() { return getHostThemes(ctx.get('tuiThemes') as TuiThemeRuntime | undefined) },
-    get workspaceService() {
-      return getHostWorkspaceRuntime(ctx.get('tuiWorkspaces') as TuiWorkspaceRuntime | undefined)
-        ?? (localWorkspaces ??= createLocalWorkspaceRuntime())
-    },
-    get commandTrees() { return getHostCommandTrees(ctx.get('tuiCommandTrees') as TuiCommandTreeRuntime | undefined) },
-    // Plugin scene runtime (optional, dsh-tui-scenes row): absent the row,
-    // `pluginScene` simply stays undefined.
-    get sceneRuntime() { return getHostSceneRuntime(ctx.get('tuiScenes') as TuiSceneRuntime | undefined) },
-    // Falls back to the in-package local host when the composition's
-    // service row is unavailable (issue #557).
-    get settingsSectionsRuntime() {
-      return getHostSettingsSections(ctx.get('tuiSettingsSections') as TuiSettingsSectionsRuntime | undefined)
-        ?? ctx.localSettingsSections()
-    },
-    // Custom-entry text renderers (optional, dsh-tui-extensions row): absent
-    // the row, unknown plugin event types stay invisible in the transcript.
-    get rendererRuntime() { return getHostRenderers(ctx.get('tuiRenderers') as TuiRendererRuntime | undefined) },
-    currentGrantStore,
-  }
+  return host
 }
 
 /**

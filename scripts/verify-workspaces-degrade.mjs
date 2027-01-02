@@ -35,11 +35,11 @@ assert.doesNotMatch(
 )
 
 // Phase 4a: the channel's host seams (the workspace runtime among them) are
-// resolved by the core for every composition (channel/core/host.ts).
-for (const rel of ['lib/types/dsh-adapter/plugin.js', 'lib/types/dsh-adapter/channel/core/host.js']) {
+// provided by the Cordis host for every composition.
+for (const rel of ['lib/types/dsh-adapter/plugin.js', 'lib/types/dsh-adapter/channel/cordis-host.js']) {
   const compiled = read(rel)
   assert.match(compiled, /createLocalWorkspaceRuntime/, `${rel} carries the local-only fallback`)
-  assert.match(compiled, /get\('tuiWorkspaces'\)/, `${rel} reads the service optionally via ctx.get`)
+  assert.match(compiled, /get\('tuiWorkspaces'\)/, `${rel} reads the service optionally via get`)
 }
 
 const plugin = read('lib/types/dsh-adapter/plugin.js')
