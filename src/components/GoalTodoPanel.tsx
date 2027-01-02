@@ -332,15 +332,13 @@ export function GoalTodoPanel({
   // 显示，重新打开立刻显示真实经过时间（mountPolicy=enabled 下面板
   // 保持挂载，startRef 不会重置）。
   const [clockRef] = useAnimationFrame(variant === 'panel' && goalOpen && visible ? 1000 : null)
+  // 每次流式更新都可能投影出新的 goal 对象；按引用重建会让 1s 计时器一直等不到首跳。
+  const footerGoalId = variant === 'default' && goalOpen ? goal.id : undefined
   React.useEffect(() => {
-    // default 形态保留原来的本地 1s 计时（底部 chrome 的既有行为）。
-    if (variant === 'panel') return
-    // Tick only while the goal is open; a complete goal freezes the last
-    // elapsed reading instead of counting past the finish line.
-    if (goal === undefined || goal.phase === 'complete') return
+    if (footerGoalId === undefined) return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [goal, variant])
+  }, [footerGoalId])
   const elapsed = goal !== undefined && startRef.current !== undefined
     ? formatDuration((variant === 'panel' ? Date.now() : now) - startRef.current.at)
     : undefined
@@ -538,7 +536,8 @@ export function GoalTodoPanel({
               truncate）。 */}
           <Box flexDirection="row" width="100%" height={1}>
             <Text color="suggestion">{GOAL_GLYPH}</Text>
-            <Box ref={objectiveRef} flexGrow={1} flexShrink={1} {...goalTooltip}>
+            {/* 不和 glyph 按比例收缩，避免计时位数变化时省略号越过盒边；至少留一格供悬停。 */}
+            <Box ref={objectiveRef} flexGrow={1} flexBasis={0} minWidth={1} {...goalTooltip}>
               <Text bold wrap="truncate">
                 {goal.objective}
               </Text>
